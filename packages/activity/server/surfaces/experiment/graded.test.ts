@@ -1,19 +1,23 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import type { StoreReader } from "../../sources/store";
+import {
+  migrate,
+  openModel,
+  type RefreshStep,
+  type SurfaceStepContext,
+  surfaceStepBudgetMs,
+} from "../../model";
+import type { Params, StoreReader } from "../../sources/store";
 import { readGraded } from "./graded";
-import { gradeMigrations, gradesSurface } from "./grades";
-import { refresh } from "./index";
+import { gradesSurface } from "./grades";
+import { migrations, refresh } from "./index";
 
 const at = (iso: string) => Date.parse(iso);
 const from = at("2026-12-26T12:00:00Z");
 const to = at("2026-12-27T12:00:00Z");
 
 function model(read = true) {
-  const db = new Database(":memory:");
-  db.run(`CREATE TABLE surface_preparations (surface TEXT PRIMARY KEY, generation_id TEXT,
-    observed_at INTEGER, complete_from INTEGER, failed_at INTEGER, reason TEXT) WITHOUT ROWID, STRICT`);
-  for (const migration of gradeMigrations) db.run(migration.sql);
+  const { db } = openModel(":memory:", migrations);
   if (read)
     db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
       gradesSurface,
@@ -55,13 +59,12 @@ function grades(db: Database, rows: Grade[]) {
 
 test("a preparation the removed raw-table grades step left on a kept read model is not read", () => {
   const db = model(false);
-  // The surface name the raw-table step wrote, as a read model kept across deploys still holds it.
   db.run(
     "INSERT INTO surface_preparations VALUES ('experiment-grades', 'g1', ?, NULL, NULL, NULL)",
     [to]
   );
   grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 97 }]);
-  const graded = readGraded(db, ["linux-exp-one"], from, to);
+  const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
   expect([graded.repositories, graded.functionsAdded]).toEqual([[], null]);
   expect(graded.reason).not.toBeNull();
 });
@@ -75,7 +78,7 @@ describe("an experiment's graded change over a window", () => {
       { pushed: "2026-12-27T06:00:00Z", functions: 97, points: 2 },
       { pushed: "2026-12-27T13:00:00Z", functions: 120 },
     ]);
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect(graded.reason).toBeNull();
     expect(graded.functionsAdded).toBe(17);
     expect(graded.pointsAdded).toBe(2);
@@ -90,7 +93,7 @@ describe("an experiment's graded change over a window", () => {
       { pushed: "2026-12-26T18:00:00Z", functions: 88 },
       { pushed: "2026-12-27T06:00:00Z", functions: 118 },
     ]);
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect(graded.functionsAdded).toBe(30);
     expect(graded.coversWindow).toBe(false);
     expect(graded.repositories[0]?.added?.from).toBe("2026-12-26T18:00:00.000Z");
@@ -102,7 +105,7 @@ describe("an experiment's graded change over a window", () => {
       { pushed: "2026-12-26T06:00:00Z", functions: null, points: 0 },
       { pushed: "2026-12-27T03:00:00Z", functions: null, points: 2 },
     ]);
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect(graded.functionsAdded).toBeNull();
     expect(graded.pointsAdded).toBe(2);
   });
@@ -110,12 +113,34 @@ describe("an experiment's graded change over a window", () => {
   test("a repository the registry names no grade of makes every total unknown, and names it", () => {
     const db = model();
     grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 5 }]);
-    const graded = readGraded(db, ["linux-exp-one", "linux-exp-two"], from, to);
+    const graded = readGraded(db, ["linux-exp-one", "linux-exp-two"], from, to, "acme");
     expect(graded.functionsAdded).toBeNull();
     expect(graded.pointsAdded).toBeNull();
     expect(graded.coversWindow).toBe(false);
     expect(graded.reason).toContain("linux-exp-two");
     expect(graded.reason).not.toContain("linux-exp-one");
+  });
+
+  test("a grade of another owner's repository with the same name is not read", () => {
+    const db = model();
+    grades(db, [
+      { pushed: "2026-12-26T06:00:00Z", functions: 80 },
+      { pushed: "2026-12-27T06:00:00Z", functions: 90 },
+      { repo: "other/linux-exp-one", pushed: "2026-12-26T18:00:00Z", functions: 500 },
+    ]);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
+    expect({
+      repositories: graded.repositories.map((repository) => repository.repo),
+      functionsAdded: graded.functionsAdded,
+    }).toEqual({ repositories: ["acme/linux-exp-one"], functionsAdded: 10 });
+  });
+
+  test("with no repository owner configured, every total is unknown and the reason names ACTIVITY_EXPERIMENT_REPOSITORY_OWNER", () => {
+    const db = model();
+    grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 5 }]);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, undefined);
+    expect(graded.functionsAdded).toBeNull();
+    expect(graded.reason).toContain("ACTIVITY_EXPERIMENT_REPOSITORY_OWNER");
   });
 
   test("a scope with an experiment that names no repository makes every total unknown, and names it", () => {
@@ -124,7 +149,7 @@ describe("an experiment's graded change over a window", () => {
       { pushed: "2026-12-26T06:00:00Z", functions: 80 },
       { pushed: "2026-12-27T06:00:00Z", functions: 90 },
     ]);
-    const mixed = readGraded(db, ["linux-exp-one", "pine-two"], from, to);
+    const mixed = readGraded(db, ["linux-exp-one", "pine-two"], from, to, "acme");
     expect({
       functionsAdded: mixed.functionsAdded,
       pointsAdded: mixed.pointsAdded,
@@ -132,7 +157,7 @@ describe("an experiment's graded change over a window", () => {
     }).toEqual({ functionsAdded: null, pointsAdded: null, coversWindow: false });
     expect(mixed.reason).toContain("pine-two");
     expect(mixed.reason).not.toContain("linux-exp-one");
-    const alone = readGraded(db, ["linux-exp-one"], from, to);
+    const alone = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect({ functionsAdded: alone.functionsAdded, reason: alone.reason }).toEqual({
       functionsAdded: 10,
       reason: null,
@@ -140,7 +165,7 @@ describe("an experiment's graded change over a window", () => {
   });
 
   test("before any refresh read the grades, every count is unknown", () => {
-    const graded = readGraded(model(false), ["linux-exp-one"], from, to);
+    const graded = readGraded(model(false), ["linux-exp-one"], from, to, "acme");
     expect({
       repositories: graded.repositories,
       functionsAdded: graded.functionsAdded,
@@ -160,7 +185,7 @@ describe("grades whose run the grade registry does not admit", () => {
   test("show every count as unknown, with the grade's own reason, and keep the totals unknown", () => {
     const db = model();
     grades(db, twoGrades(false));
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect(graded.repositories[0]?.grades[0]).toMatchObject({
       commit: "c1",
       functions: null,
@@ -185,7 +210,7 @@ describe("grades whose run the grade registry does not admit", () => {
   test("its control: the same grades with the run registered add up, with no reason", () => {
     const db = model();
     grades(db, twoGrades(true));
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect({
       functionsAdded: graded.functionsAdded,
       pointsAdded: graded.pointsAdded,
@@ -200,7 +225,7 @@ describe("grades whose run the grade registry does not admit", () => {
       { pushed: "2026-12-26T06:00:00Z", functions: 80, registered: false },
       { pushed: "2026-12-27T06:00:00Z", functions: 90 },
     ]);
-    const graded = readGraded(db, ["linux-exp-one"], from, to);
+    const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
     expect(graded.functionsAdded).toBeNull();
     expect(graded.reason).not.toBeNull();
   });
@@ -211,7 +236,7 @@ describe("grades whose run the grade registry does not admit", () => {
     const unchecked = model();
     grades(unchecked, twoGrades(null));
     const [refusedGrade, uncheckedGrade] = [refused, unchecked].map(
-      (db) => readGraded(db, ["linux-exp-one"], from, to).repositories[0]?.grades[0]
+      (db) => readGraded(db, ["linux-exp-one"], from, to, "acme").repositories[0]?.grades[0]
     );
     expect(uncheckedGrade).toMatchObject({ functions: null, points: null });
     expect(uncheckedGrade?.reason).not.toBeNull();
@@ -220,27 +245,26 @@ describe("grades whose run the grade registry does not admit", () => {
 });
 
 test("experiment.004 leaves a grade kept before it with its admission unknown", () => {
-  const db = new Database(":memory:");
-  db.run(`CREATE TABLE surface_preparations (surface TEXT PRIMARY KEY, generation_id TEXT,
-    observed_at INTEGER, complete_from INTEGER, failed_at INTEGER, reason TEXT) WITHOUT ROWID, STRICT`);
+  const { db } = openModel(
+    ":memory:",
+    migrations.filter((migration) => migration.id !== "experiment.004")
+  );
   db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
     gradesSurface,
     to,
   ]);
-  const [create, admission] = gradeMigrations;
-  db.run(create?.sql ?? "");
   db.run(
     `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, points)
      VALUES ('acme/linux-exp-one', 'run-1', 'c1', ?1, ?1, 90, 2)`,
     [at("2026-12-27T06:00:00Z")]
   );
-  db.run(admission?.sql ?? "");
+  migrate(db, migrations);
   const unchecked = model();
   grades(unchecked, [
     { pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: null },
   ]);
   const [kept, control] = [db, unchecked].map(
-    (model) => readGraded(model, ["linux-exp-one"], from, to).repositories[0]?.grades[0]
+    (model) => readGraded(model, ["linux-exp-one"], from, to, "acme").repositories[0]?.grades[0]
   );
   expect(kept).toMatchObject({ functions: null, points: null });
   expect(kept?.reason).toBe(control?.reason ?? "");
@@ -259,7 +283,7 @@ test("a grade's counts it does not hold read unknown, never zero", () => {
       registered: false,
     },
   ]);
-  const graded = readGraded(db, ["linux-exp-one"], from, to);
+  const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
   expect(
     graded.repositories[0]?.grades.map(({ functions, proofs, links, points }) => ({
       functions,
@@ -275,15 +299,79 @@ test("a grade's counts it does not hold read unknown, never zero", () => {
   expect(graded.reason).not.toBeNull();
 });
 
-test("no Experiment refresh step reads the grades, and the grades read unknown with a reason", async () => {
-  const statements: string[] = [];
-  const store = async function* (sql: string) {
-    statements.push(sql);
+test("no Experiment refresh step reads graded_runs as it prepares or fills history, the merge facts step names only events.experiment_merge_facts_scoped, and the grades read unknown with a reason", async () => {
+  const reads: { surface: string; sql: string; params: Params }[] = [];
+  let surface = "";
+  const store: StoreReader = async function* (sql: string, params: Params) {
+    reads.push({ surface, sql, params });
     yield* [];
-  } as StoreReader;
-  expect(refresh(store).map((step) => step.surface)).not.toContain(gradesSurface);
-  const graded = readGraded(model(false), ["linux-exp-one"], from, to);
-  expect(graded.repositories).toEqual([]);
+  };
+  const db = model(false);
+  db.run(
+    "INSERT INTO experiment_memberships VALUES ('linux-exp-one', 'box-1', 's1', NULL, 'prover', ?, NULL, '[]')",
+    [from]
+  );
+  db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
+  const saved = {
+    owner: process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER,
+    project: process.env.ACTIVITY_EXPERIMENT_PROJECT,
+  };
+  process.env.ACTIVITY_EXPERIMENT_REPOSITORY_OWNER = "acme";
+  process.env.ACTIVITY_EXPERIMENT_PROJECT = "LINUX";
+  let steps: readonly RefreshStep[];
+  try {
+    steps = refresh(store);
+  } finally {
+    for (const [name, value] of [
+      ["ACTIVITY_EXPERIMENT_REPOSITORY_OWNER", saved.owner],
+      ["ACTIVITY_EXPERIMENT_PROJECT", saved.project],
+    ] as const)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  }
+  const cut = { from, to, previous: null };
+  const signal = new AbortController().signal;
+  const context: SurfaceStepContext = {
+    db,
+    last: {
+      generation: "g1",
+      observedAt: to,
+      completeFrom: at("2026-12-27T06:00:00Z"),
+      failedAt: null,
+      reason: null,
+    },
+    budgetEndsAt: Date.now() + surfaceStepBudgetMs,
+  };
+  for (const step of steps) {
+    surface = step.surface;
+    await step.prepare(cut, signal, context);
+    await step.prepareHistory?.(cut, signal, context);
+  }
+  expect(steps.map((step) => step.surface)).not.toContain(gradesSurface);
+  expect(reads.length).toBeGreaterThan(0);
+  expect(
+    reads.filter(({ sql, params }) =>
+      /\bgraded_runs\b/i.test(`${sql}\n${JSON.stringify(Object.values(params))}`)
+    )
+  ).toEqual([]);
+  const merges = reads.filter((read) => read.surface === "experiment-merges");
+  expect(
+    merges.map(({ sql, params }) => ({
+      objects: [...new Set(sql.match(/\bevents\s*\.\s*\w+/gi))],
+      project: params.project,
+      repo: params.repo,
+    }))
+  ).toEqual([
+    {
+      objects: ["events.experiment_merge_facts_scoped"],
+      project: "LINUX",
+      repo: "acme/linux-exp-one",
+    },
+  ]);
+  const graded = readGraded(db, ["linux-exp-one"], from, to, "acme");
+  expect({ repositories: graded.repositories, functionsAdded: graded.functionsAdded }).toEqual({
+    repositories: [],
+    functionsAdded: null,
+  });
   expect(graded.reason).not.toBeNull();
-  expect(statements).toEqual([]);
 });

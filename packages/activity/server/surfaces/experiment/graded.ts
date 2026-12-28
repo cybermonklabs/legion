@@ -51,17 +51,21 @@ const difference = (newest: number | null, start: number | null) =>
 /**
  * The grades of each repository experiment over the window [from, to), by push time: the last
  * grade pushed before it, each grade pushed in it, and the change from the last grade before the
- * window (or else the first in it) to the newest in it. A grade whose run the grade registry
- * does not admit, or whose admission is not known, shows no count and says why, and leaves
- * unknown each change and total it would be in. The totals are unknown while an experiment of
- * the scope names no repository or the registry names no grade of a repository. Until a grades
- * step keeps a write, there is no scoped grade read, and every grade is unknown.
+ * window (or else the first in it) to the newest in it. The repositories are the experiments'
+ * full names as `experimentRepositories` gives them with `owner`. A grade whose run the grade
+ * registry does not admit, or whose admission is not known, shows no count and says why, and
+ * leaves unknown each change and total it would be in. The totals are unknown while no owner is
+ * configured, an experiment of the scope names no repository, or the registry names no grade of
+ * a repository. The grades come only from the scoped grade read, `events.graded_runs_accepted`
+ * joined to `events.graded_run_states` for the reason a grade is absent. No refresh step reads
+ * it yet, so every grade is unknown, with the reason "no scoped grade read yet".
  */
 export function readGraded(
   db: Database,
   experiments: readonly string[],
   from: number,
-  to: number
+  to: number,
+  owner: string | undefined
 ): Graded {
   const preparation = surfacePreparation(db, gradesSurface);
   if (keptRead(preparation) === null)
@@ -70,7 +74,7 @@ export function readGraded(
         ? `the grades were not read: ${preparation.reason}`
         : "no scoped grade read yet"
     );
-  const { repositories, unnamed } = experimentRepositories(experiments);
+  const { repositories, unnamed } = experimentRepositories(experiments, owner);
   const rows = db
     .query<Row, Bindings>(
       `SELECT repo, commit_sha AS "commit", pushed_at AS pushedAt, graded_at AS gradedAt, registered,
@@ -79,15 +83,14 @@ export function readGraded(
          CASE WHEN registered = 1 THEN links END AS links,
          CASE WHEN registered = 1 THEN points END AS points
        FROM experiment_grades
-       WHERE substr(repo, instr(repo, '/') + 1) IN (SELECT value FROM json_each($repositories))
+       WHERE repo IN (SELECT value FROM json_each($repositories))
          AND pushed_at < $to
        ORDER BY repo, pushed_at, ci_run`
     )
     .all({ repositories: JSON.stringify(repositories), to });
   const byRepo = new Map<string, Row[]>();
   for (const row of rows) byRepo.set(row.repo, [...(byRepo.get(row.repo) ?? []), row]);
-  const found = [...byRepo.keys()].map((repo) => repo.slice(repo.indexOf("/") + 1));
-  const missing = repositories.filter((name) => !found.includes(name));
+  const missing = repositories.filter((repo) => !byRepo.has(repo));
   const known = unnamed === null && missing.length === 0;
   let functionsAdded: number | null = known ? 0 : null;
   let pointsAdded: number | null = known ? 0 : null;

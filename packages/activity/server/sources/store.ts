@@ -247,14 +247,130 @@ function resultRows(summary: string | null): number | undefined {
   }
 }
 
-const rawGrades = /\bevents[`"]?\s*\.\s*[`"]?graded_runs\b/i;
-const rawGradesRefusal =
-  "The activity store reader refuses a statement that names events.graded_runs; read grades through LINUX-2194's scoped projection v-experiment-grade-reads.";
+const gradedRuns = /\bgraded_runs\b/i;
+const gradeReadRefusal =
+  "The activity store reader refuses a statement that names events.graded_runs; read grades through the scoped grade read events.graded_runs_accepted.";
+
+function quotedEnd(sql: string, start: number, quote: string) {
+  for (let i = start + 1; i < sql.length; i++) {
+    if (sql.charAt(i) === "\\") i++;
+    else if (sql.charAt(i) === quote) {
+      if (sql.charAt(i + 1) !== quote) return i + 1;
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+function quotedText(token: string, quote: string) {
+  let text = " ";
+  for (let i = 1; i < token.length; i++) {
+    const char = token.charAt(i);
+    const next = token.charAt(i + 1);
+    if (char === quote && next === quote) {
+      text += quote;
+      i++;
+    } else if (char === quote) {
+      text += " ";
+    } else if (char === "\\" && next === "x") {
+      const byte = [token.charAt(i + 2), token.charAt(i + 3)].reduce(
+        (value, digit) =>
+          value * 0x10 + (/^[\da-f]$/i.test(digit) ? Number.parseInt(digit, 16) : 0xff),
+        0
+      );
+      text += String.fromCharCode(byte & 0xff);
+      i += 3;
+    } else if (char === "\\") {
+      if (next !== "N") text += /^[abefnrtv0]$/.test(next) ? " " : next;
+      i++;
+    } else {
+      text += char;
+    }
+  }
+  return `${text} `;
+}
+
+function blockCommentEnd(sql: string, start: number) {
+  let depth = 1;
+  let i = start + 2;
+  while (i + 2 <= sql.length) {
+    if (sql.startsWith("/*", i)) {
+      depth++;
+      i += 2;
+    } else if (sql.startsWith("*/", i)) {
+      depth--;
+      i += 2;
+      if (depth === 0) return i;
+    } else {
+      i++;
+    }
+  }
+  return sql.length;
+}
+
+function heredoc(sql: string, start: number) {
+  const tagEnd = sql.indexOf("$", start + 1);
+  if (tagEnd < 0 || !/^\w*$/.test(sql.slice(start + 1, tagEnd))) return undefined;
+  const tag = sql.slice(start, tagEnd + 1);
+  const close = sql.indexOf(tag, tagEnd + 1);
+  return close < 0 ? undefined : { content: sql.slice(tagEnd + 1, close), end: close + tag.length };
+}
+
+function statementText(sql: string) {
+  let text = "";
+  let i = 0;
+  while (i < sql.length) {
+    const char = sql.charAt(i);
+    const next = sql.charAt(i + 1);
+    const here = char === "$" ? heredoc(sql, i) : undefined;
+    let end = i + 1;
+    let token = char;
+    if (
+      (char === "-" && next === "-") ||
+      (char === "/" && next === "/") ||
+      (char === "#" && (next === " " || next === "!"))
+    ) {
+      end = sql.includes("\n", i) ? sql.indexOf("\n", i) : sql.length;
+      token = " ";
+    } else if (char === "/" && next === "*") {
+      end = blockCommentEnd(sql, i);
+      token = " ";
+    } else if (char === "'" || char === '"' || char === "`") {
+      end = quotedEnd(sql, i, char);
+      token = quotedText(sql.slice(i, end), char);
+    } else if (char === "\u2018" || char === "\u201c") {
+      const close = sql.indexOf(char === "\u2018" ? "\u2019" : "\u201d", i + 1);
+      end = close < 0 ? sql.length : close + 1;
+      token = ` ${sql.slice(i + 1, close < 0 ? sql.length : close)} `;
+    } else if (here) {
+      end = here.end;
+      token = ` ${here.content} `;
+    } else if (/\w/.test(char) || (char === "$" && /\w/.test(next))) {
+      const word = /\d/.test(char) ? /\w*/y : /[\w$]*/y;
+      word.lastIndex = i + 1;
+      word.test(sql);
+      end = word.lastIndex;
+      token = sql.slice(i, end);
+    }
+    text += token;
+    i = end;
+  }
+  return text;
+}
+
+function namesGradedRuns(value: Param): boolean {
+  if (typeof value === "number") return false;
+  if (typeof value === "string") return gradedRuns.test(value);
+  return value.some(namesGradedRuns);
+}
 
 /**
- * Reads the activity store over HTTP with the configured identity. A statement that names
- * `events.graded_runs` is refused before it reaches the store: Activity reads grades only through
- * LINUX-2194's scoped projection `v-experiment-grade-reads`.
+ * Reads the activity store over HTTP with the configured identity. A read is refused before it
+ * reaches the store when its statement has the word `graded_runs`, in any case, outside comments as
+ * ClickHouse 26.8 finds them and including the text of its quoted names, strings and heredocs with
+ * their escapes decoded, or when a string in its query parameters has that word. The Experiment
+ * page's grade read is the scoped grade read `events.graded_runs_accepted`, joined to
+ * `events.graded_run_states` for the reason a grade is absent.
  */
 export function createReader(
   env: NodeJS.ProcessEnv,
@@ -285,7 +401,8 @@ export function createReader(
     queryId?: string
   ): AsyncIterable<T> {
     const attempts = (retry?.delaysMs.length ?? 0) + 1;
-    if (rawGrades.test(sql)) throw new Error(rawGradesRefusal);
+    if (gradedRuns.test(statementText(sql)) || Object.values(params).some(namesGradedRuns))
+      throw new Error(gradeReadRefusal);
     for (let attempt = 1; ; attempt++) {
       let returnedRows = false;
       try {

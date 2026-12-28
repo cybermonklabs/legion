@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { type Selection, SelectionError } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
@@ -17,7 +18,7 @@ import {
 import type { Experiment, ExperimentList } from "./contract";
 import { readGraded } from "./graded";
 import { gradesSurface } from "./grades";
-import { type MergesRead, namesRepository, proofsMergedIn, readMerges } from "./merges";
+import { type ExperimentConfiguration, experimentRepositories, readMerges, time } from "./merges";
 import { experimentSurface, hourMs } from "./storage";
 
 /** The sessions of each role that the page lists, most agent work first. */
@@ -33,78 +34,149 @@ function rounded(parts: TimeParts | null): TimeParts | null {
 }
 
 /**
- * The state of the tool time and model cost of the window [from, to): `costed` with the whole UTC
- * hours whose cost the calls read holds, `noWholeHour` when the calls were read past the window's
- * end and the window holds no whole UTC hour, else `notRead`. The costed hours start at the
- * window's first whole hour, or at the first whole hour of complete data when the calls are
- * loaded only from later; the reads take hours from `from` up to `to`, and the data reaches
- * `through`. A window that ends after the last read keeps its last hour, which holds only the
- * time read so far, so `through` is that read.
+ * Whether the tool time and model cost of the window [from, to), whose bounds are whole UTC
+ * hours, are read: `costed` when the calls read holds every hour of it for every host of the
+ * window's sessions; `partial` when it holds the hours from `from` only to `through`, because
+ * earlier days are still loading or the calls were last read before the window's end; `notRead`
+ * while it holds none, or while it holds no call of a host of the window's sessions. `hosts`
+ * names those hosts, and is empty when the calls were never read or hold none of the window.
  */
 export type CostedHours =
-  | { state: "notRead" }
-  | { state: "noWholeHour" }
-  | { state: "costed"; from: number; to: number; through: number };
+  | { state: "notRead"; hosts: readonly string[] }
+  | { state: "partial"; from: number; through: number }
+  | { state: "costed" };
 
-/** The costed hours of the window [from, to) by the calls' preparation (see `CostedHours`). */
+/**
+ * The costed hours of the window [from, to) by the calls' preparation, given the hosts of the
+ * window's sessions that `experiment_read_hosts` does not hold (see `CostedHours`).
+ */
 export function costedHours(
   from: number,
   to: number,
-  preparation: SurfacePreparation | null
+  preparation: SurfacePreparation | null,
+  unreadHosts: readonly string[]
 ): CostedHours {
   const observed = keptRead(preparation);
-  if (preparation === null || observed === null) return { state: "notRead" };
-  const firstHour = Math.ceil(from / hourMs) * hourMs;
-  const lastHour = Math.floor(to / hourMs) * hourMs;
-  if (observed >= to && lastHour <= firstHour) return { state: "noWholeHour" };
-  const start =
-    preparation.completeFrom === null
-      ? firstHour
-      : Math.max(firstHour, Math.ceil(preparation.completeFrom / hourMs) * hourMs);
-  const end = observed < to ? to : lastHour;
-  const through = Math.min(end, observed);
+  if (preparation === null || observed === null) return { state: "notRead", hosts: [] };
+  if (unreadHosts.length > 0) return { state: "notRead", hosts: unreadHosts };
+  const start = Math.max(from, Math.ceil((preparation.completeFrom ?? from) / hourMs) * hourMs);
+  const through = Math.min(to, observed);
+  if (start <= from && through >= to) return { state: "costed" };
   return start < through
-    ? { state: "costed", from: start, to: end, through }
-    : { state: "notRead" };
+    ? { state: "partial", from: start, through }
+    : { state: "notRead", hosts: [] };
+}
+
+const hostList = new Intl.ListFormat("en", { type: "conjunction" });
+
+function costGap(costed: CostedHours, unpriced: number, uncosted: number): string | null {
+  if (costed.state === "notRead" && costed.hosts.length > 0)
+    return `the calls of ${costed.hosts.length === 1 ? "host" : "hosts"} ${hostList.format(costed.hosts)} were not read`;
+  if (costed.state === "notRead")
+    return "tool time and model cost are not read yet for this window";
+  if (costed.state === "partial")
+    return `tool time and model cost are read only from ${time(costed.from)} to ${time(costed.through)} so far`;
+  if (unpriced > 0) return unpricedText(unpriced);
+  if (uncosted > 0) return uncostedText(uncosted);
+  return null;
+}
+
+const unpricedText = (calls: number) =>
+  calls === 1
+    ? "1 model call had no price"
+    : `${calls.toLocaleString("en-US")} model calls had no price`;
+const uncostedText = (sessions: number) =>
+  sessions === 1
+    ? "1 session made tool calls but has no model call in the store"
+    : `${sessions.toLocaleString("en-US")} sessions made tool calls but have no model call in the store`;
+
+/** A total that a figure for each proof divides: its value, or null and why. */
+export type Total = { value: number; reason: null } | { value: null; reason: string };
+
+/**
+ * Agent work over the window and the model cost of the window, each divided by the delivered
+ * proofs merged in the window, `delivered.proofs`. A quotient is null, with why, the count first:
+ * the merges' reason while the count is unknown, "no delivered proof in the window" when it is 0,
+ * else the reason of its unknown total.
+ */
+export function perProofOf(
+  delivered: Experiment["delivered"],
+  work: Total,
+  cost: Total
+): Experiment["perProof"] {
+  const { proofs } = delivered;
+  const per = (total: Total): Total => {
+    if (proofs === null)
+      return { value: null, reason: delivered.reason ?? "the merges are unknown" };
+    if (proofs === 0) return { value: null, reason: "no delivered proof in the window" };
+    return total.value === null ? total : { value: total.value / proofs, reason: null };
+  };
+  const workPer = per(work);
+  const usdPer = per(cost);
+  return {
+    workMs: workPer.value === null ? null : Math.round(workPer.value),
+    workMsReason: workPer.reason,
+    usd: usdPer.value,
+    usdReason: usdPer.reason,
+    proofs,
+  };
 }
 
 /**
- * Agent work over the window divided by the delivered proofs merged in it, and the model cost of
- * the costed hours divided by the delivered proofs merged in those hours, with each count of
- * proofs and, while a count is unknown, why (`proofsMergedIn`). The cost's count is null without
- * costed hours. Each quotient is null while its total or its count is unknown, or with no proof.
+ * Refuses an Experiment selection whose fixed window has a bound that is not a whole UTC hour,
+ * because the model cost is counted in whole UTC hours and the page's figures cover the same
+ * hours. A rolling window passes; `wholeHours` sets its bounds.
  */
-export function perProofOf(
-  db: Database,
-  merges: MergesRead,
-  window: { from: number; to: number },
-  workMs: number | null,
-  usd: number | null,
-  hours: CostedHours
-): Experiment["perProof"] {
-  const per = (total: number | null, proofs: number | null) =>
-    total === null || proofs === null || proofs === 0 ? null : total / proofs;
-  const inWindow = proofsMergedIn(db, merges, window.from, window.to);
-  const inHours =
-    hours.state === "costed"
-      ? proofsMergedIn(db, merges, hours.from, hours.through)
-      : { proofs: null, reason: null };
-  const work = per(workMs, inWindow.proofs);
+export function refuseBrokenHours(window: Selection["window"]) {
+  if ("hours" in window) return;
+  for (const field of ["from", "to"] as const)
+    if (Date.parse(window[field]) % hourMs !== 0)
+      throw new SelectionError(
+        `The Experiment page reads whole UTC hours: each bound a whole UTC hour, which ${field} ${window[field]} is not.`,
+        `window.${field}`
+      );
+}
+
+/**
+ * The read with each bound of its window set to a whole UTC hour: the end down to its hour, and
+ * the start down to its hour, or up to the next one where the read model's coverage cut the
+ * start of the selected window. The receipt states the bounds used. A window with no whole hour
+ * left is not available.
+ */
+export function wholeHours(read: SelectionRead, window: Selection["window"]): SelectionRead {
+  const requestedFrom =
+    "hours" in window
+      ? Date.parse(read.receipt.dataThrough ?? read.receipt.window.to) - window.hours * hourMs
+      : Date.parse(window.from);
+  const cut = read.from > requestedFrom;
+  const from = (cut ? Math.ceil(read.from / hourMs) : Math.floor(read.from / hourMs)) * hourMs;
+  const to = Math.floor(read.to / hourMs) * hourMs;
+  if (from >= to)
+    throw new HttpError(
+      416,
+      "window_unavailable",
+      `The read model holds no whole UTC hour from ${iso(read.from)} to ${iso(read.to)}.`
+    );
   return {
-    workMs: work === null ? null : Math.round(work),
-    usd: per(usd, inHours.proofs),
-    proofs: inWindow.proofs,
-    costedProofs: inHours.proofs,
-    proofsReason: inWindow.reason,
-    costedProofsReason: inHours.reason,
+    ...read,
+    receipt: { ...read.receipt, window: { from: iso(from), to: iso(to) } },
+    from,
+    to,
+    bindings: { ...read.bindings, from, to },
   };
 }
 
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
+ * `configuration` gives the experiments' repository owner and the project of the scoped merge
+ * facts read.
  */
-export function readExperiment(db: Database, read: SelectionRead): Experiment {
+export function readExperiment(
+  db: Database,
+  read: SelectionRead,
+  configuration: ExperimentConfiguration
+): Experiment {
   const { scope } = read.receipt;
   if (scope.kind !== "experiments")
     throw new HttpError(400, "experiment_scope", "Select one or more experiments.");
@@ -193,29 +265,35 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       });
     }
   }
-  const preparation = surfacePreparation(db, experimentSurface);
-  const costed = costedHours(read.from, read.to, preparation);
-  const hours = costed.state === "costed" ? costed : null;
   const ids = `${sessions}, ids AS (
       SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
     )`;
-  const hourBindings = hours && { ...bindings, toolFrom: hours.from, toolTo: hours.to };
-  const classRows = hourBindings
-    ? db
-        .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
-          `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-           FROM ids i JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
-           WHERE t.hour >= $toolFrom AND t.hour < $toolTo GROUP BY i.role, t.class`
-        )
-        .all(hourBindings)
-    : [];
+  const preparation = surfacePreparation(db, experimentSurface);
+  const unreadHosts = db
+    .query<{ host: string }, Bindings>(
+      `${ids} SELECT DISTINCT host FROM ids
+       WHERE host NOT IN (SELECT host FROM experiment_read_hosts) ORDER BY host`
+    )
+    .all(bindings)
+    .map(({ host }) => host);
+  const costed = costedHours(read.from, read.to, preparation, unreadHosts);
+  const classRows =
+    costed.state === "costed"
+      ? db
+          .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
+            `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
+             FROM ids i JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
+             WHERE t.hour >= $from AND t.hour < $to GROUP BY i.role, t.class`
+          )
+          .all(bindings)
+      : [];
   const costs = new Map<string, { usd: number; unpriced: number }>();
   let unpriced = 0;
   const uncosted = new Set<string>();
   // Each role's cost sums the same per-session cost as the total, with each session in the one
   // role `ids` gives it, so the roles add up to the total; null where one of its sessions is.
   const roleUsd = new Map<string, number | null>();
-  if (hourBindings) {
+  if (costed.state === "costed") {
     for (const row of db
       .query<
         { host: string; sessionId: string; role: string; usd: number; unpriced: number },
@@ -223,9 +301,9 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       >(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
          FROM ids i JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
-         WHERE c.hour >= $toolFrom AND c.hour < $toolTo GROUP BY i.host, i.session_id, i.role`
+         WHERE c.hour >= $from AND c.hour < $to GROUP BY i.host, i.session_id, i.role`
       )
-      .all(hourBindings)) {
+      .all(bindings)) {
       costs.set(`${row.host}\u0000${row.sessionId}`, { usd: row.usd, unpriced: row.unpriced });
       unpriced += row.unpriced;
       const prior = roleUsd.get(row.role);
@@ -238,17 +316,17 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
       .query<{ host: string; sessionId: string; role: string }, Bindings>(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role FROM ids i
          WHERE EXISTS (SELECT 1 FROM experiment_tool_hours t WHERE t.host = i.host
-             AND t.session_id = i.session_id AND t.hour >= $toolFrom AND t.hour < $toolTo)
+             AND t.session_id = i.session_id AND t.hour >= $from AND t.hour < $to)
            AND NOT EXISTS (SELECT 1 FROM experiment_cost_hours c WHERE c.host = i.host
-             AND c.session_id = i.session_id AND c.hour >= $costFrom AND c.hour < $toolTo)`
+             AND c.session_id = i.session_id AND c.hour >= $costFrom AND c.hour < $to)`
       )
-      .all({ ...hourBindings, costFrom: hourBindings.toolFrom - hourMs })) {
+      .all({ ...bindings, costFrom: read.from - hourMs })) {
       uncosted.add(`${row.host}\u0000${row.sessionId}`);
       roleUsd.set(row.role, null);
     }
   }
   const sessionUsd = (host: string, sessionId: string) => {
-    if (hours === null) return null;
+    if (costed.state !== "costed") return null;
     const key = `${host}\u0000${sessionId}`;
     if (uncosted.has(key)) return null;
     const cost = costs.get(key);
@@ -272,7 +350,14 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   for (const role of counts.keys()) if (!roles.has(role)) roles.set(role, { rows: [], top: [] });
 
-  const merges = readMerges(db, scope.ids, read.from, read.to, read.receipt.generation);
+  const merges = readMerges(
+    db,
+    scope.ids,
+    read.from,
+    read.to,
+    read.receipt.generation,
+    configuration
+  );
 
   const totalParts = workTimeParts(work);
   const roleList = [...roles]
@@ -285,7 +370,8 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         parts: rounded(workTimeParts(rows)),
         states,
         top: top.sort((a, b) => b.workMs - a.workMs).slice(0, topSessions),
-        usd: hours ? (roleUsd.get(role) ?? (roleUsd.has(role) ? null : 0)) : null,
+        usd:
+          costed.state === "costed" ? (roleUsd.get(role) ?? (roleUsd.has(role) ? null : 0)) : null,
         unmeasured: unmeasuredKnown ? (unmeasuredByRole.get(role) ?? 0) : null,
       };
     })
@@ -293,20 +379,20 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
 
   // The listed sessions' own classes of tool call, in one read.
   const listed = roleList.flatMap((role) => role.top);
-  if (hours && listed.length > 0) {
+  if (costed.state === "costed" && listed.length > 0) {
     const byListed = new Map<string, { class: string; ms: number }[]>();
     for (const row of db
       .query<{ host: string; sessionId: string; class: string; ms: number }, Bindings>(
         `SELECT host, session_id AS sessionId, class, sum(ms) AS ms FROM experiment_tool_hours
          WHERE (host, session_id) IN (
              SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each($listed)
-           ) AND hour >= $toolFrom AND hour < $toolTo
+           ) AND hour >= $from AND hour < $to
          GROUP BY host, session_id, class`
       )
       .all({
         listed: JSON.stringify(listed.map((session) => [session.host, session.sessionId])),
-        toolFrom: hours.from,
-        toolTo: hours.to,
+        from: read.from,
+        to: read.to,
       })) {
       const key = `${row.host}\u0000${row.sessionId}`;
       const list = byListed.get(key) ?? [];
@@ -327,15 +413,17 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     entry.byRole[row.role] = (entry.byRole[row.role] ?? 0) + row.ms;
     classes.set(row.class, entry);
   }
-  const usd =
-    uncosted.size > 0 || unpriced > 0
-      ? null
-      : [...costs.values()].reduce((sum, value) => sum + value.usd, 0);
-  const graded = readGraded(db, scope.ids, read.from, read.to);
+  const costReason = costGap(costed, unpriced, uncosted.size);
+  const costTotal: Total =
+    costReason === null
+      ? { value: [...costs.values()].reduce((sum, value) => sum + value.usd, 0), reason: null }
+      : { value: null, reason: costReason };
+  const usd = costTotal.value;
+  const graded = readGraded(db, scope.ids, read.from, read.to, configuration.owner);
 
   // Sessions on the same hosts that belong to no experiment, over the same hours.
   let others: Experiment["others"] = null;
-  if (hours) {
+  if (costed.state === "costed") {
     const hosts = db
       .query<{ host: string }, Bindings>(`${ids} SELECT DISTINCT host FROM ids ORDER BY host`)
       .all(bindings)
@@ -346,12 +434,8 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
        SELECT ${select} FROM ${table} t
        LEFT JOIN members m ON m.host = t.host AND m.session_id = t.session_id
        WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts))
-         AND t.hour >= $toolFrom AND t.hour < $toolTo ${rest}`;
-    const outsideBindings = {
-      hosts: JSON.stringify(hosts),
-      toolFrom: hours.from,
-      toolTo: hours.to,
-    };
+         AND t.hour >= $from AND t.hour < $to ${rest}`;
+    const outsideBindings = { hosts: JSON.stringify(hosts), from: read.from, to: read.to };
     const spent = db
       .query<{ sessions: number; usd: number | null }, Bindings>(
         outside(
@@ -380,7 +464,7 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     ...(repository.before ? [repository.before] : []),
     ...repository.grades,
   ]);
-  const notes = ["Pull requests count only when Legion credits them to an issue."];
+  const notes: string[] = [];
   if (kept.some((grade) => grade.functions !== null))
     notes.unshift(
       "Graded functions are the functions whose proof and link both built, counted by the experiment's CI grade of main."
@@ -394,28 +478,23 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
     notes.push(
       "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
     );
-  if (costed.state === "notRead")
-    notes.push("Tool time and model cost have not been read for this window yet.");
-  else if (costed.state === "noWholeHour")
+  if (costed.state === "notRead" && costed.hosts.length > 0)
     notes.push(
-      "The window holds no whole UTC hour, and tool time and model cost are read by whole hours, so they are not shown."
+      `Tool time and model cost are not shown for this window: the calls of ${costed.hosts.length === 1 ? "host" : "hosts"} ${hostList.format(costed.hosts)} were not read.`
+    );
+  else if (costed.state === "notRead")
+    notes.push("Tool time and model cost have not been read for this window yet.");
+  else if (costed.state === "partial")
+    notes.push(
+      `Tool time and model cost are read only from ${iso(costed.from)} to ${iso(costed.through)} so far, so they are not shown for this window.`
     );
   else {
-    if (costed.from > Math.ceil(read.from / hourMs) * hourMs)
-      notes.push(
-        `Tool time and model cost are read only from ${iso(costed.from)} so far; the earlier days are still loading.`
-      );
     notes.push(
       "A nested agent run lasts as long as its subagent's session, and that session is counted too, so tool time can be more than agent work."
     );
-    if (unpriced > 0)
-      notes.push(
-        `${unpriced.toLocaleString("en-US")} model calls had no price, so the model cost is unknown.`
-      );
+    if (unpriced > 0) notes.push(`${unpricedText(unpriced)}, so the model cost is unknown.`);
     if (uncosted.size > 0)
-      notes.push(
-        `${uncosted.size.toLocaleString("en-US")} sessions made tool calls but have no model call in the store, so the model cost is unknown.`
-      );
+      notes.push(`${uncostedText(uncosted.size)}, so the model cost is unknown.`);
   }
   read.receipt.coverage.push(
     ...readHostCoverage(
@@ -438,25 +517,24 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
         : null,
     },
     perProof: perProofOf(
-      db,
-      merges,
-      read,
-      totalParts === null ? null : totalParts.work,
-      usd,
-      costed
+      merges.delivered,
+      totalParts === null
+        ? { value: null, reason: "no work of the window's sessions is recorded" }
+        : { value: totalParts.work, reason: null },
+      costTotal
     ),
     tools:
       costed.state === "costed"
         ? {
             state: "costed",
-            from: iso(costed.from),
-            through: iso(costed.through),
             classes: [...classes]
               .map(([name, entry]) => ({ class: name, ...entry }))
               .sort((a, b) => b.ms - a.ms || a.class.localeCompare(b.class)),
           }
-        : { state: costed.state },
-    cost: hours ? { usd, unpriced, uncosted: uncosted.size } : null,
+        : costed.state === "partial"
+          ? { state: "partial", from: iso(costed.from), through: iso(costed.through) }
+          : { state: "notRead" },
+    cost: costed.state === "costed" ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
     sources: {
       sessions: {
@@ -471,8 +549,15 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   };
 }
 
-/** The experiments with a member session that overlaps the window, most sessions first. */
-export function readExperimentList(db: Database, read: SelectionRead): ExperimentList {
+/**
+ * The experiments with a member session that overlaps the window, most sessions first, each with
+ * whether it names a repository of its own (`experimentRepositories`).
+ */
+export function readExperimentList(
+  db: Database,
+  read: SelectionRead,
+  owner: string | undefined
+): ExperimentList {
   const rows = db
     .query<{ id: string; sessions: number }, Bindings>(
       `SELECT experiment_id AS id, count(DISTINCT host || char(0) || session_id) AS sessions
@@ -481,8 +566,12 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
        GROUP BY experiment_id ORDER BY sessions DESC, id LIMIT 100`
     )
     .all({ from: read.from, to: read.to });
+  const { named } = experimentRepositories(
+    rows.map((row) => row.id),
+    owner
+  );
   return {
     receipt: read.receipt,
-    experiments: rows.map((row) => ({ ...row, repository: namesRepository(row.id) })),
+    experiments: rows.map((row) => ({ ...row, repository: named.includes(row.id) })),
   };
 }

@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { type Coverage, pageSize, type Receipt } from "../../../shared/contract";
 import { HttpError } from "../../http";
-import { type SurfacePreparation, surfacePreparation } from "../../model";
-import { type Bindings, iso, keptRead, type SelectionRead, scopeFilter } from "../../selection";
+import { surfacePreparation } from "../../model";
+import { type Bindings, iso, type SelectionRead, scopeFilter } from "../../selection";
 import {
   type PullEvent,
   type PullRow,
@@ -454,46 +454,6 @@ export function behindIn(db: Database, read: SelectionRead) {
     keys: new Set(rows.map(({ repo, number }) => keyOf(repo, number))),
     summary: since === null ? null : { count: rows.length, since: iso(since) },
   };
-}
-
-/**
- * How complete the Pulls surface's merges of the named repositories are for the span [from, to).
- * `repositories` are names matched against the part of `<owner>/<name>` after the owner.
- * `readAt` is the time of the surface's last kept read (`keptRead`), null when it kept none.
- * `pending` counts the credited pull requests of those repositories whose merge could fall in the
- * span but whose row holds no merge time, because the refresh has not loaded them yet or they are
- * behind (`pulls_behind`, as `behindIn` reads it), so a merge of theirs is in no merge list. It
- * leaves out a pull request whose census, at the generation's cutoff, shows it closed or merged at
- * a time outside the span; it keeps one whose census still says open, because a merge can come
- * before the census records it. The read model keeps no creation time of a pull request, so none
- * is left out as created after the span. `pending` is null while `readAt` is.
- */
-export function mergeCoverage(
-  db: Database,
-  repositories: readonly string[],
-  from: number,
-  to: number
-): { preparation: SurfacePreparation | null; readAt: number | null; pending: number | null } {
-  const preparation = surfacePreparation(db, pullsSurface);
-  const readAt = keptRead(preparation);
-  if (readAt === null) return { preparation, readAt, pending: null };
-  const pending =
-    db
-      .query<{ n: number }, Bindings>(
-        `SELECT count(*) AS n FROM pulls_pull p
-        WHERE substr(p.repo, instr(p.repo, '/') + 1) IN (SELECT value FROM json_each($repositories))
-          AND p.merged_at IS NULL
-          AND (p.loaded = 0 OR EXISTS (
-            SELECT 1 FROM pulls_behind b WHERE b.repo = p.repo AND b.number = p.number
-          ))
-          AND NOT EXISTS (
-            SELECT 1 FROM pulls_credit c INDEXED BY pulls_credit_pull
-            WHERE c.repo = p.repo AND c.number = p.number
-              AND (c.terminal_at < $from OR c.terminal_at >= $to)
-          )`
-      )
-      .get({ repositories: JSON.stringify(repositories), from, to })?.n ?? 0;
-  return { preparation, readAt, pending };
 }
 
 export function pullRow(row: Summary & { issues: string; behind: boolean }): PullRow {

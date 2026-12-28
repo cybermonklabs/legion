@@ -12,13 +12,21 @@ const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds })
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
- * What a merged pull request did, by the framework's rule, judging each side of a changed file by
- * its own path (a proof side is a `Proof.lean` not under `LinuxProof/`): `proof` when some proof
- * file's count falls from its old side to its new side, across a rename too, or a new proof side
- * has none (a delivered proof); `proofChange` when it touches a proof side in any other way, such
- * as a removal, a rename away from a proof path, a new proof file with placeholders or a rising
- * count; `other` when no side is a proof side; and `unknown` when the store does not hold its
- * evidence in full, holds two merge commits for it, or lacks a count on a proof side.
+ * What a merged pull request, or a commit pushed outside one, did, by the framework's rule,
+ * judging each side of a changed file by its own path (a proof side is a `Proof.lean` not under
+ * `LinuxProof/`): `proof` when some proof file's count falls from its old side to its new side,
+ * across a rename too, or a new proof side has none (a delivered proof, for a merge); `proofChange`
+ * when it touches a proof side in any other way, such as a removal, a rename away from a proof
+ * path, a new proof file with placeholders or a rising count; `other` when no side is a proof side
+ * and the facts hold its file list in full; and `unknown` when its evidence is not complete or does
+ * not agree with itself: for a merge, the facts give it no positive pull request number or no
+ * exact merge time, name two pull requests for its merge commit or two merge commits for its pull
+ * request, or give it two merge times; a proof side has no count, or its entry is not complete;
+ * the facts do not say its file list is complete; or its files and evidence do not fit together
+ * (an added file with an old path or an earlier count, a removed file with a new path or a later
+ * count, a renamed or copied file with no old path, a modified file with no path, an unchanged
+ * file whose count moves, a status the rule does not name, a list said to change no proof file
+ * that holds a proof side, or a list said to be complete that holds none).
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -72,11 +80,12 @@ const gradeSchema = z.strictObject({
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema,
   /**
-   * The experiment's CI grades of `main`, shown beside the merges, as LINUX-2194's scoped grade
-   * read gives them, by push time; unknown, with `reason`, until that read exists. `added` is the
-   * change from `from`, the last grade pushed before the window or else the first in it, to
-   * `through`, the newest grade pushed in it; null when the window holds no grade. `coversWindow`
-   * is true when `from` is before the window.
+   * The experiment's CI grades of `main`, shown beside the merges, as the scoped grade read gives
+   * them: `events.graded_runs_accepted`, joined to `events.graded_run_states` for the reason a
+   * grade is absent. By push time; unknown, with `reason`, while no refresh step reads them.
+   * `added` is the change from `from`, the last grade pushed before the window or else the
+   * first in it, to `through`, the newest grade pushed in it; null when the window holds no grade.
+   * `coversWindow` is true when `from` is before the window.
    */
   graded: z.strictObject({
     repositories: z.array(
@@ -107,39 +116,42 @@ export const experimentSchema = z.strictObject({
     reason: z.string().min(1).nullable(),
   }),
   /**
-   * The merged pull requests of the experiments' repositories in the window, each with its kind
-   * by the framework's rule. A delivered proof is a merge of kind `proof`, counted once however
-   * many files it changes. A count is null while a merge it would hold has kind `unknown`; every
-   * count, `unknown` and `pending` included, is null while the merges are unknown.
+   * The merged pull requests of the experiments' repositories in the window, from the scoped merge
+   * facts read `v-experiment-merge-facts` (the view `events.experiment_merge_facts_scoped`)
+   * alone, each with its kind by the framework's rule. A
+   * delivered proof is a merge of kind `proof`, counted once however many files it changes. A
+   * count is null while a merge it would hold has kind `unknown`; every count, `unknown`
+   * included, is null while the merges are unknown, and then `pulls` and `commits` are empty.
    */
   delivered: z.strictObject({
     /** The framework's rule for a delivered proof, in words. */
     rule: z.string().min(1),
-    /** The repositories the experiments name. */
+    /**
+     * The repositories the experiments name, each `<owner>/linux-exp-<id>` with the owner the
+     * server's configuration gives.
+     */
     repositories: z.array(z.string().min(1)),
     /**
-     * Null while the merges are unknown, as `reason` says: an experiment of the scope names no
-     * repository, or the pull requests were never read or were last read at or before the
-     * window's start. A pull request read that ended inside the window counts the merges up to
-     * that read. `sources.merges` gives the older of that read and the changed-files read.
+     * Null while the merges are unknown, as `reason` says: the configuration names no repository
+     * owner or no project; an experiment of the scope names no repository; the merge facts were
+     * never read, or their last read failed; the read's coverage of a repository is not complete
+     * from the window's start through its end ("Merge coverage for this repository and period is
+     * not verified." where the read gives no reason of its own), or the window is not inside the
+     * period the read asked for; the rows of one repository's answer name two publications; or a
+     * merge of the repositories has no merge time, so it could fall in any period. A covered
+     * window with no merge has 0.
      */
     merges: count.nullable(),
-    /** Delivered proofs: merges of kind `proof`. */
-    proofs: count.nullable(),
-    /** Merges of kind `proofChange`. */
-    proofChanges: count.nullable(),
-    /** Merges whose evidence the store does not hold in full, or holds in conflict. */
-    unknown: count.nullable(),
     /**
-     * Credited pull requests of the repositories whose merge could fall in the window but is not
-     * known, because the Pulls surface has not loaded them yet or they are behind, so a merge of
-     * theirs is in no count here. A pull request whose census shows it closed or merged at a time
-     * outside the window is left out. The read model keeps no creation time, so a pull request
-     * not loaded yet counts even when it was created after the window; once Pulls loads it, its
-     * known times decide.
+     * Delivered proofs: merges of kind `proof`. Also null while a commit of the window whose pull
+     * request is not resolved touches a proof file, or may.
      */
-    pending: count.nullable(),
-    /** Why counts are unknown, where any is: the merges are unknown, or some merges' kinds are. */
+    proofs: count.nullable(),
+    /** Merges of kind `proofChange`. Null whenever `proofs` is. */
+    proofChanges: count.nullable(),
+    /** Merges whose evidence is not complete, or does not agree with itself. */
+    unknown: count.nullable(),
+    /** Why counts are unknown, where any is. */
     reason: z.string().min(1).nullable(),
     /** Each UTC day of the window with a merge, by the day it merged. */
     days: z.array(
@@ -152,12 +164,36 @@ export const experimentSchema = z.strictObject({
     ),
     pulls: z.array(
       z.strictObject({
+        /** The repository's full name. */
         repo: z.string().min(1),
-        number: count,
-        title: z.string().nullable(),
+        /**
+         * The pull request the facts attribute the merge to; null when they give no positive
+         * number, or two pull requests for its merge commit.
+         */
+        number: count.nullable(),
+        /** The exact merge commit. */
+        sha: z.string().min(1),
         mergedAt: timestampSchema,
         kind: z.enum(mergeKinds),
-        /** The paths the merge changed; null when the store does not hold them. */
+        /**
+         * The paths of the files the facts hold for the merge, which are the files with a proof
+         * side; null when they hold none.
+         */
+        changedPaths: z.array(z.string().min(1)).nullable(),
+      })
+    ),
+    /**
+     * Changes outside a pull request: the commits of the window that the facts confirm as direct
+     * pushes and that touch a proof file, by commit time, each with its kind by the same rule. A
+     * direct push is not a merge: it is in no count, day or per-proof figure.
+     */
+    commits: z.array(
+      z.strictObject({
+        repo: z.string().min(1),
+        sha: z.string().min(1),
+        committedAt: timestampSchema,
+        kind: z.enum(mergeKinds),
+        /** The paths of the files the facts hold for the commit; null when they hold none. */
         changedPaths: z.array(z.string().min(1)).nullable(),
       })
     ),
@@ -192,44 +228,35 @@ export const experimentSchema = z.strictObject({
     unmeasured: count.nullable(),
   }),
   /**
-   * Agent work for each delivered proof: agent work over the window divided by `proofs`. Model
-   * cost for each delivered proof: the cost of the hours `tools.from` to `tools.through` divided
-   * by `costedProofs`. Each quotient is null when its total or its count is unknown, or when its
-   * count is 0.
+   * Agent work over the window, and the model cost of the window, each divided by the delivered
+   * proofs merged in the window (`proofs`, `delivered.proofs`). Each quotient is null when the
+   * count is unknown or 0, or its total is unknown. Its reason says why, the count first: the
+   * merges' reason while `proofs` is unknown; exactly "no delivered proof in the window" when it
+   * is 0; else the reason of the unknown total. A reason is null when its quotient is known.
    */
   perProof: z.strictObject({
     workMs: milliseconds.nullable(),
+    workMsReason: z.string().min(1).nullable(),
     usd: dollars.nullable(),
-    /**
-     * The delivered proofs merged in the window: `delivered.proofs` while the merges are complete
-     * through the window's end and no credited pull request that may have merged in the window is
-     * pending. Null otherwise, as `proofsReason` says.
-     */
+    usdReason: z.string().min(1).nullable(),
     proofs: count.nullable(),
-    /**
-     * The delivered proofs merged in the hours `tools.from` to `tools.through`, by the same rule
-     * over those hours, as `costedProofsReason` says when it is null. Null while there are no
-     * such hours (`tools.state`), with no reason.
-     */
-    costedProofs: count.nullable(),
-    /** Why `proofs` is unknown, where it is. */
-    proofsReason: z.string().min(1).nullable(),
-    /** Why `costedProofs` is unknown, where there are costed hours and it is. */
-    costedProofsReason: z.string().min(1).nullable(),
   }),
   /**
-   * Tool time by the pipeline's class of tool call, and model cost, over the costed hours `from`
-   * to `through`, with the state of those hours: `costed`; `noWholeHour` when the calls were read
-   * past the window's end and the window holds no whole UTC hour; `notRead` while the calls of
-   * the window's hours were not read. `cost` and `others` are null unless the state is `costed`.
+   * Tool time by the pipeline's class of tool call, and model cost, over the window's hours (its
+   * bounds are whole UTC hours), with the state of the calls read: `costed` when it holds every
+   * hour of the window; `partial` when it holds only the hours `from` to `through`, so neither is
+   * shown; `notRead` while it holds none. `cost` and `others` are null unless the state is
+   * `costed`.
    */
   tools: z.discriminatedUnion("state", [
     z.strictObject({ state: z.literal("notRead") }),
-    z.strictObject({ state: z.literal("noWholeHour") }),
     z.strictObject({
-      state: z.literal("costed"),
+      state: z.literal("partial"),
       from: timestampSchema,
       through: timestampSchema,
+    }),
+    z.strictObject({
+      state: z.literal("costed"),
       classes: z.array(
         classTime.safeExtend({ calls: count, byRole: z.record(z.string().min(1), milliseconds) })
       ),
@@ -263,9 +290,9 @@ export const experimentSchema = z.strictObject({
    * session records of this data set) feeds the sessions, agent work and waiting, and its
    * `observedAt` is the data set's end (`receipt.dataThrough`), from which the page's data age
    * counts; `calls` (the store's tool and model calls) feeds tool time, model cost and `others`;
-   * `merges` feeds `delivered`; `grades` feeds `graded`. `perProof.workMs` takes `sessions` and
-   * `merges`, `perProof.usd` takes `calls` and `merges`, `perProof.proofs` takes `merges`, and
-   * `perProof.costedProofs` takes `merges` over the hours that `calls` holds.
+   * `merges` (the scoped merge facts read) feeds `delivered`; `grades` feeds `graded`.
+   * `perProof.workMs` takes `sessions` and `merges`, `perProof.usd` takes `calls` and `merges`,
+   * and `perProof.proofs` takes `merges`.
    */
   sources: z.strictObject({
     sessions: sourceSchema,

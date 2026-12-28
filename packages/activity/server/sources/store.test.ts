@@ -8,6 +8,7 @@ import {
   createReader,
   isRecoveryReadFailure,
   operatorCause,
+  type Params,
   recoveryFailureSummary,
   StoreIncompleteError,
   type StoreReader,
@@ -254,7 +255,9 @@ test("a read sends its query ID and each retry sends its own", async () => {
   }
 });
 
-test("a statement that names events.graded_runs is refused before it reaches the store, naming the scoped grade read", async () => {
+async function withRecordingStore(
+  run: (read: StoreReader, queries: string[]) => Promise<void>
+): Promise<void> {
   const queries: string[] = [];
   const store = Bun.serve({
     hostname: "127.0.0.1",
@@ -264,25 +267,145 @@ test("a statement that names events.graded_runs is refused before it reaches the
       return new Response('{"value":1}\n');
     },
   });
-  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
-  const { signal } = new AbortController();
   try {
-    for (const sql of [
-      "SELECT 1 AS value FROM events.graded_runs FINAL",
-      "select 1 as value from EVENTS.GRADED_RUNS",
-      "SELECT 1 AS value FROM `events`.`graded_runs`",
-    ])
-      await expect(Array.fromAsync(read(sql, {}, decode, signal))).rejects.toThrow(
-        "v-experiment-grade-reads"
-      );
-    expect(queries).toEqual([]);
-    const allowed = "SELECT 1 AS value FROM events.graded_runs_public";
-    expect(await Array.fromAsync(read(allowed, {}, decode, signal))).toEqual([{ value: 1 }]);
-    expect(queries).toEqual([allowed]);
+    await run(createReader({ TRANSCRIPT_STORE_URL: store.url.href }), queries);
   } finally {
     await store.stop(true);
   }
-});
+}
+
+type StatementCase = { name: string; sql: string; params?: Params };
+
+test.each<StatementCase>([
+  { name: "events.graded_runs FINAL", sql: "SELECT 1 AS value FROM events.graded_runs FINAL" },
+  { name: "the name in upper case", sql: "select 1 as value from EVENTS.GRADED_RUNS" },
+  { name: "backtick quoting", sql: "SELECT 1 AS value FROM `events`.`graded_runs`" },
+  { name: "double-quote quoting", sql: 'SELECT 1 AS value FROM "events"."graded_runs"' },
+  {
+    name: "a backtick-quoted name right before FINAL",
+    sql: "SELECT 1 AS value FROM events.`graded_runs`FINAL",
+  },
+  {
+    name: "a block comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events./* x */graded_runs",
+  },
+  {
+    name: "a nested block comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events./* a /* b */ c */graded_runs",
+  },
+  {
+    name: "a line comment between the dot and the name",
+    sql: "SELECT 1 AS value FROM events.-- x\ngraded_runs",
+  },
+  {
+    name: "a block comment right between the name and FINAL",
+    sql: "SELECT 1 AS value FROM events.graded_runs/**/FINAL",
+  },
+  {
+    name: "a merge() table pattern",
+    sql: "SELECT 1 AS value FROM merge('events', '^graded_runs$')",
+  },
+  { name: "a '--' string before the name", sql: "SELECT '--' AS x, * FROM events.graded_runs" },
+  { name: 'a "--" identifier before the name', sql: 'SELECT 1 AS "--", * FROM events.graded_runs' },
+  { name: "a `--` identifier before the name", sql: "SELECT 1 AS `--`, * FROM events.graded_runs" },
+  {
+    name: "a string with an escaped quote and -- before the name",
+    sql: "SELECT 'it\\'s -- ' AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a $$ heredoc holding -- before the name",
+    sql: "SELECT $$ -- $$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a $q$ heredoc holding -- before the name",
+    sql: "SELECT $q$ -- $q$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "a heredoc right after a number before the name",
+    sql: "SELECT 1$$ -- $$ AS x, * FROM events.graded_runs",
+  },
+  {
+    name: "an alias ending in $$ before a string holding $$ and --",
+    sql: "SELECT 1 AS a$$, '$$ -- ' AS x, * FROM events.graded_runs",
+  },
+  { name: "a ‘--’ string before the name", sql: "SELECT ‘ -- ’ AS x, * FROM events.graded_runs" },
+  {
+    name: "a “--” identifier before the name",
+    sql: "SELECT 1 AS “ -- ”, * FROM events.graded_runs",
+  },
+  {
+    name: "a \\x67 escape inside backticks",
+    sql: "SELECT 1 AS value FROM events.`\\x67raded_runs`",
+  },
+  {
+    name: "a \\x6Z escape inside backticks, which ClickHouse 26.8 reads as _",
+    sql: "SELECT 1 AS value FROM events.`graded\\x6Zruns`",
+  },
+  {
+    name: "a \\N escape inside backticks, which ClickHouse reads as nothing",
+    sql: "SELECT 1 AS value FROM events.`graded_runs\\N`",
+  },
+  {
+    name: "a query parameter",
+    sql: "SELECT 1 AS value FROM events.{table:Identifier}",
+    params: { table: "graded_runs" },
+  },
+  {
+    name: "a nested array query parameter",
+    sql: "SELECT 1 AS value FROM merge('events', arrayStringConcat({tables:Array(Array(String))}[2], '|'))",
+    params: { tables: [["sessions"], ["loads", "graded_runs"]] },
+  },
+])(
+  "a statement that names graded_runs through $name is refused before it reaches the store, with an error that names the scoped grade read and no issue key",
+  async ({ sql, params = {} }) => {
+    await withRecordingStore(async (read, queries) => {
+      const refusal = await Array.fromAsync(
+        read(sql, params, decode, new AbortController().signal)
+      ).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal).toBeInstanceOf(Error);
+      expect((refusal as Error).message).toContain("events.graded_runs_accepted");
+      expect((refusal as Error).message).not.toMatch(/\b[A-Z][A-Z\d]*-\d+\b/);
+      expect(queries).toEqual([]);
+    });
+  }
+);
+
+test.each<StatementCase>([
+  { name: "events.graded_runs_public", sql: "SELECT 1 AS value FROM events.graded_runs_public" },
+  { name: "main_graded_runs", sql: "SELECT 1 AS value FROM events.main_graded_runs" },
+  { name: "graded_run_records", sql: "SELECT 1 AS value FROM events.graded_run_records" },
+  {
+    name: "events.graded_runs_accepted",
+    sql: "SELECT 1 AS value FROM events.graded_runs_accepted",
+  },
+  { name: "events.graded_run_states", sql: "SELECT 1 AS value FROM events.graded_run_states" },
+  {
+    name: "a query parameter naming graded_runs_public",
+    sql: "SELECT 1 AS value FROM events.{table:Identifier}",
+    params: { table: "graded_runs_public" },
+  },
+  { name: "graded_runs only inside a -- comment", sql: "SELECT 1 AS value -- graded_runs" },
+  { name: "graded_runs only inside a // comment", sql: "SELECT 1 AS value // graded_runs" },
+  { name: "graded_runs only inside a # comment", sql: "SELECT 1 AS value # graded_runs" },
+  { name: "graded_runs only inside a #! comment", sql: "SELECT 1 AS value #!graded_runs" },
+  {
+    name: "graded_runs only inside a nested block comment",
+    sql: "SELECT 1 AS value /* a /* b */ graded_runs */",
+  },
+])(
+  "a statement that does not read graded_runs ($name) reaches the store once and returns its row",
+  async ({ sql, params = {} }) => {
+    await withRecordingStore(async (read, queries) => {
+      expect(
+        await Array.fromAsync(read(sql, params, decode, new AbortController().signal))
+      ).toEqual([{ value: 1 }]);
+      expect(queries).toEqual([sql]);
+    });
+  }
+);
 
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =

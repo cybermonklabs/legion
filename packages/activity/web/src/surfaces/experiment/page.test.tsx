@@ -1,11 +1,17 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
-import { type Experiment, experimentSchema } from "../../../../server/surfaces/experiment/contract";
+import {
+  type Experiment,
+  experimentSchema,
+  type MergeKind,
+} from "../../../../server/surfaces/experiment/contract";
+import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 
-const { render } = await registerDom("http://activity.test/experiment");
+const { render, waitFor } = await registerDom("http://activity.test/experiment");
 // React DOM checks for a document when it loads, so the page loads after the DOM.
-const { ExperimentPage } = await import("./index");
+const { default: surface, ExperimentPage } = await import("./index");
 
 const reasons = {
   sessions: "the sessions read did not finish",
@@ -18,55 +24,11 @@ const sourceNames = Object.keys(reasons) as SourceName[];
 const hour = 3_600_000;
 const mergesNotRead = "the pull requests were never read";
 const coverageDetail = "the classifier has not read some sessions of box-1";
+const repo = "acme/linux-exp-wren-one";
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const sha = (digit: string) => digit.repeat(40);
 const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
-
-function countsChange({ delivered }: Experiment) {
-  if (delivered.merges !== null) delivered.merges += 1;
-  if (delivered.proofs !== null) delivered.proofs += 1;
-  if (delivered.proofChanges !== null) delivered.proofChanges += 1;
-  for (const day of delivered.days) day.merges += 1;
-}
-
-const changeOf: Record<SourceName, (experiment: Experiment) => void> = {
-  sessions(experiment) {
-    experiment.total.sessions += 1;
-    if (experiment.total.parts) experiment.total.parts.work += hour;
-    for (const role of experiment.roles) {
-      role.sessions += 1;
-      if (role.parts) role.parts.work += hour;
-      for (const session of role.top) session.workMs += hour;
-    }
-    if (experiment.perProof.workMs !== null) experiment.perProof.workMs += hour;
-  },
-  calls(experiment) {
-    if (experiment.tools.state === "costed") {
-      experiment.tools.from = "2026-12-21T00:00:00.000Z";
-      for (const row of experiment.tools.classes) row.ms += hour;
-    }
-    if (experiment.cost?.usd != null) experiment.cost.usd += 100;
-    for (const role of experiment.roles) {
-      if (role.usd !== null) role.usd += 100;
-      for (const session of role.top) if (session.usd !== null) session.usd += 100;
-    }
-    if (experiment.others) experiment.others.usd += 100;
-    if (experiment.perProof.usd !== null) experiment.perProof.usd += 1;
-  },
-  merges(experiment) {
-    const { perProof } = experiment;
-    countsChange(experiment);
-    for (const pull of experiment.delivered.pulls) pull.title = `${pull.title} again`;
-    if (perProof.workMs !== null) perProof.workMs -= hour;
-    if (perProof.usd !== null) perProof.usd += 2;
-    if (perProof.proofs !== null) perProof.proofs += 1;
-    if (perProof.costedProofs !== null) perProof.costedProofs += 1;
-  },
-  grades(experiment) {
-    for (const repository of experiment.graded.repositories)
-      for (const grade of repository.grades) grade.functions = (grade.functions ?? 0) + 1;
-  },
-};
 
 function fixture({
   old = null,
@@ -76,10 +38,10 @@ function fixture({
   noRepository = false,
   noProofs = false,
   unmeasured = 0,
-  pending = 0,
   perProof = null,
   toolsState = "costed",
   unregisteredGrade = null,
+  commits = [],
 }: {
   old?: SourceName | null;
   neverRead?: SourceName | null;
@@ -88,15 +50,15 @@ function fixture({
   noRepository?: boolean;
   noProofs?: boolean;
   unmeasured?: number | null;
-  pending?: number;
   perProof?: Partial<Experiment["perProof"]> | null;
   toolsState?: Experiment["tools"]["state"];
   unregisteredGrade?: string | null;
+  commits?: Experiment["delivered"]["commits"];
 } = {}) {
   const proofs = noProofs ? 0 : 9;
   const countsKnown = !kindsUnknown && !mergesUnknown;
   const costed = toolsState === "costed";
-  const noReasons = { proofsReason: null, costedProofsReason: null };
+  const kindsReason = "the store holds no changed files of these merges";
   const experiment: Experiment = {
     receipt: {
       scope: { kind: "experiments", ids: ["wren-one"] },
@@ -121,7 +83,7 @@ function fixture({
     graded: {
       repositories: [
         {
-          repo: "theorem/vlx",
+          repo,
           before: null,
           grades: [
             {
@@ -129,7 +91,7 @@ function fixture({
               pushedAt: "2026-12-22T10:00:00.000Z",
               gradedAt: "2026-12-22T11:00:00.000Z",
               ...(unregisteredGrade === null
-                ? { functions: 120, proofs: 120, links: 118, points: 9, reason: null }
+                ? { functions: 117, proofs: 120, links: 118, points: 9, reason: null }
                 : {
                     functions: null,
                     proofs: null,
@@ -157,25 +119,24 @@ function fixture({
     delivered: mergesUnknown
       ? {
           rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: noRepository ? [] : ["theorem/vlx"],
+          repositories: noRepository ? [] : [repo],
           merges: null,
           proofs: null,
           proofChanges: null,
           unknown: null,
-          pending: null,
           reason: mergesNotRead,
           days: [],
           pulls: [],
+          commits: [],
         }
       : {
           rule: "A merge adds a proof when it raises the number of proved functions.",
-          repositories: ["theorem/vlx"],
+          repositories: [repo],
           merges: 53,
           proofs: kindsUnknown ? null : proofs,
           proofChanges: kindsUnknown ? null : 4,
           unknown: kindsUnknown ? 53 : 0,
-          pending,
-          reason: kindsUnknown ? "the store holds no changed files of these merges" : null,
+          reason: kindsUnknown ? kindsReason : null,
           days: [
             {
               day: "2026-12-21T00:00:00.000Z",
@@ -186,30 +147,31 @@ function fixture({
           ],
           pulls: [
             {
-              repo: "theorem/vlx",
+              repo,
               number: 41,
-              title: "Prove wren_read",
+              sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
               kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
               changedPaths: kindsUnknown ? null : ["Wren/Read/Proof.lean"],
             },
             {
-              repo: "theorem/vlx",
+              repo,
               number: 42,
-              title: "Reprove vlx_write after its spec changed",
+              sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "proofChange",
               changedPaths: kindsUnknown ? null : ["Wren/Write/Proof.lean"],
             },
             {
-              repo: "theorem/vlx",
+              repo,
               number: 43,
-              title: "Bump the toolchain",
+              sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "other",
               changedPaths: kindsUnknown ? null : ["flake.lock"],
             },
           ],
+          commits,
         },
     roles: [
       {
@@ -258,21 +220,46 @@ function fixture({
     perProof: {
       ...(countsKnown
         ? noProofs
-          ? { workMs: null, usd: null, proofs: 0, costedProofs: 0 }
-          : { workMs: 2.5 * hour, usd: 6, proofs: 9, costedProofs: 9 }
-        : { workMs: null, usd: null, proofs: null, costedProofs: null }),
-      ...noReasons,
+          ? {
+              workMs: null,
+              workMsReason: "no delivered proof in the window",
+              usd: null,
+              usdReason: "no delivered proof in the window",
+              proofs: 0,
+            }
+          : {
+              workMs: 2.5 * hour,
+              workMsReason: null,
+              usd: costed ? 6 : null,
+              usdReason: costed
+                ? null
+                : toolsState === "partial"
+                  ? "tool time and model cost are read only from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC so far"
+                  : "tool time and model cost are not read yet for this window",
+              proofs: 9,
+            }
+        : {
+            workMs: null,
+            workMsReason: mergesUnknown ? mergesNotRead : kindsReason,
+            usd: null,
+            usdReason: mergesUnknown ? mergesNotRead : kindsReason,
+            proofs: null,
+          }),
       ...perProof,
     },
     tools:
       toolsState === "costed"
         ? {
             state: "costed",
-            from: window.from,
-            through: window.to,
             classes: [{ class: "bash", ms: 600_000, calls: 120, byRole: { prover: 600_000 } }],
           }
-        : { state: toolsState },
+        : toolsState === "partial"
+          ? {
+              state: "partial",
+              from: "2026-12-23T03:00:00.000Z",
+              through: "2026-12-25T18:00:00.000Z",
+            }
+          : { state: "notRead" },
     cost: costed ? { usd: 54, unpriced: 0, uncosted: 0 } : null,
     others: costed
       ? { hosts: ["box-1"], sessions: 2, usd: 6, tools: [{ class: "bash", ms: 60_000 }] }
@@ -309,10 +296,12 @@ function page(experiment: Experiment) {
   const shown = {
     figures,
     mergesHeading: merges?.querySelector("h3")?.textContent ?? null,
-    mergesText: merges?.textContent ?? null,
+    mergesText: merges
+      ? [...merges.children].map((block) => block.textContent ?? "").join("\n")
+      : null,
     dayCells: [...(merges?.querySelectorAll("tbody td") ?? [])].map((td) => td.textContent ?? ""),
-    kindLabels: [...(merges?.querySelectorAll("ol li > span") ?? [])].map(
-      (span) => span.textContent ?? ""
+    kindLabels: [...(merges?.querySelectorAll("details li") ?? [])].map(
+      (row) => row.firstElementChild?.textContent ?? ""
     ),
     mergesBeforeGrades:
       merges !== null &&
@@ -333,7 +322,30 @@ function linesOf(element: Element) {
   return lines.join("\n");
 }
 
-function parts(experiment: Experiment) {
+const feeds: Record<string, readonly SourceName[]> = {
+  "figure Delivered proofs": ["merges"],
+  "figure Agent work": ["sessions"],
+  "figure Work per delivered proof": ["sessions", "merges"],
+  "figure Model cost": ["calls"],
+  "figure Cost per delivered proof": ["calls", "merges"],
+  "roles Role": [],
+  "roles Sessions": ["sessions"],
+  "roles Work": ["sessions"],
+  "roles Waiting": ["sessions"],
+  "roles Time by state": ["sessions"],
+  "roles Cost": ["calls"],
+  "roles Most tool time": ["calls"],
+  "section Tool time by kind of call": ["calls"],
+  "section Merges by day": ["merges"],
+  "section Graded output of main": ["grades"],
+  "section How these numbers are made": [],
+};
+const fedBy = (source: SourceName) =>
+  Object.keys(feeds)
+    .filter((part) => feeds[part]?.includes(source))
+    .sort();
+
+function besides(experiment: Experiment) {
   const view = render(createElement(ExperimentPage, { experiment }));
   const root = view.container;
   const shown = new Map<string, string>();
@@ -341,8 +353,19 @@ function parts(experiment: Experiment) {
     shown.set(`figure ${figure.querySelector("dt")?.textContent}`, linesOf(figure));
   for (const section of root.querySelectorAll("main > section")) {
     const name = section.querySelector("h3")?.textContent ?? section.getAttribute("aria-label");
-    if (name !== "Summary") shown.set(`section ${name}`, linesOf(section));
+    if (name !== "Summary" && section.getAttribute("aria-labelledby") !== "experiment-roles")
+      shown.set(`section ${name}`, linesOf(section));
   }
+  const rows = [...root.querySelectorAll("[aria-labelledby='experiment-roles'] thead tr")];
+  const noteAt = rows
+    .slice(0, -1)
+    .flatMap((row) =>
+      [...row.children].flatMap((cell) =>
+        Array<string>(Number(cell.getAttribute("colspan") ?? 1)).fill(linesOf(cell))
+      )
+    );
+  for (const [index, cell] of [...(rows.at(-1)?.children ?? [])].entries())
+    shown.set(`roles ${cell.textContent}`, noteAt[index] ?? "");
   view.unmount();
   return shown;
 }
@@ -352,8 +375,6 @@ test("the summary shows the delivered proofs, and the work and cost for each, fr
   expect(figures.get("Delivered proofs")?.value).toBe("9");
   expect(figures.get("Work per delivered proof")?.value).toContain("2.5");
   expect(figures.get("Cost per delivered proof")?.value).toBe("$6");
-  expect(figures.get("Cost per delivered proof")?.text).toContain("20 Dec");
-  expect(figures.get("Cost per delivered proof")?.text).toContain("27 Dec");
   expect(
     figures.get("Model cost")?.lines.flatMap((line) => line.match(/\$[\d,.]+/g) ?? [])
   ).toEqual(["$54"]);
@@ -396,113 +417,147 @@ test("with no delivered proof, the work and cost for each are not called unknown
   }
 });
 
-test("a per-proof figure reads no delivered proof only when its own count is 0, and unknown when null", () => {
-  const labels = ["Work per delivered proof", "Cost per delivered proof"];
-  const values = (perProof: Partial<Experiment["perProof"]>) => {
-    const { figures } = page(fixture({ noProofs: true, perProof }));
-    return labels.map((label) => figures.get(label)?.value);
-  };
-  const none = values({ workMs: null, usd: null, proofs: 0, costedProofs: 0 });
-  const unknown = values({ workMs: null, usd: null, proofs: null, costedProofs: null });
-  expect(none[0]).not.toBe(unknown[0]);
-  expect(none[1]).not.toBe(unknown[1]);
-  expect(values({ workMs: null, usd: null, proofs: null, costedProofs: 0 })).toEqual([
-    unknown[0],
-    none[1],
-  ]);
-  expect(values({ workMs: null, usd: null, proofs: 0, costedProofs: null })).toEqual([
-    none[0],
-    unknown[1],
-  ]);
-  expect(values({ workMs: 2 * hour, usd: null, proofs: 4, costedProofs: 0 })[1]).toBe(none[1]);
-});
+const divisorOf = (text = "") =>
+  text.match(/divided by the delivered proofs merged in the window\W*(\w+)/i)?.[1];
 
-function feedOf(change: (experiment: Experiment) => void) {
-  const base = parts(fixture());
-  const experiment = fixture();
-  change(experiment);
-  const changed = parts(experiment);
-  return [...base]
-    .filter(([part, text]) => changed.get(part) !== text)
-    .map(([part]) => part)
-    .sort();
-}
-
-function changedFromBase(experiment: Experiment) {
-  const base = parts(fixture());
-  const shown = parts(experiment);
-  return {
-    shown,
-    named: [...shown]
-      .filter(([part, text]) => base.get(part) !== text)
-      .map(([part]) => part)
-      .sort(),
-  };
-}
-
-test("credited pull requests pending are counted beside exactly the merge counts", () => {
-  const { shown, named } = changedFromBase(fixture({ pending: 17 }));
-  expect(named).toEqual(feedOf(countsChange));
-  for (const part of named) expect(shown.get(part)).toMatch(/\b17\b/);
-});
-
-test("why a per-proof count is unknown shows beside its own figure only", () => {
-  const workReason = "the work's proofs are unknown for this test";
-  const costReason = "the cost's proofs are unknown for this test";
-  const { shown, named } = changedFromBase(
-    fixture({
-      perProof: {
-        workMs: null,
-        usd: null,
-        proofs: null,
-        costedProofs: null,
-        proofsReason: workReason,
-        costedProofsReason: costReason,
-      },
-    })
+test("with a merge in the window's first hour, both per-proof figures name and use the same divisor count", () => {
+  const experiment = fixture({ perProof: { workMs: 3 * hour, usd: 8, proofs: 7 } });
+  experiment.receipt.window = { from: "2026-12-21T09:00:00.000Z", to: "2026-12-22T09:00:00.000Z" };
+  experiment.delivered.proofs = 7;
+  experiment.delivered.pulls = experiment.delivered.pulls.map((pull, index) =>
+    index === 0 ? { ...pull, mergedAt: "2026-12-21T09:05:00.000Z" } : pull
   );
-  const reasonParts = (reason: string) => named.filter((part) => shown.get(part)?.includes(reason));
-  expect(reasonParts(workReason)).toEqual(["figure Work per delivered proof"]);
-  expect(reasonParts(costReason)).toEqual(["figure Cost per delivered proof"]);
+  if (experiment.total.parts) experiment.total.parts.work = 21 * hour;
+  if (experiment.cost) experiment.cost.usd = 56;
+  const { figures } = page(experimentSchema.parse(experiment));
+  expect(
+    ["Work per delivered proof", "Cost per delivered proof"].map((label) => ({
+      label,
+      divisor: divisorOf(figures.get(label)?.text),
+      value: figures.get(label)?.value,
+    }))
+  ).toEqual([
+    { label: "Work per delivered proof", divisor: "7", value: "3 h" },
+    { label: "Cost per delivered proof", divisor: "7", value: "$8" },
+  ]);
+  expect([figures.get("Agent work")?.value, figures.get("Model cost")?.value]).toEqual([
+    "21 h",
+    "$56",
+  ]);
 });
 
-test("the cost figures read the costed hours' state: no whole hour differs from not read", () => {
-  const details = (toolsState: Experiment["tools"]["state"]) => {
-    const { figures } = page(fixture({ toolsState }));
-    return ["Model cost", "Cost per delivered proof"].map((label) => figures.get(label)?.lines[1]);
+test("each per-proof figure names its divisor and period when it is unknown: model cost not read, read only in part, or merges unknown", () => {
+  const work = "agent work in the window divided by the delivered proofs merged in the window";
+  const cost = "model cost of the window divided by the delivered proofs merged in the window";
+  const notRead = page(fixture({ toolsState: "notRead" })).figures.get("Cost per delivered proof");
+  const partial = page(fixture({ toolsState: "partial" })).figures.get("Cost per delivered proof");
+  for (const figure of [notRead, partial]) {
+    expect(figure?.value).toBe("Unknown");
+    expect(figure?.text.toLowerCase()).toContain(cost);
+    expect(divisorOf(figure?.text)).toBe("9");
+  }
+  expect(notRead?.text).toContain("not read yet");
+  expect(partial?.text).toContain("read only from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC so far");
+  const { figures } = page(fixture({ mergesUnknown: true }));
+  for (const [label, words] of [
+    ["Work per delivered proof", work],
+    ["Cost per delivered proof", cost],
+  ] as const) {
+    const figure = figures.get(label);
+    expect(figure?.value).toBe("Unknown");
+    expect(figure?.text.toLowerCase()).toContain(words);
+    expect(divisorOf(figure?.text)).toBe("unknown");
+    expect(figure?.text).toContain(mergesNotRead);
+  }
+});
+
+test("zero and unknown counts use the framework's words: a covered window with no merge shows 0, no delivered proof shows neither per-proof figure, and an unknown count reads unknown, not 0", () => {
+  const zero = fixture({ noProofs: true });
+  zero.delivered = {
+    ...zero.delivered,
+    merges: 0,
+    proofs: 0,
+    proofChanges: 0,
+    unknown: 0,
+    days: [],
+    pulls: [],
   };
-  const notRead = details("notRead");
-  const noWholeHour = details("noWholeHour");
-  expect(noWholeHour[0]).not.toBe(notRead[0]);
-  expect(noWholeHour[1]).not.toBe(notRead[1]);
+  const none = page(experimentSchema.parse(zero));
+  const unknown = page(fixture({ mergesUnknown: true }));
+  expect(none.figures.get("Delivered proofs")?.value).toBe("0");
+  expect(none.figures.get("Delivered proofs")?.lines.join("\n")).toMatch(/\b0 merges\b/);
+  expect(none.mergesText).toMatch(/\b0 merges\b/);
+  expect(unknown.figures.get("Delivered proofs")?.value).toBe("Unknown");
+  expect(unknown.mergesText).toMatch(/\bunknown\b/i);
+  for (const label of ["Work per delivered proof", "Cost per delivered proof"]) {
+    expect(none.figures.get(label)?.value.toLowerCase()).toBe("no delivered proof");
+    expect(divisorOf(none.figures.get(label)?.text)).toBe("0");
+    expect(unknown.figures.get(label)?.value.toLowerCase()).toBe("unknown");
+  }
 });
 
-test("an unregistered grade shows as unknown with its reason in the grades section, not as blanks", () => {
+test("an unregistered grade holds its reason in its own row, and no cell of that row is blank", () => {
   const reason = "this grade's run is not admitted in this test";
   const view = render(
     createElement(ExperimentPage, { experiment: fixture({ unregisteredGrade: reason }) })
   );
   const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
   const header = section?.querySelector("p.font-medium")?.textContent ?? "";
-  const cells = [...(section?.querySelectorAll("tbody td") ?? [])].map(
+  const cells = [...(section?.querySelectorAll("tbody tr:first-child td") ?? [])].map(
     (td) => td.textContent ?? ""
   );
-  const text = section?.textContent ?? "";
   view.unmount();
   expect(header).not.toMatch(/:\s*,/);
-  expect(cells).not.toContain("-");
-  expect(text).toContain(reason);
+  expect(cells.filter((cell) => cell.includes(reason))).toHaveLength(1);
+  expect(cells.filter((cell) => cell.trim() === "")).toEqual([]);
 });
 
-test("its control: a registered grade shows its counts", () => {
+test("each grade shows its proof and link counts beside its function and point counts", () => {
   const view = render(createElement(ExperimentPage, { experiment: fixture() }));
   const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
-  const cells = [...(section?.querySelectorAll("tbody td") ?? [])].map(
+  const headers = [...(section?.querySelectorAll("thead th") ?? [])].map(
+    (th) => th.textContent ?? ""
+  );
+  const cells = [...(section?.querySelectorAll("tbody tr:first-child td") ?? [])].map(
     (td) => td.textContent ?? ""
   );
   view.unmount();
-  expect(cells).toContain("120");
-  expect(cells).toContain("9");
+  const under = (word: string) =>
+    cells[headers.findIndex((header) => new RegExp(`^${word}s?$`, "i").test(header))];
+  expect({
+    proofs: under("proof"),
+    links: under("link"),
+    functions: under("function"),
+    points: under("point"),
+  }).toEqual({ proofs: "120", links: "118", functions: "117", points: "9" });
+});
+
+test("with no repository graded, the grade section still shows and says no scoped grade read yet, with its reason once", () => {
+  for (const reason of [
+    "no scoped grade read yet",
+    "the grades were not read: the store did not answer",
+  ]) {
+    const experiment = fixture();
+    experiment.graded = {
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+      reason,
+    };
+    const view = render(
+      createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+    );
+    const text = (
+      view.container.querySelector("[aria-labelledby='experiment-graded']")?.textContent ?? ""
+    ).toLowerCase();
+    view.unmount();
+    expect({
+      reason,
+      phrase: text.split("no scoped grade read yet").length - 1,
+      shown: text.includes(reason),
+    }).toEqual({ reason, phrase: 1, shown: true });
+  }
 });
 
 test("each kind of merge has its own label, beside the grades", () => {
@@ -512,43 +567,161 @@ test("each kind of merge has its own label, beside the grades", () => {
   expect(known.mergesBeforeGrades).toBe(true);
 });
 
+test('each merge shows its kind in the words of framework-md v13, "Which merges are delivered proofs?"', () => {
+  const framework: [MergeKind, string][] = [
+    ["proof", "adds a proof"],
+    ["proofChange", "changes a proof"],
+    ["other", "other"],
+    ["unknown", "unknown"],
+  ];
+  const experiment = fixture({ kindsUnknown: true });
+  experiment.delivered.pulls = framework.map(([kind], index) => ({
+    repo,
+    number: 41 + index,
+    sha: sha(String(index + 1)),
+    mergedAt: "2026-12-21T09:00:00.000Z",
+    kind,
+    changedPaths: null,
+  }));
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  const rows = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] details li"),
+  ];
+  const labels = framework.map((_, index) =>
+    rows
+      .find((row) => row.querySelector("a")?.textContent?.endsWith(`#${41 + index}`))
+      ?.firstElementChild?.textContent?.trim()
+      .toLowerCase()
+  );
+  view.unmount();
+  expect(framework.map(([kind], index) => ({ kind, label: labels[index] }))).toEqual(
+    framework.map(([kind, words]) => ({ kind, label: words }))
+  );
+});
+
+test("each merge row shows its short sha, and a merge whose facts give no single pull request number says so and links to no pull request", () => {
+  const experiment = fixture();
+  experiment.delivered.pulls = experiment.delivered.pulls.map((pull) =>
+    pull.number === 42 ? { ...pull, number: null } : pull
+  );
+  const view = render(
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
+  );
+  const rows = [
+    ...view.container.querySelectorAll("[aria-labelledby='experiment-delivered'] details li"),
+  ];
+  const row = (digit: string) => rows.find((item) => item.textContent?.includes(digit.repeat(8)));
+  const shown = {
+    rows: rows.length,
+    numbered: row("a")?.textContent ?? "",
+    numberedLink: row("a")?.querySelector("a")?.getAttribute("href"),
+    unnumbered: row("b")?.textContent ?? "",
+    unnumberedLink: row("b")?.querySelector("a") ?? null,
+  };
+  view.unmount();
+  expect(shown.rows).toBe(3);
+  expect(shown.numbered).not.toContain("a".repeat(9));
+  expect(shown.numberedLink).toBe(`https://github.com/${repo}/pull/41`);
+  expect(shown.unnumbered).not.toContain("b".repeat(9));
+  expect(shown.unnumbered).toMatch(/no single pull request number/i);
+  expect(shown.unnumberedLink).toBeNull();
+});
+
+test('a direct push is listed under "Changes outside a pull request" with its repository, short sha, time, kind and files, and changes no count shown', () => {
+  const experiment = fixture({
+    commits: [
+      {
+        repo,
+        sha: sha("c"),
+        committedAt: "2026-12-22T08:30:00.000Z",
+        kind: "proofChange",
+        changedPaths: ["Wren/Write/Proof.lean", "Wren/Write/Spec.lean"],
+      },
+    ],
+  });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const merges = view.container.querySelector("[aria-labelledby='experiment-delivered']");
+  const list = [...(merges?.querySelectorAll("h4") ?? [])].find(
+    (heading) => heading.textContent === "Changes outside a pull request"
+  )?.parentElement;
+  const item = list?.querySelector("li");
+  const shown = {
+    list: list?.textContent ?? "",
+    item: item ? linesOf(item) : "",
+    label: item?.firstElementChild?.textContent?.trim().toLowerCase(),
+    merged: [...(merges?.querySelectorAll("details li") ?? [])].map((row) => row.textContent ?? ""),
+  };
+  view.unmount();
+  expect(shown.list).toContain("not a merge");
+  expect(shown.list).toContain("in no count");
+  for (const words of [
+    repo,
+    "cccccccc",
+    "22 Dec, 08:30",
+    "Wren/Write/Proof.lean",
+    "Wren/Write/Spec.lean",
+  ])
+    expect(shown.item).toContain(words);
+  expect(shown.label).toBe("changes a proof");
+  expect(shown.merged).toHaveLength(3);
+  expect(shown.merged.filter((row) => row.includes("cccccccc"))).toEqual([]);
+  const { figures, dayCells } = page(experiment);
+  expect({
+    proofs: figures.get("Delivered proofs")?.value,
+    merges: figures.get("Delivered proofs")?.lines[1]?.match(/\d+ merges/)?.[0],
+    workDivisor: divisorOf(figures.get("Work per delivered proof")?.text),
+    costDivisor: divisorOf(figures.get("Cost per delivered proof")?.text),
+    days: dayCells,
+  }).toEqual({
+    proofs: "9",
+    merges: "53 merges",
+    workDivisor: "9",
+    costDivisor: "9",
+    days: ["21 Dec", "5", "2", "1"],
+  });
+});
+
 test("fresh sources show no age", () => {
-  const shown = [...parts(fixture()).values()].join("\n");
+  const shown = [...besides(fixture()).values()].join("\n");
   for (const name of sourceNames) expect(shown).not.toContain(reasons[name]);
 });
 
-test("an old or unread source shows beside exactly the parts whose numbers it feeds", () => {
-  for (const name of sourceNames) {
-    const feeds = feedOf(changeOf[name]);
-    expect(feeds.length).toBeGreaterThan(0);
+test("each source's age shows beside exactly the figures it feeds, and a source never read shows its own reason", () => {
+  for (const name of sourceNames)
     for (const state of [{ old: name }, { neverRead: name }]) {
-      const shown = parts(fixture(state));
-      const aged = [...shown]
-        .filter(([, text]) => text.includes(reasons[name]))
-        .map(([part]) => part)
-        .sort();
-      expect({ source: name, ...state, parts: aged }).toEqual({
-        source: name,
-        ...state,
-        parts: feeds,
-      });
+      const shown = besides(fixture(state));
       const all = [...shown.values()].join("\n");
-      for (const other of sourceNames.filter((source) => source !== name))
-        expect(all).not.toContain(reasons[other]);
+      expect({
+        ...state,
+        parts: [...shown.keys()].sort(),
+        aged: [...shown]
+          .filter(([, text]) => text.includes(reasons[name]))
+          .map(([part]) => part)
+          .sort(),
+        others: sourceNames.filter((other) => other !== name && all.includes(reasons[other])),
+      }).toEqual({ ...state, parts: Object.keys(feeds).sort(), aged: fedBy(name), others: [] });
     }
-  }
 });
 
-test("sessions whose work is not measured are counted beside the numbers their work feeds", () => {
-  const { shown, named } = changedFromBase(fixture({ unmeasured: 7 }));
-  expect(named).toEqual(feedOf(changeOf.sessions));
+test("sessions whose work is not measured are counted beside exactly the figures the sessions source feeds", () => {
+  const shown = besides(fixture({ unmeasured: 7 }));
+  const named = [...shown]
+    .filter(([, text]) => text.includes("not measured"))
+    .map(([part]) => part)
+    .sort();
+  expect(named).toEqual(fedBy("sessions"));
   for (const part of named) expect(shown.get(part)).toMatch(/\b7\b/);
   expect(page(fixture()).figures.get("Agent work")?.lines).toHaveLength(2);
 });
 
-test("sessions not measured that are unknown are named beside the same numbers, with no count", () => {
-  const { named } = changedFromBase(fixture({ unmeasured: null }));
-  expect(named).toEqual(feedOf(changeOf.sessions));
+test("sessions not measured that are unknown are named beside the same figures, with no count", () => {
+  const named = [...besides(fixture({ unmeasured: null }))]
+    .filter(([, text]) => text.includes("not measured"))
+    .map(([part]) => part)
+    .sort();
+  expect(named).toEqual(fedBy("sessions"));
   const lines = page(fixture({ unmeasured: null })).figures.get("Agent work")?.lines ?? [];
   expect(lines).toHaveLength(3);
   expect(lines[2]).not.toMatch(/\d/);
@@ -559,4 +732,185 @@ test("the page shows the coverage of the read", () => {
   const shown = view.container.textContent ?? "";
   view.unmount();
   expect(shown).toContain(coverageDetail);
+});
+
+test("the tool section names the window as its period, and while the calls are read only in part it says from when to when so far", () => {
+  const text = (toolsState: Experiment["tools"]["state"]) => {
+    const view = render(createElement(ExperimentPage, { experiment: fixture({ toolsState }) }));
+    const shown =
+      view.container.querySelector("[aria-labelledby='experiment-tools']")?.textContent ?? "";
+    view.unmount();
+    return shown;
+  };
+  const costed = text("costed");
+  expect(costed).toContain("20 Dec, 00:00");
+  expect(costed).toContain("27 Dec, 00:00");
+  expect(text("partial")).toContain("read only from 23 Dec, 03:00 to 25 Dec, 18:00 UTC so far");
+  expect(text("notRead")).toContain("not read yet");
+});
+
+function showSurface(selection: Selection) {
+  return render(
+    createElement(
+      QueryClientProvider,
+      { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+      createElement(surface.Component, {
+        selection,
+        setSelection: () => {},
+        onWindowRead: () => {},
+        queryParameters: new URLSearchParams(),
+        setQueryParameters: () => {},
+        ask: () => {},
+      })
+    )
+  );
+}
+
+test("the page asks for whole UTC hours: a fixed window 19:09 to 01:37 is asked as 19:00 to 01:00 for the experiment and the list, a rolling window as it is, and the page shows the bounds the receipt read", async () => {
+  const floored = { from: "2026-12-21T19:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
+  const fixed = { from: "2026-12-21T19:09:00.000Z", to: "2026-12-22T01:37:00.000Z" };
+  const answer = fixture();
+  answer.receipt.window = floored;
+  const list = {
+    receipt: { ...answer.receipt, scope: { kind: "all" } },
+    experiments: [{ id: "wren-one", sessions: 4, repository: true }],
+  };
+  const asked: URL[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        const url = new URL(String(input), location.href);
+        asked.push(url);
+        return Response.json(url.pathname.endsWith("/list") ? list : answer);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    const experimentView = showSurface({
+      scope: { kind: "experiments", ids: ["wren-one"] },
+      window: fixed,
+    });
+    await waitFor(() =>
+      expect(experimentView.container.querySelector("section[aria-label='Summary']")).not.toBeNull()
+    );
+    const summary =
+      experimentView.container.querySelector("section[aria-label='Summary']")?.textContent ?? "";
+    experimentView.unmount();
+    const chooser = showSurface({ scope: { kind: "all" }, window: fixed });
+    await waitFor(() => expect(chooser.container.querySelector("button")).not.toBeNull());
+    chooser.unmount();
+    const rolling = showSurface({
+      scope: { kind: "experiments", ids: ["wren-one"] },
+      window: { hours: 24 },
+    });
+    await waitFor(() => expect(asked).toHaveLength(3));
+    rolling.unmount();
+    expect(
+      asked.map((url) => ({
+        path: url.pathname,
+        from: url.searchParams.get("from"),
+        to: url.searchParams.get("to"),
+        hours: url.searchParams.get("hours"),
+      }))
+    ).toEqual([
+      { path: "/api/experiment", ...floored, hours: null },
+      { path: "/api/experiment/list", ...floored, hours: null },
+      { path: "/api/experiment", from: null, to: null, hours: "24" },
+    ]);
+    expect(summary).toContain("21 Dec, 19:00");
+    expect(summary).toContain("22 Dec, 01:00");
+    expect(summary).not.toContain("19:09");
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("a fixed window that holds no whole UTC hour sends no request and says so", async () => {
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => Response.json({}), { preconnect: globalThis.fetch.preconnect })
+  );
+  const scopes: Selection["scope"][] = [
+    { kind: "experiments", ids: ["wren-one"] },
+    { kind: "all" },
+  ];
+  try {
+    for (const scope of scopes) {
+      const view = showSurface({
+        scope,
+        window: { from: "2026-12-21T19:09:00.000Z", to: "2026-12-21T19:50:00.000Z" },
+      });
+      await Bun.sleep(50);
+      const text = view.container.textContent ?? "";
+      view.unmount();
+      expect({ scope: scope.kind, text }).toEqual({
+        scope: scope.kind,
+        text: expect.stringContaining("no whole UTC hour"),
+      });
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test("a reason that ends its own sentence is not given a second full stop", () => {
+  const coverage = "Merge coverage for this repository and period is not verified.";
+  const experiment = fixture({ mergesUnknown: true });
+  experiment.delivered.reason = coverage;
+  experiment.perProof.workMsReason = coverage;
+  experiment.perProof.usdReason = coverage;
+  const { figures, mergesText } = page(experiment);
+  const texts = [
+    mergesText ?? "",
+    figures.get("Work per delivered proof")?.text ?? "",
+    figures.get("Cost per delivered proof")?.text ?? "",
+  ];
+  expect(texts.map((text) => [text.includes(coverage), text.includes("verified..")])).toEqual([
+    [true, false],
+    [true, false],
+    [true, false],
+  ]);
+});
+
+test("an unresolved commit, with no merge of unknown kind, leaves the delivered proofs unknown without calling the merge kinds unknown", () => {
+  const experiment = fixture();
+  const reason = "1 commit whose pull request is not resolved touches a proof file, or may";
+  experiment.delivered = {
+    ...experiment.delivered,
+    proofs: null,
+    proofChanges: null,
+    unknown: 0,
+    reason,
+    days: experiment.delivered.days.map((day) => ({ ...day, proofs: null, proofChanges: null })),
+  };
+  const { figures, mergesText } = page(experiment);
+  const detail = figures.get("Delivered proofs")?.lines.join("\n") ?? "";
+  expect({
+    detail: detail.toLowerCase().includes("delivered proofs unknown"),
+    reason: (mergesText ?? "").includes(reason),
+    kinds: /kinds unknown/i.test(`${detail}\n${mergesText ?? ""}`),
+  }).toEqual({ detail: true, reason: true, kinds: false });
+});
+
+test("each per-proof figure shows the reason its own field gives, beside that figure only", () => {
+  const workReason = "no work of the window's sessions is recorded";
+  const costReason = "the calls of host legion-vlx were not read";
+  const experiment = fixture();
+  experiment.perProof = {
+    workMs: null,
+    workMsReason: workReason,
+    usd: null,
+    usdReason: costReason,
+    proofs: 9,
+  };
+  const { figures } = page(experiment);
+  const work = figures.get("Work per delivered proof")?.text ?? "";
+  const cost = figures.get("Cost per delivered proof")?.text ?? "";
+  expect({
+    workOwn: work.includes(workReason),
+    workOther: work.includes(costReason),
+    costOwn: cost.includes(costReason),
+    costOther: cost.includes(workReason),
+  }).toEqual({ workOwn: true, workOther: false, costOwn: true, costOther: false });
 });
