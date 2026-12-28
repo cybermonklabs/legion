@@ -557,6 +557,7 @@ type host struct {
 	words   []told
 	answers func(*given) *nativeclient.Answer
 	fails   func(*given) error
+	busy    func(nativeclient.Word)
 	flooded bool
 }
 
@@ -594,8 +595,12 @@ func (h *host) Give(_ context.Context, item nativeclient.Item, answer func(nativ
 
 func (h *host) Tell(w nativeclient.Word) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.words = append(h.words, told{time.Now(), w})
+	busy := h.busy
+	h.mu.Unlock()
+	if busy != nil {
+		busy(w)
+	}
 }
 
 func (h *host) answer(g *given, a nativeclient.Answer) uint64 {

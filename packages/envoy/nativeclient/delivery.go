@@ -48,6 +48,7 @@ type row struct {
 	mu         sync.Mutex
 	entries    []*entry
 	words      []Word
+	hushed     int
 	answers    []answered
 	putOffs    uint64
 	flows      bool
@@ -192,8 +193,32 @@ func (r *row) keepOpenLocked() {
 func (r *row) say(w Word) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.hushed > 0 && w.ofTheHold() {
+		return
+	}
 	r.words = append(r.words, w)
 	r.wake()
+}
+
+func (r *row) hush() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hushed++
+	r.words = slices.DeleteFunc(r.words, Word.ofTheHold)
+}
+
+func (r *row) listen() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hushed--
+}
+
+func (w Word) ofTheHold() bool {
+	switch w.Kind {
+	case WordHeld, WordLost, WordPending, WordNotAllowed:
+		return true
+	}
+	return false
 }
 
 func (r *row) stop() {

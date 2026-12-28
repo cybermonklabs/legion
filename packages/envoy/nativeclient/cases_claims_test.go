@@ -2943,3 +2943,96 @@ func TestTheHolderIsNotAskedAgainAfterARefusedLook(t *testing.T) {
 		wantHeard(t, r, planner, nativeclient.WordHeld, nativeclient.WordNotAllowed)
 	})
 }
+
+func TestCase_K19(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		role nativeclient.Role
+		asks func(r *rig)
+		gone func(r *rig)
+	}{
+		{"it is claimed and released", reviewer, func(r *rig) { _ = r.Claim(reviewer, false) }, func(r *rig) { r.Release(reviewer) }},
+		{"it is claimed and handed back", reviewer, func(r *rig) { _ = r.Claim(reviewer, false) }, func(r *rig) { r.HandBack(reviewer) }},
+		{"it is handed back, claimed and released", reviewer, func(r *rig) {
+			r.HandBack(reviewer)
+			_ = r.Claim(reviewer, false)
+		}, func(r *rig) { r.Release(reviewer) }},
+		{"its first claim is answered", planner, func(r *rig) {
+			r.svc.with(func() { r.svc.leases[planner].free = true })
+			after(10 * time.Second)
+		}, func(r *rig) { r.Release(planner) }},
+	} {
+		for _, pause := range []time.Duration{0, time.Millisecond} {
+			t.Run(fmt.Sprintf("%s, %s apart", run.name, pause), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r, free := newRig(t, reviewer), make(chan struct{})
+					r.svc.storeCopy(reviewer, statusNewerBody("newer"), readingOrigin, true)
+					r.svc.with(func() { r.svc.grant(planner, mySession, "process-0") })
+					r.host.busy = func(w nativeclient.Word) {
+						if w.Kind == nativeclient.WordNewerFormat || w.Kind == nativeclient.WordPending {
+							<-free
+						}
+					}
+					r.start(t)
+					_ = r.Claim(planner, false)
+					after(3 * time.Second)
+					run.asks(r)
+					if pause > 0 {
+						after(pause)
+					}
+					before := len(r.host.heard(run.role))
+					run.gone(r)
+					close(free)
+					after(10 * time.Minute)
+					if late := r.host.heard(run.role)[before:]; len(late) > 0 {
+						t.Errorf("the host has given the role up, and hears %q of it", late)
+					}
+					if l := r.svc.leaseOf(run.role); tenureMine(l) {
+						t.Errorf("the session still holds the role: %+v", l)
+					}
+					_ = r.Claim(run.role, false)
+					after(time.Minute)
+					if again := r.host.heard(run.role)[before:]; len(again) == 0 || again[0] != nativeclient.WordHeld {
+						t.Errorf("the host has asked for the role again, and hears %q, want that it is held", again)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_K20(t *testing.T) {
+	t.Parallel()
+	for _, taken := range []bool{true, false} {
+		t.Run(fmt.Sprintf("another session holds it %t", taken), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.start(t)
+				if taken {
+					r.svc.take(planner)
+				}
+				r.SetRights(rights("narrow"))
+				after(3 * time.Second)
+				_ = r.Claim(planner, true)
+				after(time.Hour)
+				wantHeard(t, r, planner, nativeclient.WordNotAllowed)
+				r.SetRights(rights("other"))
+				after(time.Minute)
+				for _, c := range r.svc.sent(native.RoleCallVerbClaim, planner) {
+					if c.claim.Mode != native.RoleClaimModeSoft {
+						t.Errorf("a claim goes out %s, an hour after the host has heard that it may not have the role", c.claim.Mode)
+					}
+				}
+				want := nativeclient.WordHeld
+				if taken {
+					want = nativeclient.WordLost
+				}
+				wantHeard(t, r, planner, nativeclient.WordNotAllowed, want)
+				if l := r.svc.leaseOf(planner); tenureMine(l) == taken {
+					t.Errorf("the lease is %+v", l)
+				}
+			})
+		})
+	}
+}

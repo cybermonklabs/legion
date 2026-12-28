@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,5 +101,23 @@ func TestAnAnswerThatIsNotTakenInHasItsTimeOnANewConnection(t *testing.T) {
 	h.connected(&link{}, false)
 	if c := h.nextAsk(time.Now()); c != nil {
 		t.Errorf("a %s goes out beside the receipt of what the host had handled before the connection came", c.verb)
+	}
+}
+
+func TestAReleaseTakesBackTheWordsOfItsHold(t *testing.T) {
+	t.Parallel()
+	h := loneHolder()
+	h.row.say(Word{Kind: WordHeld})
+	h.row.say(Word{Kind: WordNewerFormat})
+	h.row.hush()
+	h.row.say(Word{Kind: WordLost})
+	h.row.listen()
+	h.row.say(Word{Kind: WordPending})
+	var said []WordKind
+	for word, _, _, _ := h.row.next(); word != nil; word, _, _, _ = h.row.next() {
+		said = append(said, word.Kind)
+	}
+	if want := []WordKind{WordNewerFormat, WordPending}; !slices.Equal(said, want) {
+		t.Errorf("the host hears %q, want %q", said, want)
 	}
 }
