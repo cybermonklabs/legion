@@ -230,6 +230,35 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 	}
 }
 
+func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	login, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = login.Rollback(context.Background()) }()
+	if _, err := login.Exec(t.Context(), `select 1 from session_paths where session = 'example-session' for share`); err != nil {
+		t.Fatal(err)
+	}
+	done, _, pid := startChange(t, s, offered, change("example-session", 1, Legacy, Native), "")
+	waitsBehind(t, s, "the change", done, pid, login.Conn().PgConn().PID())
+	var read time.Time
+	if err := login.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&read); err != nil {
+		t.Fatal(err)
+	}
+	if err := login.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	made := <-done
+	if made.err != nil || made.change != nil || made.changed.Change == nil {
+		t.Fatalf("Change = %+v, refused %+v, %v; want it made", made.changed, made.change, made.err)
+	}
+	if !made.changed.Change.At.After(read) {
+		t.Errorf("the change has the time %s, and the login still read the old path at %s", made.changed.Change.At, read)
+	}
+}
+
 func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
