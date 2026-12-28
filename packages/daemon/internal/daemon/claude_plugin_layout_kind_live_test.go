@@ -118,7 +118,7 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 		}
 	})
 	testwait.Receive(t, "the hello of A's first-generation worker to the restarted daemon", heard)
-	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
+	kept := testwait.Until(t, "A's restored claim is idle on its first generation after that hello", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
 		return held, claimHeldIn(held, supervise.StateIdle, r.storedState(a)) && !held.ProcessGone
@@ -135,6 +135,10 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 		}
 		return held, held.State == supervise.StateQueued && held.Locator == nil
 	})
+	if stopped.Generation != first.Generation || stopped.Pending != nil {
+		t.Fatalf("A's stop stored generation %d holding %+v; want generation %d holding nothing, so the retried launch's resting state follows from its ended work alone",
+			stopped.Generation, stopped.Pending, first.Generation)
+	}
 	resumed := supervise.StateReady
 	if stopped.EndedWork.Tells() {
 		resumed = supervise.StateIdle
