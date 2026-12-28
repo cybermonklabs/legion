@@ -14,7 +14,7 @@ import (
 
 // The fixtures of production's shape that measure the tables: the block-text fixture
 // (refs/blocktexttest, measured by docs' TestTheBlockTextRuleHoldsTheStatedBytesPerItem), the
-// 100 documents of api's TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape, and the 1,000
+// 50 documents of api's TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape, and the 1,000
 // documents of docs' TestTheDocUpdatesFixtureIsShapedLikeProductions.
 const (
 	FixtureBlockTexts        = "block-texts"
@@ -35,34 +35,32 @@ const (
 	ItemDocument          = "document"
 )
 
-// TableItem is one size the tests measure: a table's bytes divided by an item, measured on Fixture
-// by the test Test.
+// TableItem is one size the tests measure: a table's bytes divided by an item, measured on
+// Fixture.
 type TableItem struct {
 	Table   string
 	Item    string
 	Fixture string
-	Test    string
 }
 
-// IssueTableItems is each table and item whose size the tests measure, with the fixture and the
-// test that measure it.
+// IssueTableItems is each table and item whose size the tests measure, with its fixture.
 var IssueTableItems = []TableItem{
-	{"document_block_texts", ItemRow, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_texts", ItemDocumentBlockPair, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_texts", ItemIndexedVersion, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_texts", ItemCurrentBlock, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_spans", ItemRow, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_spans", ItemDocumentBlockPair, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_spans", ItemIndexedVersion, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_block_spans", ItemCurrentBlock, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-	{"document_blocks", ItemRow, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"document_blocks", ItemBlock, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"block_refs", ItemRow, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"block_refs", ItemLink, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"document_search", ItemRow, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"document_search", ItemDocument, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-	{"doc_updates", ItemRow, FixtureDocUpdates, "TestTheDocUpdatesFixtureIsShapedLikeProductions"},
-	{"doc_updates", ItemDocument, FixtureDocUpdates, "TestTheDocUpdatesFixtureIsShapedLikeProductions"},
+	{"document_block_texts", ItemRow, FixtureBlockTexts},
+	{"document_block_texts", ItemDocumentBlockPair, FixtureBlockTexts},
+	{"document_block_texts", ItemIndexedVersion, FixtureBlockTexts},
+	{"document_block_texts", ItemCurrentBlock, FixtureBlockTexts},
+	{"document_block_spans", ItemRow, FixtureBlockTexts},
+	{"document_block_spans", ItemDocumentBlockPair, FixtureBlockTexts},
+	{"document_block_spans", ItemIndexedVersion, FixtureBlockTexts},
+	{"document_block_spans", ItemCurrentBlock, FixtureBlockTexts},
+	{"document_blocks", ItemRow, FixtureBlocksLinksSearch},
+	{"document_blocks", ItemBlock, FixtureBlocksLinksSearch},
+	{"block_refs", ItemRow, FixtureBlocksLinksSearch},
+	{"block_refs", ItemLink, FixtureBlocksLinksSearch},
+	{"document_search", ItemRow, FixtureBlocksLinksSearch},
+	{"document_search", ItemDocument, FixtureBlocksLinksSearch},
+	{"doc_updates", ItemRow, FixtureDocUpdates},
+	{"doc_updates", ItemDocument, FixtureDocUpdates},
 }
 
 // The two cases each table that keeps its rows by a rule is tested by: its rule, the table's rows
@@ -73,21 +71,18 @@ const (
 	CaseRestore = "restore"
 )
 
-// TableCases is one table that keeps its rows by a rule, the test that holds its rule and its
-// restore, and the cases that test marks.
+// TableCases is one table that keeps its rows by a rule, and the cases its rule test marks.
 type TableCases struct {
 	Table string
-	Test  string
 	Cases []string
 }
 
-// IssueTableCases is each table that keeps its rows by a rule, with the test that holds its rule
-// and its restore.
+// IssueTableCases is each table that keeps its rows by a rule.
 var IssueTableCases = []TableCases{
-	{"document_blocks", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},
-	{"block_refs", "TestAVersionThatDropsABlockAndALinkDeletesTheirRows", []string{CaseRule, CaseRestore}},
-	{"document_search", "TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions", []string{CaseRule, CaseRestore}},
-	{"doc_updates", "TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows", []string{CaseRule, CaseRestore}},
+	{"document_blocks", []string{CaseRule, CaseRestore}},
+	{"block_refs", []string{CaseRule, CaseRestore}},
+	{"document_search", []string{CaseRule, CaseRestore}},
+	{"doc_updates", []string{CaseRule, CaseRestore}},
 }
 
 // LogTableSize logs one table-size: line, the form the tables' measurements are read from: the

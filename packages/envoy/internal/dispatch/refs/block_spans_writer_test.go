@@ -37,7 +37,7 @@ func requireTheTablesAgree(t *testing.T, database *store.Store, allKeys bool) {
 // no write owes the copy a document, since each went through write_legacy_block_texts. After the
 // contract file, which drops document_block_texts, the history read through
 // document_block_history is that table's as it stood, key for key and byte for byte, and a later
-// write of a fixture document commits and reads back its texts.
+// write of a fixture document records the text of each block it changed, and of no other.
 func TestTheWriterWritesEachTextToBothTables(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -60,18 +60,26 @@ func TestTheWriterWritesEachTextToBothTables(t *testing.T) {
 
 	design := fixture.Documents[0]
 	latest := design.Versions[len(design.Versions)-1]
-	version := design.Write(t, latest.Markdown+"\nOne more paragraph, written after the contract file.\n")
+	const added = "One more paragraph, written after the contract file."
+	version := design.Write(t, latest.Markdown+"\n"+added+"\n")
 	refstest.RequireSpansConsistent(t, database.Pool, blocktexttest.Hold)
-	written := historyOf(t, database, `select artifact_id::text, block_id, version, text from document_block_history where version = `+strconv.Itoa(version.Number))
-	if len(written) == 0 {
-		t.Fatalf("the write of version %d of %s after the contract file recorded no block text", version.Number, design.Slug)
+	stood := map[string]string{}
+	for _, block := range latest.Blocks {
+		stood[block.ID] = latest.Markdown[block.From:block.To]
 	}
+	changed := map[historyKey]*string{}
 	for _, block := range version.Blocks {
-		key := historyKey{design.ID, block.ID, version.Number}
-		if text, found := written[key]; found && (text == nil || *text != version.Markdown[block.From:block.To]) {
-			t.Errorf("after the contract file block %s of version %d reads %s, want %q", block.ID, version.Number, quotedText(text), version.Markdown[block.From:block.To])
+		text := version.Markdown[block.From:block.To]
+		if before, found := stood[block.ID]; !found || before != text {
+			changed[historyKey{design.ID, block.ID, version.Number}] = &text
 		}
 	}
+	if !slices.ContainsFunc(slices.Collect(maps.Values(changed)), func(text *string) bool { return *text == added }) {
+		t.Fatalf("no block of version %d of %s reads %q, so its write shows nothing", version.Number, design.Slug, added)
+	}
+	written := historyOf(t, database, `select artifact_id::text, block_id, version, text from document_block_history
+		where artifact_id = '`+design.ID+`' and version = `+strconv.Itoa(version.Number))
+	requireSameHistory(t, "the write after the contract file", written, changed)
 }
 
 // A same-version re-index adds a block beta beside an unchanged holder, alpha beta gamma, that
@@ -82,7 +90,6 @@ func TestTheWriterWritesEachTextToBothTables(t *testing.T) {
 func TestAWriteHeldInAnUncopiedHolderInstallsTheHolder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	blocktexttest.History(t, database)
 	document := blocktexttest.NewDocument(t, database, "uncopied-holder", time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC))
 	writeVersionRow(t, database, document.ID, 1, "alpha beta gamma")
 	indexHandVersion(t, database, document.ID, 1, "alpha beta gamma", false, spanBlock{"holder", 0, 16})

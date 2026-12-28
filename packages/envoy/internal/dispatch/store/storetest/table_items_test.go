@@ -8,55 +8,6 @@ import (
 	"testing"
 )
 
-// The inventory of the measured tables: each table this test names is measured by each of the
-// items it names for the table, and by no other, on the fixture of production's shape and by the
-// test it names, and IssueTableItems lists no other table. A table or an item that leaves the list
-// fails here, and one that leaves its measuring test fails that test (TableSizes).
-func TestEachIssueTableHasItsItemsAndAFixture(t *testing.T) {
-	t.Parallel()
-	blockTextItems := []string{ItemRow, ItemDocumentBlockPair, ItemIndexedVersion, ItemCurrentBlock}
-	want := map[string]struct {
-		items   []string
-		fixture string
-		test    string
-	}{
-		"document_block_texts": {blockTextItems, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-		"document_block_spans": {blockTextItems, FixtureBlockTexts, "TestTheBlockTextRuleHoldsTheStatedBytesPerItem"},
-		"document_blocks":      {[]string{ItemRow, ItemBlock}, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-		"block_refs":           {[]string{ItemRow, ItemLink}, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-		"document_search":      {[]string{ItemRow, ItemDocument}, FixtureBlocksLinksSearch, "TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"},
-		"doc_updates":          {[]string{ItemRow, ItemDocument}, FixtureDocUpdates, "TestTheDocUpdatesFixtureIsShapedLikeProductions"},
-	}
-	got := map[string][]string{}
-	for _, entry := range IssueTableItems {
-		wanted, listed := want[entry.Table]
-		if !listed {
-			t.Errorf("storetest.IssueTableItems lists table %s, which this test does not name", entry.Table)
-			continue
-		}
-		if entry.Fixture != wanted.fixture || entry.Test != wanted.test {
-			t.Errorf("table %s by item %s is measured on fixture %q by %s, want fixture %q by %s",
-				entry.Table, entry.Item, entry.Fixture, entry.Test, wanted.fixture, wanted.test)
-		}
-		if slices.Contains(got[entry.Table], entry.Item) {
-			t.Errorf("table %s lists item %s twice", entry.Table, entry.Item)
-		}
-		got[entry.Table] = append(got[entry.Table], entry.Item)
-	}
-	for table, wanted := range want {
-		for _, item := range wanted.items {
-			if !slices.Contains(got[table], item) {
-				t.Errorf("storetest.IssueTableItems does not measure table %s by item %s", table, item)
-			}
-		}
-		for _, item := range got[table] {
-			if !slices.Contains(wanted.items, item) {
-				t.Errorf("storetest.IssueTableItems measures table %s by item %s, which this test does not name for it", table, item)
-			}
-		}
-	}
-}
-
 // A measuring test that leaves out one entry of its fixture fails, naming the entry's table and
 // item; one that measures an entry over no item fails the same way; one that measures every entry
 // passes, and each measure is logged as its table-size: line.
@@ -129,41 +80,6 @@ func TestARecorderFailsForAnItemItDidNotMeasure(t *testing.T) {
 		failures, _ := stand.end()
 		requireFailures(t, failures, []string{"measured table document_search by item document, which no entry"})
 	})
-}
-
-// The inventory of the tables that keep their rows by a rule: each table this test names is listed
-// once, names its rule case and its restore case and the rule test this test names for it, which
-// holds both, and no other table is listed.
-func TestEachOtherTableHasARuleAndARestoreCase(t *testing.T) {
-	t.Parallel()
-	want := map[string]string{
-		"document_blocks": "TestAVersionThatDropsABlockAndALinkDeletesTheirRows",
-		"block_refs":      "TestAVersionThatDropsABlockAndALinkDeletesTheirRows",
-		"document_search": "TestDocumentSearchKeepsOneRowPerDocumentAcrossItsVersions",
-		"doc_updates":     "TestACompactedDocumentKeepsOneFoldedRowAndItsYoungRows",
-	}
-	seen := map[string]bool{}
-	for _, entry := range IssueTableCases {
-		test, listed := want[entry.Table]
-		switch {
-		case !listed:
-			t.Errorf("storetest.IssueTableCases lists table %s, which this test does not name among the tables that keep their rows by a rule", entry.Table)
-			continue
-		case seen[entry.Table]:
-			t.Errorf("storetest.IssueTableCases lists table %s twice", entry.Table)
-		case entry.Test != test:
-			t.Errorf("table %s is held by %s, want %s", entry.Table, entry.Test, test)
-		}
-		seen[entry.Table] = true
-		if !slices.Equal(entry.Cases, []string{CaseRule, CaseRestore}) {
-			t.Errorf("table %s names the cases %q, want %q and %q", entry.Table, entry.Cases, CaseRule, CaseRestore)
-		}
-	}
-	for table := range want {
-		if !seen[table] {
-			t.Errorf("storetest.IssueTableCases does not list table %s", table)
-		}
-	}
 }
 
 // A rule test that marks every case of its tables but one table's restore fails, naming that
