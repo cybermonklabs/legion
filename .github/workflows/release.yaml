@@ -223,6 +223,49 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  pi_dispatch_build:
+    needs: plan_and_reserve
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved' &&
+      needs.plan_and_reserve.outputs.planned == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - run: '[ "$GITHUB_REF" = refs/heads/main ]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Write the release into the manifest
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).pi_dispatch.version }}
+        run: .github/scripts/release-pi-dispatch-manifest.sh
+
+      - name: Pack plugin
+        run: rm -f ./*.tgz && bun pm pack
+        working-directory: plugins/pi-dispatch
+
+      - name: Check the packed tarball names the publishing repository
+        run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-dispatch-tarball
+          path: plugins/pi-dispatch/*.tgz
+          if-no-files-found: error
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
 
   claude_envoy_build:
     needs: plan_and_reserve
@@ -810,6 +853,7 @@ jobs:
           name: envoy-infra-assets
           path: assets/
           if-no-files-found: error
+          compression-level: 0
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
@@ -971,6 +1015,54 @@ jobs:
       - *image_credential_tripwire
 
 
+  postgres_fixture_build:
+    needs: [plan_and_reserve, image_source]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' &&
+      needs.image_source.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - name: Match the release pin to the run's source
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      - name: Test PostgreSQL bootstrap and both extensions
+        run: |
+          bazel test --config=ci \
+            //bazel/images/postgres:postgres_image_test \
+            //bazel/images/postgres:postgres_image_arbitrary_user_test
+      - name: Archive the image index
+        id: archive
+        run: |
+          target=//bazel/images/postgres:index
+          bazel test --config=ci //bazel/images/postgres:postgres_index_test
+          layout="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files "$target")"
+          digest=$(jq -er '.manifests[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
+          tar -C "$layout" --dereference --mode=u+w -cf "$RUNNER_TEMP/postgres-fixture.oci.tar" .
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: postgres-fixture-oci
+          path: ${{ runner.temp }}/postgres-fixture.oci.tar
+          if-no-files-found: error
+      - name: Check this job holds no credential
+        run: .github/scripts/release-push.sh no-credential
+
 
   envoy_publish:
     needs: [plan_and_reserve, envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
@@ -997,11 +1089,12 @@ jobs:
 
 
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build]
+    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' &&
       (needs.nats_hub_build.result == 'success' ||
+      needs.postgres_fixture_build.result == 'success' ||
       (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -1014,10 +1107,11 @@ jobs:
       infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
       provider_version: ${{ needs.infra_build.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
+      postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}
 
 
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.planned == 'true' &&
