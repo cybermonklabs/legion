@@ -1360,11 +1360,7 @@ wait_until() {
   pass "$section" "$what"
 }
 
-a9_coverage_filled() {
-  get "/api/v1/search/coverage"
-  [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
-}
-wait_until A9 "the server's coverage counts are filled" 120 a9_coverage_filled
+get "/api/v1/search/coverage"
 want_status 200 A9 "read meaning search's coverage"
 a9_identity="$(jq -r '.identity // ""' "$work/body")"
 if [[ -z "$a9_identity" ]]; then

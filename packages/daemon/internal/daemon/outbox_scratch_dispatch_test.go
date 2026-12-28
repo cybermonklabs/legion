@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -286,6 +288,9 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	text(")")
 	party("dispatch://role/legion-legion-legion-1-tester", true)
 	text("'s.")
+	text(" Ask [@O'Connor](")
+	party("dispatch://person/o'connor@example.co.uk", false)
+	text(")now.")
 	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))
@@ -538,11 +543,11 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
-	r.moveClaim(tester, "retired")
+	r.moveClaim(tester, "failed")
 	r.enqueue(issue)
 	run()
 	if got := holders(); len(got) != 0 {
-		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
+		t.Fatalf("after the tester failed, Dispatch lists %+v, want no holder", got)
 	}
 
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
@@ -635,14 +640,14 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
 		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
 	}
-	r.moveClaim(tester, "retired")
-	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
-		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	r.moveClaim(tester, "failed")
+	if role, _ := recordPass("after the failure, before its publication"); role != "tester" {
+		t.Fatalf("control: before the failure was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
 	}
 	publish()
-	role, line := recordPass("after the retirement was published")
+	role, line := recordPass("after the failure was published")
 	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
-		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
+		t.Fatalf("after the failure was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }
 
@@ -726,12 +731,13 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 }
 
 type scratchDispatchOptions struct {
-	natsURL string
-	root    string
-	binary  string
-	log     io.Writer
-	env     []string
-	github  string
+	natsURL      string
+	natsSetupURL string
+	root         string
+	binary       string
+	log          io.Writer
+	env          []string
+	github       string
 }
 
 type scratchDispatch struct {
@@ -799,19 +805,30 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
+		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
+func readRateLaneAt(t *testing.T, natsURL string) {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+	}
+	readRateLane(t, js)
+}
+
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
-		deadline = testDeadline.Add(-10 * time.Second)
-	}
 	if d.socket == nil {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
@@ -863,7 +880,7 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil

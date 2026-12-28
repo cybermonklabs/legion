@@ -848,26 +848,42 @@ func nameKindFault(s Secret) (reason, detail string) {
 	return ReasonNameKindMismatch, fmt.Sprintf("the first label is %s, and the %s tag names %s", label, TagProxy, s.Proxy)
 }
 
-// SecretOfTags classifies a source for the offline profile checker using the supplied store tags.
-// The account checks use the configuration separately, and the runtime loader also checks value availability.
+// SecretOfTags is the stored secret a session asks for as name, whose store source is storeSource
+// and whose store tags are tags, as far as Cipher's proxy and the name rules read it, read as the
+// policy load reads it under p (Loader.storedSecret, Loader.secret), through the load's own
+// readers, in the load's order: its name against the access words' shape (wordNameFault); its
+// owner tag as the load reads it (ownerTag), so a secret with no owner tag is refused
+// ReasonOwnerTagMissing as the load refuses it, and an owner is held to its name's namespace under
+// p's (namespaceFault); its max-grant, default-grant and type tags, the type with
+// the old kind tag beside it, frozen into its Source (grantAndType); its one-live-token tag
+// against its type, tier and proxy tags (oneLiveTokenTag); and its proxy-narrowed and
+// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
+// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
+// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
+// answers no reason for may still be refused for its tier or the rest; and it writes no line where
+// the load writes LegacyTypeTagMessage. The one-live-token account rules read the configured
+// bindings, so the check holds a source to them apart (OneLiveTokenAccountFaults). The check lists
+// no registered service, so an owner of no other form is read as a service, which is no person,
+// and is refused for none. storeSource is not "": a typed secret's Source holds it after its type,
+// and Secret.Type reads none from a Source with no store source. `envoy-broker profiles check`
+// reads a store's names and tags through it, so a source it holds a profile to (ProxyFaults,
+// NamespaceFault) is the Secret the load would hold it to.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
 	}
 	s := Secret{Name: name, Source: storeSource}
-	if owner, tagged := tags[TagOwner]; tagged {
-		s.Owner, s.ownership = owner, ownershipOf(owner)
-		if reason, detail := namespaceFault(name, s.Owner, s.ownership, p.namespaces); reason != "" {
-			return Secret{}, reason, detail
-		}
+	var reason, detail string
+	if s.Owner, s.ownership, reason, detail = ownerTag(name, tags, nil, p.namespaces); reason != "" {
+		return Secret{}, reason, detail
 	}
-	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
+	if _, reason = grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
-	if reason := oneLiveTokenTag(&s, tags); reason != "" {
+	if reason = oneLiveTokenTag(&s, tags); reason != "" {
 		return Secret{}, reason, ""
 	}
-	if reason, detail := proxyTags(p, &s, tags); reason != "" {
+	if reason, detail = proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
@@ -897,6 +913,28 @@ func oneLiveTokenBinding(secret Secret, account string) string {
 		return ReasonOneLiveTokenBinding
 	}
 	return ""
+}
+
+// ownerTag reads the owner tag of the secret name from tags, in the order the policy load refuses
+// a secret for it, and is the one reader of that tag: the load's (Loader.storedSecret) and
+// SecretOfTags'. It answers the owner, the kind of owner it names (ownershipOf), and the reason
+// and detail of the first refusal, "" for none: no owner tag (ReasonOwnerTagMissing), so no
+// reader takes an absent tag for the zero kind of owner, which is a person's; an owner of no
+// other form whom registered does not name (ReasonOwnerTagMalformed), where registered is not nil,
+// as the load's is (Configuration.RegisteredServices); and the namespace rule (namespaceFault)
+// under namespaces.
+func ownerTag(name string, tags map[string]string, registered func(string) bool, namespaces []string) (owner string, ownership ownerKind, reason, detail string) {
+	owner, tagged := tags[TagOwner]
+	if !tagged {
+		return "", ownership, ReasonOwnerTagMissing, ""
+	}
+	if ownership = ownershipOf(owner); ownership == ownerService && registered != nil && !registered(owner) {
+		return "", ownership, ReasonOwnerTagMalformed, ""
+	}
+	if reason, detail = namespaceFault(name, owner, ownership, namespaces); reason != "" {
+		return "", ownership, reason, detail
+	}
+	return owner, ownership, "", ""
 }
 
 // grantAndType reads a secret's max-grant (ParseMaxGrant), default-grant and type tags from tags
@@ -991,16 +1029,12 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		return Secret{}, fault.Reason, fault.Detail, nil
 	}
 	s := Secret{Name: name, Source: ls.Source}
-	var ok bool
-	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
-		return Secret{}, ReasonOwnerTagMissing, "", nil
-	}
-	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Configuration.RegisteredServices, s.Owner) {
-		return Secret{}, ReasonOwnerTagMalformed, "", nil
-	}
-	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
+	registered := func(owner string) bool { return slices.Contains(l.Configuration.RegisteredServices, owner) }
+	var reason, detail string
+	if s.Owner, s.ownership, reason, detail = ownerTag(name, ls.Tags, registered, l.Profiles.namespaces); reason != "" {
 		return Secret{}, reason, detail, nil
 	}
+	var ok bool
 	if s.Tier, ok = ls.Tags[TagTier]; !ok {
 		return Secret{}, ReasonTierTagMissing, "", nil
 	}
