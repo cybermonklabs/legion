@@ -17,7 +17,7 @@ declare
        or (array_remove(array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')], null) <@ ((select public.dispatch_viewer_projects()))::text[] or not exists (select from public.projects named where named.key = any(array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')])
            and named.key <> all(((select public.dispatch_viewer_projects()))::text[]) offset 0))
       and (exists (select from public.agent_sessions named where named.id = any(array[$6, (s.author->'act'->>'session')])
-           and named.project_key <> all(((select public.dispatch_viewer_projects()))::text[]) offset 0)) is not true
+           and named.project_key is not null and named.project_key <> all(((select public.dispatch_viewer_projects()))::text[]) offset 0)) is not true
       and ((select public.dispatch_viewer_open()) or array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')] && ((select public.dispatch_viewer_projects()))::text[]
            or exists (select from public.agent_sessions placed where placed.id = any(array[$6, (s.author->'act'->>'session')])
              and placed.project_key = any(((select public.dispatch_viewer_projects()))::text[]) offset 0)

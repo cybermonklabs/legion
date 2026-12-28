@@ -33,14 +33,15 @@ func ownerNamesAgentSQL(actor, agent string) string {
 const unlessTheOwnerAsks = `not (select public.dispatch_request_role()) or `
 
 // ownerAgentRuleSQL is the rule in a function that runs as the tables' owner. It judges agent too, since the function is
-// given ids that nobody has judged.
+// given ids that nobody has judged. An agent without a project hides from nobody; to a reader who sees no project at all,
+// "<> all" alone would hide it.
 func ownerAgentRuleSQL(actor, agent string) string {
 	seen := `(` + requestRowViewer.Projects + `)::text[]`
 	return namesAgentSQL(actor, agent,
 		`exists (select from public.projects named where named.key = any(`+actorProjectsSQL(actor, agent)+`)
            and named.key <> all(`+seen+`) offset 0)`,
 		`exists (select from public.agent_sessions named where named.id = any(array[`+agent+`, `+actingSessionSQL(actor)+`])
-           and named.project_key <> all(`+seen+`) offset 0)`,
+           and named.project_key is not null and named.project_key <> all(`+seen+`) offset 0)`,
 		`exists (select from public.agent_sessions placed where placed.id = any(array[`+agent+`, `+actingSessionSQL(actor)+`])
              and placed.project_key = any(`+seen+`) offset 0)`)
 }
