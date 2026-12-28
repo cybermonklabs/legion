@@ -349,6 +349,7 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	if err != nil {
 		return nil, err
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	want := []byte("HOME=" + home)
 	var held []heldProcess
 	for _, entry := range entries {
