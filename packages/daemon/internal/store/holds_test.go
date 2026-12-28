@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -95,10 +94,6 @@ const (
 	controllerOwn  = claim.Token("legion-test-controller")
 )
 
-func issueStands(issuePhase, status string) bool {
-	return phase.Phase(issuePhase) != phase.Done && !record.OutOfWorkflow(status)
-}
-
 func seedConsumableHolds(t *testing.T, st *Store) {
 	t.Helper()
 	execAll(t, st,
@@ -148,7 +143,7 @@ func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t 
 	seedConsumableHolds(t, st)
 
 	first, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands})
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +152,7 @@ func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t 
 	}
 
 	again, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-2", IssueStands: issueStands})
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-2", OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +164,7 @@ func TestAnOperatorConsumesAClaimHoldOnceAndASecondConsumptionAnswersTheFirst(t 
 	}
 
 	if _, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: unheldWorker, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", IssueStands: issueStands}); !errors.Is(err, ErrClaimNotHeld) {
+		Token: unheldWorker, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", OutOfWorkflow: record.OutOfWorkflow}); !errors.Is(err, ErrClaimNotHeld) {
 		t.Fatalf("the consumption of a claim no hold ever stood on = %v, want ErrClaimNotHeld", err)
 	}
 }
@@ -190,13 +185,13 @@ func TestTheLaunchAConsumedHoldOwesNamesTheHoldAndTheGenerationItCaptured(t *tes
 			st := migratedStore(t)
 			seedConsumableHolds(t, st)
 			taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-				Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands})
+				Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow})
 			if err != nil || !taken.Consumed {
 				t.Fatalf("the consumption = %+v, %v, want it consumed", taken, err)
 			}
 			execAll(t, st, tc.moved...)
 
-			owed, err := OwedHoldLaunches(t.Context(), st.Pool(), issueStands)
+			owed, err := OwedHoldLaunches(t.Context(), st.Pool(), record.OutOfWorkflow)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +219,7 @@ func TestAReplayedConsumptionTakesNoLaterHoldOfTheClaim(t *testing.T) {
 	consume := func(consumption string) ClaimHoldConsumption {
 		t.Helper()
 		taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-			Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: consumption, IssueStands: issueStands})
+			Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: consumption, OutOfWorkflow: record.OutOfWorkflow})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +260,7 @@ func TestTheControllerConsumesAControllerHoldAndNotAnOperators(t *testing.T) {
 
 	var refused *HoldAuthorityError
 	_, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: operatorHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-1", IssueStands: issueStands})
+		Token: operatorHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow})
 	if !errors.As(err, &refused) || refused.Hold.Class != HoldByOperator {
 		t.Fatalf("the controller's consumption of an operator's hold = %v, want a HoldAuthorityError naming the operator's class", err)
 	}
@@ -274,12 +269,12 @@ func TestTheControllerConsumesAControllerHoldAndNotAnOperators(t *testing.T) {
 	}
 
 	own, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: controllerHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-2", IssueStands: issueStands})
+		Token: controllerHeld, By: HoldByController, Session: "ses_controller", ConsumptionID: "resume-2", OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil || !own.Consumed || own.By != HoldByController {
 		t.Fatalf("the controller's consumption of a controller hold = %+v, %v, want it consumed", own, err)
 	}
 	byOperator, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", IssueStands: issueStands})
+		Token: operatorHeld, By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-3", OutOfWorkflow: record.OutOfWorkflow})
 	if err != nil || !byOperator.Consumed {
 		t.Fatalf("the operator's consumption of the hold the controller could not take = %+v, %v, want it consumed", byOperator, err)
 	}
@@ -307,6 +302,8 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 			moved: []string{`delete from claims where token = 'legion-test-test-7-implementer'`}},
 		{name: "the issue generation moved", by: HoldByOperator, token: operatorHeld, stale: true,
 			moved: []string{`update issues set generation = 3 where key = 'TEST-7'`}},
+		{name: "the issue's phase is done under a workflow status", by: HoldByOperator, token: operatorHeld, stale: true,
+			moved: []string{`update issues set phase = 'done' where key = 'TEST-7'`}},
 		{name: "the issue is in backlog", by: HoldByOperator, token: operatorHeld, stale: true,
 			moved: []string{`update issues set status = 'backlog' where key = 'TEST-7'`}},
 		{name: "the issue is done", by: HoldByOperator, token: operatorHeld, stale: true,
@@ -360,7 +357,7 @@ func TestAConsumptionIsStaleWhenTheClaimOrItsIssueMovedSinceTheCapture(t *testin
 			execAll(t, st, tc.moved...)
 
 			got, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{
-				Token: tc.token, By: tc.by, Session: "ses_actor", ConsumptionID: "resume-1", IssueStands: issueStands})
+				Token: tc.token, By: tc.by, Session: "ses_actor", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow})
 			if !tc.stale {
 				if err != nil || !got.Consumed {
 					t.Fatalf("the consumption = %+v, %v, want it consumed", got, err)

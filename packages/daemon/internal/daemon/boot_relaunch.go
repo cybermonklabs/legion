@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -223,7 +223,7 @@ func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []c
 	if st == nil {
 		return
 	}
-	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), api.IssueStandsInWorkflow)
+	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), record.OutOfWorkflow)
 	if err != nil {
 		if ctx.Err() != nil {
 			s.log.Info("supervise: the daemon's stop ended the boot's read of the launches consumed holds owe; the next boot reads them", "error", err)

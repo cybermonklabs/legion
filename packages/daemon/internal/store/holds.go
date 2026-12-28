@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // HoldClass is the actor class whose deliberate stop a claim hold keeps: an operator may consume
@@ -151,15 +153,15 @@ func (e *HoldStaleError) Error() string {
 		e.Hold.Token, e.Of, e.Held, e.Now)
 }
 
-// ConsumeClaimHoldRequest is one actor's consumption of the standing hold of a claim. IssueStands
-// answers whether an issue at that phase and status is still one the workflow runs; record owns
-// that rule, so the caller gives it.
+// ConsumeClaimHoldRequest is one actor's consumption of the standing hold of a claim. A held
+// issue still stands when pods.Standing.InWorkflow answers true with OutOfWorkflow; record owns
+// the out-of-workflow statuses, so the caller gives OutOfWorkflow (record.OutOfWorkflow).
 type ConsumeClaimHoldRequest struct {
 	Token         claim.Token
 	By            HoldClass
 	Session       string
 	ConsumptionID string
-	IssueStands   func(issuePhase, status string) bool
+	OutOfWorkflow func(status string) bool
 }
 
 // ClaimHoldConsumption is the consumption a hold carries. Consumed is false when an earlier
@@ -220,7 +222,7 @@ func consumeClaimHoldTx(ctx context.Context, tx pgx.Tx, req ConsumeClaimHoldRequ
 	if req.By != HoldByOperator && !(req.By == HoldByController && hold.Class == HoldByController) {
 		return taken, &HoldAuthorityError{Hold: hold, By: req.By}
 	}
-	if err := holdIssueStands(ctx, tx, hold, req.IssueStands); err != nil {
+	if err := holdIssueStands(ctx, tx, hold, req.OutOfWorkflow); err != nil {
 		return taken, err
 	}
 	if err := holdIdentityStands(ctx, tx, hold); err != nil {
@@ -237,12 +239,12 @@ func consumeClaimHoldTx(ctx context.Context, tx pgx.Tx, req ConsumeClaimHoldRequ
 	return taken, nil
 }
 
-func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, stands func(issuePhase, status string) bool) error {
+func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, outOfWorkflow func(status string) bool) error {
 	if hold.Issue == "" {
 		return nil
 	}
-	if stands == nil {
-		return fmt.Errorf("consume the hold of %s: the request names no reader of the workflow's standing issues", hold.Token)
+	if outOfWorkflow == nil {
+		return fmt.Errorf("consume the hold of %s: the request names no reader of the statuses out of the workflow", hold.Token)
 	}
 	capturedNone := hold.IssueGeneration == nil || *hold.IssueGeneration == 0
 	var generation int64
@@ -266,7 +268,7 @@ func holdIssueStands(ctx context.Context, tx pgx.Tx, hold ClaimHold, stands func
 		return &HoldStaleError{Hold: hold, Of: "the generation of " + hold.Issue,
 			Held: strconv.FormatInt(*hold.IssueGeneration, 10), Now: strconv.FormatInt(generation, 10)}
 	}
-	if !stands(issuePhase, status) {
+	if !(pods.Standing{Phase: phase.Phase(issuePhase), Status: status}).InWorkflow(outOfWorkflow) {
 		return &HoldStaleError{Hold: hold, Of: "the place of " + hold.Issue + " in the workflow",
 			Held: "a workflow issue", Now: issuePhase + "/" + status}
 	}
@@ -334,8 +336,8 @@ type OwedHoldLaunch struct {
 
 // OwedHoldLaunches reads each claim that a hold's consumption owes a launch: its newest hold is
 // consumed, and the claim is queued with no process at the generation the hold captured, which
-// every launch raises. It checks each claim's issue with the consumption's rule, stands.
-func OwedHoldLaunches(ctx context.Context, pool TxPool, stands func(issuePhase, status string) bool) ([]OwedHoldLaunch, error) {
+// every launch raises. It checks each claim's issue with the consumption's rule, outOfWorkflow.
+func OwedHoldLaunches(ctx context.Context, pool TxPool, outOfWorkflow func(status string) bool) ([]OwedHoldLaunch, error) {
 	var owed []OwedHoldLaunch
 	err := TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		owed = nil
@@ -364,7 +366,7 @@ func OwedHoldLaunches(ctx context.Context, pool TxPool, stands func(issuePhase, 
 				return err
 			}
 			launch := OwedHoldLaunch{Token: hold.Token, By: HoldClass(c.by), Hold: hold.ID, Generation: hold.ClaimGeneration}
-			if err := holdIssueStands(ctx, tx, hold, stands); err != nil {
+			if err := holdIssueStands(ctx, tx, hold, outOfWorkflow); err != nil {
 				var stale *HoldStaleError
 				if !errors.As(err, &stale) {
 					return err

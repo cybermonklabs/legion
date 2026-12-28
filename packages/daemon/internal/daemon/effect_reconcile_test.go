@@ -378,7 +378,7 @@ func TestTheReconcilersStopOfAHeldTreeArchitectKeepsItsPhaseTaskAndItsHoldConsum
 	rig.wantSettled(id, "stopped")
 	kept("after the sweep")
 	taken, err := store.ConsumeClaimHold(ctx, rig.st.Pool(), store.ConsumeClaimHoldRequest{Token: token, By: store.HoldByOperator,
-		Session: "ses_operator", ConsumptionID: "resume-after-sweep", IssueStands: func(string, string) bool { return true }})
+		Session: "ses_operator", ConsumptionID: "resume-after-sweep", OutOfWorkflow: func(string) bool { return false }})
 	if err != nil || !taken.Consumed {
 		t.Fatalf("the resume after the sweep = %+v, %v; want the hold consumed", taken, err)
 	}

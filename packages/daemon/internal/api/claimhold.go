@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,12 +22,6 @@ const (
 	claimNotHeldCode = "CLAIM_NOT_HELD"
 	holdConsumedCode = "HOLD_CONSUMED"
 )
-
-// IssueStandsInWorkflow answers whether an issue at that phase and status is one the workflow still
-// runs: the rule a hold's consumption, and the boot's let-out of the launch a consumed hold owes, apply.
-func IssueStandsInWorkflow(issuePhase, status string) bool {
-	return phase.Phase(issuePhase) != phase.Done && !record.OutOfWorkflow(status)
-}
 
 func holdClassOf(by supervise.Asker) store.HoldClass {
 	if by == supervise.AskedByController {
@@ -91,7 +84,7 @@ func (s *server) consumeClaimHold(w http.ResponseWriter, r *http.Request, m *sup
 	}
 	taken, err := store.ConsumeClaimHold(r.Context(), s.pool, store.ConsumeClaimHoldRequest{
 		Token: token, By: holdClassOf(by), Session: session, ConsumptionID: requestFactID("claims/resume"),
-		IssueStands: IssueStandsInWorkflow,
+		OutOfWorkflow: record.OutOfWorkflow,
 	})
 	var authority *store.HoldAuthorityError
 	var stale *store.HoldStaleError
