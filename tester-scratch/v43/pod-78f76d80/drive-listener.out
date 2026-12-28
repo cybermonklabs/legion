@@ -1,0 +1,20 @@
+== 00:24:33 generations: main d0b51664 streamConfigGeneration = 9, head 78f76d80 streamConfigGeneration = 10
+== 00:24:47 1. the stream that main's listener made
+allow_batched=false allow_atomic=false retention=limits generation=9 messages=1
+== 00:24:47 2. allow_batched set on
+updated
+allow_batched=true allow_atomic=false retention=limits generation=9 messages=1
+== 00:24:47 3. main's listener restarts
+allow_batched=true allow_atomic=false retention=limits generation=9 messages=2
+updated
+== 00:24:53 4. allow_batched on again where main's writer dropped it, then the head's listener takes over
+allow_batched=true allow_atomic=false retention=limits generation=9 messages=2
+allow_batched=true allow_atomic=false retention=limits generation=10 messages=3
+listener readyz 200
+== 00:24:59 5. the head's listener restarts
+allow_batched=true allow_atomic=false retention=limits generation=10 messages=5
+listener readyz 200
+== 00:25:05 6. natsd restarts under the head's listener
+allow_batched=true allow_atomic=false retention=limits generation=10 messages=5
+listener readyz 200
+== 00:25:11 done

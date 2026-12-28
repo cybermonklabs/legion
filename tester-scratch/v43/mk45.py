@@ -71,6 +71,8 @@ M = {
  'c31': [(RP, '\t_, refused := s.Settled.(RefusedOutcome)\n', '\trefused := s.State == ReplyRefused\n')],
  'x14': [(RP, '\tif after.State == ReplyRefused && before.State != ReplyRefused {\n', '\tif false {\n')],
  'x15': [(RP, '\tif after.State == ReplyRefused && before.State != ReplyRefused {\n', '\tif after.State == ReplyRefused {\n')],
+ 'z1': [('internal/testnats/proxy.go', '\tdefault:\n\t\tclose(w.held)\n\t}\n\tw.ops', '\tdefault:\n\t\tif len(w.ops) == 0 {\n\t\t\ttime.AfterFunc(3*time.Second, func() { close(w.held) })\n\t\t}\n\t}\n\tw.ops'), ('internal/testnats/proxy.go', 'func (w *Withheld) Release() {\n', 'func (w *Withheld) Release() {\n\ttime.Sleep(3 * time.Second)\n')],
+ 'y5': [('natsgrant/natsgrant.go', 'Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},\n', 'Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID), ReplyRoot + ".dispatch.>"},\n')],
  'y1': [(B+'stream.go', '\t\tif ended := pause(ctx, bucketAppliedInterval); ended != nil {\n\t\t\treturn result, fmt.Errorf("%w, and the wait ended before it was sent again', '\t\tif len(name) > 0 {\n\t\t\treturn result, err\n\t\t}\n\t\tif ended := pause(ctx, bucketAppliedInterval); ended != nil {\n\t\t\treturn result, fmt.Errorf("%w, and the wait ended before it was sent again')],
  'y2': [(WB, '\t\tw.batchGateSet = true\n', '\t\tw.batchGateSet = err == nil\n')],
  'y3': [(WB, '\t\treturn w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)\n', '\t\treturn w.client.publishAcknowledgementClock.WithTimeout(ctx, 2*publishAcknowledgementTimeout)\n')],

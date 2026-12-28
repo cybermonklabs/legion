@@ -153,3 +153,11 @@ Tell the implementer in one line that I have no finding open as soon as the runs
 ## The window of 1 was slow twice (23:25Z)
 
 w1 as the last control: 7.2 s at 565b5de3, 6.5 s at aced53b6, 26.9 s at 6e3a8637, 38.9 s at 7d289647 (second hundred 35 s). Fresh machine, five each: 4.2 s at aced53b6 and at 21b101a7. logs/speeddisk.log compares both under CPU load and disk load. No "no finding open" before it.
+
+## The speed question is closed (23:47Z)
+
+lane3 Job (main d0b51664, aced53b6, 0f3a777d in turns): 21.7, 22.0, 22.5 ms per event undisturbed, one publish outstanding on all three; slow runs wait for the stream's answers and follow the disk wait (r 0.87, 42 runs). Main slows down the same. No finding. "No finding open" sent to the implementer at 0f3a777d. For w1 in later Jobs: a slow T(200) at a window of 1 is the disk unless main in turns says otherwise.
+
+## After the merge (Verification v50)
+- c-burst-load: INFRA-7159 sends the report of one feedback run, window 200.
+- c-live: subscribe to notifications.dispatch.issue.INFRA.INFRA-9586.>, tell the architect, who then writes the comment. Log: gcloud logging read, project theorem-agent-infra, namespace dispatch, "publisher hold". Metrics: monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query. Baseline on the build of 2026-12-27: takes 5 ms (16:21:06Z) and 12 ms (22:13:46Z) after the release, both "NATS lost".

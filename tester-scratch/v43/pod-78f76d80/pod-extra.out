@@ -1,0 +1,10 @@
+##### withdrawn, then a reconnect, a scan in flight
+--- PASS: TestTesterAGrantWithdrawnMidScanThenAReconnectSendsNothingMore (6.88s)
+--- PASS: TestTesterAGrantWithdrawnMidScanThenAReconnectSendsNothingMore (6.93s)
+--- PASS: TestTesterAGrantWithdrawnMidScanThenAReconnectSendsNothingMore (7.38s)
+ok  	github.com/sjawhar/envoy/cmd/dispatch	23.846s
+##### a paused holder without the variable
+exit 0
+##### main's listener, then the head's
+exit 0
+checkout clean

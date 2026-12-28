@@ -1,0 +1,6 @@
+Three controls, my own edits, at 78f76d80, each failing as the check says.
+1. The writer updates the stream through nats.go's legacy StreamConfig: the update, keeper, start and switch tests fail, "the stream serves allow_batched false, want true", among them "after the switch of retention".
+2. The writer sets allow_batched itself: TestTheListenerSetsNoAllowBatchedOfItsOwn fails, "the stream serves allow_batched true, want false".
+3. The listener fails its start where the server knows no fast batch: in process TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt fails, and on nats-server 2.10.29 through the label TestTheListenerServesTheStreamOnA210ServerAsAtTheBase fails, both with "the server 2.10.29 knows no fast batch".
+Archives: gs://theorem-build-io/out/legion/20261227T235755Z-78f76d8079f4-72ee/artifacts.tar.gz, sha256 8a67d8851f2ed8ea40f5ccf980b8f7123648365506cb61a6f7f7f66abcf5fd82 (s1, s2, s3), and the second of the observation (legacycap-s3).
+One more of my own, at 0f3a777d, whose code and test are this head's: where the unanswered update is not sent again, TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds fails, "last read: 1".

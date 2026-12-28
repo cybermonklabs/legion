@@ -1,0 +1,27 @@
+##### whole-Dispatch cases
+78f76d80
+== head
+    zz_tester_withdrawn_test.go:146: confirmed: /healthz 200 inbox=confirmed refused=<nil>
+    zz_tester_withdrawn_test.go:77: refused, 18 times: healthz=503 inbox=refused up=true refusal named=true readyz=503 {"ready":false,"missing":["outbox_inbox"]}
+    zz_tester_withdrawn_test.go:77: the refused connection gone, 47 times: healthz=503 inbox=not_subscribed up=false refusal named=true readyz=503 {"ready":false,"missing":["outbox_inbox"]}
+    zz_tester_withdrawn_test.go:77: connected again without the row, 3 times: healthz=503 inbox=not_subscribed up=false refusal named=true readyz=503 {"ready":false,"missing":["outbox_inbox"]}
+    zz_tester_withdrawn_test.go:77: connected again without the row, 46 times: healthz=503 inbox=refused up=true refusal named=true readyz=503 {"ready":false,"missing":["outbox_inbox"]}
+    zz_tester_withdrawn_test.go:95: 2 Error lines of the refusal
+--- PASS: TestAWholeDispatchRefusedAtItsStartStaysNotReadyWithoutItsConnection (50.40s)
+    zz_tester_withdrawn_test.go:184: withdrawn, 111 times: healthz=200 ok=true inbox=refused refusal named=true readyz=200 missing=[] livez=204
+    zz_tester_withdrawn_test.go:184: withdrawn, 1 times: healthz=200 ok=true inbox=not_subscribed refusal named=true readyz=200 missing=[] livez=204
+    zz_tester_withdrawn_test.go:186: the outbox's connections seen while withdrawn: 2, the confirmed one was 24
+    zz_tester_withdrawn_test.go:198: Error line: time=2026-12-28T00:01:23.145Z level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=_INBOX_envoy.dispatch.whole-withdrawn.outbox.3Xyr9M6i6tx4IzMeJlcS88.* reason="nats: permissions violation: Permissions Violation for Subscription to \"_INBOX_envoy.dispatch.whole-withdrawn.ou
+    zz_tester_withdrawn_test.go:198: Error line: time=2026-12-28T00:01:34.945Z level=ERROR msg="dispatch outbox: the server refused the outbox's inbox" inbox=_INBOX_envoy.dispatch.whole-withdrawn.outbox.> reason="nats: permissions violation: Permissions Violation for Subscription to \"_INBOX_envoy.dispatch.whole-withdrawn.outbox.>\""
+    zz_tester_withdrawn_test.go:204: 2 Error lines of the refusal, of 20 Error lines
+    zz_tester_withdrawn_test.go:209: all sent 970ms after the row came back
+--- PASS: TestAWholeDispatchKeepsServingWhenItsConfirmedRowIsWithdrawn (62.51s)
+ok  	github.com/sjawhar/envoy/cmd/dispatch	67.291s
+checkout clean
+WITHDRAWN DONE
+##### drives
+rule try 1 exit 0
+novar try 1 exit 0
+reply try 1 exit 0
+checkout clean at 78f76d80
+POD DONE
