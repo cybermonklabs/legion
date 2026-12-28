@@ -21,8 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 )
 
 // FileName is the file name inside .dispatch/ and Path is its repo-relative path.

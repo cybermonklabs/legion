@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/census"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/census"
 )
 
 const absenceCensusEnv = "ENVOY_ABSENCE_CENSUS"

@@ -3,7 +3,7 @@ package docs
 import (
 	"cmp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asks"
 )
 
 // plantedCarry is a carry that writes a person's approval with no gate.

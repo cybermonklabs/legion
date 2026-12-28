@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestEveryStatementKindRefusesAForeignRewriter(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}

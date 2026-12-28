@@ -3,7 +3,7 @@ package intake
 import (
 	"encoding/json"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 )
 
 func LabelSetter(events []json.RawMessage) (string, error) {

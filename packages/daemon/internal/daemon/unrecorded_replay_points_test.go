@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 )
 
 //nolint:paralleltest // a test that holds the hooks of #86 would reach these facts of #86.

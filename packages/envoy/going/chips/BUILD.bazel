@@ -9,7 +9,7 @@ go_library(
         "links.go",
         "render.go",
     ],
-    importpath = "github.com/sjawhar/envoy/going/chips",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/going/chips",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",

@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/genbytealg"
 )
 
 func main() {

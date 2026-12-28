@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
 
 func TestVirtualWorkspaceBackendMustNameItsOwnClone(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t *testing.T) {

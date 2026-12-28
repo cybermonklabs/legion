@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/tests3"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/tests3"
 )
 
 //nolint:paralleltest // it sets environment variables for the whole process (tests3.Start).

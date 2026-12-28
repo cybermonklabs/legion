@@ -3,7 +3,7 @@ package webhooksig
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
 )
 
 func Github(secret string, body []byte, signature string) bool {

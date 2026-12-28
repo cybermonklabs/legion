@@ -17,7 +17,7 @@ go_library(
         "testdata/poison-claims.sql",
         "testdata/project-fixture.sql",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/testpg/pgplan",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/testpg/testdb",

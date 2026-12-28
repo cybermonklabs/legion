@@ -19,8 +19,8 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/tlsalert"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/nettimeout"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert"
 )
 
 const NotPrinted = "(not printed: the value carries a credential or is not a plain http(s) URL)"

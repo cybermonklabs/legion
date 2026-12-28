@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/appendonly"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/appendonly"
 )
 
 const storeMigrations = "packages/envoy/internal/dispatch/store/migrations"

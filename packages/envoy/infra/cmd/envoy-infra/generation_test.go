@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/rolegeneration"
-	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration/rolegenerationtest"
 )
 
 const (

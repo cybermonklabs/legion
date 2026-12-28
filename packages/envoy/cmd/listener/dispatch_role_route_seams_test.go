@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchapi "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 )
 
 func useDispatchPrincipal(d *listenerDeps, principal string) {

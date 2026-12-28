@@ -3,7 +3,7 @@ package cievents
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // A delivery whose body names no repository takes its owner and repository from its copy subject,

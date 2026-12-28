@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 // failedTargets writes a failed-target file (mergebot.FailedTargetsFile) whose targets each read

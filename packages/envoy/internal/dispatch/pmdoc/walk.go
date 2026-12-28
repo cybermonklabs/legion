@@ -1,6 +1,6 @@
 package pmdoc
 
-import "github.com/sjawhar/envoy/internal/dispatch/text"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 
 func Walk(doc *Node, visit func(*Node) bool) {
 	if doc == nil || visit == nil {

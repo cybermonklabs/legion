@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
 )
 
 func compareRunJobs(a, b DeliveryRunJob) int {

@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/embed/embedtest"
 )
 
 func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {

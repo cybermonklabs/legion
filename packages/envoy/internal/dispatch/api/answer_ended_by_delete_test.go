@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func acceptSuggestion(t *testing.T, handler http.Handler, target, slug, body, quote, replacement string) string {

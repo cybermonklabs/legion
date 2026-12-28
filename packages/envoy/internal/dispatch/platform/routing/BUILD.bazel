@@ -6,7 +6,7 @@ go_library(
         "compare.go",
         "mount.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

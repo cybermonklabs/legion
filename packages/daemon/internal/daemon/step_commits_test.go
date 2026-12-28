@@ -11,11 +11,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 type commitsPut struct {

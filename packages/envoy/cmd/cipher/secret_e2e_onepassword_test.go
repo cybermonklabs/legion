@@ -6,11 +6,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/ciphertest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/memory"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/settingsfields"
 )
 
 const onePasswordE2ELive = false

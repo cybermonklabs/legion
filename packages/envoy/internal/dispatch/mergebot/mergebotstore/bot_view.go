@@ -3,7 +3,7 @@ package mergebotstore
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 )
 
 // InFlightMembers is each member of repo's stagings that have not ended, at the head the staging

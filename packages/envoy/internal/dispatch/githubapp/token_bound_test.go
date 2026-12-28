@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
 
 func clientForMintAnswer(t *testing.T, mint http.HandlerFunc) *Client {

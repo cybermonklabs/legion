@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
 
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")

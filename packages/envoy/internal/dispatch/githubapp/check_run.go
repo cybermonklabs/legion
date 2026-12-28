@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 type CheckRun struct {

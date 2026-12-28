@@ -8,7 +8,7 @@ go_library(
         "send.go",
         "vapid.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/push/webpush",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/push/webpush",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/redirects",

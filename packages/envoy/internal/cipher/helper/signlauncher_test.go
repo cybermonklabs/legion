@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/proof"
 )
 
 func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {

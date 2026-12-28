@@ -20,8 +20,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 // Analyzer reports each Flush() of a type of a non-test file under internal/dispatch whose type

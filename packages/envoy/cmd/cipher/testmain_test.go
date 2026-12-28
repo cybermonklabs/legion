@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 var inheritedSettings = []string{

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelifecycle"
 )
 
 const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."

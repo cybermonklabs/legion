@@ -1,6 +1,6 @@
 package displaymodel
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 
 type TextAskWithTrees struct {
 	model.TextAsk

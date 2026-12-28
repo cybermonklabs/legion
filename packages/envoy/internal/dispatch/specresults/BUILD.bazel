@@ -6,7 +6,7 @@ go_library(
         "reads.go",
         "specresults.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specresults",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "revisionfence",
     srcs = ["revisionfence.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/revisionfence",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/revisionfence",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

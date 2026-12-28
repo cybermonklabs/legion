@@ -4,8 +4,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/sjawhar/legion/daemon/internal/fleetalert"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/fleetalert"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 )
 
 func loadFleetAlerts(ctx context.Context, log *slog.Logger, st *store.Store, project string) (*fleetalert.Writer, error) {

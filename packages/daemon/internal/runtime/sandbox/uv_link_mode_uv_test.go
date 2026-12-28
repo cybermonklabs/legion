@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testbin"
 )
 
 func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {

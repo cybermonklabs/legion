@@ -2,7 +2,7 @@
 // shape the rule reports.
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/docs"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 
 type server struct{}
 

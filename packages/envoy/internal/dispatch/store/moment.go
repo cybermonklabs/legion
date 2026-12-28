@@ -3,7 +3,7 @@ package store
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 func MomentOn(c clock.Clock) *time.Time {

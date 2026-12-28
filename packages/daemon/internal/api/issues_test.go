@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/credential"
 )
 
 func TestIssueStatusUsesAControllerGrantForSynchronousDispatch(t *testing.T) {

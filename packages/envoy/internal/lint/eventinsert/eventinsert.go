@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/program"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/sqltext"
 )
 
 var Analyzer = &analysis.Analyzer{

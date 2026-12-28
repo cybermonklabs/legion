@@ -91,6 +91,6 @@ go_library(
         "dispatch_tools.go",
         "dispatch_tools_head_generated.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/toolspec",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec",
     visibility = ["//packages/envoy:__subpackages__"],
 )

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/podsafety"
 )
 
 const overlaysVariable = "PI_CONFIG_FILES"

@@ -9,7 +9,7 @@ go_library(
         "errors.go",
         "positions.go",
     ],
-    importpath = "github.com/sjawhar/envoy/positions",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/positions",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/kvpublish",

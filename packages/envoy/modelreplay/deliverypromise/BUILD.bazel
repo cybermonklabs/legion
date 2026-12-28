@@ -60,7 +60,7 @@ _REPLAY = model_go_case_cap(
         } | (_REPLAY.env | {
             "MODELS_GO_TEST_BINARY": json.encode({
                 "binary": "$(rlocationpath :deliverypromise_test_inner)",
-                "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",
+                "import_path": "github.com/cybermonklabs/legion/packages/envoy/modelreplay/deliverypromise",
                 "model": model,
                 "module": "packages/envoy",
                 "package": "./modelreplay/deliverypromise",

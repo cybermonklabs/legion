@@ -16,8 +16,8 @@ import (
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/encoding"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/duty"
 )
 
 const (

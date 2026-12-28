@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 )
 
 // RenderedHubConfigError is a fault of generated hub configuration, which no user input causes.

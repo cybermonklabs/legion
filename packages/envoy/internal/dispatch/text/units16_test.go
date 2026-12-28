@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/units16cases"
 )
 
 func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {

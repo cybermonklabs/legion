@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/itemblocks"
 )
 
 // nestedInput holds a body under a member of its own: an embedded struct a json tag names is no

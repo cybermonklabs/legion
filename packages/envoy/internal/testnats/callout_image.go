@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 )
 
 var imageServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)

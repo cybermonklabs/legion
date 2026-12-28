@@ -1,6 +1,6 @@
 package textversions
 
-import "github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/sessionanswers"
 
 // The lines the keyword fill's pause (filler.pause, sessionanswers.Pause) logs: one as it begins,
 // one as it ends. Each names the threshold it holds to by its attributes, slow_read

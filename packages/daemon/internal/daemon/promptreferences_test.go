@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/promptrefs"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
 )
 
 func testPlugin(t *testing.T, dir string, files map[string]string) string {

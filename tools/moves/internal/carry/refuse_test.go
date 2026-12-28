@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/tools/moves/internal/carry"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/tools/moves/internal/carry"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 func refused(t *testing.T, o outcome, kind, dir, head, status string) {

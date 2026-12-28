@@ -12,7 +12,7 @@ go_library(
         "validate_steps.go",
         "words.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/plan",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/plan",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",

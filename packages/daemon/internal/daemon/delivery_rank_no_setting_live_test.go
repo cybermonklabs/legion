@@ -17,13 +17,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
+	"github.com/cybermonklabs/legion/packages/envoy/testgo"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/envoy/testgo"
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testport"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type rankRoots struct {

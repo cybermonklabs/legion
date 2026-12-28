@@ -17,7 +17,7 @@ go_library(
         "xidwindow_trace.go",
         "xidwindow_trace_other.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

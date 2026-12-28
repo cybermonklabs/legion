@@ -3,7 +3,7 @@ package docs
 import (
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // plantedFenceWrite is the plant: a revision written outside the fence.

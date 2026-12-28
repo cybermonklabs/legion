@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/envoy/rolegeneration"
-	"github.com/sjawhar/envoy/rolegeneration/rolegenerationtest"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration"
+	"github.com/cybermonklabs/legion/packages/envoy/rolegeneration/rolegenerationtest"
 )
 
 const (

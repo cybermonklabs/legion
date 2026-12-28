@@ -6,8 +6,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/program"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/program"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/routes"
 )
 
 var Analyzer = newAnalyzer(Census{Exempt: Exempt, Sees: Sees})

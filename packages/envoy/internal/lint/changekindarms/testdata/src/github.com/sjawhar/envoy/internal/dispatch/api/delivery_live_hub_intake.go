@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/delivery"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
 
 // deliveryView is an open view of the delivery rows.
 type deliveryView struct {

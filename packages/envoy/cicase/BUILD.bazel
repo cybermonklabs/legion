@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "cicase",
     srcs = ["cicase.go"],
-    importpath = "github.com/sjawhar/envoy/cicase",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cicase",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/cievidence",

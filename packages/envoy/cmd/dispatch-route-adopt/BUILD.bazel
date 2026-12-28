@@ -10,7 +10,7 @@ go_library(
         "split.go",
         "vcs.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch-route-adopt",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/dispatch-route-adopt",
     visibility = ["//visibility:private"],
     deps = ["//packages/envoy/internal/dispatch/routefile"],
 )

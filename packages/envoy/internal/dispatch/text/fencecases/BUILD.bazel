@@ -3,6 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "fencecases",
     srcs = ["cases.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/text/fencecases",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text/fencecases",
     visibility = ["//packages/envoy:__subpackages__"],
 )

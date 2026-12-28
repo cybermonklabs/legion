@@ -1,6 +1,6 @@
 package contracts
 
-import "github.com/sjawhar/envoy/listenerwire"
+import "github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 
 type ExpectsReply = listenerwire.ExpectsReply
 

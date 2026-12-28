@@ -12,7 +12,7 @@ go_library(
         "procgroup_unix.go",
         "supervisor_linux.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/procgroup",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/procgroup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = select({
         "@rules_go//go/platform:android": [

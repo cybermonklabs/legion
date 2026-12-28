@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "callerreads",
     srcs = ["callerreads.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/callerreads",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/callerreads",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

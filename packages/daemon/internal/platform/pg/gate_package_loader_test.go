@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testcheckout"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg/gatewalk"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg/gatewalk"
+	"github.com/cybermonklabs/legion/packages/envoy/testcheckout"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 )

@@ -3,8 +3,8 @@ package api
 import (
 	"net/http"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specresults"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
 // recordSpecCheckResult writes a result through the transaction the shared pool opens, which it

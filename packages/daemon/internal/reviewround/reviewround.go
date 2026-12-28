@@ -3,7 +3,7 @@ package reviewround
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/commitid"
+	"github.com/cybermonklabs/legion/packages/envoy/commitid"
 )
 
 const CommitLabel = "Last reviewed commit"

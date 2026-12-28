@@ -8,8 +8,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 const evictedMessage = "The node was low on resource: ephemeral-storage. Threshold quantity: 10Gi, available: 4Gi. Container roles was using 48Gi, which exceeds its request of 0."
