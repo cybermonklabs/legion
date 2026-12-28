@@ -74,6 +74,7 @@ type destination struct {
 	liveMention   bool
 	waiting       bool
 	heldAsARow    bool
+	suppressed    bool
 	forward       *roleForward
 	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending,
 	// not waiting under D2's newest rule). intentHolder is the resolved role holder when the
