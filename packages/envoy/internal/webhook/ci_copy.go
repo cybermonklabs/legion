@@ -175,10 +175,14 @@ func (b ciReceiptOverBudget) Error() string {
 	return fmt.Sprintf("the CI receipt would store %d bytes, over the receipt stream's %d-byte budget", int(b), CIReceiptStoredBudget)
 }
 
+// Is makes the refusal bus.ErrRefused: the same delivery is refused each time, so it is answered
+// 422 like a message the broker refuses, not 503, which asks for a retry that cannot succeed.
+func (ciReceiptOverBudget) Is(target error) bool { return target == bus.ErrRefused }
+
 // publishCIReceipt stores the delivery's receipt in ENVOY_CI_RECEIPTS before its copy. A receipt
 // whose stored record would pass CIReceiptStoredBudget is refused before it is sent and counted
-// (refused), and the delivery fails, so its copy is not stored either: no copy is stored without the
-// receipt that names it, which a covered loss range relies on.
+// (refused), and the delivery is answered 422, so its copy is not stored either: no copy is stored
+// without the receipt that names it, which a covered loss range relies on.
 func publishCIReceipt(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, store storedCIPublisher,
 	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64, refused *metrics.FixedCounter) bool {
 	input.EventID, input.TraceID = id.New(), id.New()
