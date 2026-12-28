@@ -1799,25 +1799,32 @@ func TestBlockedRangesLeaveTheirTurnsToARangeThatCanMove(t *testing.T) {
 }
 
 // budgetHolds is a store of recorded rate-limit holds for the rig's client: a scope is held for
-// the wait it was last recorded with. A nonzero tick makes every read of the holds answer on the
-// next tick of the wall clock, as a slow store would.
+// the wait it was last recorded with, on the store's own clock, which runs ahead of the wall clock
+// by what the test moved it (pass). A nonzero tick makes every read of the holds answer on the next
+// tick of the wall clock, as a slow store would.
 type budgetHolds struct {
 	tick  time.Duration
 	mu    sync.Mutex
 	until map[string]time.Time
+	ahead time.Duration
 }
+
+// now is the store's clock; the caller holds h.mu.
+func (h *budgetHolds) now() time.Time { return time.Now().Add(h.ahead) }
 
 func (h *budgetHolds) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
 	if h.tick > 0 {
+		timer := time.NewTimer(time.Until(time.Now().Truncate(h.tick).Add(h.tick)))
 		select {
-		case <-time.After(time.Until(time.Now().Truncate(h.tick).Add(h.tick))):
+		case <-timer.C:
 		case <-ctx.Done():
+			timer.Stop()
 			return 0, time.Time{}, ctx.Err()
 		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return max(time.Until(h.until[scope]), 0), time.Time{}, nil
+	return max(h.until[scope].Sub(h.now()), 0), time.Time{}, nil
 }
 
 func (h *budgetHolds) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
@@ -1830,8 +1837,24 @@ func (h *budgetHolds) Record(_ context.Context, scope string, wait time.Duration
 	if h.until == nil {
 		h.until = map[string]time.Time{}
 	}
-	h.until[scope] = time.Now().Add(wait)
+	h.until[scope] = h.now().Add(wait)
 	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+}
+
+// left is how long the latest recorded hold still runs on the store's clock.
+func (h *budgetHolds) left() time.Duration {
+	last := h.latest()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return last.Sub(h.now())
+}
+
+// pass moves the store's clock past every recorded hold.
+func (h *budgetHolds) pass() {
+	left := h.left()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ahead += max(left, 0) + time.Millisecond
 }
 
 func (h *budgetHolds) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
@@ -2609,16 +2632,14 @@ func TestARefusedReadIsNotSentAgainBeforeTheWaitItNames(t *testing.T) {
 					" the refused read's receipt owed and a hold", first.limits, owed, holds.latest())
 			}
 			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-			if ended := time.Now(); !ended.Before(holds.latest()) {
-				t.Fatalf("the second pass ended at %s, past the hold's end %s, so it says nothing of the wait", ended, holds.latest())
+			if left := holds.left(); left <= 0 {
+				t.Fatalf("the second pass ended %s past the hold's end, so it says nothing of the wait", -left)
 			}
 			if second := rig.github.taken()[acme.name]; requests(second) != requests(first) || rig.owed(acme.name, 0) != owed {
 				t.Errorf("the pass inside the wait sent %d requests (%+v) and left %d receipts owed, want none sent and %d owed",
 					requests(second)-requests(first), second, rig.owed(acme.name, 0), owed)
 			}
-			testwait.Span(t, time.Until(holds.latest())+100*time.Millisecond, "the recorded hold ends at a wall-clock time the "+
-				"client compares with time.Now, and no state of the test or later action moves that clock, so the pass after "+
-				"the wait starts after the hold's real end")
+			holds.pass()
 			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 			reads := rig.github.reads()
 			if owed := rig.owed(acme.name, 0); len(reads) != acme.objects || owed != 0 {
