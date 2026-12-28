@@ -1306,6 +1306,8 @@ func ListenOn(opts *natsserver.Options, host string) {
 	}
 }
 
+const noLoginLimit = float64(unbounded / time.Second)
+
 func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
@@ -1335,6 +1337,9 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	opts.NoSigs = true
 	opts.ConfigFile = path
 	opts.CustomClientAuthentication = authentication
+	if opts.AuthTimeout == 0 {
+		opts.AuthTimeout = noLoginLimit
+	}
 	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
@@ -1672,7 +1677,11 @@ func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*n
 
 func timedOut(err error) bool {
 	var timeout net.Error
-	return errors.As(err, &timeout) && timeout.Timeout()
+	return errors.As(err, &timeout) && timeout.Timeout() || loginTimedOut(err)
+}
+
+func loginTimedOut(err error) bool {
+	return err != nil && strings.EqualFold(err.Error(), "nats: "+natsserver.ErrAuthTimeout.Error())
 }
 
 func endDial(end waitEnd) natsgo.Option {
