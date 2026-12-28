@@ -48,14 +48,14 @@ func rankCopyDatabase(ctx context.Context, dsn, from string, create bool, logger
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	rank := pgx.Identifier{copyRankDatabase}.Sanitize()
-	if _, err := conn.Exec(ctx, "drop database if exists "+rank); err != nil {
+	if err := execWhenFree(ctx, conn, copyRankDatabase, "drop database if exists "+rank+" with (force)", databaseFreeWait, logger); err != nil {
 		return fmt.Errorf("drop the ranking copy %s: %w", copyRankDatabase, err)
 	}
 	if !create {
 		logger.Printf("dropped the ranking copy %s", copyRankDatabase)
 		return nil
 	}
-	if _, err := conn.Exec(ctx, "create database "+rank+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy"); err != nil {
+	if err := execWhenFree(ctx, conn, from, "create database "+rank+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy", databaseFreeWait, logger); err != nil {
 		return fmt.Errorf("make the ranking copy %s from %s: %w", copyRankDatabase, from, err)
 	}
 	logger.Printf("made the ranking copy %s from %s", copyRankDatabase, from)

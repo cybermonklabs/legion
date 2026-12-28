@@ -8857,9 +8857,9 @@ func (podCampaignTools) ListInstances(ctx context.Context, project, prefix strin
 	var out []json.RawMessage
 	page := ""
 	for {
-		u := campaignSQLAdmin + "/projects/" + url.PathEscape(project) + "/instances?filter=" + url.QueryEscape("name:"+prefix)
+		u := campaignSQLAdmin + "/projects/" + url.PathEscape(project) + "/instances"
 		if page != "" {
-			u += "&pageToken=" + url.QueryEscape(page)
+			u += "?pageToken=" + url.QueryEscape(page)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {

@@ -212,7 +212,7 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 		return out, fmt.Errorf("the database already exists; -replace drops it and makes it again")
 	}
 	if exists {
-		if _, err := admin.Exec(ctx, "drop database "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+		if err := execWhenFree(ctx, admin, name, "drop database "+pgx.Identifier{name}.Sanitize()+" with (force)", databaseFreeWait, opt.logger); err != nil {
 			return out, err
 		}
 	}

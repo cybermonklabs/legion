@@ -2994,6 +2994,15 @@ case $sql in
   "select to_char(now() at time zone 'UTC', "*) date -u +%Y-%m-%dT%H:%M:%S.%3NZ ;;
   # shellcheck disable=SC2086 # FAKE_NEIGHBOUR_DBS is a list of names, one a line here
   "select datname from pg_database where datname like"*) [ -z "${FAKE_NEIGHBOUR_DBS:-}" ] || printf '%s\n' $FAKE_NEIGHBOUR_DBS ;;
+  # FAKE_DROP_HELD: each neighbour database's first drop fails with this error, as while another holds it.
+  'drop database "loadtest_neighbour_'*)
+    held=${sql#*\"} && held=$FAKE_DIR/drop-held-${held%%\"*}
+    if [ -n "${FAKE_DROP_HELD:-}" ] && [ ! -e "$held" ]; then
+      : >"$held"
+      echo "ERROR:  $FAKE_DROP_HELD" >&2
+      exit 1
+    fi
+    ;;
   "select datname from pg_database order by 1") printf '%s\n' cloudsqladmin dispatch postgres template0 template1 ;;
   "select name || '=' || current_setting(name) from pg_settings")
     printf '%s\n' work_mem=4MB "track_io_timing=${FAKE_TRACK_IO_TIMING:-on}" max_connections=1000 effective_cache_size=45GB shared_buffers=20480MB
@@ -3236,7 +3245,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
-  FAKE_NEIGHBOUR_DBS FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
+  FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
@@ -9861,19 +9870,19 @@ shape_neighbour_minutes() {
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]/#2m/$duration}" --neighbour-profile "$nprofile" \
     "${flags[@]}"
   ((RC == 0)) || fail "shape with neighbour start $start and duration $duration exited $RC: $(cat "$tmp/out")"
-  grep -qE "^neighbour-shape .* -start-minute $start -minutes $minutes -warmup 1800s -duration ${seconds}s -conns 64 " "$fake/runner-starts" ||
+  grep -qE "^neighbour-shape .* -start-minute $start -minutes $minutes -warmup 1800s -full-minute -duration ${seconds}s -conns 64 " "$fake/runner-starts" ||
     fail "shape did not select neighbour start $start and $minutes minutes: $(grep '^neighbour-' "$fake/runner-starts")"
 }
 
 part_shape_neighbour_minutes() {
 
-shape_neighbour_minutes 59 1m 1 1980
+shape_neighbour_minutes 59 1m 1 2040
 pass "shape replays beside the neighbour load (a shared run) from --neighbour-start-minute for the window's minutes after its warm-up: a 1-minute window from minute 59"
 }
 
 part_shape_neighbour_hour() {
 
-shape_neighbour_minutes 0 1h 60 5520
+shape_neighbour_minutes 0 1h 60 5580
 pass "shape replays beside the neighbour load (a shared run) from minute 0 without --neighbour-start-minute for the window's minutes after its warm-up: a whole hour"
 }
 
@@ -10090,16 +10099,17 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-failed
 FAKE_JUDGE_INPUT_FAIL=1 FAKE_NEIGHBOUR_DBS='loadtest_neighbour_broker loadtest_neighbour_daemons' \
+  FAKE_DROP_HELD='permission denied to terminate process' \
   run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
 ((RC == 1)) || fail "shape whose replay stopped exited $RC, not 1: $(cat "$tmp/out")"
 in_order "reuse=$(kline 'copy -check-complete')" "drop-broker=$(kline 'drop database "loadtest_neighbour_broker" with (force)')" \
   "drop-daemons=$(kline 'drop database "loadtest_neighbour_daemons" with (force)')" "replay=$(kline 'run -source mix')"
-grep -qxF 'psql dispatch drop database "loadtest_neighbour_broker" with (force)' "$fake/pod-calls" || fail "the alone run did not drop the neighbour database on its clone: $(cat "$fake/pod-calls")"
+[ "$(grep -cxF 'psql dispatch drop database "loadtest_neighbour_broker" with (force)' "$fake/pod-calls")" = 2 ] || fail "the alone run did not try the drop of a neighbour database that Cloud SQL's agent held a second time: $(cat "$fake/pod-calls")"
 ! grep -q '^neighbour-' "$fake/runner-starts" || fail "an alone run started a neighbour load: $(grep '^neighbour-' "$fake/runner-starts")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] || fail "shape whose replay stopped did not delete its clone: $(scratch_verbs)"
 [ ! -f "$fake/lock.json" ] || fail "shape whose replay stopped did not run down"
 in_order "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)" "delete=$(awk '$2 == "delete" { print $1 }' "$fake/scratch-sql-calls")"
-pass "an alone run (--drop-neighbours) drops the clone's neighbour databases after the reuse's guard and before the replay, and runs no neighbour load; shape runs down and deletes the clone also after a replay that stopped the run"
+pass "an alone run (--drop-neighbours) drops the clone's neighbour databases after the reuse's guard and before the replay, each again while Cloud SQL's agent holds it, and runs no neighbour load; shape runs down and deletes the clone also after a replay that stopped the run"
 }
 
 part_shape_kept_instance() {
@@ -10157,7 +10167,7 @@ grep -qxE "headroom-1.5 [^ ]+ graphs-warm-headroom-1.5.json prewarm-log-headroom
   fail "the void headroom step did not ship its graph wait's file and its prewarm files under its id: $(cat "$fake/job-files-runs")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone set delete" ] || fail "shape restarted the instance with its prewarm steps skipped: $(scratch_verbs)"
 grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done ' "$fake/runner-starts" &&
-  grep -qE '^neighbour-shape .* -start-minute 0 -minutes 2 -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done -duration 7440s -conns 96 ' "$fake/runner-starts" ||
+  grep -qE '^neighbour-shape .* -start-minute 0 -minutes 2 -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done -full-minute -duration 7500s -conns 96 ' "$fake/runner-starts" ||
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step's warm-up ends at the cache's file: $(grep -- '-warmup' "$fake/runner-starts")"

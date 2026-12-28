@@ -152,6 +152,7 @@ go_library(
         "events.go",
         "families.go",
         "fleet_peers.go",
+        "free_database.go",
         "github_fake_window.go",
         "graph_walkable.go",
         "guard.go",
@@ -2310,6 +2311,7 @@ go_test(
     ],
 )
 
+# gazelle:exclude free_database_test.go
 # gazelle:exclude neighbour_seed_test.go
 # keep
 go_test(
@@ -2317,6 +2319,7 @@ go_test(
     size = "small",
     srcs = [
         "catalog_fixture_test.go",
+        "free_database_test.go",
         "neighbour_seed_fixture_test.go",
         "neighbour_seed_test.go",
         "shape_fixture_test.go",
@@ -2328,6 +2331,7 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 

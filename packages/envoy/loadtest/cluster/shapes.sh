@@ -1035,6 +1035,23 @@ shape_warmup_plan() {
   note "shape: the clone's data cache is on, so the measured replay and its neighbour load warm up for at least $SHAPE_WARMUP_S s and at most $SHAPE_CACHE_WARMUP_SECONDS s, until $SHAPE_WARMUP_END_FILE is in the runner pod $RUNNER_POD; touch it once the cache grows by under 1% in 10 minutes: kubectl -n $NS exec $RUNNER_POD -c runner -- touch $SHAPE_WARMUP_END_FILE"
 }
 
+# Cloud SQL's agent, a superuser whose sessions no login of ours may end, opens sessions on every
+# database each 30 s, so a drop is tried again while one holds the database.
+DATABASE_FREE_SECONDS=600 DATABASE_FREE_POLL=2
+
+drop_when_free() {
+  local db=$1 log=$2 out rc until
+  until=$(($(now) + DATABASE_FREE_SECONDS))
+  while :; do
+    rc=0
+    out=$(sql_pod_psql 600 dispatch -c "drop database \"$db\" with (force)" 2>&1) || rc=$?
+    printf '%s\n' "$out" >>"$log"
+    [ "$rc" != 0 ] || return 0
+    [[ $out == *"is being accessed by other users"* || $out == *"permission denied to terminate process"* ]] && (($(now) < until)) || return "$rc"
+    sleep "$DATABASE_FREE_POLL"
+  done
+}
+
 shape_drop_neighbours() {
   local log=$RUN_DIR/logs/shape-drop-neighbours.log dbs db rc=0
   sql_pod_up "shape --drop-neighbours"
@@ -1049,7 +1066,7 @@ shape_drop_neighbours() {
       die "shape: the clone lists '$db' as a neighbour database, which is no name neighbour-seed makes; nothing was dropped after it"
     }
     note "shape: dropping the neighbour database $db (--drop-neighbours, an alone run)"
-    sql_pod_psql 600 dispatch -c "drop database \"$db\" with (force)" >>"$log" 2>&1 || rc=$?
+    drop_when_free "$db" "$log" || rc=$?
     ((rc == 0)) || {
       restore_delete
       die "shape: dropping $db ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
