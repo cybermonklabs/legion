@@ -340,6 +340,9 @@ A fact passes through one pipeline:
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
 
+- Each Go write of a session's row also writes the row of its id and the references of its blobs, by the rules of Oh My Pi's store and in the same transaction, where the database holds those tables (`keys` in `internal/ompsessions/ompsessions.go`).
+  Oh My Pi and Legion find a session by the first, and Oh My Pi keeps a blob by the second.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.
