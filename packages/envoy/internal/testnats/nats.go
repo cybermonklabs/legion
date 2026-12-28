@@ -3,6 +3,7 @@
 package testnats
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -965,6 +966,29 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 	return before, after
 }
 
+// FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
+// own disk, so that s can read none of them, or, the second time, with each whole again.
+func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
+	t.Helper()
+	s.Stop(t)
+	path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
+	block, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the stream's first message block: %v", err)
+	}
+	for _, body := range bodies {
+		at := bytes.Index(block, body[1:])
+		if at < 1 {
+			t.Fatalf("the stream's first message block holds no %s", body)
+		}
+		block[at-1] ^= 0xff
+	}
+	if err := os.WriteFile(path, block, 0o640); err != nil {
+		t.Fatalf("write the stream's first message block: %v", err)
+	}
+	s.Start(t)
+}
+
 func (s *Server) address() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1317,6 +1341,8 @@ func ListenOn(opts *natsserver.Options, host string) {
 	}
 }
 
+const noLoginLimit = float64(unbounded / time.Second)
+
 func serverOptions(path string, serverArgs []string, store, host string, authentication natsserver.Authentication, options ...startSettings) (*natsserver.Options, error) {
 	var settings startSettings
 	if len(options) != 0 {
@@ -1342,9 +1368,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	opts.Port = -1
 	opts.HTTPPort = -1
 	opts.StoreDir = store
+	opts.JetStreamMaxStore = cmp.Or(opts.JetStreamMaxStore, int64(LargeFileStoreLimit))
 	opts.NoSigs = true
 	opts.ConfigFile = path
 	opts.CustomClientAuthentication = authentication
+	if opts.AuthTimeout == 0 {
+		opts.AuthTimeout = noLoginLimit
+	}
 	if opts.LameDuckDuration == 0 && opts.LameDuckGracePeriod == 0 {
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
@@ -1364,11 +1394,14 @@ type logCapture struct {
 	fatal                      bool
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
+	outOfRoom                  error
 }
 
 const (
-	jetStreamStarting = "Starting JetStream"
-	clientsListening  = "Listening for client connections"
+	jetStreamStarting  = "Starting JetStream"
+	jetStreamOutOfRoom = "JetStream out of "
+	noRoomForAWrite    = "no space left"
+	clientsListening   = "Listening for client connections"
 )
 
 func (c *logCapture) write(level, format string, args ...any) {
@@ -1381,7 +1414,15 @@ func (c *logCapture) write(level, format string, args ...any) {
 		c.jetStreamFrom = observeBegin()
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
 		c.jetStreamTo = observeBegin()
+	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
+		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
 	}
+}
+
+func (c *logCapture) memoryWhenOutOfRoom() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.outOfRoom
 }
 
 func (c *logCapture) Noticef(format string, args ...any) { c.write("INF", format, args...) }
@@ -1671,7 +1712,11 @@ func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*n
 
 func timedOut(err error) bool {
 	var timeout net.Error
-	return errors.As(err, &timeout) && timeout.Timeout()
+	return errors.As(err, &timeout) && timeout.Timeout() || loginTimedOut(err)
+}
+
+func loginTimedOut(err error) bool {
+	return err != nil && strings.EqualFold(err.Error(), "nats: "+natsserver.ErrAuthTimeout.Error())
 }
 
 func endDial(end waitEnd) natsgo.Option {

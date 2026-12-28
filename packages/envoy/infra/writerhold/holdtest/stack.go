@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -248,26 +247,16 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	return s
 }
 
-// StartCluster starts a hub of three members under the auth callout's keys and static's users, their
-// stores in memory where the platform has a memory filesystem to give: a hold restarts each member,
-// and each start waits for its store's writes.
+// StartCluster starts a hub of three members under the auth callout's keys and static's users.
 func StartCluster(t testing.TB, keys testnats.CalloutKeys, static ...testnats.StaticUser) *testnats.Cluster {
 	t.Helper()
-	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	return start(t, 3, keys, static...)
+	return testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, static...)
 }
 
-// StartClusterConfig starts a hub of n members under config, their stores as StartCluster's.
+// StartClusterConfig starts a hub of n members under config.
 func StartClusterConfig(t testing.TB, n int, config string) *testnats.Cluster {
 	t.Helper()
-	start := testnats.LargeFileStoreLimit.StartClusterConfig
-	if runtime.GOOS == "linux" {
-		start = testnats.LargeFileStoreLimit.StartClusterConfigOnMemoryFilesystem
-	}
-	return start(t, n, config)
+	return testnats.LargeFileStoreLimit.StartClusterConfig(t, n, config)
 }
 
 // startAuth starts an auth service on the stack's hub with deps: the stack's keys as seed files and

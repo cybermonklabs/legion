@@ -35,7 +35,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config, nil)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -47,7 +47,7 @@ func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 // password are letters and digits alone: each is written into the route URLs as it is.
 func StartClusterRouteAuth(t testing.TB, n int, user, password, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config, newRouteAuth(t, user, password))
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config, newRouteAuth(t, user, password))
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -79,7 +79,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config, nil)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config, nil)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
@@ -117,7 +117,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 func (l FileStoreLimit) StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, config, nil)
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, config, nil)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -174,7 +174,15 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
-	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		stopClusterInCleanup(t, cluster.Servers)
+		requireStoresWithinRoom(t, parent)
+	})
 	return cluster
 }
 

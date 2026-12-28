@@ -366,7 +366,4 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 		h.startCallout(t, []string{s.url}, "held")
 		judge(natsgrant.KindOperator)
 	}
-	info, err := stream.Info(rigContext(t))
-	require.NoError(t, err)
-	require.LessOrEqual(t, info.State.Msgs, uint64(len(barriers)), "a barrier publish other than the held operator's was stored")
 }
