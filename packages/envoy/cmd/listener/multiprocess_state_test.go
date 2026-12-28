@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -149,6 +150,30 @@ func (p *mpPublisher) stored(t *testing.T, bucket, key string) map[string]any {
 	return value
 }
 
+// pauseWatches stops bucket's deliveries to the watches that stand on it, so each pod's copy keeps
+// the rows it holds until that pod reads the bucket or writes it itself.
+func (p *mpPublisher) pauseWatches(t *testing.T, bucket string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	streams, err := jetstream.New(p.client.Conn)
+	if err != nil {
+		t.Fatalf("open JetStream to pause %s's watches: %v", bucket, err)
+	}
+	stream, err := streams.Stream(ctx, "KV_"+bucket)
+	if err != nil {
+		t.Fatalf("open %s's stream to pause its watches: %v", bucket, err)
+	}
+	watches := stream.ConsumerNames(ctx)
+	for name := range watches.Name() {
+		if _, err := stream.PauseConsumer(ctx, name, time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("pause %s's watch %s: %v", bucket, name, err)
+		}
+	}
+	if err := watches.Err(); err != nil {
+		t.Fatalf("list %s's watches: %v", bucket, err)
+	}
+}
+
 // A frame a pod delivered and was killed before it could acknowledge reaches its session at most
 // twice, under its own event id, and the repeat comes inside the hard take-over bound. The
 // active pod relays a message to session S, S answers it, and the pod is SIGKILLed before the
@@ -221,15 +246,15 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	t.Logf("the send answered in %s and the role set in %s", send.took.Round(time.Millisecond), claim.took.Round(time.Millisecond))
 }
 
-// The 250 ms relay delay keeps the standby's copy behind the active pod's write. Reading the
-// claimant again before refreshing it would still fit the claim's deadline, so the row checks
-// the wire count and verifies that the standby actually held the older host before the claim.
+// The buckets' watches are paused, so the standby's copy trails the active pod's write for as long
+// as the row needs. A slow link would make it trail too, but each of the role claim's trips would
+// then spend some of its 3.5 s budget, which a busy machine overruns. Reading the claimant again
+// before refreshing it would still fit that budget, so the row checks the wire count.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
-	// Not parallel: the role set's round trips over the standby's 250 ms link must land before the
+	t.Parallel()
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
-	b.relay.delay(250 * time.Millisecond)
 	publisher := mpConnectPublisher(t, uri)
 
 	t.Run("a topic", func(t *testing.T) {
@@ -239,7 +264,11 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 		mpEventually(t, 10*time.Second, b.instance+" to hold "+sessionID+"'s interest", func() bool {
 			return slices.Contains(b.cachedTopics(sessionID), first)
 		})
+		publisher.pauseWatches(t, bus.InterestBucket)
 		a.subscribe(t, mpOnConsumer(t, fmt.Sprintf(`{"session_id":%q,"topics":[%q],"self_subscribed":true}`, sessionID, added)))
+		if topics := b.cachedTopics(sessionID); !slices.Contains(topics, first) || slices.Contains(topics, added) {
+			t.Fatalf("%s's cache holds %v for %s right before the heartbeat, want %s and not %s: it no longer trails %s's write", b.instance, topics, sessionID, first, added, a.instance)
+		}
 		b.subscribe(t, heartbeat)
 		stored := publisher.stored(t, bus.InterestBucket, sessionID)
 		topics, _ := stored["topics"].([]any)
@@ -259,6 +288,7 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 			row := b.cachedSession(sessionID)
 			return row != nil && row["host"] == "example-host-a"
 		})
+		publisher.pauseWatches(t, bus.SessionBucket)
 		register("example-host-b")
 		if row := b.cachedSession(sessionID); row == nil || row["host"] != "example-host-a" {
 			t.Fatalf("%s's cache holds %v for %s right before the role set, want example-host-a: it no longer trails %s's write of example-host-b", b.instance, row, sessionID, a.instance)
