@@ -1,11 +1,17 @@
 package githubrate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -131,6 +137,170 @@ func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 			t.Fatalf("took holds\n%+v\nwant\n%+v", taken, want)
 		}
 	}
+}
+
+// counterHold is how long the counter holds an installation after one answer, and the cause it
+// names; a zero counterHold holds nothing.
+type counterHold struct {
+	wait  time.Duration
+	cause Cause
+}
+
+func (h counterHold) String() string {
+	if h.cause == "" {
+		return "no hold"
+	}
+	return fmt.Sprintf("a hold of %s (%s)", h.wait, h.cause)
+}
+
+// TestTheCountersHoldTakesTheRulesReading: GitHub answers a call of a registered installation's
+// token, and the counter holds that installation by the refusal rule's reading of the answer
+// (HoldOf), with no classifier of its own, until the latest of: the Retry-After of any 4xx but a
+// 401; the reset of any 4xx but a 401 that shows X-RateLimit-Remaining 0 and an X-RateLimit-Reset;
+// the rule's own hold of a secondary refusal, of an unclassified 429, or of a primary refusal that
+// names no reset (its Retry-After, else a minute); and a minute for an unclassified 403 or 422
+// whose body mentions a rate limit. A refusal of no rate (a 401, a 403 of a non-rate message) holds
+// by the first two alone, and a 401 by neither, since its headers describe the caller's address. A
+// hold that ends at a reset names the primary limit as its cause, and any other the secondary
+// limit. No answer is held for less than it was before this rule (today, in each row), and the
+// rule's census of each answer is unchanged: a permission's 403 is still counted as one, whatever
+// its hold. The named reverts: githubrate-counter-hold-by-its-own-classifier,
+// githubrate-counter-hold-ignores-retry-after, githubrate-counter-hold-drops-the-reset-floor,
+// githubrate-counter-hold-floors-take-401 and githubrate-counter-hold-drops-the-unclassified-floor.
+func TestTheCountersHoldTakesTheRulesReading(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
+	reset := strconv.FormatInt(now.Add(600*time.Second).Unix(), 10)
+	const (
+		permission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
+		primary    = `{"message":"API rate limit exceeded for installation ID 7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
+		secondary  = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+		validation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}]}`
+	)
+	none := counterHold{}
+	secondaryFor := func(wait time.Duration) counterHold { return counterHold{wait, CauseSecondaryLimit} }
+	untilReset := counterHold{600 * time.Second, CausePrimaryLimit}
+	for _, row := range []struct {
+		name         string
+		status       int
+		header       http.Header
+		body         string
+		today, after counterHold
+		// census is the rule's lines for the answer, each its class, its kind or gap; nil
+		// asserts none. censusPending marks the row whose census waits on the rule's non-rate
+		// exclusion reading a 403's message before its errors, which asserts no census yet.
+		census        []string
+		censusPending bool
+	}{
+		{"(1) a permission 403 with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}}, permission,
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"kind=permission"}, false},
+		{"(2) a headerless 403 naming the installation's limit", http.StatusForbidden, http.Header{}, primary,
+			secondaryFor(time.Minute), secondaryFor(time.Minute), []string{"class=primary"}, false},
+		{"(3) a headerless 429 whose body is no JSON", http.StatusTooManyRequests, http.Header{}, "no",
+			secondaryFor(time.Minute), secondaryFor(time.Minute), []string{"class=unclassified", "gap"}, false},
+		{"a 401 with Retry-After 120", http.StatusUnauthorized, http.Header{"Retry-After": {"120"}}, `{"message":"Bad credentials"}`,
+			none, none, []string{"kind=unauthorized"}, false},
+		{"a 404 with Retry-After 120", http.StatusNotFound, http.Header{"Retry-After": {"120"}}, `{"message":"Not Found"}`,
+			none, secondaryFor(120 * time.Second), nil, false},
+		{"a 403 with none remaining and no reset, naming the installation's limit", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, none, secondaryFor(time.Minute), []string{"class=primary"}, false},
+		{"a 403 with none remaining and a reset in 600s, naming the installation's limit", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, primary, none, untilReset, []string{"class=primary"}, false},
+		{"a permission 403 with none remaining and a reset in 600s", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, permission, none, untilReset, []string{"kind=permission"}, false},
+		{"a 403 with none remaining and a reset in 600s, naming the secondary limit, with no Retry-After", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, secondary,
+			counterHold{600 * time.Second, CauseSecondaryLimit}, untilReset, []string{"class=primary"}, false},
+		{"a headerless 403 of an undocumented message that mentions a rate limit", http.StatusForbidden, http.Header{},
+			`{"message":"Repository rate limit reached for this integration"}`, secondaryFor(time.Minute), secondaryFor(time.Minute),
+			[]string{"class=unclassified"}, false},
+		{"a headerless 403 of an undocumented message that mentions no rate limit", http.StatusForbidden, http.Header{},
+			`{"message":"Repository access blocked"}`, none, none, []string{"class=unclassified"}, false},
+		{"a headerless 403 of admin rights", http.StatusForbidden, http.Header{}, `{"message":"Must have admin rights to Repository."}`,
+			none, none, []string{"kind=permission"}, false},
+		{"a secondary 403 with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"4000"}}, secondary,
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
+		{"a 403 with none remaining, a reset in 600s and Retry-After 30, naming the installation's limit", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}, "Retry-After": {"30"}}, primary, none, untilReset,
+			[]string{"class=primary"}, false},
+		{"a 404 with none remaining and a reset in 600s", http.StatusNotFound, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
+			`{"message":"Not Found"}`, none, untilReset, nil, false},
+		{"a 401 with none remaining and a reset in 600s", http.StatusUnauthorized, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
+			`{"message":"Bad credentials"}`, none, none, []string{"kind=unauthorized"}, false},
+		{"a permission 403 whose errors name a limit, with Retry-After 120", http.StatusForbidden, http.Header{"Retry-After": {"120"}},
+			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`,
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), nil, true},
+		{"a headerless 422 of a validation failure", http.StatusUnprocessableEntity, http.Header{}, validation, none, none, nil, false},
+		{"a 422 with Retry-After 120", http.StatusUnprocessableEntity, http.Header{"Retry-After": {"120"}}, validation,
+			secondaryFor(120 * time.Second), secondaryFor(120 * time.Second), []string{"class=secondary"}, false},
+		{"a 200 with none remaining and a reset in 600s", http.StatusOK, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}},
+			`{"id":1}`, none, none, nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if row.today.cause != "" && (row.after.cause == "" || row.after.wait < row.today.wait) {
+				t.Fatalf("the row holds %s after the change and %s before it; no answer may hold less than it did", row.after, row.today)
+			}
+			url := refusingServer(t, row.status, row.header, row.body)
+			counter := NewCounterWithClock(func() time.Time { return now })
+			var logged bytes.Buffer
+			counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&logged, nil)), func() time.Time { return now }))
+			counter.Register("ghs_seven", "7")
+			accumulator := NewAccumulator()
+			counter.SetAccumulator(accumulator, true)
+			client := &http.Client{Transport: counter.Transport("", nil)}
+			call(t, client, url+"/repos/acme/widgets", "Bearer ghs_seven", "ci_reconcile")
+			var got counterHold
+			if until := counter.SecondaryUntil("7"); !until.IsZero() {
+				got.wait = until.Sub(now)
+			}
+			_, taken := accumulator.Take("7")
+			switch {
+			case len(taken) > 1:
+				t.Fatalf("the counter took the holds %+v for one answer; want one at most", taken)
+			case len(taken) == 1:
+				got.cause = taken[0].Cause
+				if !taken[0].Until.Equal(now.Add(got.wait)) || !taken[0].StartedAt.Equal(now) {
+					t.Errorf("the counter's hold %+v runs from %s to %s; want it from %s to the installation's SecondaryUntil, %s",
+						taken[0], taken[0].StartedAt, taken[0].Until, now, now.Add(got.wait))
+				}
+			case got.wait != 0:
+				t.Errorf("the counter holds installation 7 until %s and took no hold", now.Add(got.wait))
+			}
+			if got != row.after {
+				t.Errorf("the counter holds installation 7 by %s; want %s (before this rule, %s)", got, row.after, row.today)
+			}
+			if row.censusPending {
+				return
+			}
+			if census := censusLines(t, logged.String()); !slices.Equal(census, row.census) {
+				t.Errorf("the rule's census of the answer is %q; want %q:\n%s", census, row.census, logged.String())
+			}
+		})
+	}
+}
+
+// censusLines are the refusal lines written to text, each a JSON line, as class=<class> for
+// github_quota_refusal, kind=<kind> for github_quota_non_rate_refusal and gap for
+// github_quota_inspection_gap.
+func censusLines(t *testing.T, text string) []string {
+	t.Helper()
+	var census []string
+	for line := range strings.Lines(text) {
+		var written map[string]any
+		if err := json.Unmarshal([]byte(line), &written); err != nil {
+			t.Fatalf("the line %q is no JSON: %v", line, err)
+		}
+		switch written["msg"] {
+		case QuotaRefusalMsg:
+			census = append(census, fmt.Sprint("class=", written["class"]))
+		case QuotaNonRateRefusalMsg:
+			census = append(census, fmt.Sprint("kind=", written["kind"]))
+		case QuotaInspectionGapMsg:
+			census = append(census, "gap")
+		}
+	}
+	return census
 }
 
 func TestOneContinuousHoldIsOneHoldID(t *testing.T) {

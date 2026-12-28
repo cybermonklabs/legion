@@ -464,8 +464,8 @@ func TestACountedRateLimitReadsRefusalIsReadByTheRule(t *testing.T) {
 // refusal, else a Retry-After a secondary one, else a message that names a limit names it. Such a
 // 422 writes one github_quota_refusal of its class, from LogRefusal and from the counter's
 // observer alike, and the counter holds the token's installation for it as it holds it for a 403
-// of the same headers and body: for its Retry-After, or a minute for a secondary message, and not
-// at all for a primary refusal. A 422 of a validation failure, with requests remaining and no
+// of the same headers and body: for its Retry-After, or a minute for a secondary message or a
+// primary refusal that names no reset. A 422 of a validation failure, with requests remaining and no
 // Retry-After, is no refusal: it writes no line (no rate refusal, no non-rate refusal, no gap) and
 // holds nothing. The named revert: githubrate-rule-drops-the-422-branch.
 func TestAGitHub422IsARateRefusalOnlyOnItsRateEvidence(t *testing.T) {
@@ -492,7 +492,7 @@ func TestAGitHub422IsARateRefusalOnlyOnItsRateEvidence(t *testing.T) {
 		class  string
 		hold   time.Duration
 	}{
-		{"a 422 with no request remaining", answered("X-Ratelimit-Remaining", "0"), validation, "primary", 0},
+		{"a 422 with no request remaining", answered("X-Ratelimit-Remaining", "0"), validation, "primary", time.Minute},
 		{"a 422 with Retry-After", answered("Retry-After", "120", "X-Ratelimit-Remaining", "4000"), validation, "secondary", 2 * time.Minute},
 		{"a 422 naming the secondary limit", answered("X-Ratelimit-Remaining", "4000"),
 			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, "secondary", time.Minute},
