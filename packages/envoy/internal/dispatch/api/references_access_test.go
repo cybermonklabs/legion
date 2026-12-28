@@ -233,9 +233,6 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		}
 		without := referencesAccessArm{world: world.Without(), client: client}
 		without.world.Seed(t, client, database)
-		if !world.Seeded() {
-			t.Fatal("the full seed ended before it was whole")
-		}
 		apitest.PrepareReferencesAccessScalars(t, full.world, without.world)
 		compare(t, full, without)
 	})

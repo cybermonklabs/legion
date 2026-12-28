@@ -207,8 +207,8 @@ func (w *ReferencesAccessWorld) Without() *ReferencesAccessWorld {
 
 // Seed writes the world into the database client's server serves. The seeds of a full world and of the
 // world without the second reader's rows run at once, each on its own goroutine: the second takes the
-// address of a row only the first writes when the first has written it, and fails where the first ends
-// without it.
+// address of a row only the first writes when the first has written it, labels its values once the first
+// is whole, and fails where the first ends without either.
 func (w *ReferencesAccessWorld) Seed(t testing.TB, client Client, database ReferencesAccessDatabase) {
 	t.Helper()
 	defer w.update(func() { w.ended = true })
@@ -221,9 +221,6 @@ func (w *ReferencesAccessWorld) Seed(t testing.TB, client Client, database Refer
 	s.finish()
 	w.update(func() { w.finished = true })
 }
-
-// Seeded waits until Seed ends and reports whether it wrote the whole world.
-func (w *ReferencesAccessWorld) Seeded() bool { return w.await(func() bool { return w.finished }) }
 
 func (w *ReferencesAccessWorld) update(write func()) {
 	w.mu.Lock()
@@ -461,6 +458,9 @@ func (s *referencesAccessSeeder) finish() {
 	s.t.Helper()
 	world := s.world
 	s.labelBlocks()
+	if s.without && !world.full.await(func() bool { return world.full.finished }) {
+		s.t.Fatal("the full seed ended before it was whole")
+	}
 	world.scalars = scalarsFromInventory(s.inventoryScalars())
 	if world.full == world && world.seed == referencesAccessSeed {
 		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
