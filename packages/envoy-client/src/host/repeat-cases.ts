@@ -122,6 +122,42 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     repeats: true,
   },
   {
+    name: "the same attempt in another mode under an event id and a key of its own",
+    held: POST,
+    next: {
+      ...POST,
+      eventId: "post-1-aside",
+      dedupeKey: "dispatch:message:1-aside",
+      person: { ...PERSON, mode: "aside" },
+    },
+    hours: 100,
+    repeats: true,
+  },
+  {
+    name: "the same attempt with its edit time written in another way",
+    held: POST,
+    next: {
+      ...POST,
+      eventId: "post-1-respelled",
+      dedupeKey: "dispatch:message:1-respelled",
+      person: { ...PERSON, edited_at: "2026-12-27T13:59:00.000+02:00" },
+    },
+    hours: 100,
+    repeats: true,
+  },
+  {
+    name: "the same comment sent to another recipient that this session also is",
+    held: POST,
+    next: {
+      ...POST,
+      eventId: "post-1-role",
+      dedupeKey: "dispatch:message:1-role",
+      person: { ...PERSON, target: "role:reviewer" },
+    },
+    hours: 1,
+    repeats: false,
+  },
+  {
     name: "a person's Retry under the same key",
     held: POST,
     next: RETRY,

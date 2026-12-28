@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery } from "./identity";
+import { decideDelivery, type HandledIdentity, type PersonIdentity } from "./identity";
 import {
   computeLegacyTakeover,
   decideCommand,
   identityFromCard,
+  type LegacyTakeoverInput,
   needsLegacyTakeover,
 } from "./legacy-takeover";
-import { projectRecords } from "./records";
-import { BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
+import { type CommandPayload, type HostRecord, projectRecords } from "./records";
+import { ANSWER, BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
 import { savedFollows } from "./saved-follows";
 
 const initialSource = { source: "replay", incarnation: "old-a", fingerprint: "bytes-a" };
@@ -24,7 +25,7 @@ describe("legacy takeover computation", () => {
       sessionMail: true,
       eventId: "printed-a",
       sender: "sender-a",
-      words: "exact words",
+      words: JSON.stringify([null, "exact words"]),
     });
     expect(identityFromCard(BINDING, `someone said:\n${text}`)).toBeUndefined();
     const result = computeLegacyTakeover({
@@ -47,7 +48,7 @@ describe("legacy takeover computation", () => {
           sessionMail: true,
           eventId: "printed-a",
           sender: "sender-a",
-          words: "exact words",
+          words: JSON.stringify([null, "exact words"]),
         },
         undefined,
         T0
@@ -228,11 +229,133 @@ describe("legacy takeover computation", () => {
     expect(decideCommand(view, PERSON, T0 + 1).kind).toBe("result-not-known");
     const fresh = {
       ...PERSON,
+      eventId: "event-new-command",
       dedupeKey: "dispatch:new-command",
       person: { ...PERSON.person, id: "new-command" },
     };
     expect(decideCommand(view, fresh, undefined).kind).toBe("result-not-known");
     expect(decideCommand(view, fresh, T0 - 1).kind).toBe("result-not-known");
     expect(decideCommand(view, fresh, T0 + 1).kind).toBe("launch");
+  });
+
+  const inMode = (mode: "aside" | "steer", attempt: number): HandledIdentity => ({
+    sessionId: BINDING.sessionId,
+    source: "dispatch",
+    eventId: attempt === 1 ? undefined : `retry-${mode}`,
+    dedupeKey: `agent.${BINDING.sessionId}.${PERSON.person.id}:${mode}`,
+    person: { ...PERSON.person, mode, attempt },
+  });
+  const takenOver = (input: Pick<LegacyTakeoverInput, "commands" | "people">) =>
+    found(
+      projectRecords(
+        BINDING,
+        found(
+          computeLegacyTakeover({
+            binding: BINDING,
+            view: empty(),
+            now: T0,
+            checkpoint: { sources },
+            follows: { kind: "retain" },
+            rows: [],
+            ...input,
+          })
+        )
+      )
+    );
+
+  test("a message that today's release took hides its Retry in either mode for 72 hours", () => {
+    const evidence = { kind: "take", source: "take", fingerprint: "uuid-a", takenAt: T0 } as const;
+    const people = (["aside", "steer"] as const).map((mode) => ({
+      identity: inMode(mode, 1),
+      evidence,
+    }));
+    const view = takenOver({ people, commands: [] });
+    for (const mode of ["aside", "steer"] as const) {
+      const again = inMode(mode, 2);
+      expect(decideDelivery(view, again, undefined, T0 + 71 * HOUR).kind).toBe("handled");
+      expect(decideDelivery(view, again, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
+    }
+  });
+
+  test.each([
+    ["started", "result-not-known"],
+    ["answered", "answered"],
+  ] as const)(
+    "a command that today's release %s does not launch for a Retry in either mode",
+    (state, decision) => {
+      const commands = (["aside", "steer"] as const).map((mode): CommandPayload => {
+        const command = { identity: inMode(mode, 1), command: "!once" };
+        return state === "answered" ? { ...command, state, answer: ANSWER } : { ...command, state };
+      });
+      const view = takenOver({ people: [], commands });
+      for (const mode of ["aside", "steer"] as const)
+        expect(decideCommand(view, inMode(mode, 2), T0 + 1).kind).toBe(decision);
+    }
+  );
+});
+
+describe("a command and the other copies of its attempt", () => {
+  const under = (id: string, person: Partial<PersonIdentity>): HandledIdentity => ({
+    ...PERSON,
+    eventId: `event-${id}`,
+    dedupeKey: `dispatch:comment:${id}`,
+    person: { ...PERSON.person, ...person },
+  });
+  const otherMode = under("mode", { mode: "steer" });
+  const corrected = under("corrected", { edited_at: "2026-12-27T12:01:00Z" });
+  const retry = under("retry", { attempt: 2 });
+  const begun: HostRecord = {
+    format: 1,
+    required: true,
+    ...BINDING,
+    id: "initial",
+    recordedAt: T0 - 1,
+    kind: "initialization",
+    payload: { firstUpgradedAt: T0 - 1, checkpoint: { sources: [] } },
+  };
+  const saved = (
+    id: string,
+    identity: HandledIdentity,
+    state: "queued" | "started" | "answered"
+  ): HostRecord => ({
+    format: 1,
+    required: true,
+    ...BINDING,
+    id,
+    recordedAt: T0,
+    kind: "command-state",
+    payload:
+      state === "answered"
+        ? { identity, command: "!once", state, answer: ANSWER }
+        : { identity, command: "!once", state },
+  });
+
+  test.each([
+    ["queued", "in another mode", otherMode, "launch"],
+    ["started", "in another mode", otherMode, "result-not-known"],
+    ["answered", "in another mode", otherMode, "answered"],
+    ["queued", "with corrected words", corrected, "launch"],
+    ["started", "with corrected words", corrected, "result-not-known"],
+    ["answered", "with corrected words", corrected, "result-not-known"],
+    ["started", "as a Retry under a key of its own", retry, "launch"],
+  ] as const)(
+    "a command that was %s and comes again %s is decided as its attempt was",
+    (state, _, next, decision) => {
+      const view = found(projectRecords(BINDING, [begun, saved("first", PERSON, state)]));
+      expect(decideCommand(view, next, T0 + 1).kind).toBe(decision);
+    }
+  );
+
+  test("a copy that is saved as queued does not hide that the command started", () => {
+    const view = found(
+      projectRecords(BINDING, [
+        begun,
+        saved("first", PERSON, "started"),
+        saved("second", otherMode, "queued"),
+      ])
+    );
+    expect([...view.commands.values()].map(({ state }) => state)).toEqual(["started"]);
+    for (const next of [PERSON, otherMode, corrected])
+      expect(decideCommand(view, next, T0 + 1).kind).toBe("result-not-known");
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import type { HandledIdentity } from "./identity";
 import { createDeliveryCoordinator, type DeliveryRequest } from "./record-delivery";
-import type { ConfirmedHostRecords, ConfirmedOutcome, HostRecord } from "./records";
+import type { CommandPayload, ConfirmedHostRecords, ConfirmedOutcome, HostRecord } from "./records";
 import {
   ANSWER,
   BINDING,
@@ -54,28 +55,49 @@ describe("durable command boundaries", () => {
       records: store.open(),
       now: () => T0 + 73 * HOUR,
     });
-    let recovered = 0;
-    const outcome = await restarted.deliver({
-      binding: BINDING,
-      identity: { ...PERSON, eventId: "attempt-2", person: { ...PERSON.person, attempt: 2 } },
-      command: { text: "!once", authoritativeCreatedAt: T0 + 73 * HOUR },
-      effect: () => {
-        launches += 1;
-        return immediate(answer);
-      },
-      recoverCommand: (command) => {
-        expect(command.state).toBe("started");
-        recovered += 1;
-        return immediate({
-          kind: "answered-command",
-          shown: false,
-          answer: { ...ANSWER, commandOutcome: "not-known" },
-        });
-      },
-    }).effect;
-    expect(outcome.kind).toBe("answered-command");
-    expect(launches).toBe(1);
-    expect(recovered).toBe(1);
+    const again: readonly [HandledIdentity, CommandPayload["state"]][] = [
+      [{ ...PERSON, eventId: "attempt-2", person: { ...PERSON.person, attempt: 2 } }, "started"],
+      [
+        {
+          ...PERSON,
+          eventId: "other-mode",
+          dedupeKey: "dispatch:comment:other-mode",
+          person: { ...PERSON.person, mode: "steer" },
+        },
+        "started",
+      ],
+      [
+        {
+          ...PERSON,
+          eventId: "corrected",
+          dedupeKey: "dispatch:comment:corrected",
+          person: { ...PERSON.person, edited_at: "2026-12-27T12:01:00Z" },
+        },
+        "result-not-known",
+      ],
+    ];
+    for (const [identity, state] of again) {
+      let recovered = 0;
+      const outcome = await restarted.deliver({
+        binding: BINDING,
+        identity,
+        command: { text: "!once", authoritativeCreatedAt: T0 + 73 * HOUR },
+        effect: () => {
+          launches += 1;
+          return immediate(answer);
+        },
+        recoverCommand: (command) => {
+          expect(command.state).toBe(state);
+          recovered += 1;
+          return immediate({ kind: "failed", shown: false, reason: "told as not known" });
+        },
+      }).effect;
+      expect({ kind: outcome.kind, launches, recovered }).toEqual({
+        kind: "failed",
+        launches: 1,
+        recovered: 1,
+      });
+    }
   });
 
   test.each([

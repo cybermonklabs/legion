@@ -440,13 +440,16 @@ function printedCard(identity: HandledIdentity): string {
 
 /** What the line of a message alone says of its second copy, after a kill between the line and its record. */
 export function repeatLineConformance(factory: RepeatLineFactory): void {
-  const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => ({
-    ...identity,
-    sessionId,
-    ...(identity.person === undefined
-      ? {}
-      : { person: { ...identity.person, target: `session:${sessionId}` } }),
-  });
+  const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => {
+    const { person } = identity;
+    const target =
+      person?.target === `session:${identity.sessionId}` ? `session:${sessionId}` : person?.target;
+    return {
+      ...identity,
+      sessionId,
+      ...(person === undefined || target === undefined ? {} : { person: { ...person, target } }),
+    };
+  };
   const leave = async (
     harness: RepeatLineHarness,
     line: HandledIdentity,

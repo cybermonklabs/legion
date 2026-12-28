@@ -1,9 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery } from "./identity";
+import {
+  attemptKey,
+  decideDelivery,
+  type HandledIdentity,
+  type WordsKey,
+  wordsKey,
+} from "./identity";
 import {
   createRecordProjection,
   decodeHostRecord,
   encodeRecords,
+  type PersonRowAttribution,
   projectRecords,
   receiptCoversRow,
   sameRow,
@@ -247,10 +254,30 @@ describe("append only record projection", () => {
     );
     expect(decideDelivery(view, PERSON, undefined, T0).kind).toBe("unseen");
     expect(view.personRows.size).toBe(0);
-    expect(view.personAttributions.size).toBeGreaterThan(0);
+    const texts: readonly [HandledIdentity, PersonRowAttribution | undefined][] = [
+      [{ ...PERSON, person: { ...PERSON.person, mode: "steer" } }, ROW.person],
+      [{ ...PERSON, person: { ...PERSON.person, edited_at: "2026-12-27T12:01:00Z" } }, undefined],
+    ];
+    for (const [copy, attribution] of texts) {
+      expect(view.personAttributions.get(wordsKey(copy) as WordsKey)).toEqual(attribution);
+      expect(view.attempts.has(attemptKey(copy) ?? "")).toBe(true);
+    }
     expect(savedFollows(view).state).toEqual({ topics: ["R"] });
     expect(view.relayPositions.get("mail")).toBe(2);
     expect(view.gaps.size).toBe(1);
+  });
+
+  test("tells what became of a text by the copy that showed after one that was passed over", () => {
+    const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
+    const sent: HandledIdentity = { ...PERSON, person: { ...PERSON.person, mode: "steer" } };
+    const view = found(
+      projectRecords(BINDING, [
+        completion(PERSON, late, "late"),
+        completion(PERSON, late, "late-again"),
+        completion(sent, { kind: "conversation", shown: true, effect: EFFECT }, "shown"),
+      ])
+    );
+    expect(view.completionByAttempt.get(wordsKey(PERSON) as WordsKey)?.id).toBe("shown");
   });
 });
 

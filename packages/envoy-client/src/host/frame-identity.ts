@@ -60,7 +60,8 @@ export function frameIdentity(
       ? {
           sessionMail: true,
           sender: senderSession ?? source,
-          words: readInboundCard(rendered.content)?.said ?? rendered.content,
+          words:
+            readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content]),
         }
       : {}),
     eventId:

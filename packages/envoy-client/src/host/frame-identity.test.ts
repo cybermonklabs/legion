@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "../delivery";
+import { marksOf, personInputUuid } from "./card-correlation";
 import { frameIdentity } from "./frame-identity";
 import { decideDelivery, type HandledIdentity } from "./identity";
 import { computeLegacyTakeover, identityFromCard } from "./legacy-takeover";
@@ -231,6 +232,11 @@ describe("the words of a session's message", () => {
       { payload_summary: "approve", payload: structured },
       { payload_summary: "approve", payload: JSON.stringify({ ref: 2, checks: { failed: [] } }) },
     ],
+    [
+      "whether a payload stands beside it",
+      { payload_summary: "approve", payload: structured },
+      { payload_summary: `["approve",${structured}]` },
+    ],
   ])("differ where %s differs, so both messages show", (_, first, second) => {
     const held = arrives(mail(first)).identity;
     expect(afterItWasSeen(held, arrives(mail(first)).identity)).toBe("handled");
@@ -370,38 +376,118 @@ describe("a card that today's release showed", () => {
   });
 });
 
-test("a corrected text of the same attempt is new, and the text before it is a repeat of it", () => {
+const personPost = (edited_at: string | null, event_id: string): Fields => {
   const author = { id: "alice", kind: "user" };
-  const post = (edited_at: string | null, event_id: string) =>
-    arrives(
+  return mail({
+    event_id,
+    source: "dispatch",
+    source_session: undefined,
+    dedupe_key: `agent.${SESSION}.${event_id}`,
+    payload: JSON.stringify({
+      event: {
+        actor: author,
+        issue_key: null,
+        payload: {
+          author,
+          body: `the text of ${event_id}`,
+          created_at: "2026-12-27T11:59:00Z",
+          edited_at,
+          deliveries: [],
+          id: "44444444-4444-4444-8444-444444444444",
+          in_reply_to: null,
+          issue_key: null,
+          target: `session:${SESSION}`,
+        },
+        type: "message.created",
+      },
+      delivery: { attempt: 1, mode: "steer" },
+    }),
+  });
+};
+
+const mention = (): Fields =>
+  mail({
+    event_id: "comment-1",
+    source: "dispatch",
+    source_session: undefined,
+    dedupe_key: `agent.${SESSION}.comment-1`,
+    payload: JSON.stringify({
+      event: {
+        actor: { id: "alice", kind: "user" },
+        issue_key: "CORE-1",
+        payload: {
+          artifact_id: null,
+          artifact_name: "spec.md",
+          artifact_slug: "spec",
+          ask_id: null,
+          author: { id: "alice", kind: "user" },
+          body: "Look at the build.",
+          created_at: "2026-12-27T11:59:00Z",
+          edited_at: null,
+          deliveries: [],
+          id: "55555555-5555-4555-8555-555555555555",
+          issue_key: "CORE-1",
+          mentions: [],
+          project_key: "CORE",
+          reply_to: null,
+        },
+        type: "comment.created",
+      },
+      delivery: {
+        attempt: 1,
+        comment_id: "55555555-5555-4555-8555-555555555555",
+        mode: "aside",
+        target: "role:reviewer",
+      },
+    }),
+  });
+
+test("the marks and input UUIDs that a shipped build stored keep their form", () => {
+  const cards: readonly [Fields, string][] = [
+    [mail(), "f04e34816f11cf2b88ee57de 4976a77ded6368096e7ac5a4"],
+    [
       mail({
-        event_id,
-        source: "dispatch",
-        source_session: undefined,
-        dedupe_key: `agent.${SESSION}.${event_id}`,
-        payload: JSON.stringify({
-          event: {
-            actor: author,
-            issue_key: null,
-            payload: {
-              author,
-              body: `the text of ${event_id}`,
-              created_at: "2026-12-27T11:59:00Z",
-              edited_at,
-              deliveries: [],
-              id: "44444444-4444-4444-8444-444444444444",
-              in_reply_to: null,
-              issue_key: null,
-              target: `session:${SESSION}`,
-            },
-            type: "message.created",
-          },
-          delivery: { attempt: 1, mode: "steer" },
-        }),
-      })
-    ).identity;
-  const first = post(null, "post-1");
-  const corrected = post("2026-12-27T12:01:00Z", "post-2");
+        payload_summary: "approve",
+        payload: JSON.stringify({ ref: 1, checks: { failed: [] } }),
+      }),
+      "e5891e2d5705ee1b8c0ccb4a 014d0bfe9ec3d8b8e6d0af64",
+    ],
+    [github(), "22fa2addd9eb22482a3c6e6c 4e5320f5aa5f15a8d34074c5"],
+    [
+      personPost(null, "post-1"),
+      "ec6f2e587b15922858659856 3aefcb6b5b3114e81af11007 26b6c695a8c0ddc3d59ebb61",
+    ],
+    [
+      personPost("2026-12-27T12:01:00Z", "post-2"),
+      "20323effdc7174bbef253c4f b19c7babb64254fca713688f b7c00af284ccafe77e3846d2",
+    ],
+    [mention(), "17e99016b369fa9a77273c9b c791e493af725ac7b52c3143 61b10f343a17673e642b5206"],
+  ];
+  for (const [fields, marks] of cards)
+    expect(marksOf(arrives(fields).identity, "secret-a").join(" ")).toBe(marks);
+
+  const inputs: readonly [Fields, words: string, card: string][] = [
+    [
+      personPost(null, "post-1"),
+      "2b7e13f5-59d6-833f-a028-dca49a18000c",
+      "4b2b96a4-c7fd-8771-92dc-62ac0aca4349",
+    ],
+    [
+      personPost("2026-12-27T12:01:00Z", "post-2"),
+      "c7d8334f-7fc8-8304-85f5-0d2642e4511a",
+      "7cc62fd2-2f86-8a4d-bbec-ded153fda79c",
+    ],
+    [mention(), "2000e37b-e40a-8ff4-83c8-68c2d6869c41", "300b24e4-c90d-85b8-b47a-c81bc4eff4aa"],
+  ];
+  for (const [fields, words, card] of inputs) {
+    const { identity } = arrives(fields);
+    expect([personInputUuid(identity), personInputUuid(identity, "card")]).toEqual([words, card]);
+  }
+});
+
+test("a corrected text of the same attempt is new, and the text before it is a repeat of it", () => {
+  const first = arrives(personPost(null, "post-1")).identity;
+  const corrected = arrives(personPost("2026-12-27T12:01:00Z", "post-2")).identity;
   expect(first.person?.attempt).toBe(1);
   expect(afterItWasSeen(first, corrected)).toBe("unseen");
   expect(afterItWasSeen(corrected, first)).toBe("handled");

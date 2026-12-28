@@ -309,11 +309,14 @@ The projection retains records for the conversation's lifetime without count evi
 `repeats` in `host/identity` decides whether a copy is a repeat, from the names that `namesOf` gives.
 Source-bound event ids identify copies across delivery routes. A session publication also
 matches its sender and exact words. A person's exact attempt includes resource id, recipient,
-mode, attempt and text version; older text cannot reappear after a newer version was handled.
+attempt and text version; older text cannot reappear after a newer version was handled. The mode is
+no part of it, since Dispatch can send one attempt again in another mode. It counts only where the
+attempt was passed over: nobody saw it and it started nothing, so a copy in another mode shows.
 An identity of a comment says `direct` where the comment is a direct post, which a host handles as
 a message, and not a mention.
 A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
-or answered side question. A durably started or answered command never launches again.
+or answered side question. A durably started or answered command never launches again, and no
+other text of its attempt launches either.
 Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
 `knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
 

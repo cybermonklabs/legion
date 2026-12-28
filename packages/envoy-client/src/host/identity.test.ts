@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { decideDelivery, type HandledIdentity, heldAs, repeats } from "./identity";
+import {
+  decideDelivery,
+  type HandledIdentity,
+  heldAs,
+  type PersonIdentity,
+  repeats,
+} from "./identity";
 import { projectRecords } from "./records";
 import {
   ANSWER,
@@ -61,6 +67,11 @@ describe("source-bound handled identities", () => {
         },
         false,
       ],
+      [
+        { sessionId: "recipient-a", source: "github" },
+        { sessionId: "recipient-a", source: "github" },
+        false,
+      ],
     ];
     for (const [left, right, expected] of cases) {
       expect(repeatsForGood(left, right)).toBe(expected);
@@ -68,7 +79,7 @@ describe("source-bound handled identities", () => {
     }
   });
 
-  test("uses the exact comment target mode attempt tuple and confirmed display time", () => {
+  test("knows an attempt by its recipient and its number, and counts from the confirmed display time", () => {
     const shown = found(
       projectRecords(BINDING, [
         completion(PERSON, {
@@ -90,25 +101,17 @@ describe("source-bound handled identities", () => {
         eventId: "target-b-event",
         person: { ...PERSON.person, target: "role:reviewer" },
       },
-      {
-        ...PERSON,
-        eventId: "mode-btw-event",
-        person: { ...PERSON.person, mode: "btw" },
-      },
     ];
     for (const next of later) {
       expect(repeatsForGood(PERSON, next)).toBe(false);
       expect(decideDelivery(shown, next, undefined, T0 + 71 * HOUR).kind).toBe("handled");
       expect(decideDelivery(shown, next, undefined, T0 + 73 * HOUR).kind).toBe("unseen");
     }
-    expect(
-      decideDelivery(
-        shown,
-        { ...PERSON, eventId: "same-attempt-new-event" },
-        undefined,
-        T0 + 73 * HOUR
-      ).kind
-    ).toBe("handled");
+    for (const again of [
+      { ...PERSON, eventId: "same-attempt-new-event" },
+      { ...PERSON, eventId: "mode-btw-event", person: { ...PERSON.person, mode: "btw" as const } },
+    ])
+      expect(decideDelivery(shown, again, undefined, T0 + 73 * HOUR).kind).toBe("handled");
 
     const noAttempt: HandledIdentity = {
       sessionId: "recipient-a",
@@ -203,6 +206,30 @@ describe("a second copy of a message on record", () => {
     expect(decideDelivery(view, attempt(3), undefined, T0 + 71 * HOUR).kind).toBe("handled");
     expect(decideDelivery(view, attempt(3), undefined, T0 + 73 * HOUR).kind).toBe("unseen");
   });
+
+  test.each([
+    ["passed over", "unseen", { kind: "passed-over", shown: false, reason: "late" }],
+    ["withdrawn", "handled", { kind: "withdrawn", shown: false, reason: "a Stop took it back" }],
+    ["not known after a Stop", "handled", { kind: "stop-not-known", shown: false, answer: ANSWER }],
+    ["refused", "handled", { kind: "refused", shown: false, reason: "the queue is full" }],
+    ["a failure", "handled", { kind: "failed", shown: false, reason: "no answer" }],
+    ["an answered command", "handled", { kind: "answered-command", shown: false, answer: ANSWER }],
+    ["seen", "handled", seen],
+  ] as const)(
+    "an attempt that was %s hides a copy in its own mode, and one in another mode is %s",
+    (_, decision, outcome) => {
+      const view = found(projectRecords(BINDING, [completion(PERSON, outcome)]));
+      const again = (mode: PersonIdentity["mode"]) => {
+        const copy = { ...PERSON, eventId: `event-${mode}`, dedupeKey: `dispatch:comment:${mode}` };
+        const next = { ...copy, person: { ...PERSON.person, mode } };
+        return decideDelivery(view, next, undefined, T0 + HOUR).kind;
+      };
+      expect({ own: again(PERSON.person.mode), other: again("steer") }).toEqual({
+        own: "handled",
+        other: decision,
+      });
+    }
+  );
 
   test("knows the plain copy of a command's event once the command was answered", () => {
     const view = found(

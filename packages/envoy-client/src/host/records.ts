@@ -1,14 +1,15 @@
 import { z } from "zod";
-import type { HandledIdentity, PersonIdentity } from "./identity";
+import type { HandledIdentity, PersonIdentity, WordsKey } from "./identity";
 import {
   attemptKey,
   commandKey,
   effectTime,
   HandledIdentitySchema,
-  heldAs,
+  heldOf,
   namesOf,
   PersonIdentitySchema,
   repeats,
+  wordsKey,
 } from "./identity";
 
 export type Binding = { readonly sessionId: string; readonly journalId: string };
@@ -235,17 +236,18 @@ export type RecordView = {
   readonly completionById: ReadonlyMap<string, ProjectedCompletion>;
   /** The completions that hold a name. They are candidates only: `repeats` says whether one hides a copy. */
   readonly completionsByName: ReadonlyMap<string, readonly ProjectedCompletion[]>;
-  /** What became of each attempt of a person's message. */
-  readonly completionByAttempt: ReadonlyMap<string, ProjectedCompletion>;
+  /** What became of each text of each attempt of a person's message. */
+  readonly completionByAttempt: ReadonlyMap<WordsKey, ProjectedCompletion>;
   readonly commands: ReadonlyMap<string, CommandPayload>;
   /** The key in `commands` of the command that holds a name. */
   readonly commandsByName: ReadonlyMap<
     string,
     { readonly identity: HandledIdentity; readonly key: string }
   >;
+  /** What Dispatch let the session take, by `attemptKey`. */
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
-  readonly personRows: ReadonlyMap<string, RowReference>;
-  readonly personAttributions: ReadonlyMap<string, PersonRowAttribution>;
+  readonly personRows: ReadonlyMap<WordsKey, RowReference>;
+  readonly personAttributions: ReadonlyMap<WordsKey, PersonRowAttribution>;
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
   readonly relayPositions: ReadonlyMap<string, number>;
   readonly initialization?: InitializationPayload;
@@ -788,46 +790,54 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const completions: ProjectedCompletion[] = [];
   const completionById = new Map<string, ProjectedCompletion>();
   const completionsByName = new Map<string, ProjectedCompletion[]>();
-  const completionByAttempt = new Map<string, ProjectedCompletion>();
+  const completionByAttempt = new Map<WordsKey, ProjectedCompletion>();
   const commands = new Map<string, CommandPayload>();
   const commandsByName = new Map<
     string,
     { readonly identity: HandledIdentity; readonly key: string }
   >();
   const attempts = new Map<string, HostRecord<"acceptance-attempt">>();
-  const personRows = new Map<string, RowReference>();
-  const personAttributions = new Map<string, PersonRowAttribution>();
+  const personRows = new Map<WordsKey, RowReference>();
+  const personAttributions = new Map<WordsKey, PersonRowAttribution>();
   const gaps = new Map<string, HostRecord<"gap">>();
   const relayPositions = new Map<string, number>();
   const ids = new Map<string, string>();
   let initialization: InitializationPayload | undefined;
   let failure: Extract<HostRead<RecordView>, { kind: "unavailable" }> | undefined;
   let revision = 0;
-  const setCommand = (key: string, command: CommandPayload) => {
+  const keyOfCommand = (identity: HandledIdentity): string | undefined =>
+    commandKey(commandsByName, identity) ?? wordsKey(identity) ?? namesOf(identity)[0]?.text;
+  const setCommand = (command: CommandPayload) => {
+    const { identity, state } = command;
+    const key = keyOfCommand(identity);
+    if (key === undefined) return;
+    for (const { text } of namesOf(identity))
+      if (commandsByName.get(text)?.key !== key) commandsByName.set(text, { identity, key });
+    const previous = commands.get(key)?.state;
+    if (previous === "answered") return;
+    if (previous !== undefined && previous !== "queued" && state === "queued") return;
     commands.set(key, command);
-    for (const { text } of namesOf(command.identity))
-      commandsByName.set(text, { identity: command.identity, key });
   };
   const indexOutcome = (completion: ProjectedCompletion) => {
     const { identity, outcome } = completion;
-    const attempt = attemptKey(identity);
-    if (attempt !== undefined) {
-      const previous = completionByAttempt.get(attempt);
+    const words = wordsKey(identity);
+    if (words !== undefined) {
+      const previous = completionByAttempt.get(words);
       if (
         previous === undefined ||
         (previous.outcome.kind === "withdrawn" && outcome.kind === "stop-not-known") ||
-        !repeats(heldAs(previous.identity, undefined), identity, 0)
+        !repeats(heldOf(previous), identity, 0)
       )
-        completionByAttempt.set(attempt, completion);
+        completionByAttempt.set(words, completion);
     }
-    const key = commandKey(identity);
-    if (key !== undefined && outcome.kind === "answered-command")
-      setCommand(key, {
-        identity,
-        command: commands.get(key)?.command ?? "!unknown",
-        state: "answered",
-        answer: outcome.answer,
-      });
+    if (outcome.kind !== "answered-command") return;
+    const earlier = commands.get(keyOfCommand(identity) ?? "");
+    setCommand({
+      identity,
+      command: earlier?.command ?? "!unknown",
+      state: "answered",
+      answer: outcome.answer,
+    });
   };
   const apply = (record: HostRecord): void => {
     switch (record.kind) {
@@ -869,22 +879,11 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         if (key !== undefined && !attempts.has(key)) attempts.set(key, record);
         break;
       }
-      case "command-state": {
-        const key = commandKey(record.payload.identity);
-        if (key === undefined) break;
-        const previous = commands.get(key);
-        if (
-          previous?.state === "answered" ||
-          (previous !== undefined &&
-            previous.state !== "queued" &&
-            record.payload.state === "queued")
-        )
-          break;
-        setCommand(key, record.payload);
+      case "command-state":
+        setCommand(record.payload);
         break;
-      }
       case "person-row": {
-        const key = attemptKey(record.payload.identity);
+        const key = wordsKey(record.payload.identity);
         if (key === undefined) break;
         if ("row" in record.payload) personRows.set(key, record.payload.row);
         else personAttributions.set(key, record.payload.attribution);
@@ -957,7 +956,7 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           };
         boundary = record.payload.firstUpgradedAt;
       }
-      if (record.kind === "command-state" && commandKey(record.payload.identity) === undefined)
+      if (record.kind === "command-state" && namesOf(record.payload.identity).length === 0)
         return {
           kind: "unavailable",
           reason: "Command record has no message identity",

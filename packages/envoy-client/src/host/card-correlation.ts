@@ -1,20 +1,18 @@
 import { createHash, createHmac } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
 import {
+  exactName,
   type HandledIdentity,
   type Held,
   type Name,
   namesOf,
-  type PersonIdentity,
+  wordsKey,
 } from "./identity";
 
 const MARKS_LINE = /^ {2}mark: ([0-9a-f]{24}(?: [0-9a-f]{24})*)$/;
 
-function mark({ text, editedAt }: Name, secret: string): string {
-  return createHmac("sha256", secret)
-    .update(JSON.stringify([text, editedAt]))
-    .digest("hex")
-    .slice(0, 24);
+function mark(name: Name, secret: string): string {
+  return createHmac("sha256", secret).update(exactName(name)).digest("hex").slice(0, 24);
 }
 
 /** One mark for each name of the message, in the order of its names. */
@@ -62,30 +60,18 @@ export function heldByMarks(marks: readonly string[], secret: string, seenAt: nu
 }
 
 /**
- * The UUID of the input that carries one attempt of a person's message, either as the person's own
- * words or as a card. Claude Code skips an input whose UUID it has read before, so the two differ.
+ * The UUID of the input that carries one text of a person's message, either as the person's own words
+ * or as a card. Claude Code skips an input whose UUID it has read before, so the two differ.
  */
 export function personInputUuid(
-  sessionId: string,
-  dispatchId: string,
-  attempt: number,
-  mode: PersonIdentity["mode"],
+  identity: HandledIdentity,
   form: "words" | "card" = "words"
 ): string {
-  if (
-    sessionId === "" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dispatchId) ||
-    !Number.isSafeInteger(attempt) ||
-    attempt < 1 ||
-    !["aside", "btw", "steer"].includes(mode)
-  ) {
-    throw new Error(
-      "Person input requires a recipient, validated Dispatch id, positive attempt and delivery mode"
-    );
-  }
+  const words = wordsKey(identity);
+  if (words === undefined) throw new Error("Person input requires a person's message");
   const name = form === "card" ? "envoy-person-card-v1" : "envoy-person-input-v1";
   const bytes = createHash("sha256")
-    .update(JSON.stringify([name, sessionId, dispatchId, attempt, mode]))
+    .update(JSON.stringify([name, words]))
     .digest();
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;

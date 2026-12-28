@@ -169,35 +169,55 @@ describe("versioned pending joins", () => {
 });
 
 describe("a second copy while the first is in work", () => {
+  const effectsOf = async (
+    held: HandledIdentity,
+    next: HandledIdentity,
+    outcome: ConfirmedOutcome
+  ): Promise<readonly string[]> => {
+    const store = deterministicStore(false);
+    const pending = Promise.withResolvers<ConfirmedOutcome>();
+    const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
+    const effects: string[] = [];
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: held,
+      effect: () => {
+        effects.push("first");
+        return { admitted: Promise.resolve(), effect: pending.promise };
+      },
+    });
+    await first.admitted;
+    const second = coordinator.deliver({
+      binding: BINDING,
+      identity: next,
+      effect: () => {
+        effects.push("second");
+        return immediate(shown);
+      },
+    });
+    pending.resolve(outcome);
+    await Promise.all([first.effect, second.effect]);
+    return effects;
+  };
+
   for (const { name, held, next, hours, repeats } of REPEAT_CASES) {
     if (hours > 72 && !repeats) continue;
     test(`${name} ${repeats ? "waits for it and shows nothing" : "shows too"}`, async () => {
-      const store = deterministicStore(false);
-      const pending = Promise.withResolvers<ConfirmedOutcome>();
-      const coordinator = createDeliveryCoordinator({ records: store.open(), now: () => T0 });
-      const effects: string[] = [];
-      const first = coordinator.deliver({
-        binding: BINDING,
-        identity: held,
-        effect: () => {
-          effects.push("first");
-          return { admitted: Promise.resolve(), effect: pending.promise };
-        },
-      });
-      await first.admitted;
-      const second = coordinator.deliver({
-        binding: BINDING,
-        identity: next,
-        effect: () => {
-          effects.push("second");
-          return immediate(shown);
-        },
-      });
-      pending.resolve(shown);
-      await Promise.all([first.effect, second.effect]);
-      expect(effects).toEqual(repeats ? ["first"] : ["first", "second"]);
+      expect(await effectsOf(held, next, shown)).toEqual(repeats ? ["first"] : ["first", "second"]);
     });
   }
+
+  test("in another mode shows where the first one is passed over", async () => {
+    const asked = { ...PERSON, person: { ...PERSON.person, mode: "btw" as const } };
+    const sent = {
+      ...PERSON,
+      eventId: "sent",
+      person: { ...PERSON.person, mode: "steer" as const },
+    };
+    const late = { kind: "passed-over", shown: false, reason: "a late side question" } as const;
+    expect(await effectsOf(asked, sent, late)).toEqual(["first", "second"]);
+    expect(await effectsOf(asked, { ...asked, eventId: "asked-again" }, late)).toEqual(["first"]);
+  });
 });
 
 describe("what a hidden copy leaves on record", () => {

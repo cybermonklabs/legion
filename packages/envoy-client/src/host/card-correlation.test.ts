@@ -7,7 +7,7 @@ import {
   readCardMarks,
   withoutCardMark,
 } from "./card-correlation";
-import { type HandledIdentity, repeats } from "./identity";
+import { type HandledIdentity, type PersonIdentity, repeats } from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
@@ -71,17 +71,28 @@ test("marks are read with the secret that made them", () => {
   expect(repeats(heldByMarks(marks, "secret-b", 0), identity, NEXT_DAY)).toBe(false);
 });
 
-test("person input UUID retains the recipient id attempt and mode tuple", () => {
-  const id = "019c0000-0000-7000-8000-000000000002";
-  const first = personInputUuid("recipient", id, 1, "aside");
+test("the input of a person's words has one UUID for each text of each attempt, whatever its mode", () => {
+  const person: PersonIdentity = {
+    resource: "message",
+    id: "019c0000-0000-7000-8000-000000000002",
+    target: "session:recipient",
+    mode: "aside",
+    attempt: 1,
+  };
+  const post = { sessionId: "recipient", source: "dispatch", eventId: "post-1", person };
+  const first = personInputUuid(post);
   expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(personInputUuid("recipient", id, 1, "aside")).toBe(first);
-  expect(personInputUuid("recipient", id, 2, "aside")).not.toBe(first);
-  expect(personInputUuid("recipient", id, 1, "steer")).not.toBe(first);
-  expect(personInputUuid("other", id, 1, "aside")).not.toBe(first);
-  const card = personInputUuid("recipient", id, 1, "aside", "card");
-  expect(personInputUuid("recipient", id, 1, "aside", "card")).toBe(card);
-  expect([first, personInputUuid("recipient", id, 2, "aside", "card")]).not.toContain(card);
-  expect(() => personInputUuid("recipient", "not-a-dispatch-id", 1, "aside")).toThrow();
-  expect(() => personInputUuid("recipient", id, 0, "aside")).toThrow();
+  expect(personInputUuid({ ...post, eventId: "post-1-again" })).toBe(first);
+  expect(personInputUuid({ ...post, person: { ...person, mode: "steer" } })).toBe(first);
+  const corrected = { ...post, person: { ...person, edited_at: "2026-12-27T12:01:00Z" } };
+  const inputs = [
+    first,
+    personInputUuid(corrected),
+    personInputUuid({ ...post, person: { ...person, attempt: 2 } }),
+    personInputUuid({ ...post, sessionId: "other" }),
+    personInputUuid(post, "card"),
+    personInputUuid(corrected, "card"),
+  ];
+  expect(new Set(inputs).size).toBe(inputs.length);
+  expect(() => personInputUuid(identity)).toThrow();
 });

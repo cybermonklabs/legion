@@ -20,7 +20,7 @@ export interface InboundCard {
   readonly dispatchOwner?: string | undefined;
   readonly structured?: Readonly<Record<string, unknown>> | undefined;
   readonly summary?: string | undefined;
-  /** The summary and the message together, plain or structured, as two copies of a session's message are compared. */
+  /** The summary and the message as one list, plain or structured, by which two copies of a session's message are compared. */
   readonly said?: string | undefined;
 }
 
@@ -120,12 +120,6 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const actorId = fieldOf(actor, "id");
   const actorKind = fieldOf(actor, "kind");
   const sessionTitle = fieldOf(fieldOf(actor, "origin"), "session_title");
-  const said =
-    message === undefined
-      ? summary
-      : summary === undefined && typeof message === "string"
-        ? message
-        : JSON.stringify([summary, message]);
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     ...(typeof printedId === "string" && printedId !== "" && printedId !== "unknown"
@@ -141,7 +135,9 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? (message as Readonly<Record<string, unknown>>)
         : undefined,
     summary: typeof summary === "string" ? summary : undefined,
-    ...(typeof said === "string" && { said }),
+    ...(summary === undefined && message === undefined
+      ? {}
+      : { said: JSON.stringify([summary, message]) }),
     ...(typeof actorId === "string" &&
       typeof actorKind === "string" && {
         dispatchActor: {

@@ -94,8 +94,9 @@ export function computeLegacyTakeover(input: LegacyTakeoverInput): HostRead<read
     } as HostRecord<K>;
   };
   const addEvidence = (identity: HandledIdentity, evidence: LegacyEvidence) => {
-    const exact = attemptKey(identity) ?? namesOf(identity)[0]?.text;
-    if (exact === undefined || imported.has(exact)) return;
+    const names = namesOf(identity).map(({ text }) => text);
+    const exact = names.join("\n");
+    if (names.length === 0 || imported.has(exact)) return;
     if (decideDelivery(view, identity, undefined, now).kind === "handled") return;
     imported.add(exact);
     records.push(
@@ -158,16 +159,20 @@ export type CommandDecision =
   | { readonly kind: "answered"; readonly command: Extract<CommandPayload, { state: "answered" }> }
   | { readonly kind: "result-not-known"; readonly command?: CommandPayload };
 
+/** Whether a command may start. One text of an attempt that has started keeps every other text of it from starting. */
 export function decideCommand(
   view: RecordView,
   identity: HandledIdentity,
   authoritativeCreatedAt: number | undefined
 ): CommandDecision {
-  const key = commandKey(identity);
-  const command = key === undefined ? undefined : view.commands.get(key);
+  const commandAt = (key: string | undefined): CommandPayload | undefined =>
+    key === undefined ? undefined : view.commands.get(key);
+  const command = commandAt(commandKey(view.commandsByName, identity));
   if (command?.state === "answered") return { kind: "answered", command };
   if (command !== undefined && command.state !== "queued")
     return { kind: "result-not-known", command };
+  const taken = commandAt(view.commandsByName.get(attemptKey(identity) ?? "")?.key);
+  if (taken !== undefined && taken.state !== "queued") return { kind: "result-not-known" };
   const boundary = view.initialization?.firstUpgradedAt;
   if (
     boundary === undefined ||
