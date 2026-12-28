@@ -60,7 +60,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    `legion/<KEY>9*`.
    `remote.origin.tagOpt` is `--no-tags`, every provisioning fetch passes `--no-tags`, and the jj
    repository configuration sets `remotes.origin.fetch-tags = '~*'`.
-   The clone's own git configuration sets `gc.auto = 0` and `maintenance.auto = false`.
+   Setup suppresses Git's automatic maintenance for the commands it starts.
    Provisioning also fetches the issue's recorded default branch by name while GitHub has it, but
    does not keep it in the clone's refspecs.
    A plain `git fetch` or `jj git fetch` therefore retains the narrow set, except after GitHub
@@ -159,7 +159,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    The note's last sentence tells the role to tell the issue's architect if the lock is still there.
 
 4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
-   jj writes one loose ref under `refs/jj/keep` for each commit it writes, and the clone's own configuration turns off git's own maintenance (`gc.auto=0`, `maintenance.auto=false`), so nothing else packs these refs.
+   jj writes one loose ref under `refs/jj/keep` for each commit it writes.
    On the issue's 9p volume each read of all refs reads one small file for each loose ref, and `git push` and `git send-pack` each read all refs: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
 
    - When it packs.
@@ -518,9 +518,7 @@ The same includes reach the task-branch fetch when a role's shim creates its wor
 For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
-Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
-Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
-Tmux shared clones keep Git's automatic maintenance for every role.
+Ordinary Git and jj commands use Git's maintenance defaults unless Git configuration overrides them.
 The published names remain reserved from operator configuration and launch specs even though the reviewer no longer receives them.
 These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` for indices 9 through 12 (`runtimeOwned`, `manifest.go`).
 
