@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -115,6 +116,9 @@ func seedHiddenTableWords(t *testing.T, tour *routeTour, f *sightFixture) {
 	requireTaken(t, "answer the note", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/messages",
 		map[string]any{"body": "Thank you.", "in_reply_to": note}, "alice"), http.StatusCreated)
 	seedStatusComment(t, tour.database, f.seen.issue, "Dispatch changed the issues below.\n\n- "+f.hidden.issue+" moved from `todo` to `done` (`include_children`)")
+	if _, err := duty.AdvanceGeneration(t.Context(), tour.database.Pool, checkStatesLeasePrefix+f.hidden.issue); err != nil {
+		t.Fatalf("settle the check states of HIDDEN's issue: %v", err)
+	}
 	result := f.lookup(`select id::text from check_results where issue_key = $1 order by created_at desc limit 1`, f.hiddenChild)
 	requireTaken(t, "retract the hidden issue's result for SEEN's check", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/results/"+result+"/retract",
 		map[string]any{"reason": "It was " + words.reason + "."}, "alice"), http.StatusCreated)
@@ -134,6 +138,8 @@ func seedHiddenTableWords(t *testing.T, tour *routeTour, f *sightFixture) {
 type tableReader struct {
 	name, role string
 	viewer     store.Viewer
+	// everyRow says that a policy shows the role each row of a table with row security, so only the other tables are judged.
+	everyRow bool
 }
 
 // tableExcuse lets one place show something of a hidden item. A place is a table, its column, the path inside a value of JSON,
@@ -167,15 +173,18 @@ type tableExcuses struct {
 	waiting map[string]string
 	// withoutRows says of each protected table that this world leaves empty why it can hold nothing of a hidden item.
 	withoutRows map[string]string
+	// withoutValue says the same of each column that this world leaves blank in a table without row security, or what drops the table.
+	withoutValue map[string]string
 }
 
 // hiddenTableFind is one place that shows something of HIDDEN.
 type hiddenTableFind struct{ Column, Kind, Text, Value string }
 
-// tableShape is what the catalogue says of a table: whether it has row security, and its columns of bytes and of search words.
+// tableShape is what the catalogue says of a table: whether it has row security, its columns of bytes and of search words, and
+// those whose type can hold a name.
 type tableShape struct {
-	secured        bool
-	bytes, vectors []string
+	secured                  bool
+	bytes, vectors, nameable []string
 }
 
 type hiddenTableWorld struct {
@@ -226,8 +235,12 @@ func (world hiddenTableWorld) tablesOf(t *testing.T, role string) map[string]tab
 	t.Helper()
 	rows, err := world.database.Pool.Query(t.Context(), `select c.relname, c.relrowsecurity,
 			coalesce(array_agg(a.attname::text) filter (where a.atttypid = 'bytea'::regtype), '{}'),
-			coalesce(array_agg(a.attname::text) filter (where a.atttypid = 'tsvector'::regtype), '{}')
+			coalesce(array_agg(a.attname::text) filter (where a.atttypid = 'tsvector'::regtype), '{}'),
+			coalesce(array_agg(a.attname::text) filter (where coalesce(element.typcategory, kind.typcategory) = 'S'
+				or coalesce(element.typname, kind.typname) in ('uuid', 'json', 'jsonb', 'bytea')), '{}')
 		from pg_class c left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		left join pg_type kind on kind.oid = a.atttypid
+		left join pg_type element on element.oid = kind.typelem and kind.typcategory = 'A'
 		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm') and has_any_column_privilege($1, c.oid, 'select')
 		group by c.relname, c.relrowsecurity`, role)
 	if err != nil {
@@ -236,8 +249,8 @@ func (world hiddenTableWorld) tablesOf(t *testing.T, role string) map[string]tab
 	tables := map[string]tableShape{}
 	var name string
 	var shape tableShape
-	if _, err := pgx.ForEachRow(rows, []any{&name, &shape.secured, &shape.bytes, &shape.vectors}, func() error {
-		tables[name] = tableShape{shape.secured, slices.Clone(shape.bytes), slices.Clone(shape.vectors)}
+	if _, err := pgx.ForEachRow(rows, []any{&name, &shape.secured, &shape.bytes, &shape.vectors, &shape.nameable}, func() error {
+		tables[name] = tableShape{shape.secured, slices.Clone(shape.bytes), slices.Clone(shape.vectors), slices.Clone(shape.nameable)}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -320,10 +333,27 @@ func (one hiddenTableFind) placesOf(table string) []hiddenTablePlace {
 	return places
 }
 
+// blankColumns are the columns of a table that can hold a name and hold no value in any row.
+func (world hiddenTableWorld) blankColumns(t *testing.T, tx pgx.Tx, table string, shape tableShape) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select declared.name from unnest($1::text[]) declared (name)
+		where not exists (select from public.`+pgx.Identifier{table}.Sanitize()+` t
+			where coalesce(to_jsonb(t)->>declared.name, '') not in ('', '{}', '[]', '00000000-0000-0000-0000-000000000000'))`, shape.nameable)
+	if err != nil {
+		t.Fatalf("read the blank columns of %s: %v", table, err)
+	}
+	blank, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the blank columns of %s: %v", table, err)
+	}
+	return blank
+}
+
 // requireCopies is the control: the server finds each word in a table, and a row in every protected table that role can read. A
 // search of an empty table proves nothing, so each empty one says why it can hold nothing of a hidden item. A table without row
-// security has none of our rules to prove: it holds nothing of any project (store.RowSecurityNone), or waits for its issue.
-func (world hiddenTableWorld) requireCopies(t *testing.T, role string, withoutRows map[string]string) {
+// security shows whatever it holds, and its class alone says that this is nothing of a project (store.RowSecurityNone). So each
+// of its columns that can hold a name holds a value here, or says why it can name nothing hidden.
+func (world hiddenTableWorld) requireCopies(t *testing.T, role string, excuses tableExcuses) {
 	t.Helper()
 	tx, err := world.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -331,16 +361,28 @@ func (world hiddenTableWorld) requireCopies(t *testing.T, role string, withoutRo
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
 	copies := map[string][]string{}
-	var unstated []string
+	var unstated, blank []string
 	tables := world.tablesOf(t, role)
 	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		held, found := world.find(t, tx, table, tables[table])
-		_, stated := withoutRows[table]
+		_, stated := excuses.withoutRows[table]
 		switch {
 		case held == 0 && !stated && tables[table].secured:
 			unstated = append(unstated, table)
 		case held != 0 && stated:
 			t.Errorf("%s has rows here now: take it out of the tables without rows", table)
+		}
+		if _, waits := excuses.waiting[table]; !tables[table].secured && !waits {
+			empty := world.blankColumns(t, tx, table, tables[table])
+			for _, column := range tables[table].nameable {
+				_, stated := excuses.withoutValue[table+"."+column]
+				switch isBlank := slices.Contains(empty, column); {
+				case isBlank && !stated:
+					blank = append(blank, table+"."+column)
+				case !isBlank && stated:
+					t.Errorf("%s.%s has a value here now: take it out of the columns without one", table, column)
+				}
+			}
 		}
 		for _, one := range found {
 			if slices.Contains(world.words, one.Text) {
@@ -357,6 +399,10 @@ func (world hiddenTableWorld) requireCopies(t *testing.T, role string, withoutRo
 	if len(unstated) != 0 {
 		t.Errorf("%d protected tables have no row here, so their search shows nothing. Write a row, or say why the table can hold nothing of a hidden item: %s",
 			len(unstated), strings.Join(unstated, " "))
+	}
+	if len(blank) != 0 {
+		t.Errorf("%d columns of tables without row security are blank here, so their search shows nothing. Write a value, or say why the column can name nothing of a hidden item: %s",
+			len(blank), strings.Join(blank, " "))
 	}
 }
 
@@ -378,6 +424,9 @@ func (world hiddenTableWorld) requireNothingShown(t *testing.T, readers []tableR
 		}
 		tables := world.tablesOf(t, reader.role)
 		for _, table := range slices.Sorted(maps.Keys(tables)) {
+			if reader.everyRow && tables[table].secured {
+				continue
+			}
 			_, found := world.find(t, tx, table, tables[table])
 			if _, waits := excuses.waiting[table]; waits && !tables[table].secured {
 				needed[table] = needed[table] || len(found) != 0
@@ -501,6 +550,12 @@ func (world hiddenTableWorld) requestExcuses(t *testing.T) tableExcuses {
 	for _, table := range []string{"backlink_marks", "backlink_pending", "delivery_rank_issue_revisions", "delivery_rank_project_revisions", "refs_grammar_owed"} {
 		waiting[table] = "it holds the server's own work, and a request keeps its right on it while one still reads or writes it"
 	}
+	withoutValue := map[string]string{}
+	for _, column := range []string{"document_search_backfill.artifact_id", "embeddings_project_key_backfill.kind", "embeddings_project_key_backfill.id",
+		"issue_resolved_fill.cursor", "issue_sessions_fill.issue_key", "priority_members_fields_fill.cursor", "priority_members_fill.cursor",
+		"priority_members_order_fill.cursor", "search_items_fill.kind", "search_items_fill.id", "session_titles_backfill.session_id"} {
+		withoutValue[column] = "it keeps the item where a finished fill stopped, until a later release drops the table"
+	}
 	withoutRows := map[string]string{}
 	for _, table := range []string{"artifact_deletions", "artifact_retirements", "ask_rewrites", "comment_fallback_copies", "component_depends", "component_facts",
 		"core_outage_effects", "core_outage_items", "decision_keeps", "design_gate_publications", "design_gates", "doc_checkpoints", "doc_closed_edit_sources",
@@ -511,27 +566,28 @@ func (world hiddenTableWorld) requestExcuses(t *testing.T) tableExcuses {
 		"issues_never_appended", "server_process_excerpts_owed_by_document", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
 		withoutRows[table] = "its row names no item but the one that gives it its project, and " + contentProbes + " (store) reads a hidden row of it"
 	}
-	return tableExcuses{places: places, waiting: waiting, withoutRows: withoutRows}
+	return tableExcuses{places: places, waiting: waiting, withoutRows: withoutRows, withoutValue: withoutValue}
 }
 
 // TestNoTableShowsARequestAnythingOfAHiddenItem reads every column of every table, partition and view on which a request has a
 // right, as the catalogue lists them, so a table that somebody adds is read without a word here. Whatever stands there of
 // HIDDEN's items, their words, ids, keys and titles, no request's own SQL finds it: neither for a full member without the grant,
-// nor for a limited member, nor for nobody. A hidden agent is TestNoAnswerNamesAHiddenProjectsAgent's to find.
+// nor for a limited member, nor for nobody. A request that works as store.OpenRole finds none in a table without row security. A
+// hidden agent is TestNoAnswerNamesAHiddenProjectsAgent's to find.
 func TestNoTableShowsARequestAnythingOfAHiddenItem(t *testing.T) {
 	t.Parallel()
 	world := newHiddenTableWorld(t)
 	excuses := world.requestExcuses(t)
-	world.requireCopies(t, store.RequestRole, excuses.withoutRows)
+	world.requireCopies(t, store.RequestRole, excuses)
 	reader := func(name, login string) tableReader {
 		t.Helper()
 		viewer, err := world.f.rig.served.viewerOf(t.Context(), model.BrowserActor(login))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return tableReader{name, store.RequestRole,
-			store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open}}
+		return tableReader{name: name, role: store.RequestRole,
+			viewer: store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open}}
 	}
 	world.requireNothingShown(t, []tableReader{reader("a full member without the grant", sightOutsider), reader("a limited member", sightRestricted),
-		{name: "nobody", role: store.RequestRole}}, excuses)
+		{name: "nobody", role: store.RequestRole}, {name: "a request that works as " + store.OpenRole, role: store.OpenRole, everyRow: true}}, excuses)
 }
