@@ -52,7 +52,7 @@ func accessTourSteps() []tourStep {
 		{
 			Method: http.MethodPut, Pattern: "/members/{email}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				seedMember(t, tour.database, tour.served.deps, "member@example.com", "full", "")
+				seedMember(t, tour.database, tour.served.deps, "member@example.com", "restricted", "")
 				return tourRequest{Path: map[string]string{"email": "member@example.com"}, Body: map[string]any{"member_kind": "full"}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},

@@ -156,7 +156,12 @@ type premortemRig struct {
 
 func newPremortemRig(t *testing.T) premortemRig {
 	t.Helper()
-	rig := premortemRig{reasoningRig: newReasoningRig(t), capture: readPremortemCapture(t)}
+	return newPremortemRigOn(t, testServerOptions{})
+}
+
+func newPremortemRigOn(t *testing.T, options testServerOptions) premortemRig {
+	t.Helper()
+	rig := premortemRig{reasoningRig: newReasoningRigOn(t, options), capture: readPremortemCapture(t)}
 	project := strings.Split(rig.issue, "-")[0]
 	other := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": project, "title": "The issue whose check a risk names",

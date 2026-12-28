@@ -21,7 +21,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			Route:   "POST /api/v1/issues/{key}/constraints",
 			Variant: "standard",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newReasoningRig(t)
+				rig := newReasoningRigOn(t, testServerOptions{testHooks: true})
 				return reasoningRequest(rig, map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"})
 			},
 			Status:  http.StatusCreated,
@@ -45,7 +45,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			Route:   "POST /api/v1/issues/{key}/risks",
 			Variant: "pre-mortem-risk-with-check",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newReasoningRig(t)
+				rig := newReasoningRigOn(t, testServerOptions{testHooks: true})
 				lens := rig.invoke(rig.requirement, graphstore.LensKindPreMortem, "alice", nil)
 				return reasoningRequest(rig, map[string]any{
 					"lens": lens.Address, "heading": "The migration locks the table.",
@@ -75,7 +75,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			Route:   "POST /api/v1/issues/{key}/nodes/{id}/findings",
 			Variant: "finding-under-lens",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newReasoningRig(t)
+				rig := newReasoningRigOn(t, testServerOptions{testHooks: true})
 				lens := rig.invoke(rig.spec, "trade-off", "alice", nil)
 				tour, request := reasoningRequest(rig, map[string]any{"text": "The bill doubles too."})
 				request.Path["id"] = "lens/" + lens.ID
@@ -89,7 +89,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			Route:   "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 			Variant: "convert-with-risks",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newPremortemRig(t)
+				rig := newPremortemRigOn(t, testServerOptions{testHooks: true})
 				tour, request := reasoningRequest(rig.reasoningRig, map[string]any{"prevented_by": rig.premortemMap(), "dry_run": false})
 				request.Path["slug"] = rig.slug
 				return tour, request
@@ -104,7 +104,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 			Route:   "POST /api/v1/projects/{key}/results",
 			Variant: "ci-job-attestation",
 			Setup: func(t *testing.T, _ *routeTour) (*routeTour, tourRequest) {
-				rig := newSpecResultsRig(t)
+				rig := newSpecResultsRigOn(t, testServerOptions{testHooks: true})
 				return &routeTour{handler: rig.handler, database: rig.database, served: rig.served}, tourRequest{
 					Path: map[string]string{"key": specResultsProject},
 					Body: passOf(probeCheck),

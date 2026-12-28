@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -405,7 +406,7 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 func commandTourRun(ended bool) func(*testing.T) (*routeTour, tourRequest) {
 	return func(t *testing.T) (*routeTour, tourRequest) {
 		t.Helper()
-		w := newCommandWitness(t)
+		w := newCookieCommandWitness(t, storetest.Open(t), true)
 		issue := createTestIssue(t, w.alice, commandWitnessProject, "Original tour title")
 		path, client := w.propose(t, "Rename the issue on the tour", e4Rename(t, issue, "Approved tour title"))
 		plan := w.readPlan(t, path)

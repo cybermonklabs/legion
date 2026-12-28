@@ -43,7 +43,10 @@ func githubAccountTourSteps() []tourStep {
 		},
 	}, {
 		Method: http.MethodDelete, Pattern: "/me/github-account", Status: http.StatusOK,
-		Setup: func(*testing.T, *routeTour) tourRequest {
+		Setup: func(t *testing.T, tour *routeTour) tourRequest {
+			seedExec(t, tour.database, "the connection that the tour unlinks", `insert into github_connections
+				(issuer, subject, state, github_user_id, github_login, access_token) values ($1, $2, 'connected', 10, 'tour-gh', 'gh1:never-opened')`,
+				tourPrincipal.Issuer, tourPrincipal.Subject)
 			return tourRequest{As: tourVerifiedPerson()}
 		},
 	}}

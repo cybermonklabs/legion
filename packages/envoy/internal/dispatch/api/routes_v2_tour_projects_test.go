@@ -121,7 +121,13 @@ func projectsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/controller", Name: "clear by a person", Status: http.StatusOK,
-			Setup: onProject(nil, map[string]any{"session": nil}), Missing: projectMissing,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				seedExec(t, tour.database, "the controller that the tour clears", `insert into project_controllers
+					(project_key, session, written_at, publication_revision, published_session) values ($1, 'ses-tour-controller', now(), 1, 'ses-tour-controller')`, project)
+				return tourRequest{Path: map[string]string{"key": project}, Body: map[string]any{"session": nil}, As: alice}
+			},
+			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/architecture", Status: http.StatusOK,
