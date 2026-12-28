@@ -1073,7 +1073,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Three kinds of connection
 // are not in it. A connection whose session-level advisory lock could not be released leaves its
-// pool and is closed within 5 s (duty.FreeSessionLock), and until then the pool can open another.
+// pool and is closed within 15 s (duty.FreeSessionLock), and until then the pool can open another.
 // The connection of an index build that still runs when its server stops leaves the shared pool
 // (buildOutlivingContext), and Postgres keeps that session until the build ends, also after the
 // server has exited. And while a migration runs, the migration runner's lock watch (pgmigrate's

@@ -43,7 +43,7 @@ The product leaves out three kinds of connection:
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
 
 - A connection whose session-level advisory lock the server could not release.
-  The server takes it out of its pool and closes it within 5 seconds.
+  The server takes it out of its pool and closes it within 15 seconds.
   Until then, the pool can open another one.
 
 - The connection of an index build that still runs when its server stops.
