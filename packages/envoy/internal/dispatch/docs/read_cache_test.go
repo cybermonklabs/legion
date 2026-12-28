@@ -339,6 +339,7 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		TestHooks:   true,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {

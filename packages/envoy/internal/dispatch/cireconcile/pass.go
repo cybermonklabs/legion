@@ -365,16 +365,16 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
 	}
+	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
+		return false, err
+	}
 	current, err := check(tx)
 	if err != nil || !current {
 		return false, err
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
-	}
-	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
-	if err := store.AllowIdle(ctx, tx, limit); err != nil {
-		return false, err
 	}
 	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
 		write(ctx)

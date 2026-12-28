@@ -233,7 +233,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	if err := testwait.Receive(t, "the write to end", wrote); !errors.Is(err, errWaitingTransaction) {
 		t.Errorf("the write whose session ended while its document loaded = %v, want %v", err, errWaitingTransaction)
 	}
-	if service.roomFailed(artifactID) {
+	if failures := requireRoomCounters(t, service, artifactID).RoomFailures; failures != 0 {
 		t.Error("a write that lost its session failed the room of its document, whose load was fine")
 	}
 }
@@ -303,8 +303,8 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 		}); err != nil {
 			t.Errorf("the write after %s load that passed its limit: %v", load.name, err)
 		}
-		if service.roomFailed(artifactID) {
-			t.Errorf("%s load that passed its limit failed the document's room", load.name)
+		if failures := requireRoomCounters(t, service, artifactID).RoomFailures; failures != 0 {
+			t.Fatalf("%s load that passed its limit failed the document's room", load.name)
 		}
 		release()
 		coldReadTimeout = usual
