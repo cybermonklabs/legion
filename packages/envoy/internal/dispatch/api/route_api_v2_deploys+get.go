@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/deploys"),
 		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +

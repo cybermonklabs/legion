@@ -10,6 +10,8 @@ paths:
   - packages/envoy/cmd/merge-bot-check
   - packages/envoy/going/eval
   - packages/envoy/internal/dispatch/app
+  - packages/envoy/internal/dispatch/routes
+  - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/issuerecords
   - packages/envoy/internal/dispatch/api/apitest
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
