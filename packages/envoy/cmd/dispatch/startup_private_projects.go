@@ -26,10 +26,12 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	}
 	compared := make(chan error, 1)
 	state.privateProjectsCompared = compared
-	go (&privateprojects.Writer{
-		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
-		Wake: state.wakes.privateProjects, Compared: compared,
-	}).Run(state.ctx)
+	state.runner.startJob(jobPrivateProjects, func() {
+		(&privateprojects.Writer{
+			Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
+			Wake: state.wakes.privateProjects, Compared: compared,
+		}).Run(state.ctx)
+	})
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -36,6 +37,7 @@ const (
 type restoredStart struct {
 	database *store.Store
 	nats     string
+	roles    string
 }
 
 func newRestoredStart(t *testing.T, keys ...string) restoredStart {
@@ -63,7 +65,7 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 			t.Fatalf("put the key of %s: %v", key, err)
 		}
 	}
-	return restoredStart{database: database, nats: natsURL}
+	return restoredStart{database: database, nats: natsURL, roles: roles.All.String()}
 }
 
 type firstRequest struct {
@@ -74,7 +76,7 @@ type firstRequest struct {
 func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchProcess, first firstRequest) {
 	t.Helper()
 	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{
-		NATSURL: natsURL, SkipProvision: true, Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin},
+		NATSURL: natsURL, SkipProvision: true, Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": s.roles},
 	})
 	first = firstRequest{answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
 	go func() {
@@ -144,6 +146,14 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		if at, listening := process.loggedAt(t, comparedLine), process.loggedAt(t, process.listeningLine()); listening.Before(at) {
 			t.Errorf("Dispatch listened at %s, before the comparison ended at %s", listening, at)
 		}
+	})
+	t.Run("a process of the api role alone", func(t *testing.T) {
+		t.Parallel()
+		restored := newRestoredStart(t, "ONE")
+		restored.roles = apiRole.String()
+		process, first := restored.start(t, restored.nats)
+		first.require(t, process, http.StatusNotFound)
+		process.waited(t, comparedLine)
 	})
 	t.Run("the list's connection comes up two seconds after the rest of the start", func(t *testing.T) {
 		t.Parallel()
