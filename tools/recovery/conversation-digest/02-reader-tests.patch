@@ -1,0 +1,187 @@
+diff --git a/packages/dispatch/web/src/__tests__/event-feed.test.ts b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+index 9024f569b065d6adcd08cf40e1fd66d1e30197d3..583e9de33cd900f7a142dc8b98f2c3aed3cd7676 100644
+--- a/packages/dispatch/web/src/__tests__/event-feed.test.ts
++++ b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+@@ -4,6 +4,8 @@ import {
+   QueryClientProvider,
+   type QueryKey,
+   QueryObserver,
++  useInfiniteQuery,
++  useQuery,
+ } from "@tanstack/react-query";
+ import { act, renderHook, waitFor } from "@testing-library/react";
+ import { createElement, type ReactNode } from "react";
+@@ -24,12 +26,12 @@ import {
+   agentMessagesQuery,
+   architectureSourcesQuery,
+   askThreadQuery,
++  dismissedThreadsQuery,
+   inboxQuery,
+   inboxThreadsQuery,
+   issueQuery,
+   issueResultsQuery,
+   issueStepsQuery,
+-  issueTreeQueryKey,
+   listingFirstPageQuery,
+   myRepliesCountQuery,
+   prioritiesQuery,
+@@ -40,12 +42,15 @@ import {
+   projectIssuesQuery,
+   projectsQuery,
+   userStateQuery,
++  whoAmIQuery,
+ } from "../api/queries";
+ import { refreshQueries } from "../api/query-refresh";
+-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
++import type { ApprovalGateLine, Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+ import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
+ import { issueAsk } from "../features/inbox/inbox-fixture";
+ import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
++import type { AuthoredNode } from "../features/issue-page/ConversationAuthoring";
++import { useOutlinePages } from "../features/issue-page/outline-pages";
+ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+ import {
+   askQuery,
+@@ -55,6 +60,7 @@ import {
+   issueSummaryQuery,
+   messageQuery,
+ } from "../features/refs/reference-target";
++import { replyRow } from "../features/threads/replies-fixture";
+ 
+ beforeAll(async () => {
+   await warmMarkdownRenderer();
+@@ -1986,25 +1992,128 @@ test("a document version refreshes the issue's coverage and its recorded results
+   expect(keys).toContain(JSON.stringify(["issue", "CORE-1", "results"]));
+ });
+ 
+-test("a changed settled spec refreshes its approval and outline without touching another issue", () => {
++test("a changed settled spec refreshes its approval without touching another artifact", () => {
+   const client = new QueryClient();
+   const spec = ["artifact", "artifact-3"];
+   const otherArtifact = ["artifact", "artifact-4"];
+-  const outline = [...issueTreeQueryKey("CORE-1"), "spec", "alice"];
+-  const otherOutline = [...issueTreeQueryKey("CORE-9"), "spec", "alice"];
+-  for (const key of [spec, otherArtifact, outline, otherOutline]) {
++  for (const key of [spec, otherArtifact]) {
+     client.setQueryData(key, { loaded: true });
+   }
+ 
+   refreshQueries(client, eventRefreshTargets(eventsByType["artifact.digest"], "alice"));
+ 
+   expect(client.getQueryState(spec)?.isInvalidated).toBe(true);
+-  expect(client.getQueryState(outline)?.isInvalidated).toBe(true);
+   expect(client.getQueryState(otherArtifact)?.isInvalidated).toBe(false);
+-  expect(client.getQueryState(otherOutline)?.isInvalidated).toBe(false);
+   client.clear();
+ });
+ 
++test.each([
++  ["a matching gate", "artifact-3", true],
++  ["an unrelated gate", "artifact-4", false],
++] as const)("a digest refreshes the open Spec and Inbox readers with %s", async (_, gateId, refreshInbox) => {
++  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
++  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
++  let changed = false;
++  const requirement = (issue: string): AuthoredNode => {
++    const updated = changed && issue === "CORE-1";
++    return {
++      id: `${issue}-requirement`,
++      ref: `dispatch://requirement/${issue}-requirement`,
++      kind: "requirement",
++      state: "settled",
++      text: updated ? "Keep twelve rows." : "Keep ten rows.",
++      text_version: updated ? 2 : 1,
++      revision: updated ? "second" : "first",
++      changed_at: null,
++      changed_by: null,
++      made_at: null,
++      made_by: null,
++      parent: null,
++      parent_version: null,
++    };
++  };
++  const gate = (artifactId: string, affected: boolean): ApprovalGateLine[] => [{
++    artifact_id: artifactId,
++    step: "spec",
++    approval: { carries_version: null, latest_version: 4, state: affected && changed ? "stale" : "approved" },
++  }];
++  const affected = { key: "CORE-1", title: "Change the settled text", assignee: "alice" };
++  const other = { key: "CORE-9", title: "Another issue", assignee: "alice" };
++  const authoredRead = spyOn(api, "listConversationNodes").mockImplementation(async (issue) => {
++    if (issue !== affected.key && issue !== other.key) throw new Error(`Unexpected Spec read for ${issue}`);
++    return { nodes: [requirement(issue)] };
++  });
++  const askRead = spyOn(api, "getInbox").mockImplementation(async () => [
++    issueAsk({ id: "gate-ask", issue: affected, issue_key: affected.key, approval_gate: gate(gateId, true) }),
++    issueAsk({ id: "other-ask", issue: other, issue_key: other.key, approval_gate: gate("artifact-3", false) }),
++  ]);
++  const threadRead = spyOn(api, "listMyReplies").mockImplementation(async ({ state } = {}) => {
++    if (state !== "inbox" && state !== "dismissed") throw new Error(`Unexpected Inbox read for ${state}`);
++    const rows = [
++      replyRow(`${state}-gate`, { issue: affected, approval_gate: gate(gateId, true) }),
++      replyRow(`${state}-other`, { issue: other, approval_gate: gate("artifact-3", false) }),
++    ];
++    return { as_of: "2026-10-26T00:00:00Z", limit: 20, offset: 0, rows, total: rows.length };
++  });
++  let receive: EventsHandlers["onEvent"] | undefined;
++  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation((handlers) => {
++    receive = handlers.onEvent;
++    return () => {};
++  });
++  const hook = renderHook(() => {
++    useEventFeed();
++    return {
++      spec: useOutlinePages("CORE-1", "spec").authoring.nodes[0],
++      otherSpec: useOutlinePages("CORE-9", "spec").authoring.nodes[0],
++      asks: useQuery(inboxQuery()).data,
++      threads: useQuery(inboxThreadsQuery()).data?.rows,
++      dismissed: useInfiniteQuery(dismissedThreadsQuery()).data?.pages[0]?.rows,
++    };
++  }, {
++    wrapper: ({ children }: { children: ReactNode }) =>
++      createElement(QueryClientProvider, { client }, children),
++  });
++  const states = () => {
++    const { asks, threads, dismissed } = hook.result.current;
++    return [asks, threads, dismissed].map((rows) =>
++      rows?.map((row) => row.approval_gate?.[0]?.approval?.state)
++    );
++  };
++  try {
++    await waitFor(() => {
++      expect(hook.result.current.spec?.text).toBe("Keep ten rows.");
++      expect(hook.result.current.otherSpec).toMatchObject({ id: "CORE-9-requirement", revision: "first" });
++      expect(states()).toEqual([["approved", "approved"], ["approved", "approved"], ["approved", "approved"]]);
++    });
++    const onEvent = receive;
++    if (onEvent === undefined) throw new Error("The reader did not subscribe to the live feed");
++    const incoming = eventsByType["artifact.digest"];
++    changed = true;
++    act(() => onEvent(String(incoming.id), incoming));
++
++    const wantGate = refreshInbox ? "stale" : "approved";
++    await waitFor(() => {
++      expect(hook.result.current.spec).toMatchObject({
++        id: "CORE-1-requirement", text: "Keep twelve rows.", revision: "second",
++      });
++      expect(states()).toEqual([[wantGate, "approved"], [wantGate, "approved"], [wantGate, "approved"]]);
++    }, { timeout: 3000 });
++    expect(hook.result.current.otherSpec?.revision).toBe("first");
++    expect(authoredRead.mock.calls.map(([issue]) => issue).sort()).toEqual(["CORE-1", "CORE-1", "CORE-9"]);
++    expect(askRead).toHaveBeenCalledTimes(refreshInbox ? 2 : 1);
++    expect(threadRead.mock.calls.map(([input]) => input?.state).sort()).toEqual(
++      refreshInbox ? ["dismissed", "dismissed", "inbox", "inbox"] : ["dismissed", "inbox"]
++    );
++  } finally {
++    hook.unmount();
++    subscription.mockRestore();
++    threadRead.mockRestore();
++    askRead.mockRestore();
++    authoredRead.mockRestore();
++    client.clear();
++  }
++});
++
+ test("an event that makes a collaborator refreshes the issue's collaborators", () => {
+   const refreshesCollaborators = (incoming: DispatchEvent): boolean =>
+     eventRefreshTargets(incoming, "alice").some(
