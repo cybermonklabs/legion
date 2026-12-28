@@ -138,7 +138,7 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 		}
 		if !p.raw && (kind == '{' || kind == '[') {
 			if kind == '{' {
-				out.WriteString("{}")
+				out.WriteString("null")
 			} else {
 				out.WriteString("[]")
 			}
