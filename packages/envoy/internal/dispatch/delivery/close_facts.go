@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -159,16 +160,20 @@ func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries 
 		keys.landingRepos, keys.landingBranches, keys.landingMerges, keys.mergedRepos, keys.mergedNumbers,
 		keys.holdRepos, keys.holdCommits, keys.holdMerges, keys.heldRepos, keys.heldCommits, keys.heldMerges,
 		keys.commits, int32(queries.Depth)}
-	query := closeFactsStoredQuery
 	if queries.Edit != nil {
 		links := []string{}
 		if queries.Edit.Links != nil {
 			links = *queries.Edit.Links
 		}
 		args = append(args, queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
-		query = closeFactsWithProposedQuery
 	}
-	rows, err := q.Query(ctx, query, args...)
+	var rows pgx.Rows
+	var err error
+	if queries.Edit != nil {
+		rows, err = q.Query(ctx, closeFactsWithProposedQuery, args...)
+	} else {
+		rows, err = q.Query(ctx, closeFactsStoredQuery, args...)
+	}
 	if err != nil {
 		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
 	}
