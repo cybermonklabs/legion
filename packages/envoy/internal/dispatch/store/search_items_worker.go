@@ -198,7 +198,6 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
 type SearchItemsBatch struct {
-	// Taken is how many queue rows the batch took.
 	Taken int
 	first searchItemKey
 }
