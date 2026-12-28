@@ -128,6 +128,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
+	requireLastEventsCurrent(t, database)
 	headAfter, _ := sharedBlocks(t, database, head, args...)
 	oracleAfter, _ := sharedBlocks(t, database, oracle, args...)
 	t.Logf("after the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issuesAfter, headAfter, oracleAfter)
