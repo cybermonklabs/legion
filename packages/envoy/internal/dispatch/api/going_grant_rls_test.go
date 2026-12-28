@@ -28,10 +28,16 @@ func denyGoingReviewCredentials(t *testing.T, w commandWitness) {
 		seedExec(t, w.db, "enable credential row security", `alter table `+name+` enable row level security`)
 		seedExec(t, w.db, "withhold credential backing rows", `create policy going_review_credentials_denied on `+name+
 			` as restrictive to dispatch_app using (false) with check (false)`)
-		var count int
-		if err := w.server.deps.Store.Pool.QueryRow(ctx, `select count(*) from `+name).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("ordinary request read of %s = %d (%v), want no credential rows", table, count, err)
-		}
+	}
+	tx, err := w.server.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	requireClosedToRequest(t, ctx, tx, "going_run_grants")
+	var tokens int
+	if err := tx.QueryRow(ctx, `select count(*) from agent_tokens`).Scan(&tokens); err != nil || tokens != 0 {
+		t.Fatalf("ordinary request read of agent_tokens = %d (%v), want no credential rows", tokens, err)
 	}
 }
 
@@ -303,12 +309,12 @@ func TestGoingWorkerGrantRevalidationKeepsTheContentRouteViewer(t *testing.T) {
 		t.Fatalf("the leased worker lost its original token credential: %+v (%v)", caller.actor, refused)
 	}
 	assertSnapshotSettings(t, ctx, tx, commandWitnessProject, commandWitnessAlice, "worker-boundary", "", true)
-	var hiddenCount, grants, tokens int
+	requireClosedToRequest(t, ctx, tx, "going_run_grants")
+	var hiddenCount, tokens int
 	if err := tx.QueryRow(ctx, `select (select count(*) from issues where key=$1),
-		(select count(*) from going_run_grants where run_id=$2::uuid),
-		(select count(*) from agent_tokens where id=$3::uuid)`, hidden, plan.Run, token.ID).
-		Scan(&hiddenCount, &grants, &tokens); err != nil || hiddenCount != 0 || grants != 0 || tokens != 0 {
-		t.Fatalf("worker backing reads escaped to content: hidden=%d grants=%d tokens=%d (%v)", hiddenCount, grants, tokens, err)
+		(select count(*) from agent_tokens where id=$2::uuid)`, hidden, token.ID).
+		Scan(&hiddenCount, &tokens); err != nil || hiddenCount != 0 || tokens != 0 {
+		t.Fatalf("worker backing reads escaped to content: hidden=%d tokens=%d (%v)", hiddenCount, tokens, err)
 	}
 	if err := store.RequireOwnerRule(ctx, store.OwnerReadsGoingRunGrant); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("worker callback changed the content route's declared rules: %v", err)

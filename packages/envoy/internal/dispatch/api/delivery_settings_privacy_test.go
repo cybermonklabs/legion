@@ -927,6 +927,13 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 		t.Fatal(err)
 	}
 	merged := at.Add(-time.Hour)
+	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+		Repo: settings.DeployRepo, Number: 45, HeadSHA: strings.Repeat("4", 40), HeadRef: "legion/" + visible,
+		BaseRef: "main", State: "merged", IssueKey: &visible, AttributionSource: "branch", AttributionComplete: true,
+		Title: title, URL: "https://github.com/acme/widgets/pull/45", EventAt: &merged,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
 		Repo: settings.DeployRepo, Number: 45, Title: title, URL: "https://github.com/acme/widgets/pull/45",
 		Author: "octocat", CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, IssueKey: &visible,
@@ -951,7 +958,7 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 			if len(body.PRs) != count || body.FacetCounts["repo"][settings.DeployRepo] != count {
 				t.Errorf("timeline q=%s as %s selected hidden raw title: prs=%+v facets=%v, want %d", query, login, body.PRs, body.FacetCounts, count)
 			}
-			if count == 1 {
+			if count == 1 && len(body.PRs) == 1 {
 				want := "Visible plain marker"
 				if login == accessOwner {
 					want = title

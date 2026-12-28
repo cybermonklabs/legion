@@ -67,6 +67,13 @@ func RunRowGoneSQL(run string) string {
 	return `not exists (select 1 from going_requests r where r.id = ` + run + `)`
 }
 
+// RunProjectConfirmedSQL is true of the going_requests row whose columns carry the prefix run (`r.`, or nothing) where its
+// key confirms the project it names, or where no fill has reached its keys. Any other name is of a project that does not
+// exist or that its asker does not see, and a node that names it would give the run to a project made later.
+func RunProjectConfirmedSQL(run string) string {
+	return run + `project_key = ` + run + `project or (` + run + `project_key is null and ` + run + `owner is null)`
+}
+
 // Interaction is one run of the command bar as the store holds it: ID, the run's own uuid in the
 // lowercase form Postgres writes it; Author, the whole credential the POST proved, recorded
 // (model.Actor.Recorded), which is the node's made_by and which going_requests.author projects;
@@ -352,7 +359,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var author []byte
 	err := tx.QueryRow(ctx, `
 		select id::text, author,
-		       case when project_key = project or (project_key is null and owner is null)
+		       case when `+RunProjectConfirmedSQL("")+`
 		            then project else '' end,
 		       words, created_at, ends_at
 		from going_requests

@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -72,7 +72,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 			pid, done := f.startDocument(t, index)
 			f.waitForHolder(t, []pgx.Tx{holder}, pid, done, "the document write")
 			running := strings.TrimSpace(seedLockStatement(t, f.database, pid))
-			locked := seedLockWrites(t, f.database, pid)
+			locked := lockstep.TablesWrittenBy(t, ctx, f.database, pid)
 			t.Logf("held at %s, the document write waits on: %s", step.name, running)
 			t.Logf("held at %s, the document write holds write locks on: %v", step.name, locked)
 			if !strings.HasPrefix(running, step.statement) {
@@ -158,23 +158,6 @@ func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan e
 		})
 	}()
 	return uint32(pid), done
-}
-
-func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select distinct c.relname::text from pg_locks l
-		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and l.granted and c.relkind in ('r', 'p') and l.mode <> 'AccessShareLock'
-		order by 1`, pid)
-	if err != nil {
-		t.Fatalf("read the tables backend %d has written: %v", pid, err)
-	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the tables backend %d has written: %v", pid, err)
-	}
-	return tables
 }
 
 func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {

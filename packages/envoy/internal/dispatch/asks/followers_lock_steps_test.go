@@ -29,7 +29,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		node := graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent)
 		hold := &lockstep.Hold{
 			Name: "the session's node row", Step: lockstep.StepNode, Taken: true,
-			Kind: node.Kind, ID: node.ID, Statement: "with graph_nodes_written as (",
+			Kind: node.Kind, ID: node.ID, Statement: "with graph_sources_locked as materialized (",
 		}
 		lockstep.Begin(t, database, hold)
 		if err := graphstore.Write(ctx, hold.Tx, []graphstore.Node{node}, nil); err != nil {
@@ -48,7 +48,7 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 		requireFollowerNode(t, database, who.ID, followLockEvent)
 	})
 
-	t.Run("a follow of a session the store holds takes no row of it and Caused moves nothing", func(t *testing.T) {
+	t.Run("a follow of a session the store holds waits for no write of its node row and Caused moves nothing", func(t *testing.T) {
 		who := model.Actor{Kind: "session", ID: "follow-lock-known"}
 		writeFollowLockNode(t, database, graphstore.SessionNode(who.ID, who, followLockAt, graphstore.NoEvent))
 		holder, err := database.Pool.Begin(ctx)
@@ -56,8 +56,9 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			t.Fatalf("begin the holder of the session's node row: %v", err)
 		}
 		defer holder.Rollback(ctx)
-		if _, err := holder.Exec(ctx, `select 1 from graph_nodes where kind = $1 and id = $2 for update`,
-			graphstore.KindSession, who.ID); err != nil {
+		// A write of a node takes this lock. Only a change of the session's access takes the stronger one, and a follow
+		// waits for that, since its tuple stores the keys of the session.
+		if _, err := holder.Exec(ctx, graphstore.NodeRowLockSQL, graphstore.KindSession, who.ID); err != nil {
 			t.Fatalf("hold the session's node row: %v", err)
 		}
 		pid, done := startFollow(t, database, func(ctx context.Context, tx pgx.Tx) error {

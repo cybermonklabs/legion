@@ -62,9 +62,10 @@ begin
     if v_writes = '[]'::jsonb then
         return;
     end if;
-    perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
+    -- A row about a pull request locks its head, then its item, then its delivery. This write takes them in that order too.
     perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         order by h.repo for no key update;
+    perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
     insert into public.pull_request_items (repo, number)

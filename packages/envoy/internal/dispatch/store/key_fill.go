@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -98,18 +99,61 @@ const (
 	keyFillLockSetting = `select set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
 	keyFillHeldTries = 60
+	keyFillRowTries  = 8
+	// The server cancels the next statement within nine tenths of what the transaction has left. Under 10 ms it sets
+	// nothing, so that the limit never rounds to 0, which is no limit.
+	keyFillStatementSetting = `select case when remaining >= 10
+		then set_config('statement_timeout', floor(remaining * 0.9)::bigint::text, true) is not null else false end
+		from (select 1000 * extract(epoch from current_setting('transaction_timeout')::interval
+			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
 )
 
 var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
 
-type heldRow int
+// errKeyFillOutOfTime ends a try before a statement that its transaction has no time for. It has the state of the
+// cancellation that would end that statement, since each reader of a run-out does the same after either.
+var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
+	Message: "the fill's transaction has no time left for its next statement"}
 
-func (h *heldRow) again(err error) bool {
-	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return false
+// boundStatement has the server cancel the next statement of tx before transaction_timeout ends the transaction. That
+// timeout closes the connection, so each later try would read the catalog and compile its triggers anew, and on a slow
+// server none would finish. A cancelled statement leaves the connection, with what it has read, to the next try.
+func boundStatement(ctx context.Context, tx pgx.Tx) error {
+	var bounded bool
+	if err := tx.QueryRow(ctx, keyFillStatementSetting).Scan(&bounded); err != nil {
+		return err
 	}
-	*h++
-	return *h <= keyFillHeldTries
+	if !bounded {
+		return errKeyFillOutOfTime
+	}
+	return nil
+}
+
+// ranOutOfTime is whether err ended a try that took too long. A row that another transaction holds ends one with its
+// lock's error, and a caller that left ends one for good.
+func ranOutOfTime(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04")
+}
+
+// prepareBounded prepares statement and then bounds its run. On a new connection the server reads the catalog to parse a
+// long statement, so the run gets what that leaves.
+func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
+	if _, err := tx.Prepare(ctx, statement, statement); err != nil {
+		return err
+	}
+	return boundStatement(ctx, tx)
+}
+
+type rowTries struct{ held, ranOut int }
+
+// again counts a failed try of one row and says whether to try the row once more in this pass.
+func (tries *rowTries) again(err error) bool {
+	if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		tries.held++
+		return tries.held <= keyFillHeldTries
+	}
+	tries.ranOut++
+	return tries.ranOut < keyFillRowTries
 }
 
 func keyFillTableSetting(table string) string {
@@ -287,14 +331,21 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
 			if fill.run != nil {
-				return fill.run(ctx, tx, first, past)
+				return fill.run(ctx, boundedTx{tx}, first, past)
+			}
+			statement := fill.statement
+			if followed {
+				statement = follow.walk
+			}
+			if err := prepareBounded(ctx, tx, statement); err != nil {
+				return 0, err
 			}
 			if !followed {
-				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)
+				err = tx.QueryRow(ctx, statement, first, past).Scan(&stale)
 				return stale, err
 			}
 			passed = past
-			err = tx.QueryRow(ctx, follow.walk, first, past).Scan(&stale, &changed)
+			err = tx.QueryRow(ctx, statement, first, past).Scan(&stale, &changed)
 			return stale, err
 		},
 		save: func(ctx context.Context, tx pgx.Tx, reached blockPlace) error {
@@ -373,6 +424,7 @@ type blockStep struct {
 	place        blockPlace
 	row          int64
 	first        string
+	ran          time.Duration
 }
 
 type blockSpan struct {
@@ -448,7 +500,7 @@ type blockWalk struct {
 }
 
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
-	step, held := blockStep{blocks: keyFillBlocks}, heldRow(0)
+	step, tries := blockStep{blocks: keyFillBlocks}, rowTries{}
 	for {
 		done, err := s.walkAttempt(ctx, walk, &step)
 		if err == nil && walk.after != nil {
@@ -460,7 +512,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 		case err == nil && done:
 			return nil
 		case err == nil:
-			held = 0
+			tries = rowTries{}
 		case ctx.Err() != nil:
 			return ctx.Err()
 		case errors.Is(err, errKeyFillFirstUseHeld):
@@ -468,8 +520,8 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 				return err
 			}
 		case ReadSQLState(err).Is(keyFillRanOut...):
-			if !step.shrink() && !held.again(err) {
-				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), err)
+			if !step.shrink() && !tries.again(err) {
+				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), step.ran, err)
 			}
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
@@ -481,6 +533,8 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 }
 
 func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) (bool, error) {
+	began := time.Now()
+	defer func() { step.ran = time.Since(began) }()
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -497,6 +551,9 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
+		return false, err
+	}
+	if err := boundStatement(ctx, tx); err != nil {
 		return false, err
 	}
 	var prepared blockPlace
@@ -536,6 +593,9 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 	}
 	if blocks > 0 || !leaf {
 		step.first = span.first
+		if err := boundStatement(ctx, tx); err != nil {
+			return false, err
+		}
 		stale, err := walk.run(ctx, tx, span.first, span.past)
 		if err != nil {
 			return false, err

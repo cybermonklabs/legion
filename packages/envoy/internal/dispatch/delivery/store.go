@@ -284,6 +284,47 @@ func withPullRequestHeadLock(ctx context.Context, pool *store.Pool, repo string,
 	return tx.Commit(ctx)
 }
 
+// rowsAheadOfDeliveries follows the member moved, the repository and number of pull requests, in the WITH list of a
+// statement that reads runs. It locks their heads, their items and their runs, in that order. A run's write takes
+// those before the change log's lock, but a delivery's write takes that lock before its settle changes the head and
+// the item, and before a change of their keys reaches the runs. A run without a number, as of a fork's pull request,
+// takes its keys from the pull requests that its commit is or was the head of.
+const rowsAheadOfDeliveries = `, heads as materialized (
+		select h.number from pull_request_heads h
+		join moved on regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(moved.repo), '\.git$', '') and h.number = moved.number
+		order by h.repo, h.number for update of h
+	), items as materialized (
+		select i.number from pull_request_items i
+		join moved on i.repo = regexp_replace(lower(moved.repo), '\.git$', '') and i.number = moved.number
+		where (select count(*) from heads) is not null
+		order by i.repo, i.number for update of i
+	), runs as materialized (
+		select r.run_id from delivery_runs r
+		where (select count(*) from items) is not null and (r.repo, r.run_id) in (
+			select named.repo, named.run_id from moved
+			join delivery_runs named on lower(named.repo) = lower(moved.repo) and named.pr_number = moved.number
+			union all
+			select built.repo, built.run_id from moved
+			join pull_request_item_heads head on head.repo = regexp_replace(lower(moved.repo), '\.git$', '') and head.number = moved.number
+			join delivery_runs built on built.head_sha = head.head_sha and built.pr_number is null and lower(built.repo) in (head.repo, head.read_via)
+		)
+		order by r.repo, r.run_id for update of r
+	)`
+
+// lockRowsAheadOfDeliveries takes rowsAheadOfDeliveries for the stored deliveries among repos and numbers, before the
+// caller deletes them or changes what their items are claimed by.
+func lockRowsAheadOfDeliveries(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	if err := store.ExecLockWait(ctx, tx, `
+	with moved as materialized (
+		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)
+		join delivery_pull_requests d on lower(d.repo) = lower(given.repo) and d.number = given.number
+	)`+rowsAheadOfDeliveries+`
+	select count(*) from runs`, repos, numbers); err != nil {
+		return fmt.Errorf("lock the head, item and run rows of the stored pull requests: %w", err)
+	}
+	return nil
+}
+
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
 	return withPullRequestHeadLock(ctx, pool, pr.Repo, pr.Number, func(tx pgx.Tx) error {
 		if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
@@ -293,7 +334,7 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 	})
 }
 
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
+func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		sessions = []string{}
@@ -305,7 +346,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	_, err := q.Exec(ctx, `
+	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{pr.Repo}, []int{pr.Number}); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -385,6 +429,9 @@ const attributionGoneBackOff = `
 		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
 func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
+	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = $3, attribution_cited_issues = $4, attribution_branch_keys = $5,
@@ -402,6 +449,9 @@ func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number 
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	err := withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
+		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			update delivery_pull_requests
 			set attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
@@ -459,6 +509,9 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 
 func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	return withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
+		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
 		return err
 	})

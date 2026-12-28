@@ -129,7 +129,7 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 	if !named {
 		return nil
 	}
-	arms, params, _, err := writeArms(1, nodes, tuples, nil, true)
+	arms, params, _, err := writeArms(1, nodes, tuples, nil, true, false)
 	if err != nil {
 		return err
 	}
@@ -153,7 +153,7 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if session == "" || !AddressFits(session) {
 		return nil
 	}
-	arms, params, _, err := writeArms(1, []Node{SessionNode(session, who, at, event)}, nil, nil, true)
+	arms, params, _, err := writeArms(1, []Node{SessionNode(session, who, at, event)}, nil, nil, true, false)
 	if err != nil {
 		return err
 	}
@@ -168,7 +168,7 @@ func QueueDeliveredTo(b *store.WriteBatch, kind, id, session string, who model.A
 		FromKind: kind, FromID: id, Kind: TupleDeliveredTo, ToKind: KindSession, ToID: session,
 		At: at, Who: who, SourceEvent: event, Asserted: true,
 	}
-	arms, params, _, err := writeArms(1, nil, []Tuple{tuple}, nil, true)
+	arms, params, _, err := writeArms(1, nil, []Tuple{tuple}, nil, true, false)
 	if err != nil {
 		return err
 	}

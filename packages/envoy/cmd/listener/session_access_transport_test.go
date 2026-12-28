@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -103,9 +104,19 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		insert into project_access(project_key, principal_kind, principal, added_by) values ('INFRA', 'person', 'alice', '{"kind":"user","id":"alice"}')`); err != nil {
 		t.Fatal(err)
 	}
+	dispatchstoretest.CompleteSessionHistory(t, database)
 	canonicalListenerAccess(t, rig, database)
 	token := listenerCredentialToken(t, rig, holder, "outside@example.com", "INFRA")
 	requireStatus(t, rig.subscribe(t, token, holder), http.StatusOK, "the listener-only registration")
+	testwait.Until(t, "the listener holder's committed credential use", func() (bool, bool) {
+		var recorded bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (
+			select from agent_sessions where id = $1 and person = 'outside@example.com'
+				and target_project_keys @> array['INFRA']::text[])`, holder).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		return recorded, recorded
+	})
 	const page = `{"v":1,"kind":"history","session_id":"` + holder + `","frames":[{"kind":"opaque","seq":1}]}`
 	source := agentstream.NewMemory()
 	source.SetHistory(holder, "cursor", agentstream.Frame(page))

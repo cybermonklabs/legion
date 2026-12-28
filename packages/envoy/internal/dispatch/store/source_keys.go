@@ -16,6 +16,8 @@ import (
 const (
 	firstRowPlace = "(0,0)"
 	pastRowPlaces = "(4294967295,0)"
+	// A request waits for these tries, so they are fewer than the fill's own.
+	sourceFillTries = 3
 )
 
 // SourceOf is read, the protection stored on the row of table that id names, with that name and whether the row has no
@@ -32,10 +34,11 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 // does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys.
 //
 // Each row is filled in a transaction of its own, under the key fill's timeouts, so what one call filled stays when a
-// later row fails. A caller in a transaction would take these rows after rows that the store's lock order places behind
-// them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a stamp places
-// a conversation's file by what that viewer sees. An error names no row, since that can be a parent that the source's
-// reader must not learn of.
+// later row fails. A row that takes longer than they allow is tried again after a pause, and one that another
+// transaction holds is not. A caller in a transaction would take these rows after rows that the store's lock order
+// places behind them, so the pool refuses it. The fill runs as the server's own work: where a request's viewer is set, a
+// stamp places a conversation's file by what that viewer sees. An error names no row, since that can be a parent that the
+// source's reader must not learn of.
 func (s *Store) FillSources(ctx context.Context, sources []displaymodel.SearchProtection) ([]displaymodel.SearchProtection, error) {
 	if len(sources) == 0 {
 		return nil, nil
@@ -181,9 +184,24 @@ func (s *Store) fillSource(ctx context.Context, row sourceRow) error {
 	if err != nil {
 		return err
 	}
-	return s.fillBriefly(ctx, func(tx pgx.Tx) error {
+	return s.fillOne(ctx, func(tx pgx.Tx) error {
+		if err := prepareBounded(ctx, tx, statement); err != nil {
+			return err
+		}
 		return tx.QueryRow(ctx, statement, firstRowPlace, pastRowPlaces, row.id).Scan(new(int64))
 	})
+}
+
+func (s *Store) fillOne(ctx context.Context, fill func(pgx.Tx) error) error {
+	for tries := 1; ; tries++ {
+		err := s.fillBriefly(ctx, fill)
+		if !ranOutOfTime(ctx, err) || tries == sourceFillTries {
+			return err
+		}
+		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
+			return err
+		}
+	}
 }
 
 func (s *Store) fillBriefly(ctx context.Context, fill func(pgx.Tx) error) error {
@@ -192,7 +210,10 @@ func (s *Store) fillBriefly(ctx context.Context, fill func(pgx.Tx) error) error 
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, keyFillSettings+`; set local transaction_timeout = 0; `+keyFillTransactionSetting); err != nil {
+	if _, err := tx.Exec(ctx, keyFillSettings+`; set local transaction_timeout = 0; `+keyFillLockSetting+`; `+keyFillTransactionSetting); err != nil {
+		return err
+	}
+	if err := boundStatement(ctx, tx); err != nil {
 		return err
 	}
 	if err := fill(tx); err != nil {
@@ -224,8 +245,11 @@ func (s *Store) recordFormerSessions(ctx context.Context, named []string) error 
 		return fmt.Errorf("read which of %d sessions wrote before their row: %w", len(named), err)
 	}
 	for _, session := range former {
-		if err := s.fillBriefly(ctx, func(tx pgx.Tx) error {
+		if err := s.fillOne(ctx, func(tx pgx.Tx) error {
 			if err := lockFirstUse(ctx, tx, session); err != nil {
+				return err
+			}
+			if err := prepareBounded(ctx, tx, formerSessionStored); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, formerSessionStored, firstRowPlace, pastRowPlaces, []string{session}).Scan(new(int64))

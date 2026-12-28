@@ -174,7 +174,7 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. It also resolves at most 25 stored
+// closer (PullRequestCloses.ClosePass) under the same lease. Last it resolves at most 25 stored
 // repository names, within 100 REST transport attempts, retaining identity evidence without granting
 // access or selecting a current name. These steps need no delivery settings or deploy repository
 // permission check. The remaining deployment-timeline work needs both (runOnce).
@@ -199,6 +199,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	// An attempt keeps its first failure, so the names of repositories are read after every read that the pass is for.
+	defer func() {
+		if err := r.reconcileRepositoryIdentities(ctx); err != nil {
+			slog.Error("dispatch delivery: resolve stored repository identities", "error", err)
+			githubreads.NoteFailuref(ctx, "resolve stored repository identities: %w", err)
+		}
+	}()
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
@@ -214,7 +221,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
-	identityErr := r.reconcileRepositoryIdentities(ctx)
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -225,7 +231,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 			{"replay owed deliveries", replayErr},
-			{"resolve stored repository identities", identityErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -284,7 +289,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("resolve stored repository identities", identityErr)
 	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
 	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))

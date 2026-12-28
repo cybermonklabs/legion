@@ -90,13 +90,35 @@ const graphSourceLockStatement = `select public.dispatch_lock_graph_inputs(
 	$22::uuid[], $23::text[], $24::text[]
 )`
 
+type graphSourceLocksOmittedKey struct{}
+
+// OmitMissingGraphSourceLocks is for a run that can meet a database from before the source-lock function's migration:
+// where that function is missing, the writes under the ctx it returns take no source locks. The triggers that need the
+// locks come in the same release. A server serves only after its migrations, so its writes keep the error.
+func OmitMissingGraphSourceLocks(ctx context.Context, database *Store) (context.Context, error) {
+	var installed bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, graphSourceLockIdentity).Scan(&installed); err != nil {
+		return nil, fmt.Errorf("read whether the database has the graph source-lock function: %w", err)
+	}
+	if installed {
+		return ctx, nil
+	}
+	return context.WithValue(ctx, graphSourceLocksOmittedKey{}, true), nil
+}
+
+// GraphSourceLocksOmitted says whether OmitMissingGraphSourceLocks left the source locks out of ctx's writes.
+func GraphSourceLocksOmitted(ctx context.Context) bool {
+	omitted, _ := ctx.Value(graphSourceLocksOmittedKey{}).(bool)
+	return omitted
+}
+
 // LockGraphSources acquires the fixed source locks without changing the request's role or viewer.
 // The transaction must include the later write, and rule must be declared by the request's route.
 func LockGraphSources(ctx context.Context, tx pgx.Tx, rule OwnerRule, inputs GraphSourceLockInputs) error {
 	if err := RequireOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	if inputs.empty() {
+	if inputs.empty() || GraphSourceLocksOmitted(ctx) {
 		return nil
 	}
 	if err := ExecLockWait(ctx, tx, graphSourceLockStatement, inputs.args()...); err != nil {
@@ -109,7 +131,7 @@ func LockGraphSources(ctx context.Context, tx pgx.Tx, rule OwnerRule, inputs Gra
 // It checks the existing declared authority without switching role around any statement.
 func QueueGraphSourceLocks(b *WriteBatch, rule OwnerRule, inputs GraphSourceLockInputs) {
 	b.RequireOwnerRule(rule)
-	if inputs.empty() {
+	if inputs.empty() || b.graphSourceLocksOmitted {
 		return
 	}
 	b.QueueLockWait("lock graph and reference sources", graphSourceLockStatement, inputs.args()...)

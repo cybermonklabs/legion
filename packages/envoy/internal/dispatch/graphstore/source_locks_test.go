@@ -3,8 +3,11 @@ package graphstore
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -309,6 +312,152 @@ func TestGraphArmsRequireTheirDeclaredOwnerRule(t *testing.T) {
 	}
 	if _, _, _, err := WriteArmsUncaused(ctx, 1, []Node{nodeLower}, nil, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("undeclared uncaused graph arms answered %v", err)
+	}
+}
+
+var sourceLockWriters = []struct {
+	name  string
+	write func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error
+}{
+	{"Write", Write},
+	{"WriteArms", func(ctx context.Context, tx pgx.Tx, nodes []Node, tuples []Tuple) error {
+		arms, params, err := WriteArms(ctx, 1, nodes, tuples, nil)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "with "+arms+"\nselect 1", params...)
+		return err
+	}},
+}
+
+func TestAGraphWriteWaitsForAHeldTableOnlyWhereItNamesARowOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	fixture := newLockOrderFixture(t)
+	for _, writer := range sourceLockWriters {
+		t.Run(writer.name, func(t *testing.T) {
+			holder, release := beginHolder(t, ctx, fixture.database)
+			if _, err := holder.Exec(ctx, `lock table components in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			node := lockOrderNode("block", "GRAPH/plan#held-components-"+writer.name)
+			cites := func(kind, id string) []Tuple {
+				return []Tuple{{
+					FromKind: node.Kind, FromID: node.ID, Kind: "mentions", ToKind: kind, ToID: id,
+					At: node.MadeAt, Who: node.MadeBy, SourceEvent: NoEvent, Asserted: true,
+				}}
+			}
+			if err := pgx.BeginFunc(ctx, fixture.database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+					return err
+				}
+				return writer.write(ctx, tx, []Node{node}, cites(KindComment, fixture.comment))
+			}); err != nil {
+				t.Fatalf("a write that names no component, while components is held: %v", err)
+			}
+
+			conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
+				return writer.write(ctx, tx, nil, cites("component", lockOrderProj+"/engine"))
+			})
+			requireWaitsInTheLockFunction(t, ctx, fixture, holder, conn, done, "a write that names a component")
+			release()
+			requireCommitted(t, done, "a write that names a component")
+		})
+	}
+}
+
+func requireWaitsInTheLockFunction(t *testing.T, ctx context.Context, fixture *lockOrderFixture, holder pgx.Tx, conn *pgxpool.Conn, done chan error, what string) {
+	t.Helper()
+	requireQueued(t, holder, conn, done, what)
+	if waiting := runningStatement(t, ctx, fixture.database, conn.Conn().PgConn().PID()); !strings.Contains(waiting, "dispatch_lock_graph_inputs(") {
+		t.Errorf("%s waits at %q, want the source-lock function", what, waiting)
+	}
+}
+
+func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	fixture := newLockOrderFixture(t)
+	comment := lockOrderNode(KindComment, fixture.comment)
+	comment.Project = ""
+	moved := Tuple{
+		FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindIssue, ToID: lockOrderIssue,
+		At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
+	}
+	writeInOneTransaction(t, ctx, fixture.database.Pool, []Node{comment}, []Tuple{moved}, "the comment and the citation the run changes")
+
+	run, err := store.OmitMissingGraphSourceLocks(ctx, fixture.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, release := beginHolder(t, ctx, fixture.database)
+	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, fixture.comment); err != nil {
+		t.Fatal(err)
+	}
+	var committed []func()
+	for _, writer := range sourceLockWriters {
+		conn, done := startSourceLockWrite(t, run, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
+			return writer.write(ctx, tx, nil, []Tuple{{
+				FromKind: nodeUpper.Kind, FromID: nodeUpper.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
+			}})
+		})
+		requireWaitsInTheLockFunction(t, ctx, fixture, holder, conn, done, writer.name+" of the run, where the function is there")
+		committed = append(committed, func() { requireCommitted(t, done, writer.name+" of the run, once the comment is free") })
+	}
+	release()
+	for _, require := range committed {
+		require()
+	}
+
+	if _, err := fixture.database.Pool.Exec(ctx, `do $$ begin execute (select 'drop function ' || oid::regprocedure from pg_proc where proname = 'dispatch_lock_graph_inputs'); end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if run, err = store.OmitMissingGraphSourceLocks(ctx, fixture.database); err != nil {
+		t.Fatal(err)
+	}
+	page := RolePageID("source-lock-role")
+	for _, write := range []struct {
+		name string
+		run  func(ctx context.Context, tx pgx.Tx) error
+	}{
+		{"Write", func(ctx context.Context, tx pgx.Tx) error {
+			return Write(ctx, tx, []Node{lockOrderNode("block", "GRAPH/plan#omitted")}, nil)
+		}},
+		{"WriteArms of a node and a claim", func(ctx context.Context, tx pgx.Tx) error {
+			nodes := []Node{RoleNode("source-lock-role", nodeLower.MadeBy, nodeLower.MadeAt, NoEvent), PageNode(page, nodeLower.MadeBy, nodeLower.MadeAt, NoEvent)}
+			arms, params, err := WriteArms(ctx, 1, nodes, nil, []Claim{{
+				FromKind: KindPage, FromID: page, Kind: TuplePartOf, ToKind: KindRole, ToID: "source-lock-role",
+				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent,
+			}})
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, "with "+arms+"\nselect 1", params...)
+			return err
+		}},
+		{"FillScopes", func(ctx context.Context, tx pgx.Tx) error {
+			filled, err := FillScopes(ctx, tx, []Scope{{Kind: comment.Kind, ID: comment.ID, Project: lockOrderProj}})
+			if err == nil && filled != 1 {
+				err = fmt.Errorf("filled the scope of %d nodes, want 1", filled)
+			}
+			return err
+		}},
+		{"Retarget", func(ctx context.Context, tx pgx.Tx) error {
+			return Retarget(ctx, tx, moved, KindComment, fixture.comment)
+		}},
+	} {
+		err := pgx.BeginFunc(ctx, fixture.database.Pool, func(tx pgx.Tx) error { return write.run(ctx, tx) })
+		if !store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
+			t.Errorf("%s outside the run, with no function: %v, want the missing function", write.name, err)
+		}
+		if err := pgx.BeginFunc(ctx, fixture.database.Pool, func(tx pgx.Tx) error { return write.run(run, tx) }); err != nil {
+			t.Errorf("%s of the run, with no function: %v", write.name, err)
+		}
+	}
+	parts, err := CurrentOut(ctx, fixture.database.Pool, KindPage, page, []string{TuplePartOf})
+	if err != nil || len(parts) != 1 || parts[0].ToID != "source-lock-role" {
+		t.Errorf("the run's claim left %+v, %v, want the page part of its role", parts, err)
 	}
 }
 

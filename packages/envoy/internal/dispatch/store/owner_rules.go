@@ -166,6 +166,8 @@ func requestTxOf(tx pgx.Tx) *requestTx {
 			tx = wrapped.Tx
 		case *trackedTx:
 			tx = wrapped.Tx
+		case boundedTx:
+			tx = wrapped.Tx
 		case *requestTx:
 			return wrapped
 		default:

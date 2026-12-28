@@ -36,8 +36,12 @@ type Hold struct {
 	Kind, ID   string
 	Names      *Hold
 	Statement  string
-	Unlocked   []string
-	Tx         pgx.Tx
+	// Unlocked are the tables that the run may hold no lock on while it waits here.
+	Unlocked []string
+	// Unwritten are the tables that the run may not have written while it waits here. It can hold a share lock on their
+	// rows: a write of the store first locks the rows that its keys come from.
+	Unwritten []string
+	Tx        pgx.Tx
 
 	released bool
 }
@@ -100,6 +104,16 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 		if slices.Contains(locked, table) {
 			t.Errorf("%s already holds a lock on %s while it waits behind %s (%s): it ran a statement on %s, a table of a later step or of a step it does not take, before it took %s (it holds locks on %v)",
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
+		}
+	}
+	if len(hold.Unwritten) == 0 {
+		return
+	}
+	written := TablesWrittenBy(t, ctx, database, pid)
+	for _, table := range hold.Unwritten {
+		if slices.Contains(written, table) {
+			t.Errorf("%s has already written %s while it waits behind %s (%s): it wrote %s, a table of a later step or of a step it does not take, before it took %s (it has written %v)",
+				run, table, hold.Name, hold.Step, table, hold.Step, written)
 		}
 	}
 }
@@ -178,10 +192,21 @@ func HoldNames(holds []*Hold) string {
 
 func TablesLockedBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32) []string {
 	t.Helper()
+	return tablesOf(t, ctx, database, pid, "true")
+}
+
+// TablesWrittenBy are the tables on which backend pid holds a stronger lock than a read or a row lock takes.
+func TablesWrittenBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32) []string {
+	t.Helper()
+	return tablesOf(t, ctx, database, pid, "l.granted and l.mode not in ('AccessShareLock', 'RowShareLock')")
+}
+
+func tablesOf(t testing.TB, ctx context.Context, database *store.Store, pid uint32, lock string) []string {
+	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select distinct c.relname::text from pg_locks l
 		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and c.relkind in ('r', 'p')
+		where l.pid = $1 and c.relkind in ('r', 'p') and `+lock+`
 		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has locked: %v", pid, err)

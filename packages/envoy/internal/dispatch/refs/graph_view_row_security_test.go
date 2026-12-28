@@ -15,6 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// countsOfNoRoute are the kinds whose counts lose an index under row security and that no route asks for.
+var countsOfNoRoute = []string{"artifact", "comment", "component", "message"}
+
+// TestGraphReferenceVisibilityCoversEveryViewArm sends the counts that no route asks for under a recorder of its own, so
+// the index check at the end of the process, which judges what the server sends, does not judge them. They are the
+// counts of countsOfNoRoute, and an ask's with the edges that the ask lists and the Inbox leave out
+// (AskBacklinkExclusions). A route that starts to ask for one of them has to take it out of here.
 func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -132,25 +139,39 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 								}
 							}
 							count := func(excluded []string) int {
-								counts, err := BacklinkCounts(read, tx, alice, arm.ToKind, []string{arm.ToID}, excluded)
+								counted := read
+								if slices.Contains(countsOfNoRoute, arm.ToKind) || arm.ToKind == "ask" && !slices.Equal(excluded, AskBacklinkExclusions) {
+									counted, _ = storetest.WithOwnRequestStatements(read)
+								}
+								counts, err := BacklinkCounts(counted, tx, alice, arm.ToKind, []string{arm.ToID}, excluded)
 								if err != nil {
 									t.Fatal(err)
 								}
 								return counts[arm.ToID]
 							}
+							requireAsTheView := func(counted int, excluded []string) {
+								t.Helper()
+								args := []any{arm.ToKind, []string{arm.ToID}, ResolvableKinds()}
+								if len(excluded) > 0 {
+									args = append(args, excluded)
+								}
+								var expectedID string
+								var expectedCount int
+								err := tx.QueryRow(read, refstest.ViewBacklinkCountSQL("graph_edges", arm.ToKind, len(excluded) > 0), args...).Scan(&expectedID, &expectedCount)
+								if err != nil && err != pgx.ErrNoRows {
+									t.Fatal(err)
+								}
+								if end == "target" && !reader.want {
+									expectedCount = 0
+								}
+								if counted != expectedCount {
+									t.Errorf("backlink count without %v=%d, want the live view's exact %d", excluded, counted, expectedCount)
+								}
+							}
 							total := count(nil)
-							var expectedID string
-							var expectedCount int
-							err = tx.QueryRow(read, refstest.ViewBacklinkCountSQL("graph_edges", arm.ToKind, false),
-								arm.ToKind, []string{arm.ToID}, ResolvableKinds()).Scan(&expectedID, &expectedCount)
-							if err != nil && err != pgx.ErrNoRows {
-								t.Fatal(err)
-							}
-							if end == "target" && !reader.want {
-								expectedCount = 0
-							}
-							if total != expectedCount {
-								t.Errorf("backlink count=%d, want the live view's exact %d", total, expectedCount)
+							requireAsTheView(total, nil)
+							if arm.ToKind == "ask" {
+								requireAsTheView(count(AskBacklinkExclusions), AskBacklinkExclusions)
 							}
 							ofKind := total - count([]string{arm.Kind})
 							if reader.name == "authorized-full" {

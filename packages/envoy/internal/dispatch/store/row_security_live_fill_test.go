@@ -227,3 +227,24 @@ func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 		t.Fatalf("identity fill progress %+v, want one committed repair and done", record)
 	}
 }
+
+func TestAKeyFillBoundsEachStatementOfARunOfItsOwn(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	fillClock(t, database)
+	seedContentProjects(t, database)
+	plant(t, database, "handoffs", map[string]any{"issue_key": "KEYCASE-1", "phase": "first", "version": 1})
+	slowFirstRun(t, database, "handoffs", "true")
+	limit := keyFillDeadlockTimeout(t, database) / 2
+	fill := keyFill{table: "handoffs", run: func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error) {
+		if _, err := tx.Exec(ctx, `select pg_sleep($1)`, limit.Seconds()*2/5); err != nil {
+			return 0, err
+		}
+		_, err := tx.Exec(ctx, `update handoffs set version = version where ctid >= $1::tid and ctid < $2::tid`, first, past)
+		return 0, err
+	}}
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
+		t.Fatalf("the fill gave up, want the slow second statement cancelled before the transaction ends and a later try to finish: %v", err)
+	}
+	requireSlowFirstRun(t, database)
+}

@@ -325,6 +325,9 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(repos) == 0 {
 		return nil
 	}
+	if err := lockRowsAheadOfDeliveries(ctx, tx, repos, numbers); err != nil {
+		return err
+	}
 	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr

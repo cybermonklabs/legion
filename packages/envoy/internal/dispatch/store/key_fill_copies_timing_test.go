@@ -138,6 +138,7 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 		for _, column := range rowSecurityStoredColumns(RowSecurityClasses, source) {
 			nullable = append(nullable, column.Name)
 		}
+		protection = nullable
 	} else if source == fill.table {
 		protection, nullable = rowSecurityStoredProtection(t, database, source)
 	}
@@ -216,8 +217,8 @@ func measureKeyFillBlock(t *testing.T, database *Store, fill keyFill) time.Durat
 		},
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (written int64, err error) {
 			if fill.run != nil {
-				written, err = fill.run(ctx, tx, first, past)
-			} else {
+				written, err = fill.run(ctx, boundedTx{tx}, first, past)
+			} else if err = prepareBounded(ctx, tx, fill.statement); err == nil {
 				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&written)
 			}
 			processed = written
@@ -257,14 +258,20 @@ type timingRows struct {
 }
 
 const (
-	timingWords   = `repeat(md5(n::text), 12)`
-	timingSummary = `md5('fill-timing-summary-' || n)::uuid`
-	timingSource  = `(select note.event_id from public.outbox_role_undelivered_notes note where note.role = 'fill-timing-' || n)`
-	timingOutbox  = `jsonb_build_object('kind', 'system', 'id', 'dispatch-outbox')`
-	timingWriter  = `jsonb_build_object('kind', 'user', 'id', 'carol', 'origin', jsonb_build_object('session_title', ` + timingWords + `))`
-	timingCopied  = `t.copied_project_keys is not null and array_position(t.copied_project_keys, null) is null`
-	timingClaimed = `t.item_claim_issue_keys = array['KEYCASE-1'] and t.item_claims_unread is not null and t.target_project_keys @> array['SEEDA']`
+	timingWords    = `repeat(md5(n::text), 12)`
+	timingSummary  = `md5('fill-timing-summary-' || n)::uuid`
+	timingSource   = `(select note.event_id from public.outbox_role_undelivered_notes note where note.role = 'fill-timing-' || n)`
+	timingOutbox   = `jsonb_build_object('kind', 'system', 'id', 'dispatch-outbox')`
+	timingWriter   = `jsonb_build_object('kind', 'user', 'id', 'carol', 'origin', jsonb_build_object('session_title', ` + timingWords + `))`
+	timingCopied   = `t.copied_project_keys is not null and array_position(t.copied_project_keys, null) is null`
+	timingClaimed  = `t.item_claim_issue_keys = array['KEYCASE-1'] and t.item_claims_unread is not null and t.target_project_keys @> array['SEEDA']`
+	timingTargeted = `t.target_project_keys @> array['SEEDA']`
+	timingHeads    = `(select n as number, md5(n::text) || left(md5((-n)::text), 8) as sha from generate_series(2, 9) n) heads`
+	timingHead     = `'repo', 'acme/widgets', 'head_sha', (select sha from ` + timingHeads + ` where number = 2 + n % 8)`
 )
+
+const timingPullRequests = `insert into public.pull_request_heads (repo, number, head_sha, state, issue_key)
+	select 'acme/widgets', number, sha, 'open', 'KEYCASE-1' from ` + timingHeads + ` on conflict do nothing`
 
 const timingUnidentifiedNotes = `insert into public.outbox_role_undelivered_notes
 	select copy.* from public.outbox_role_undelivered_notes note join generate_series(1, 256) n on note.role = 'fill-timing-' || n,
@@ -507,6 +514,47 @@ func keyFillRowsOf(t *testing.T, database *Store, fill keyFill) timingRows {
 			rows.natural = []string{"request_id", "kind", "item_id"}
 		}
 		return rows
+	case "graph_tuples":
+		contentExec(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('person', 'fill-timing-mentioner', 'person', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
+		return timingRows{
+			identity: `'seq', nextval('public.graph_tuples_seq_seq'), 'source_event', 0`,
+			payload: `'from_kind', 'person', 'from_id', 'fill-timing-mentioner', 'kind', 'mentions', 'to_kind', 'issue', 'to_id', 'KEYCASE-1',
+				'who', ` + timingWriter,
+			filled: timingTargeted,
+		}
+	case "ci_workflow_jobs":
+		changeRow(t, database, timingPullRequests)
+		return timingRows{
+			identity: `'job_id', 1000000 + n, 'run_id', 1000000 + n / 4, 'delivery', gen_random_uuid()`,
+			payload:  timingHead + `, 'run_attempt', 1, 'status', 'completed', 'conclusion', 'success', 'started_at', now(), 'completed_at', now(), 'first_delivery_at', now(), 'last_delivery_at', now()`,
+			filled:   timingTargeted,
+			natural: []string{"job_id", "repo", "head_sha", "run_id", "run_attempt", "status", "conclusion", "started_at", "completed_at",
+				"first_stored_at", "first_delivery_at", "last_delivery_at", "last_message_at", "stream_seq", "stream_epoch", "delivery"},
+		}
+	case "ci_commit_statuses":
+		changeRow(t, database, timingPullRequests)
+		return timingRows{
+			identity: `'context', 'fill-timing-' || n, 'status_id', 1000000 + n, 'delivery', gen_random_uuid()`,
+			payload: timingHead + `, 'state', 'success', 'created_at', now(),
+				'target_url', 'https://ci.example.test/' || left(` + timingWords + `, 150), 'description', left(` + timingWords + `, 140)`,
+			filled: timingTargeted,
+		}
+	case "ci_check_suites":
+		changeRow(t, database, timingPullRequests)
+		return timingRows{
+			identity: `'check_suite_id', 1000000 + n, 'delivery', gen_random_uuid()`,
+			payload:  timingHead + `, 'status', 'completed', 'conclusion', 'success', 'updated_at', now(), 'head_branch', left(` + timingWords + `, 200)`,
+			filled:   timingTargeted,
+		}
+	case "merge_bot_tree_checks":
+		changeRow(t, database, timingPullRequests)
+		return timingRows{
+			identity: `'id', gen_random_uuid(), 'head_sha', md5('fill-timing-group-' || n) || '00000000'`,
+			payload: `'repo', 'acme/widgets', 'kind', 'merge_group', 'number', 2, 'head_ref', 'gh-readonly-queue/main/pr-2',
+				'members', (select jsonb_agg(jsonb_build_object('number', number, 'head', sha, 'position', number - 1)) from ` + timingHeads + `)`,
+			filled: timingTargeted,
+		}
 	default:
 		t.Fatalf("rendered fill %s over %s ranks among the measured candidates; add its real-row-width fixture before claiming one block fits", fill.progress, fill.over)
 		return timingRows{}

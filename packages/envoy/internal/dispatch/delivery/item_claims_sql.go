@@ -118,15 +118,15 @@ begin
     where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         and (h.item_claim_issue_keys is distinct from v_keys or h.item_claims_unread is distinct from v_unread);
 
-    update public.delivery_pull_requests d
-    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread
-    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
-        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread);
-
     update public.pull_request_items i
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread
     where i.repo = v_repo and i.number = p_number
         and (i.item_claim_issue_keys is distinct from v_keys or i.item_claims_unread is distinct from v_unread);
+
+    update public.delivery_pull_requests d
+    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread
+    where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
+        and (d.item_claim_issue_keys is distinct from v_keys or d.item_claims_unread is distinct from v_unread);
 end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void

@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database := openTestStore(t)
+	fillClock(t, database)
 	classes := graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	setSessionHistory(t, database, "-infinity")
@@ -117,6 +119,43 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 			requireSessionTupleProject(t, database, "crowded", "ALPHA")
 		})
 	}
+}
+
+func TestASessionTupleStepEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
+	t.Parallel()
+	database, _ := openSessionTuplesStore(t)
+	sessionTupleSeed(t, database, "cold", 201, 0, 0)
+	sessionTupleUse(t, database, "cold", "ALPHA")
+	slowFirstRun(t, database, "graph_tuples", "true")
+	state, err := database.StepSessionTuples(testwait.Context(t), "cold")
+	if err != nil || !state.Marked || state.Updated <= 0 || state.Updated >= sessionTupleStepRows {
+		t.Fatalf("the step answered %+v, %v; want some of its tuples from a later try on the same connection, and fewer than the %d of the first", state, err, sessionTupleStepRows)
+	}
+	requireSlowFirstRun(t, database)
+	drainSessionTupleTest(t, database, "cold", sessionTupleStepRows)
+	requireSessionTupleProject(t, database, "cold", "ALPHA")
+}
+
+func TestASessionTupleStepTakesFewerTuplesWhereTheyTakeTooLong(t *testing.T) {
+	t.Parallel()
+	database, _ := openSessionTuplesStore(t)
+	limit := keyFillDeadlockTimeout(t, database) / 2
+	sessionTupleSeed(t, database, "slow", 201, 0, 0)
+	sessionTupleUse(t, database, "slow", "ALPHA")
+	const fit = 40
+	changeRow(t, database, fmt.Sprintf(`create function slow_tuple() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%f);
+			return new;
+		end $$;
+		create trigger slow_tuple before update on graph_tuples for each row execute function slow_tuple()`, limit.Seconds()/fit))
+	state, err := database.StepSessionTuples(testwait.Context(t), "slow")
+	if err != nil || !state.Marked || state.Updated <= 0 || state.Updated >= fit {
+		t.Fatalf("the step answered %+v, %v; want some of its tuples, and fewer than the %d that take the whole limit", state, err, fit)
+	}
+	changeRow(t, database, `drop trigger slow_tuple on graph_tuples`)
+	drainSessionTupleTest(t, database, "slow", sessionTupleStepRows)
+	requireSessionTupleProject(t, database, "slow", "ALPHA")
 }
 
 func TestSessionTuplesProof02NodeLeavesTuplesToSession(t *testing.T) {

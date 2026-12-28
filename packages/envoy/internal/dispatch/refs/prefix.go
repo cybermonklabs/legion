@@ -367,12 +367,19 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		visible := args.andVisible(who, "block", `a.ref_key || '#' || d.block_id`) + args.andReads(viewer.Projects, func(bound string) string {
 			return access.DocumentClause("a", bound)
 		})
+		// The limit inside the lateral keeps the read to the document's own blocks. In a flat join Postgres can price the
+		// visibility tests of a keyed search above a read of every block.
 		rows, err = q.Query(ctx, `select d.block_id, d.excerpt, `+documentColumns("a")+`
-		from document_blocks d
-		join artifacts a on a.id = d.artifact_id
-		where a.ref_key = `+document+` and starts_with(lower(d.block_id), `+written+`)`+
+			from artifacts a
+			cross join lateral (
+				select d.block_id, d.excerpt
+				from document_blocks d
+				where d.artifact_id = a.id and starts_with(lower(d.block_id), `+written+`)`+
 			visible+`
-		order by d.block_id limit `+prefixLimit, args.values...)
+				order by d.block_id limit `+prefixLimit+`
+			) d
+			where a.ref_key = `+document+`
+			order by d.block_id`, args.values...)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks an id prefix names in one document version: %w", err)

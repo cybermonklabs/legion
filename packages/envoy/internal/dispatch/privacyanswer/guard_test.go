@@ -149,7 +149,7 @@ func TestOpenCheckRereadsDatabaseAfterHubRevisionOnSameConnection(t *testing.T) 
 	reached, release := make(chan *pgx.Conn, 1), make(chan struct{})
 	defer close(release)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "public.project_privacy_preparations") && reads.Add(1) == 2
+		return strings.Contains(data.SQL, "public.dispatch_privacy_active()") && reads.Add(1) == 2
 	}, func(ctx context.Context, conn *pgx.Conn) {
 		reached <- conn
 		select {
@@ -179,7 +179,7 @@ func TestOpenCheckCASCannotReplaceLaterRestrictedWrite(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	var reads atomic.Int32
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "public.project_privacy_preparations") && reads.Add(1) == 2
+		return strings.Contains(data.SQL, "public.dispatch_privacy_active()") && reads.Add(1) == 2
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		_, err := bus.WritePrivacyAnswer(ctx, r.client, bus.PrivacyAnswerRestricted, nil)
 		require.NoError(t, err)

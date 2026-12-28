@@ -102,11 +102,15 @@ var projections = []projection{{
 	table:    "going_requests",
 	note: "one node per row; the digest is the row's author, project, words, created_at and ends_at, the source" +
 		" going_requests and the author graphstore.AuthorOf reads off it, against the node's made_by, project, words," +
-		" made_at, ends_at and source and the authored_by tuple it states now; a run whose row is gone is a gone node," +
-		" no difference",
+		" made_at, ends_at and source and the authored_by tuple it states now; a project that the row's key does not" +
+		" confirm (graphstore.RunProjectConfirmedSQL) is one its node may name or leave out; a run whose row is gone is" +
+		" a gone node, no difference",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
-		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
+		       md5(r.author::text || '|' || case when ` + graphstore.RunProjectConfirmedSQL("r.") + ` or exists (
+		             select 1 from graph_nodes named
+		             where named.kind = '` + graphstore.KindInteraction + `' and named.id = r.id::text and named.project_key = r.project
+		           ) then r.project else '' end || '|' || r.words || '|' || r.created_at::text
 		           || '|' || r.ends_at::text || '|' || '` + graphstore.SourceGoingRequests + `'
 		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
 		from going_requests r`,

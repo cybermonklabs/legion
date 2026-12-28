@@ -33,6 +33,7 @@ const (
 	windowOffBase                      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	windowOffDeliveryReconcileInterval = 5 * time.Second
 	windowOffQueueRead                 = "POST /graphql (merge queue)"
+	windowOffIdentityRead              = "GET " + windowOffRepoPath
 )
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
@@ -59,6 +60,10 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
 			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
 		}
+		testwait.Until(t, "the first delivery reconcile to end with the read of the stored repository's identity", func() (withOutput[[]string], bool) {
+			got := github.requests(false)
+			return readWith(got, process.Output), slices.Contains(got, windowOffIdentityRead)
+		})
 		process.Terminate(t)
 		process.WaitExit(t, "the server to finish processing with no repository configured")
 		if got := github.requests(true); len(got) != 0 {
@@ -222,8 +227,8 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
 		// Every installation token starts with this lookup, the CI-results repair's too.
 		window, answer = false, installation
-	case "GET " + windowOffRepoPath:
-		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
+	case windowOffIdentityRead:
+		window, answer = false, `{"id":1,"full_name":"`+windowOffRepo+`"}`
 	case "POST /app/installations/1/access_tokens":
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`

@@ -283,8 +283,11 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: owedRunDrive, Sites: []string{"graphcensus/backfill.go#writeOwedRun", "graphstore/interaction.go#WriteRun"},
 		Database: database,
-		Ready:    func(t *testing.T) { olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.") },
-		Drive:    pass(backfillRuns),
+		Ready: func(t *testing.T) {
+			seedRunProject(t, database, "CORE")
+			olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an answer.")
+		},
+		Drive: pass(backfillRuns),
 		Counts: map[StoredKind][]string{
 			{graphstore.KindInteraction, graphstore.AttributeVisibility}: {graphstore.KindInteraction},
 			{graphstore.KindInteraction, graphstore.AttributeState}:      {graphstore.KindInteraction},

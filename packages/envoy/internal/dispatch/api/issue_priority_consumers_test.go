@@ -404,6 +404,7 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 	rig.makePrivate(t)
 	cut := asof.CutAt(databaseNow(t, rig.database.Pool))
 	requireTaken(t, "change the hidden Going source", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"priority": 3}), http.StatusOK)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	requests := storetest.Request(t, rig.database)
 	for _, read := range []struct {
 		name     string
@@ -421,9 +422,7 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 				mode = "caller transaction"
 			}
 			t.Run(read.name+"/"+mode, func(t *testing.T) {
-				ctx := store.WithViewer(read.ctx, store.Viewer{
-					Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject},
-				})
+				ctx := store.WithViewer(read.ctx, store.Viewer{Open: true, Person: "bob", Sees: []string{brokerTestProject}})
 				var q queryer = requests.Pool
 				if inTransaction {
 					tx, err := requests.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -433,10 +432,9 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 					defer tx.Rollback(ctx)
 					q = tx
 				}
-				viewer := model.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
-				backend := &planBackend{
-					server: rig.served, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-					issues: make(map[string]model.Issue),
+				backend, err := rig.served.goingPlanBackend(ctx, q, model.BrowserActor("bob"))
+				if err != nil {
+					t.Fatal(err)
 				}
 				raw, err := backend.read(ctx, "issue", read.key)
 				if read.key == root {

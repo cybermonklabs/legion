@@ -1,9 +1,9 @@
 // Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
-// By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census. Each profile
-// scales independently. Every key, uuid and timestamp comes from one fixed
-// base time and one fixed random seed. The block ids come from a counter each version's render
-// holds (renderVersion), so two runs of one profile at one scale write the same rows.
+// By default it writes 20,000 issues, 40,000 documents and 1.25 million events at --scale 1
+// (sizes.go), and that shape times --scale at any other. The expert-press profile uses a recent
+// production census. Each profile scales independently. Every key, uuid and timestamp comes from
+// one fixed base time and one fixed random seed. The block ids come from a counter each version's
+// render holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own

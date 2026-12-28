@@ -28,7 +28,7 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeOwedRun takes no owner row, then the run's going_requests row, then its node rows ascending and the tuple append", requireTheOwedRunLockOrder)
 	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
 	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
-	t.Run("writeEndedPreventions takes the checks' owner row, then the node rows of both ends ascending, then the tuple append", requireTheEndedPreventionsLockOrder)
+	t.Run("writeEndedPreventions takes the checks' owner row, then for key share the node rows its tuples name, ascending, then the tuple append", requireTheEndedPreventionsLockOrder)
 }
 
 func requireTheBlockRefBatchLockOrder(t *testing.T) {
@@ -322,11 +322,14 @@ func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
 	t.Run("writeAskBatch takes both owner locks ascending, then its asks rows", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedAskBatchAsks(t, database)
+		if _, err := backfillObjectNodes(context.Background(), database); err != nil {
+			t.Fatalf("write the nodes of the two asks, whose rows the object pass locks as their sources: %v", err)
+		}
 		holds := ownerHolds(t, database, "asks", "graph_tuples")
 		for _, ask := range []string{coreAskID, acmeAskID} {
 			holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{
 				Name: "ask " + ask + "'s row", Step: lockstep.StepHeld, Taken: true,
-				Statement: "select public.dispatch_lock_graph_inputs(",
+				Statement: "select k.id from asks k",
 				Unlocked:  []string{"graph_tuples"},
 			}, `select 1 from asks where id = $1::uuid for update`, ask))
 		}
@@ -452,6 +455,73 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
+}
+
+const (
+	firstRowSecurityMigration = 20261225163000
+
+	sourceLockRole     = "source-lock-role"
+	sourceLockAuthor   = "ses_source_lock_author"
+	sourceLockFollower = "ses_source_lock_follower"
+)
+
+func seedSourceLockRows(t *testing.T, database *store.Store) (comment string) {
+	t.Helper()
+	ctx := context.Background()
+	seedPreStoreDocument(t, database, "only")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, route, created_by, rank)
+		values ('CORE-2', 'CORE', 2, 'Routed to a role', $1, '{"kind":"user","id":"alice"}', 'V')
+	`, "role:"+sourceLockRole); err != nil {
+		t.Fatalf("write the routed issue: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body)
+		values ('CORE-1', jsonb_build_object('kind', 'session', 'id', $1::text), 'Written before the store existed.') returning id::text
+	`, sourceLockAuthor).Scan(&comment); err != nil {
+		t.Fatalf("write the comment: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with asked as (
+			insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Who follows?') returning id
+		)
+		insert into ask_followers (ask_id, session_id) select id, $1 from asked
+	`, sourceLockFollower); err != nil {
+		t.Fatalf("write the ask and its follower: %v", err)
+	}
+	return comment
+}
+
+func TestTheBackfillCompletesOnADatabaseFromBeforeTheSourceLocks(t *testing.T) {
+	database := openBefore(t, firstRowSecurityMigration)
+	seedSourceLockRows(t, database)
+	report, err := Backfill(context.Background(), database, io.Discard)
+	if err != nil {
+		t.Fatalf("backfill a database that has no source-lock function: %v", err)
+	}
+	for _, kind := range []string{refs.BlockNodeKind, graphstore.KindComment, graphstore.KindRole, graphstore.KindSession, graphstore.KindAsk} {
+		if done := reportedKind(t, report, kind); done.Rows == 0 || !done.Complete {
+			t.Errorf("the backfill reports %#v for %s, want its rows written and the kind complete", done, kind)
+		}
+	}
+}
+
+func TestTheBackfillTakesTheSourceLocksWhereTheirFunctionIsThere(t *testing.T) {
+	database := storetest.Open(t)
+	comment := seedSourceLockRows(t, database)
+	if _, err := database.Pool.Exec(context.Background(), `insert into agent_sessions (id) values ($1)`, sourceLockFollower); err != nil {
+		t.Fatalf("write the follower's session: %v", err)
+	}
+	followTheBackfill(t, database, "batches", []*lockstep.Hold{
+		lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: "the comment's row", Step: lockstep.StepHeld, Taken: true,
+			Statement: "select public.dispatch_lock_graph_inputs(",
+		}, `select 1 from comments where id = $1::uuid for update`, comment),
+		lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: "the follower's session row", Step: lockstep.StepHeld, Taken: true,
+			Statement: "with graph_sources_locked as materialized ( select public.dispatch_lock_graph_inputs(",
+		}, `select 1 from agent_sessions where id = $1 for update`, sourceLockFollower),
+	})
 }
 
 func followTheBackfill(t *testing.T, database *store.Store, batch string, holds []*lockstep.Hold) BackfillReport {

@@ -7,7 +7,40 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// boundedTx is the transaction of a fill with a run of its own. Such a run sends several statements, and each gets the
+// limit that boundStatement sets from what the ones before it left.
+type boundedTx struct{ pgx.Tx }
+
+func (tx boundedTx) bound(ctx context.Context, statement string, args []any) error {
+	if len(args) == 0 {
+		return boundStatement(ctx, tx.Tx)
+	}
+	return prepareBounded(ctx, tx.Tx, statement)
+}
+
+func (tx boundedTx) Exec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
+	if err := tx.bound(ctx, statement, args); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tx.Tx.Exec(ctx, statement, args...)
+}
+
+func (tx boundedTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
+	if err := tx.bound(ctx, statement, args); err != nil {
+		return nil, err
+	}
+	return tx.Tx.Query(ctx, statement, args...)
+}
+
+func (tx boundedTx) QueryRow(ctx context.Context, statement string, args ...any) pgx.Row {
+	if err := tx.bound(ctx, statement, args); err != nil {
+		return errRow{err: err}
+	}
+	return tx.Tx.QueryRow(ctx, statement, args...)
+}
 
 func liveRowSecurityKeyFills(existing []keyFill) []keyFill {
 	order := []string{"messages", "events"}

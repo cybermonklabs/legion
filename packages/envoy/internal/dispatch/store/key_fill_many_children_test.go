@@ -270,7 +270,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "one row of handoffs") || !strings.Contains(err.Error(), refused) {
 		t.Errorf("the fill answers %v, want an error that names the handoff", err)
 	}
-	for _, words := range []string{"handoffs", refused, "write_suggestions"} {
+	for _, words := range []string{"handoffs", refused, "its last try ran", "write_suggestions"} {
 		if !strings.Contains(logged.String(), words) {
 			t.Errorf("the log does not name %s: %s", words, logged.String())
 		}
@@ -297,6 +297,7 @@ var oneRowAtMost = map[string]string{
 	"messages to broadcasts":                "a message belongs to one broadcast",
 	"going_request_posts to going_requests": "a post belongs to one request",
 	"request_key_steps to request_keys":     "a step belongs to one keyed request",
+	"workflow_tuples to workflow_nodes":     "a tuple starts at one node",
 }
 
 // A row that the fill writes stamps every row that takes keys from it in the same transaction, unless the fill of their

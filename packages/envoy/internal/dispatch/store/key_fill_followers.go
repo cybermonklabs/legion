@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -30,19 +32,25 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 	}
 	place := followerPlace{waiting: changed}
 	place.turn()
-	rows, onePage, held := int64(1), false, heldRow(0)
+	rows, onePage, tries := int64(1), false, rowTries{}
 	for len(place.sources) != 0 {
 		var reached followerPlace
 		var size int64
 		var page []string
+		var ran time.Duration
 		_, err := attempt(ctx, func() (bool, error) {
 			reached, size = place, rows
+			began := time.Now()
+			defer func() { ran = time.Since(began) }()
 			return false, s.fillBriefly(ctx, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, keyFillTableSetting(fill.table)+"; "+keyFillLockSetting); err != nil {
+				if _, err := tx.Exec(ctx, keyFillTableSetting(fill.table)); err != nil {
 					return err
 				}
 				filled, used := 0, 0.0
 				for room := true; room && len(reached.sources) != 0; {
+					if err := prepareBounded(ctx, tx, follow.next); err != nil {
+						return err
+					}
 					if err := tx.QueryRow(ctx, follow.next, reached.sources, passed, reached.last, size).Scan(&page); err != nil {
 						return err
 					}
@@ -52,6 +60,9 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 					}
 					var stale int64
 					var given []string
+					if err := prepareBounded(ctx, tx, follow.fill); err != nil {
+						return err
+					}
 					if err := tx.QueryRow(ctx, follow.fill, firstRowPlace, pastRowPlaces, page).Scan(&stale, &given); err != nil {
 						return err
 					}
@@ -77,7 +88,7 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 		})
 		switch {
 		case err == nil:
-			place, rows, onePage, held = reached, size, false, 0
+			place, rows, onePage, tries = reached, size, false, rowTries{}
 			continue
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -85,8 +96,8 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 			return err
 		case rows > 1 || !onePage:
 			rows, onePage = max(rows/2, 1), true
-		case !held.again(err):
-			return unfinishedRow(fill.table, fmt.Sprintf("%q", page), err)
+		case !tries.again(err):
+			return unfinishedRow(fill.table, fmt.Sprintf("%q", page), ran, err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 			return err
@@ -95,11 +106,12 @@ func (s *Store) fillFollowers(ctx context.Context, fill keyFill, progress string
 	return nil
 }
 
-func unfinishedRow(table, row string, err error) error {
-	if ReadSQLState(err).Is("25P04") {
-		return fmt.Errorf("one row of %s, %s, could not finish within half the server's deadlock_timeout: %w", table, row, err)
+func unfinishedRow(table, row string, ran time.Duration, err error) error {
+	reason := "could not be filled"
+	if ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04") {
+		reason = "could not finish within half the server's deadlock_timeout"
 	}
-	return fmt.Errorf("one row of %s, %s, could not be filled: %w", table, row, err)
+	return fmt.Errorf("one row of %s, %s, %s, and its last try ran %s: %w", table, row, reason, ran.Round(time.Millisecond), err)
 }
 
 func (s *Store) rowAt(ctx context.Context, table, place string) string {

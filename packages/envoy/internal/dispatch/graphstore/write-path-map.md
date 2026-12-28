@@ -183,7 +183,7 @@ These clauses hold wherever a row names the check, beside the rows' own **At `8a
 
 1. For application/domain writers that participate in the owner-lock protocol, the owner's advisory lock comes before their guarded reads and store-row locks; this is not a claim about every durable writer of that owner's data (room-persistence exceptions are below). They take it through `store.LockOwner`/`LockOwners` (`store/ownerlock.go:375-391`) or `lockArtifactOwner` (`docs/service.go:745-768`). Several owners are sorted and deduplicated by lock key. While an earlier row-locking build is present, the owner rows are also taken immediately after the advisory locks; otherwise the owner row is taken later by a write, including event append (`store/ownerlock.go:379-418`, `api/inbox_read.go:522-526`). A write owning neither issue nor document takes no owner lock (`api/inbox_read.go:544-548`).
 
-2. Write a node's `graph_nodes` row before a projection row whose foreign key names it (`api/inbox_read.go:527-529`).
+2. Write a node's `graph_nodes` row before a projection row whose foreign key names it (`api/inbox_read.go:527-529`). Before its node rows, a graph write takes share locks on the rows that the keys of its nodes, tuples and references come from (`store.QueueGraphSourceLocks`, or the same call inside the statement of `graphstore.WriteArms`). While it waits for a node row, it can therefore hold a row lock on a projection table that it has not written yet.
 
 3. Append the event before the tuples caused by it (`api/inbox_read.go:530-531`). This is an existence constraint, not another cross-table row-lock order: tuples are append-only and have no foreign keys (`api/inbox_read.go:542-544`).
 

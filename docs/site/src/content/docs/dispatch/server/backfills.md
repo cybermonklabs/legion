@@ -12,12 +12,17 @@ The [store documentation](https://github.com/cybermonklabs/legion/blob/main/pack
 It starts each table with batches of 64 blocks.
 A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
-An overrun terminates that backend; the pool retires its connection and the fill retries from its committed progress at half the batch size, after a one-second pause.
-The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit, and it keeps its 5 s statement bound.
+Before a statement that fills rows, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+The fill retries from its committed progress at half the batch size, after a one-second pause.
+The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
+The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.
+Only an overrun between two statements reaches `transaction_timeout`, which closes the connection.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
 After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
-When one row does not fit, the job logs an error that names the row by its primary key, and goes on with each table that takes no keys from that row's table, directly or through another one.
+When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.

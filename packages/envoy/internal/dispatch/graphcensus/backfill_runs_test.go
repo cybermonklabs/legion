@@ -39,6 +39,14 @@ func olderPodRun(t *testing.T, database *store.Store, author model.Actor, projec
 	return id
 }
 
+func seedRunProject(t *testing.T, database *store.Store, key string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, key); err != nil {
+		t.Fatalf("seed project %s: %v", key, err)
+	}
+}
+
 func appendOlderPodFrame(t *testing.T, database *store.Store, run string, sequence int, text string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -81,6 +89,7 @@ func TestTheBackfillMendsWhatAnOlderPodWroteOfARun(t *testing.T) {
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	carol := model.Actor{Kind: "user", ID: "Carol"}
+	seedRunProject(t, database, "CORE")
 
 	recorded := olderPodRun(t, database, alice, "CORE", "who answers this?", "Half an ", "answer.")
 	framed := olderPodRun(t, database, alice, "", "and this one?", "One ")
@@ -192,6 +201,7 @@ func requireTheCensusAfterTheBackfill(t *testing.T, database *store.Store, kinds
 func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
+	seedRunProject(t, database, "CORE")
 
 	carol, dave := "Carol", "dave"
 	type run struct {
@@ -301,6 +311,51 @@ func TestTheBackfillGivesEveryRunRecordedBeforeThisReleaseItsNode(t *testing.T) 
 		{graphstore.KindPerson, 4, 4},
 		{graphstore.KindSession, 1, 1},
 	})
+}
+
+// TestTheCensusTakesARunOfAMissingProjectWithAndWithoutItsName: a run can name a project that does not exist. Its node
+// keeps the name where the run was asked while every project was public, and leaves it out where another writer made it.
+// The controls are a node that names another project, and one that leaves out a project that exists.
+func TestTheCensusTakesARunOfAMissingProjectWithAndWithoutItsName(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedRunProject(t, database, "CORE")
+	writeNode := func(run, project string) {
+		t.Helper()
+		facts := graphstore.Interaction{ID: run, Author: alice, Project: project}
+		if err := database.Pool.QueryRow(ctx, `select words, created_at, ends_at from going_requests where id = $1::uuid`, run).
+			Scan(&facts.Words, &facts.At, &facts.EndsAt); err != nil {
+			t.Fatalf("read run %s: %v", run, err)
+		}
+		nodes, tuples := graphstore.InteractionFacts(facts)
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return graphstore.Write(ctx, tx, nodes, tuples) }); err != nil {
+			t.Fatalf("write the node of run %s: %v", run, err)
+		}
+	}
+
+	left := olderPodRun(t, database, alice, "NOPE", "what does the run ask that leaves the name out?")
+	giveRunItsNode(t, database, left)
+	if node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, database.Pool, graphstore.KindInteraction, left); err != nil || !held || node.Project != "" {
+		t.Fatalf("the run of a project that does not exist reads node %+v (held %t, %v), want it with no project", node, held, err)
+	}
+	kept := olderPodRun(t, database, alice, "NOPE", "what does the run ask that keeps the name?")
+	writeNode(kept, "NOPE")
+	other := olderPodRun(t, database, alice, "NOPE", "what does the run ask whose node names another project?")
+	writeNode(other, "CORE")
+	dropped := olderPodRun(t, database, alice, "CORE", "what does the run ask whose node drops a project that exists?")
+	writeNode(dropped, "")
+
+	runs := censusKind(t, storeCensusOf(t, database), graphstore.KindInteraction)
+	if runs.Rows != 4 || runs.RowDifferences != 2 || runs.NodeDifferences != 0 {
+		t.Errorf("the census reads %d runs with %d row and %d node difference(s) (%+v), want 4 runs and the two controls",
+			runs.Rows, runs.RowDifferences, runs.NodeDifferences, runs.ReportedRows)
+	}
+	for name, run := range map[string]string{"names another project": other, "drops a project that exists": dropped} {
+		if !hasDifference(runs.ReportedRows, "interaction "+run, "the row and its node disagree") {
+			t.Errorf("the census reads no difference of the run whose node %s: %+v", name, runs.ReportedRows)
+		}
+	}
 }
 
 func requireTheOwedRunLockOrder(t *testing.T) {
