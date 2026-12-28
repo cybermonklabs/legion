@@ -1,0 +1,3 @@
+a	behavior	a-settle-drops-cause.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	all four answered rows with nonempty causes
+m	measurement	../request-line/controls/m-line-drops-cause.patch	../request-line/launch.sh	request-line cause beside own record and canceled route 499; no unit-test replacement
+n	behavior	n-cancel-counted.patch	TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter	embedding canceled: no answer, canceled record and no counter rise

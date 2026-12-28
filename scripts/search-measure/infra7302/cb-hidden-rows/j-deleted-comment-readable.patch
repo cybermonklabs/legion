@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/api/related_statements.go
++++ b/packages/envoy/internal/dispatch/api/related_statements.go
+@@ -113,7 +113,7 @@
+     left join issues i on i.key = c.issue_key
+     left join artifacts a on a.id = c.artifact_id
+     left join projects p on p.key = a.project_key
+-   where s.kind = 'comment' and c.deleted_at is null
++   where s.kind = 'comment'
+   union all
+   select 'ask', 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
+          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -92,7 +92,7 @@
+ 	  when 'comment' then exists (select from comments c
+ 	    left join issues i on i.key = c.issue_key
+ 	    left join artifacts a on a.id = c.artifact_id
+-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
++	    where c.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
+ 	  when 'ask' then exists (select from asks k
+ 	    left join issues i on i.key = k.issue_key
+ 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
