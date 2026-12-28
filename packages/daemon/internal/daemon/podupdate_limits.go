@@ -102,7 +102,7 @@ func (s *supervision) readPodUpdateSweep(now time.Time, byIssue map[string][]sup
 }
 
 func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]supervise.Claim, prune bool) podUpdateSweep {
-	opened, inFlight := s.podUpdateOpenings(byIssue, prune)
+	opened, inFlight := s.podUpdateOpenings(now, byIssue, prune)
 	sweep := podUpdateSweep{inFlight: inFlight, ended: s.endedRounds(byIssue, prune)}
 	if rounds := s.cfg.PodUpdateMaxOpenRounds; rounds != nil {
 		held := len(inFlight)
@@ -122,19 +122,28 @@ func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]super
 	return sweep
 }
 
-func (s *supervision) podUpdateOpenings(byIssue map[string][]supervise.Claim, prune bool) (time.Time, map[string]podUpdateOpening) {
+func (s *supervision) podUpdateOpenings(now time.Time, byIssue map[string][]supervise.Claim, prune bool) (time.Time, map[string]podUpdateOpening) {
 	s.podUpdateMu.Lock()
 	defer s.podUpdateMu.Unlock()
 	inFlight := make(map[string]podUpdateOpening, len(s.podUpdateOpened))
 	for issue, opening := range s.podUpdateOpened {
 		group := byIssue[issue]
-		if _, inItsPod := podProcess(group, opening.round); inItsPod && !recordsRound(group, opening.round) {
+		if c, inItsPod := podProcess(group, opening.round); inItsPod && !recordsRound(group, opening.round) &&
+			s.livePodVolumeBlock(issue, podOf(c.Locator), now) == "" {
 			inFlight[issue] = opening
 		} else if prune {
 			delete(s.podUpdateOpened, issue)
 		}
 	}
 	return s.podUpdateOpenedAt, inFlight
+}
+
+func (s *supervision) forgetPodUpdateOpening(issue, round string) {
+	s.podUpdateMu.Lock()
+	defer s.podUpdateMu.Unlock()
+	if opening, exists := s.podUpdateOpened[issue]; exists && opening.round == round {
+		delete(s.podUpdateOpened, issue)
+	}
 }
 
 func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round, reasons string, now time.Time) {
