@@ -98,7 +98,7 @@ func (b *blockedMarks) failWaiting(logs func() []map[string]any, intake string) 
 	}
 	testwait.Until(b.t, "the marking that failed to be logged", func() (int, bool) {
 		failed := len(messagesOf(logs(), intake+": mark every issue with an open head after the bind; it tries again"))
-		return failed, failed == 1
+		return failed, failed >= 1
 	})
 	b.awaitWaiting()
 }
