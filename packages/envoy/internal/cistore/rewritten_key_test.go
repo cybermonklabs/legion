@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	rewrittenSpan    = 2 * time.Second
 	rewrittenReaders = 8
+	rewrittenReads   = 50
 	rewritesInFlight = 1024
 )
 
@@ -26,21 +26,22 @@ const (
 // consumer's pending messages down as it removes the message a write replaces and up again as it
 // signals the new one, so a watch made between the two reads no message pending and delivers its
 // end marker before the key.
+//
+//nolint:paralleltest // rewriteWithoutPause fills a CPU until the last read, beside every test it would run with
 func TestARecordRewrittenWithoutPauseIsNeverReadAsMissing(t *testing.T) {
 	r := newReaderRig(t)
 	h := readerHead{"acme", "widgets", "70"}
 	r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 	ctx := testnats.Context(t)
 	end := r.rewriteWithoutPause(h.key())
-	var reads, missing, failed atomic.Int64
+	var missing, failed atomic.Int64
 	var readers sync.WaitGroup
 	began := time.Now()
 	for range rewrittenReaders {
 		reader := r.reader(cistore.WithSettlerLookup())
 		readers.Go(func() {
-			for time.Since(began) < rewrittenSpan {
+			for range rewrittenReads {
 				_, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha())
-				reads.Add(1)
 				switch {
 				case err != nil:
 					failed.Add(1)
@@ -54,10 +55,10 @@ func TestARecordRewrittenWithoutPauseIsNeverReadAsMissing(t *testing.T) {
 	readers.Wait()
 	took := time.Since(began)
 	writes := end()
-	t.Logf("%d reads of the record beside %d writes of it in %s: %d missing, %d failed", reads.Load(), writes, took, missing.Load(), failed.Load())
-	if missing.Load() != 0 || failed.Load() != 0 || reads.Load() == 0 || writes < reads.Load() {
-		t.Fatalf("%d of %d reads beside %d writes of the record answered that it is missing, and %d failed; want none of at least one read, beside at least one write for each",
-			missing.Load(), reads.Load(), writes, failed.Load())
+	const reads = rewrittenReaders * rewrittenReads
+	t.Logf("%d reads of the record beside %d writes of it in %s: %d missing, %d failed", reads, writes, took, missing.Load(), failed.Load())
+	if missing.Load() != 0 || failed.Load() != 0 {
+		t.Fatalf("%d of %d reads beside %d writes of the record answered that it is missing, and %d failed; want none", missing.Load(), reads, writes, failed.Load())
 	}
 }
 
@@ -78,10 +79,13 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 		r.t.Fatalf("open the rewriter's JetStream: %v", err)
 	}
 	var ended atomic.Bool
-	written := make(chan int64, 1)
+	started, written := make(chan struct{}), make(chan int64, 1)
 	go func() {
 		var writes int64
 		for ; !ended.Load(); writes++ {
+			if writes == rewritesInFlight {
+				close(started)
+			}
 			if _, err := js.PublishAsync("$KV."+bus.CIStateBucket+"."+key, stored.Value(), natsgo.StallWait(time.Minute)); err != nil {
 				r.t.Errorf("write %s again: %v", key, err)
 				break
@@ -90,6 +94,7 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 		<-js.PublishAsyncComplete()
 		written <- writes - refused.Load()
 	}()
+	testwait.Receive(r.t, "the rewriter to fill its writes in flight", started)
 	return func() int64 {
 		ended.Store(true)
 		return testwait.Receive(r.t, "the rewriter to end", written)

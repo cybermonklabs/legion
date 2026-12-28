@@ -187,7 +187,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			continue
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kvwatch.ReadListed(ctx, kv, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

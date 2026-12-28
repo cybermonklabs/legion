@@ -68,7 +68,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		r.proxy.Freeze()
 		t.Cleanup(r.proxy.Restore)
 		r.bound("ReadRequests", func() {
-			testwait.Until(t, "the read requests' listing to send its watch's create", func() (uint64, bool) {
+			testwait.Until(t, "the read requests' listing to send its first request", func() (uint64, bool) {
 				out := r.conn.Stats().OutMsgs
 				return out, out > sent
 			})

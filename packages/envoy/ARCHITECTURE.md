@@ -252,6 +252,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A head's CI records and the read requests are listed from the stream's leader (`bus.KeyValue.StoredKeys`), and no end marker of a new watch is taken for the end of such a list.
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
+  A leader that cannot open the block that holds a message still lists its key and finds no message there, so a listed key that it does not read is an error (`kvwatch.ReadListed`) and no absent record.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener holds each broker token to the private projects it names from a synced listing.

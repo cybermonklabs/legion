@@ -11,6 +11,7 @@ go_library(
         "held_waits.go",
         "kvwatchtest.go",
         "read_wait.go",
+        "unread_keys.go",
         "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest",

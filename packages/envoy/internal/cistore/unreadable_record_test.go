@@ -1,0 +1,117 @@
+package cistore
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type listedRecordRead struct {
+	name string
+	own  string
+	read func(ctx context.Context, reader *Reader, writer *Writer, h head) (string, error)
+}
+
+func heldAs(held bool) string {
+	if held {
+		return "held"
+	}
+	return ""
+}
+
+var listedRecordReads = []listedRecordRead{
+	{"Reader.Head", "lint", func(ctx context.Context, reader *Reader, _ *Writer, h head) (string, error) {
+		state, _, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+		return strings.Join(slices.Sorted(maps.Keys(state.Checks)), ","), err
+	}},
+	{"Writer.HasRecord", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
+		exists, _, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha)
+		return heldAs(exists), err
+	}},
+	{"Writer.CarriesHead", "held", func(_ context.Context, _ *Reader, writer *Writer, h head) (string, error) {
+		carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha)
+		return heldAs(carriage.Carried), err
+	}},
+	{"Writer.recordOtherSpellings", "", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
+		return "", writer.recordOtherSpellings(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), nil)
+	}},
+	{"Store.recordsOnLeader", "held", func(ctx context.Context, _ *Reader, writer *Writer, h head) (string, error) {
+		heads, err := writer.store.recordsOnLeader(ctx, h.owner, h.repo, h.sha)
+		return heldAs(len(heads) != 0), err
+	}},
+}
+
+// TestARecordTheLeaderCannotReadIsNeverMissing: the leader lists the record of another spelling, which
+// holds the head's failed check, and finds no message there, as it does where it cannot open the block
+// that holds the record. The control is the same record removed from the bucket after the listing.
+func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "74", "7777777777777777777777777777777777777774"}
+	other := head{"Example-Org", h.repo, h.number, h.sha}
+	subject := testnats.KVSubject(bus.CIStateBucket, other.key())
+	for _, row := range []struct {
+		name string
+		two  bool
+	}{
+		{name: "one record"},
+		{name: "two spellings", two: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, read := range listedRecordReads {
+				t.Run(read.name, func(t *testing.T) {
+					t.Parallel()
+					direct, cleanup := connectNATS(t)
+					t.Cleanup(cleanup)
+					store := openStore(t, direct)
+					if err := record(store, other.check("build", 908, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+						t.Fatalf("record %s: %v", other.key(), err)
+					}
+					if row.two {
+						if err := record(store, h.check("lint", 909, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
+							t.Fatalf("record %s: %v", h.key(), err)
+						}
+					}
+					js, err := direct.JetStream(testnats.MaxWait(t))
+					if err != nil {
+						t.Fatalf("jetstream: %v", err)
+					}
+					unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
+					conn := testnats.Connect(t, unread.URL())
+					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
+
+					unread.Miss(other.key(), -1)
+					if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
+						t.Fatalf("over a record the leader lists and does not read = %q (%v), want bus.ErrUnreadableSubject", answer, err)
+					}
+
+					unread.Miss(other.key(), 0)
+					unread.Before(func(key string, _ int) {
+						if key == other.key() {
+							if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
+								t.Errorf("remove %s before its read: %v", other.key(), err)
+							}
+						}
+					})
+					want := ""
+					if row.two {
+						want = read.own
+					}
+					if answer, err := read.read(ctx, reader, writer, h); err != nil || answer != want {
+						t.Fatalf("over a record gone between the listing and its read = %q (%v), want %q", answer, err, want)
+					}
+				})
+			}
+		})
+	}
+}

@@ -82,11 +82,14 @@ func TestAScanLeavesOutAListedKeyTheLeaderNoLongerHolds(t *testing.T) {
 func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		legacy bool
+		name    string
+		legacy  bool
+		answers error
+		want    error
 	}{
 		{name: "leader read fails"},
 		{name: "legacy key is refused", legacy: true},
+		{name: "leader lists the key and does not find it", answers: natsgo.ErrKeyNotFound, want: bus.ErrUnreadableSubject},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,6 +100,10 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 			key := "b"
 			wantErr := errors.New("the leader did not answer")
 			beforeRead := func() error { return wantErr }
+			if row.answers != nil {
+				wantErr = row.want
+				beforeRead = func() error { return row.answers }
+			}
 			if row.legacy {
 				_, key = testnats.LegacyKeys(bucket, "u")
 				if _, err := kv.Streams().Publish(ctx, testnats.KVSubject(bucket, key), []byte("legacy")); err != nil {

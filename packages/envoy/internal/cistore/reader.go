@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 type Reader struct {
@@ -158,7 +159,7 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	overflowed := false
 	for _, key := range keys {
 		countRead(ctx, 0, 1)
-		entry, err := r.bucket.GetFromLeader(ctx, key)
+		entry, err := kvwatch.ReadListed(ctx, r.bucket, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -204,9 +205,9 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 }
 
 // ReadCount counts the requests a Reader sends on the bucket under a context that carries it
-// (WithReadCount): one for each listing of a head's keys (headKeys) and one for each
-// GetFromLeader of a key, whatever each answered. The merge gate writes the count of its read at a
-// head in a log line, so the line shows what one read of the record cost.
+// (WithReadCount): one for each listing of a head's keys (headKeys) and one for each key it then
+// reads, whatever each answered. The merge gate writes the count of its read at a head in a log line,
+// so the line shows what one read of the record cost.
 type ReadCount struct {
 	listings, gets atomic.Int64
 }

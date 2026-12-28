@@ -1,6 +1,7 @@
 package kvwatch_test
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"slices"
@@ -98,6 +99,7 @@ func TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly(t *testi
 	}{
 		{"in the middle", []string{"a", "b", "c"}, []int{1}, nil, []string{"a", "b", "c"}},
 		{"before its first write", []string{"a"}, []int{0}, nil, []string{"a"}},
+		{"before each of two writes", []string{"a", "b"}, []int{0, 1, 0}, nil, []string{"a", "b"}},
 		{"twice in a row, with a write between", []string{"a"}, []int{0, 1}, []string{"b", "a"}, []string{"b", "a"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -130,6 +132,85 @@ func TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly(t *testi
 				t.Fatalf("the scan made %d watches, want %d: one past each that ended early", made, len(row.delivered)+1)
 			}
 		})
+	}
+}
+
+// TestAScanOfTheWritesSinceARevisionEndsWhereNoWatchDeliversAWrite: the leader names a write that a
+// watch does not deliver, as it does where it cannot open the block that holds the write.
+func TestAScanOfTheWritesSinceARevisionEndsWhereNoWatchDeliversAWrite(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		delivered []int
+		again     int
+		want      []string
+		watches   int
+	}{
+		{name: "from the first watch on", delivered: []int{0, 0, 0, 0, 0}, watches: 2},
+		{name: "past a delivered write", delivered: []int{1, 0, 0, 0, 0}, want: []string{"a"}, watches: 3},
+		{name: "with a newer write between two watches", delivered: []int{0, 0, 0, 0, 0}, again: 1, watches: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
+			ctx := testwait.Context(t)
+			put := func(key string) {
+				if _, err := kv.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+			}
+			put("a")
+			put("b")
+			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle(), Before: func(watch int) {
+				if row.again != 0 && watch == row.again {
+					put("b")
+				}
+			}}
+			watches.End(row.delivered...)
+			var got []string
+			scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+				got = append(got, entry.Key)
+				return nil
+			})
+			if !errors.Is(err, bus.ErrUnreadableSubject) || scan != (kvwatch.KeyScan{}) || !slices.Equal(got, row.want) {
+				t.Fatalf("a scan whose watches leave a write out handed over %v and answered %+v (%v), want %v, no count and bus.ErrUnreadableSubject", got, scan, err, row.want)
+			}
+			if made := watches.Made(); made != row.watches {
+				t.Fatalf("the scan made %d watches, want %d: it ends once two in a row deliver nothing beside one newest write", made, row.watches)
+			}
+		})
+	}
+}
+
+type watchesFromTheFirstRevision struct{ jetstream.KeyValue }
+
+func (w watchesFromTheFirstRevision) Watch(ctx context.Context, keys string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return w.KeyValue.Watch(ctx, keys)
+}
+
+// TestAScanOfTheWritesSinceARevisionHandsOverNoOlderWrite: a watch that the client restarts before its
+// first delivery begins at the bucket's first revision again, whatever revision it was made from.
+func TestAScanOfTheWritesSinceARevisionHandsOverNoOlderWrite(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	ctx := testwait.Context(t)
+	var from uint64
+	for _, key := range []string{"a", "b", "c"} {
+		revision, err := kv.WatchHandle().Put(ctx, key, []byte("written"))
+		if err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+		if key == "b" {
+			from = revision
+		}
+	}
+	var got []string
+	scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watchesFromTheFirstRevision{kv.WatchHandle()}, kv.Streams()), jetstream.AllKeys, "read writes", from, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+		got = append(got, entry.Key)
+		return nil
+	})
+	if want := []string{"b", "c"}; err != nil || !slices.Equal(got, want) || scan.Puts != len(want) {
+		t.Fatalf("a scan from revision %d handed over %v and counted %+v (%v), want %v", from, got, scan, err, want)
 	}
 }
 

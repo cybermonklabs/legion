@@ -59,6 +59,7 @@ func headKeysCallers(t *testing.T, conn *natsgo.Conn, h head) []headKeysCaller {
 }
 
 func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
@@ -85,6 +86,7 @@ func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
 // that key for a record, nor the record of another repository's pull request with the same number and
 // commit. The control is a HasRecord that answers by the listed keys alone.
 func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *testing.T) {
+	t.Parallel()
 	h := head{"example-org", "example-repo", "72", "7777777777777777777777777777777777777772"}
 	removed := func(t *testing.T, remove func(kv jetstream.KeyValue) error) (*Store, *natsgo.Conn) {
 		t.Helper()
@@ -162,6 +164,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 }
 
 func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
+	t.Parallel()
 	h := head{"example-org", "example-repo", "73", "7777777777777777777777777777777777777773"}
 	t.Run("refused", func(t *testing.T) {
 		seed, public := testnats.User(t)
@@ -206,6 +209,7 @@ func TestAnUnreadListingOfAHeadsKeysIsAnErrorOfEachCaller(t *testing.T) {
 }
 
 func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
@@ -230,10 +234,11 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	}
 }
 
-// TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark: the first watch of each read
+// TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark: the first watch that a read makes
 // delivers its end marker before the key the bucket holds, as a watch does that is made while a write
-// replaces a message (TestARecordRewrittenWithoutPauseIsNeverReadAsMissing).
+// replaces a message (TestARecordRewrittenWithoutPauseIsNeverReadAsMissing). Reader.Head makes none.
 func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
