@@ -202,6 +202,11 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitPartial, layers[run-1].Commit, nil, nil
 	}
 	if reason := invalidLandTrailers(l.s, layers, commits); reason != "" {
+		if l.s.Verdict == StagingLands {
+			if _, _, err := l.journalled(ctx, merges, unit, parent); err != nil {
+				return unitOpen, "", nil, err
+			}
+		}
 		return unitStopped, "", nil, l.fail(ctx, reason)
 	}
 	id, found, err := l.journalled(ctx, merges, unit, parent)
@@ -447,10 +452,46 @@ func landTrailers(run string, members []Member) string {
 }
 
 func hasLandTrailers(message, run string, members ...Member) bool {
-	message = strings.TrimRight(message, "\n")
-	start := strings.LastIndex(message, "\n\n")
 	want := landTrailers(run, members)
-	return start >= 0 && want != "" && message[start+2:] == want
+	if want == "" {
+		return false
+	}
+	lines := strings.Split(strings.TrimRight(message, " \t\r\n"), "\n")
+	start := len(lines) - 1
+	for start >= 0 && strings.TrimSpace(lines[start]) != "" {
+		start--
+	}
+	if start < 1 {
+		return false
+	}
+	var footer []struct{ key, value string }
+	for _, line := range lines[start+1:] {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			if len(footer) == 0 {
+				return false
+			}
+			footer[len(footer)-1].value += " " + strings.TrimSpace(line)
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		key = strings.TrimRight(key, " \t")
+		if !ok || key == "" || strings.ContainsFunc(key, func(c rune) bool {
+			return c != '-' && !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9')
+		}) {
+			return false
+		}
+		footer = append(footer, struct{ key, value string }{key, strings.TrimSpace(value)})
+	}
+	var train []string
+	for _, trailer := range footer {
+		switch {
+		case strings.EqualFold(trailer.key, "Train-Run"):
+			train = append(train, "Train-Run: "+trailer.value)
+		case strings.EqualFold(trailer.key, "Train-Member"):
+			train = append(train, "Train-Member: "+trailer.value)
+		}
+	}
+	return strings.Join(train, "\n") == want
 }
 
 func landRun(s Staging) string {
@@ -650,11 +691,11 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				if !ok {
 					reason = fmt.Sprintf("the staging %s for the merge's trailers is missing", a.Staging)
 				} else {
+					bindLayerCommits(layers, commits)
 					reason = invalidLandTrailers(staging, layers, commits)
 				}
 			}
 			if reason == "" {
-				bindLayerCommits(layers, commits)
 				if err := store.ConfirmMerge(ctx, a.ID, layers, !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}

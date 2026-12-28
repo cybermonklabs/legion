@@ -25,10 +25,10 @@ import (
 
 func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
-	return newTellerCaseLeaving(t, mode, "", nil)
+	return newTellerCaseLeaving(t, mode, 0, 0, nil)
 }
 
-func newTellerCaseLeaving(t *testing.T, mode, tester string, leave func(*mergebot.StagingLeft)) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
+func newTellerCaseLeaving(t *testing.T, mode string, buildPushes, createdOnPush int, leave func(*mergebot.StagingLeft)) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -50,23 +50,41 @@ func newTellerCaseLeaving(t *testing.T, mode, tester string, leave func(*mergebo
 	if ok, err := s.RecordGroup(ctx, group); err != nil || !ok {
 		t.Fatalf("group: %t %v", ok, err)
 	}
+	var tester string
+	if buildPushes > 0 {
+		tester = mergebot.TesterBuild
+	}
 	staging := mergebot.Staging{Repo: group.Repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members, Tester: tester}
 	if ok, err := s.StartStaging(ctx, staging, nil); err != nil || !ok {
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	buildPush := 0
-	if tester == mergebot.TesterBuild {
+	if buildPushes > 0 {
 		if ok, err := s.RecordStagingBuild(ctx, group.Repo, staging.ID, "sha", "tree", []string{"sha"}); err != nil || !ok {
 			t.Fatalf("record staging build: %t %v", ok, err)
 		}
-		for i, reason := range []string{mergebot.PushFirst, mergebot.PushOutsideCancel} {
+		for i := range buildPushes {
 			buildPush = i + 1
+			reason := mergebot.PushFirst
+			if i > 0 {
+				reason = mergebot.PushOutsideCancel
+			}
 			push := mergebot.StagingPush{N: buildPush, Ref: "automation/merge-bot/" + staging.ID.String() + "/" + strconv.Itoa(buildPush), Reason: reason}
 			if ok, err := s.IntendPush(ctx, group.Repo, staging.ID, i, 0, push); err != nil || !ok {
 				t.Fatalf("intend push %d: %t %v", buildPush, ok, err)
 			}
 			if ok, err := s.MarkPushSent(ctx, group.Repo, staging.ID, buildPush); err != nil || !ok {
 				t.Fatalf("mark push %d sent: %t %v", buildPush, ok, err)
+			}
+			if buildPush == createdOnPush {
+				intent := mergebot.BuildEvent{Repo: group.Repo, Staging: staging.ID, Push: buildPush, Kind: mergebot.BuildJobIntent, Job: "fixture-plan", Token: "fixture-token", Role: mergebot.BuildRolePlan}
+				if err := s.AppendBuildEvent(ctx, intent); err != nil {
+					t.Fatal(err)
+				}
+				receipt := mergebot.BuildEvent{Repo: group.Repo, Staging: staging.ID, Push: buildPush, Kind: mergebot.BuildJobCreated, Job: intent.Job, Name: "fixture-plan-1", UID: "fixture-uid"}
+				if err := s.AppendBuildEvent(ctx, receipt); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}
@@ -98,15 +116,22 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 		{"build_service_failure", mergebot.ModeLand, mergebot.LeftOwnFailure, "//pkg:x_test", "Reason: the failed test reads a file that this pull request changes.", "Run: build:<staging>/2\nFailed test:\n```\n//pkg:x_test\n```", 0},
 		{"not ready", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Run: https://github.com/acme/widgets/actions/runs/403\nNot ready:\n```\ndesign_gate_not_open\n```", 403},
 		{"not_ready_before_run", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
+		{"not_ready_after_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
+		{"not_ready_after_retried_build_ref", mergebot.ModeLand, mergebot.LeftNotReady, "design_gate_not_open", "Reason: it was not ready when the merge bot read it again.", "Not ready:\n```\ndesign_gate_not_open\n```", 0},
 		{"failed alone", mergebot.ModeLand, mergebot.LeftFailedAlone, "//pkg:x_test, //z:z_test", "Reason: its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause.", "Run: https://github.com/acme/widgets/actions/runs/404\nThe merge bot holds these heads until a head of this unit changes.\nFailed tests:\n```\n//pkg:x_test\n//z:z_test\n```", 404},
 		{"layer below left", mergebot.ModeLand, mergebot.LeftLayerBelow, "#2", "Reason: the layer it stands on left this staging, and a layer cannot stay in a group without it.", "Run: https://github.com/acme/widgets/actions/runs/405\nLayer below:\n```\n#2\n```", 405},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tester := ""
-			if tc.name == "build_service_failure" {
-				tester = mergebot.TesterBuild
+			var buildPushes, createdOnPush int
+			switch tc.name {
+			case "build_service_failure":
+				buildPushes, createdOnPush = 2, 2
+			case "not_ready_after_build_ref":
+				buildPushes = 1
+			case "not_ready_after_retried_build_ref":
+				buildPushes, createdOnPush = 2, 1
 			}
-			teller, database, left := newTellerCaseLeaving(t, tc.mode, tester, func(l *mergebot.StagingLeft) {
+			teller, database, left := newTellerCaseLeaving(t, tc.mode, buildPushes, createdOnPush, func(l *mergebot.StagingLeft) {
 				l.Reason, l.Test, l.Run = tc.reason, tc.test, tc.run
 			})
 			pending, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), left.Repo, 10)
@@ -129,7 +154,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			if tc.run == 0 && strings.Contains(body, "/actions/runs/") {
 				t.Errorf("departure with no GitHub run links to Actions: %s", body)
 			}
-			if tc.name == "not_ready_before_run" && strings.Contains(body, "Run:") {
+			if tc.reason == mergebot.LeftNotReady && tc.run == 0 && strings.Contains(body, "Run:") {
 				t.Errorf("readiness departure before a run includes a run line: %s", body)
 			}
 			for _, secret := range []string{"HIDDEN", "secret-rank", "priority", "P2"} {
@@ -264,7 +289,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	t.Parallel()
 	const line = "pkg/x.go:3:2: undefined: y, as `go vet` says"
-	teller, database, _ := newTellerCaseLeaving(t, mergebot.ModeLand, "", func(l *mergebot.StagingLeft) {
+	teller, database, _ := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
 		l.Reason, l.Run, l.Test, l.Log = mergebot.LeftOwnFailure, 402, "//pkg:x_test", line
 	})
 	left, err := mergebotstore.New(database.Pool).UntoldLeft(t.Context(), "acme/widgets", 10)

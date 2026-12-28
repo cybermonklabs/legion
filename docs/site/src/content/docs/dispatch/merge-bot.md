@@ -697,12 +697,13 @@ each unit not merged yet it:
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
-   bot reads each layer's squash message. Its run must name the staging's run, and its member
-   lines must match the unit's full list at the tested heads, in stack order. A missing, extra
-   or reordered line keeps the squash unconfirmed and stops the landing. The same check applies
+   bot reads each layer's squash message. The `Train-Run` and `Train-Member` trailers must name
+   the staging run and the unit's full list at the tested heads, in stack order. Other Git
+   trailers, such as `Signed-off-by`, may appear in that footer. A missing, extra or reordered
+   train trailer keeps the squash unconfirmed and stops the landing. The same check applies
    after a restart and during rollback, including a squash GitHub auto-merged on the check post.
-   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
-   `stack_not_proven`, before any post on its heads.
+   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing
+   as `stack_not_proven` before posting success on its heads. Rollback posts failure on them.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit
@@ -710,6 +711,9 @@ merged, the default branch's head must still be the commit of that merge, and it
 equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
 the landing, and a different tree also logs an error.
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
+The main failure record can use a squash GitHub made outside the landing when the journal
+shows every tested head merged and the final squash has the tested tree. The record uses that
+squash commit, and the merge journal keeps its outside-merge refusal.
 
 ### Before the cutover, and stagings another mode started
 
@@ -824,8 +828,8 @@ The build-service tester journals each Job's run token and output prefix before 
 After that same Job completes, the tester reads the manifest and result objects under the submitted prefix.
 It checks the objects' generations and digests and reads the build verdict from those results.
 A failed manager Job yields a lost run.
-Set `remote_cache` in the build tester's settings to the Bazel cache URL. The native and Arm
-builder scripts read it and upload local results. Where Bazel authenticates directly, set
+The build tester requires `remote_cache` in its settings. The native and Arm builder scripts
+read from this Bazel cache URL and upload local results. Where Bazel authenticates directly, set
 `cache_credential_helper` to its credential-helper argument and supply the helper and its
 credential in the Job template. Where a Job connects to a cache proxy, the proxy can hold the
 credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and

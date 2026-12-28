@@ -968,6 +968,9 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 	}{
 		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", stack[1:], true},
 		{"stack members", prefix + build + members, build, stack, true},
+		{"stack_with_signoff", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", build, stack, true},
+		{"signoff_with_an_extra_train_member", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>\nTrain-Member: #4 head-4", build, stack, false},
+		{"prose in footer", prefix + build + members + "\nThis is part of the commit body.", build, stack, false},
 		{"malformed build run", prefix + "build:invalid/0" + members, build, stack, false},
 		{"wrong build push", prefix + "build:01940000-0000-7000-8000-000000000001/3" + members, build, stack, false},
 		{"malformed numeric run", prefix + "41x\nTrain-Member: #3 head-3", "41", stack[1:], false},

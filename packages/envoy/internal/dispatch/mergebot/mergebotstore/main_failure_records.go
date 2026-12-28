@@ -25,13 +25,30 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 	return s.mainFailureWriter(ctx, staging, push, commit, failures)
 }
 
+const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
+
+const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
+	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+		where (a.repo,a.staging)=(s.repo,s.id) and l->>'commit'<>''
+		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
+		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
+
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
-	cross join ` + confirmedLastLayer
+	cross join lateral (
+		select last_layer->>'commit' as commit
+		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
+		where (a.repo,a.staging)=(s.repo,s.id)
+			and last_layer->>'number'=s.members->(-1)->>'number' and last_layer->>'head'=s.members->(-1)->>'head'
+			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
+				and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + `)
+				or (s.landing_failure<>'' and last_layer->>'tree'=s.tree and last_layer->>'commit'<>'' and last_layer->>'parent'<>''
+				and ` + outsideFailureAction + ` and ` + allFailureLayersObserved + `))
+		order by a.id desc limit 1
+	) landed`
 
 const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
-	and ` + landBuildStaging + ` and s.ended_at is not null and s.discarded_at is null and s.landing_failure=''
-	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed + ` and j.push=` + lastStagingPush
+	and ` + landBuildStaging + ` and s.ended_at is not null and j.push=` + lastStagingPush
 
 const acceptedMainFailure = `r.payload->>'Result'='failed' and r.payload->'Cause'->'Targets'->0->>'Label'<>''`
 

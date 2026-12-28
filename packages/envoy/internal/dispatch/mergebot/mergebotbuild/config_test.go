@@ -21,6 +21,7 @@ func writeConfig(t *testing.T, edit func(map[string]any)) string {
 	c := map[string]any{
 		"namespace": "builds", "token_label": "example.invalid/run-token", "bucket": "bucket", "prefix": "out/legion/",
 		"native_job_file": job, "manager": map[string]any{"server": "https://manager.example.invalid"},
+		"remote_cache": "grpcs://cache.example.invalid",
 	}
 	if edit != nil {
 		edit(c)
@@ -95,8 +96,15 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
 		{"an unknown Workload version", "workload_api_version", func(c map[string]any) { c["workload_api_version"] = "v1" }},
-		{"legacy_cache_key_only", "cache_key_ref does not configure a cache", func(c map[string]any) { c["cache_key_ref"] = "legacy-key" }},
-		{"cache_helper_without_endpoint", "cache_credential_helper needs remote_cache", func(c map[string]any) { c["cache_credential_helper"] = "/usr/local/bin/cache-auth" }},
+		{"no_remote_cache", "remote_cache", func(c map[string]any) { delete(c, "remote_cache") }},
+		{"legacy_cache_key_only", "cache_key_ref does not configure a cache", func(c map[string]any) {
+			delete(c, "remote_cache")
+			c["cache_key_ref"] = "legacy-key"
+		}},
+		{"cache_helper_without_endpoint", "cache_credential_helper needs remote_cache", func(c map[string]any) {
+			delete(c, "remote_cache")
+			c["cache_credential_helper"] = "/usr/local/bin/cache-auth"
+		}},
 		{"cache_url_with_secret", "without embedded credentials", func(c map[string]any) { c["remote_cache"] = "https://fixture:password@cache.example.invalid" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

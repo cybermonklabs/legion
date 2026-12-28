@@ -258,7 +258,7 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	for _, attr := range start.Attr {
 		field := localName(attr.Name)
 		if !junitAttribute(start.Name, attr.Name) {
-			if namespaceDeclaration(attr.Name) || (field != "status" && field != "result") {
+			if namespaceDeclaration(attr.Name) || outcomeAttributes[field] == unsupportedOutcomeAttribute {
 				continue
 			}
 		}

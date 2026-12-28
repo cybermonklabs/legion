@@ -342,7 +342,8 @@ func newBuildRig(t *testing.T) *buildRig {
 	}
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
+			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond,
+			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
 		Manager: r.mgr, Bucket: r.bkt, Journal: r.jr,
 
 		PublishTargetReports: r.publishTargetReports,

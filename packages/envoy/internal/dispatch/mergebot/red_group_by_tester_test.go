@@ -118,6 +118,37 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 	})
 
+	t.Run("build_unrelated_failure_survives_auto_merge", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.group.Members = r.group.Members[:1]
+		g.members = 1
+		r.recordGroup(t)
+		g.autoMerge[1] = true
+		r.step(t)
+		started := r.first(t)
+		finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+		r.step(t)
+		r.step(t)
+		commit := g.pulls[1].mergeCommit
+		if !slices.Contains(g.calls, "auto-merge #1") || commit == "" || g.main != commit ||
+			landed(t, r) || !strings.Contains(landingFailure(t, r), noTrailers) {
+			t.Fatalf("fixture did not reach an unconfirmed auto-merge on main: commit=%q main=%q failure=%q calls=%v",
+				commit, g.main, landingFailure(t, r), g.calls)
+		}
+		result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
+		evidence := testerFailureLink(t, r.b.BuildTester.Settings, events, result.FailedParts[0].Job)
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := map[string]string{testerUnrelatedTarget: evidence}
+		if len(records.writes) != 1 || records.writes[0].staging != started.ID || records.writes[0].push != 1 ||
+			records.writes[0].commit != commit || !maps.Equal(records.writes[0].failures, want) {
+			t.Fatalf("main failure writes after auto-merge = %+v; want one at %s with %v", records.writes, commit, want)
+		}
+	})
+
 	t.Run("build_base_match_lands", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		base := recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))

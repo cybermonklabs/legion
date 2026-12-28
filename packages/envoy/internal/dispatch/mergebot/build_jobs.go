@@ -129,7 +129,7 @@ func (s BuildSettings) Validate() error {
 		if s.CacheCredentialHelper != "" {
 			return errors.New("build-service tester: cache_credential_helper needs remote_cache")
 		}
-		return nil
+		return errors.New("build-service tester: no remote_cache")
 	}
 	cache, err := url.Parse(s.RemoteCache)
 	if err != nil || cache.Hostname() == "" || cache.User != nil || cache.RawQuery != "" || cache.Fragment != "" {

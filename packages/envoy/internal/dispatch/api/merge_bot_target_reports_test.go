@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -61,11 +62,16 @@ func sendTargetReportPush(t *testing.T, db *store.Store, s mergebot.Staging, pus
 
 func targetReportMessages(t *testing.T, s mergebot.Staging, push int, missing, completeFirstChunk bool) (string, []contracts.Envelope) {
 	t.Helper()
-	run := fmt.Sprintf("%s/%d", s.ID, push)
 	result, cases := "PASSED", `[{"name":"pkg.Example.ok","status":"PASSED"}]`
 	if missing {
 		result, cases = "", "[]"
 	}
+	return targetReportMessagesWithCases(t, s, push, missing, completeFirstChunk, result, cases)
+}
+
+func targetReportMessagesWithCases(t *testing.T, s mergebot.Staging, push int, missing, completeFirstChunk bool, result, cases string) (string, []contracts.Envelope) {
+	t.Helper()
+	run := fmt.Sprintf("%s/%d", s.ID, push)
 	body := []byte(fmt.Sprintf(`{"run":%q,"commit":%q,"reports":[{"target":"//pkg:example_test","result":%q,"cached":false,"external":false,"missing_output":%t,"cases":%s,"members":[{"number":17,"head":%q}]}],"selection":{"commit":%q,"base":%q,"reached":["//pkg:example_test"],"universe":["//pkg:example_test"],"not_selected":[],"members":[{"number":17,"head":%q}]}}`,
 		run, s.SHA, result, missing, cases, s.Members[0].Head, s.SHA, s.BaseSHA, s.Members[0].Head))
 	middle := len(body) / 2
@@ -192,5 +198,35 @@ func TestMissingBuildTargetReportOutputProvesNoCheck(t *testing.T) {
 	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
 	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || passed {
 		t.Fatalf("a reached target without XML gives selected=%t passed=%t; want selected only", selected, passed)
+	}
+}
+
+func TestQualifiedSuppressionInAnAcceptedBuildReportProvesNoNamedCheck(t *testing.T) {
+	t.Parallel()
+	_, db := newTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	cases, err := cievidence.AppendJUnitCases(nil, []byte(`<testsuite xmlns:x="urn:foreign">
+		<testcase classname="pkg.Example" name="ok"/>
+		<testcase classname="pkg.Example" name="disabled" x:disabled="true"/>
+		<testcase classname="pkg.Example" name="skipped" x:skipped="true"/>
+	</testsuite>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, items := targetReportMessagesWithCases(t, s, 1, false, false, "PASSED", string(encoded))
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	var seq atomic.Uint64
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, "pkg.Example.ok"); !selected || !passed {
+		t.Fatalf("the passing case gives selected=%t passed=%t; want both true", selected, passed)
+	}
+	for _, tc := range []string{"pkg.Example.disabled", "pkg.Example.skipped"} {
+		if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, tc); !selected || passed {
+			t.Errorf("%s gives selected=%t passed=%t; want selected only", tc, selected, passed)
+		}
 	}
 }

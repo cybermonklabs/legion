@@ -48,7 +48,10 @@ const untoldLeftQuery = `with departures as materialized(
  order by id limit $2
 )
 select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.unknown_count,l.retry_after,
- case when l.tester='build' then coalesce((select case when p.sent_at is not null then p.n end
+ case when l.tester='build' then coalesce((select case when p.sent_at is not null and exists (
+   select 1 from merge_bot_build_journal j where (j.repo,j.staging,j.push)=(p.repo,p.staging,p.n)
+   and j.kind='job_created' and j.job<>'' and j.payload->>'Name'<>'' and j.payload->>'UID'<>''
+ ) then p.n end
  from merge_bot_staging_pushes p where p.repo=l.repo and p.staging=l.staging order by p.n desc limit 1),0) else 0 end
 from(
  select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
