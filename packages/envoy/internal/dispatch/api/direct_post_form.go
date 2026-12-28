@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -24,6 +25,9 @@ const (
 	directPostAsMessage = "message"
 	directPostAsComment = "comment"
 )
+
+// DirectPostForms are the forms that the setting takes.
+var DirectPostForms = []string{directPostAsMessage, directPostAsComment}
 
 const maxAnsweredPreview16 = 160
 
@@ -82,7 +86,7 @@ func (s *server) putDirectPostForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if input.Form != directPostAsMessage && input.Form != directPostAsComment {
+	if !slices.Contains(DirectPostForms, input.Form) {
 		writeError(w, r, apicode.InvalidBody, "form must be message or comment")
 		return
 	}
