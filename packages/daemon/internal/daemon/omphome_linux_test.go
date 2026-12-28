@@ -280,7 +280,7 @@ func takeDownOmpHome(t *testing.T, home string) {
 		t.Errorf("end the processes still running under %s: %v", home, err)
 	}
 	if len(left) != 0 {
-		t.Errorf("%d process(es) still ran under %s when its teardown's 10s window ended: %v", len(left), home, left)
+		t.Errorf("%d process(es) ran under %s after its teardown's 10s window ended: %v", len(left), home, left)
 	}
 	if err := os.RemoveAll(home); err != nil {
 		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
@@ -298,6 +298,7 @@ func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 	var left []int
 	var refused error
 	for {
+		late := !time.Now().Before(deadline)
 		held, err := holdProcessesUnderHome(home)
 		if err != nil {
 			return nil, err
@@ -306,14 +307,13 @@ func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
 		if len(fresh) == 0 {
 			break
 		}
-		late := !time.Now().Before(deadline)
 		for _, p := range fresh {
 			killed = append(killed, p)
 			err := unix.PidfdSendSignal(p.fd, unix.SIGKILL, nil, 0)
 			if err != nil && !errors.Is(err, unix.ESRCH) {
 				refused = errors.Join(refused, fmt.Errorf("SIGKILL process %d: %w", p.pid, err))
-				left = append(left, p.pid)
-			} else if late {
+			}
+			if late {
 				left = append(left, p.pid)
 			}
 		}
@@ -357,8 +357,14 @@ func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 			continue
 		}
 		fd, err := unix.PidfdOpen(pid, 0)
-		if err != nil {
+		if errors.Is(err, unix.ESRCH) || errors.Is(err, unix.EINVAL) {
 			continue
+		}
+		if err != nil {
+			for _, p := range held {
+				_ = unix.Close(p.fd)
+			}
+			return nil, fmt.Errorf("hold process %d: %w", pid, err)
 		}
 		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
 		if err != nil || !hasEnvPair(environ, want) || pidfdExitedBy(fd, time.Time{}) {
@@ -406,9 +412,13 @@ func TestAnOmpHomesTeardownCountsOnlyAProcessThatCanStillRun(t *testing.T) {
 			home := t.TempDir()
 			pid, ended := row.start(t, home)
 			defer ended(t)
+			began := time.Now()
 			left, err := endProcessesUnderHome(home, row.within)
 			if err != nil {
 				t.Fatalf("end the processes under %s: %v", home, err)
+			}
+			if took := time.Since(began); took < row.within {
+				t.Errorf("the teardown of %s returned after %v, before its window of %v ended", home, took, row.within)
 			}
 			var want []int
 			if row.left {
@@ -428,16 +438,26 @@ func startHeldInItsExit(t *testing.T, home string) (int, func(t *testing.T)) {
 		t.Fatal(err)
 	}
 	runtime.LockOSThread()
+	fd := -1
 	pid, err := syscall.ForkExec(sleep, []string{"sleep", "3600"}, &syscall.ProcAttr{
 		Env: []string{"HOME=" + home},
-		Sys: &syscall.SysProcAttr{Ptrace: true},
+		Sys: &syscall.SysProcAttr{Ptrace: true, PidFD: &fd},
 	})
+	if err == nil && fd < 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		err = errors.New("the kernel gave no pidfd")
+	}
 	if err != nil {
 		runtime.UnlockOSThread()
 		t.Fatalf("start %s traced under %s: %v", sleep, home, err)
 	}
 	var status syscall.WaitStatus
 	_, err = syscall.Wait4(pid, &status, syscall.WALL, nil)
+	if err == nil && !status.Stopped() {
+		_ = unix.Close(fd)
+		runtime.UnlockOSThread()
+		t.Fatalf("traced process %d ended before its first stop: status %#x", pid, uint32(status))
+	}
 	if err == nil {
 		err = syscall.PtraceSetOptions(pid, unix.PTRACE_O_TRACEEXIT)
 	}
@@ -445,27 +465,38 @@ func startHeldInItsExit(t *testing.T, home string) (int, func(t *testing.T)) {
 		err = syscall.PtraceCont(pid, 0)
 	}
 	if err != nil {
-		_, _ = endTracee(pid, status.Stopped())
+		_, _ = endTracee(pid, fd, status.Stopped())
+		_ = unix.Close(fd)
 		runtime.UnlockOSThread()
 		t.Fatalf("trace process %d to its exit: %v", pid, err)
 	}
 	return pid, func(t *testing.T) {
 		defer runtime.UnlockOSThread()
+		defer func() { _ = unix.Close(fd) }()
 		var held syscall.WaitStatus
-		got, err := syscall.Wait4(pid, &held, syscall.WALL|syscall.WNOHANG, nil)
+		var got int
+		var err error
+		testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+			got, err = syscall.Wait4(pid, &held, syscall.WALL|syscall.WNOHANG, nil)
+			return err != nil || got == pid
+		})
+		if err == nil && got == pid && !held.Stopped() {
+			t.Errorf("traced process %d ended before its tracer let it go: status %#x", pid, uint32(held))
+			return
+		}
 		inExit := err == nil && got == pid && held.TrapCause() == unix.PTRACE_EVENT_EXIT
 		if !inExit {
 			t.Errorf("traced process %d is not held in its exit after the teardown: wait4 = %d, %v, status %#x", pid, got, err, uint32(held))
 		}
-		ended, err := endTracee(pid, inExit)
+		ended, err := endTracee(pid, fd, inExit)
 		if err != nil || !ended.Signaled() || ended.Signal() != syscall.SIGKILL {
 			t.Errorf("traced process %d ended with status %#x, %v, want death by SIGKILL", pid, uint32(ended), err)
 		}
 	}
 }
 
-func endTracee(pid int, stopped bool) (syscall.WaitStatus, error) {
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+func endTracee(pid, fd int, stopped bool) (syscall.WaitStatus, error) {
+	_ = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 	var status syscall.WaitStatus
 	for {
 		if stopped {
@@ -489,8 +520,29 @@ func startUnderHome(t *testing.T, home string) (int, func(t *testing.T)) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	return cmd.Process.Pid, func(*testing.T) {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+	return cmd.Process.Pid, func(t *testing.T) {
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		var err error
+		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+			select {
+			case err = <-exited:
+				return true
+			default:
+				return false
+			}
+		}) {
+			_ = cmd.Process.Kill()
+			<-exited
+			t.Errorf("process %d still ran 10 s after the teardown, which did not kill it", cmd.Process.Pid)
+			return
+		}
+		if cmd.ProcessState == nil {
+			t.Errorf("wait for process %d: %v", cmd.Process.Pid, err)
+			return
+		}
+		if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			t.Errorf("process %d ended with %v, want death by the teardown's SIGKILL", cmd.Process.Pid, err)
+		}
 	}
 }
