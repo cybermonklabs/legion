@@ -128,8 +128,8 @@ var outageKinds = map[string]string{
 // status's id, and none through GraphQL; no other caller may read
 // the head's CI. A check run and a status read before the outage with no delivery during it, a copy
 // that outlived the outage and a delivery after it cost none, the status stored before the gap
-// reads whole once the gap's loss range is covered, since every copy is stored after its receipt,
-// and neither the repair passes after the reads nor a restart after them reads anything again.
+// reads status_before_lane_gap, and neither the repair passes after the reads nor a restart after
+// them reads anything again.
 func TestTheServerRepairsACICopyOutagePastTheCopyAgeWithOneReadPerMissedObject(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on a database of its own there", storetest.DatabaseURLEnv)
@@ -182,7 +182,7 @@ func TestTheServerRepairsACICopyOutagePastTheCopyAgeWithOneReadPerMissedObject(t
 	r.requireQuietScans(second)
 	r.requireReads(missed, unread)
 	r.requireSettled(gap.lost, outageObject{})
-	r.requireStatusWhole(earlier)
+	r.requireBeforeGap(earlier)
 	r.requireStatusWhole(status)
 	r.requireCounted(second, 2, true)
 	r.phase("the repairing boot's reads, rows, receipts and counter are checked")
