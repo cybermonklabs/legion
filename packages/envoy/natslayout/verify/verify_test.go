@@ -778,8 +778,8 @@ func verifierRows() []verifierRow {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.>", "")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.role.>", false},
 		{"relay-of-part-of-an-import", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.p1.r1.c1", "")
-		}, RuleServiceRelay, "notifications.envoy.mailbox.role.p1.r1.c1", false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.role.1.p1.r1.c1", "")
+		}, RuleServiceRelay, "notifications.envoy.mailbox.role.1.p1.r1.c1", false},
 		{"relay-by-a-wider-export", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.RoleAccount, "notifications.envoy.mailbox.>", "")
 		}, RuleServiceRelay, "notifications.envoy.mailbox.>", false},

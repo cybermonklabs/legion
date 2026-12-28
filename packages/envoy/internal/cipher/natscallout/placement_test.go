@@ -719,13 +719,20 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
+	barriers := []string{
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+	}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
 		"notifications.envoy.mailbox.session.s1",
 		"notifications.envoy.mailbox.fence.p0",
-		"notifications.envoy.mailbox.role.p1.r1.c1",
+		"notifications.envoy.mailbox.role.1.p1.r1.c1",
 		"notifications.envoy.fanout.p0",
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire.s1",
