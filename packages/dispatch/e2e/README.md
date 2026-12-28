@@ -247,15 +247,19 @@ not claim those checks ran.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
-Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
-(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
-read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
-modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
-resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
-program it references. A spec you add, remove or rename, or a module whose imports you change,
-needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build, as
-does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
-`evaluateHandle`). The served web build provides modules for those callbacks.
+Each spec group target takes its inputs from `:e2e_<group>_closure` (`e2e/import-closure.bzl`), a
+directory that holds the group's specs, their import closure, and what the closure's modules read by
+path (`e2e/browser-reads.bzl`). One build action, `:e2e_closures`, writes every group's directory:
+`e2e/browser-imports.ts` parses the package's modules (`:e2e_closure_srcs`) in the tree being built
+once, and walks each group over those modules and its own specs, not another group's. It resolves
+each import with TypeScript's resolver, under the options of the program that holds the module:
+`e2e/tsconfig.json` or a program it references. A spec you add, remove or rename, or a module whose
+imports you change, needs no file written again; a closure that is not a numbered group also needs
+its row in `_E2E_CLOSURE_GROUPS` in `BUILD.bazel`. An import of a file outside `:e2e_closure_srcs`
+and the group's own specs fails that build, as does a computed import outside a callback Playwright
+runs in the browser (`page.evaluate`, `evaluateHandle`). The served web build provides modules for
+those callbacks. An edit to a module runs the one action again, and a group whose directory comes out
+the same keeps its test's key.
 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as

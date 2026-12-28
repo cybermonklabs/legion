@@ -7,7 +7,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_closure_tree", "e2e_import_closure", "e2e_import_closures")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -816,13 +816,10 @@ _E2E_READERS = {
 }
 
 [
-    e2e_import_closure(
+    e2e_closure_tree(
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = group["specs"],
-        stack = group["mode"],
+        closures = ":e2e_closures",
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -988,15 +985,12 @@ _STUB_ENGINE_CPUS = {
 }
 
 [
-    e2e_import_closure(
+    e2e_closure_tree(
         name = project.replace("-", "_") + "_closure",
         testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = specs,
-        stack = "stub",
+        closures = ":e2e_closures",
     )
-    for project, specs in _STUB_ENGINE_SPECS.items()
+    for project in _STUB_ENGINE_SPECS
 ]
 
 filegroup(
@@ -1273,16 +1267,15 @@ _RELEASE_BROWSER_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
 
-e2e_import_closure(
+_RELEASE_WEB_SPECS = [
+    "e2e/tools/retention-pair.ts",
+    "e2e/two-builds.multiprocess.e2e.ts",
+]
+
+e2e_closure_tree(
     name = "e2e_release_web_closure",
     testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
-    specs = [
-        "e2e/tools/retention-pair.ts",
-        "e2e/two-builds.multiprocess.e2e.ts",
-    ],
-    stack = "real",
+    closures = ":e2e_closures",
 )
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 21
@@ -1471,15 +1464,12 @@ _VERIFIED_GITHUB_LANES = {
 }
 
 [
-    e2e_import_closure(
+    e2e_closure_tree(
         name = "e2e_verified_github_%s_closure" % lane,
         testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = run["specs"],
-        stack = "real",
+        closures = ":e2e_closures",
     )
-    for lane, run in _VERIFIED_GITHUB_LANES.items()
+    for lane in _VERIFIED_GITHUB_LANES
 ]
 
 _VERIFIED_GITHUB_SHARDS = [
@@ -1595,17 +1585,51 @@ cc_binary(
     linkshared = True,
 )
 
-e2e_import_closure(
+_CROSS_BUILD_SPECS = ["e2e/cross-build.multiprocess.e2e.ts"]
+
+e2e_closure_tree(
     name = "e2e_cross_build_closure",
     testonly = True,
+    closures = ":e2e_closures",
+)
+
+_E2E_CLOSURE_GROUPS = [
+    (
+        "e2e_%s_closure" % group["id"],
+        group["mode"],
+        group["specs"],
+    )
+    for group in _BROWSER_GROUPS_RUN
+] + [
+    (
+        project.replace("-", "_") + "_closure",
+        "stub",
+        specs,
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+] + [
+    ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+] + [
+    (
+        "e2e_verified_github_%s_closure" % lane,
+        "real",
+        run["specs"],
+    )
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
+] + [
+    ("e2e_cross_build_closure", "real", _CROSS_BUILD_SPECS),
+]
+
+e2e_import_closures(
+    name = "e2e_closures",
+    testonly = True,
     srcs = [":e2e_closure_srcs"],
-    reads = {
-        path: modules
-        for path, modules in _E2E_READERS.items()
-        if path != "e2e/shard-weights.json"
+    reads = _E2E_READERS,
+    specs = {
+        spec: " ".join([name for name, _, specs in _E2E_CLOSURE_GROUPS if spec in specs])
+        for spec in {spec: None for _, _, specs in _E2E_CLOSURE_GROUPS for spec in specs}
     },
-    specs = ["e2e/cross-build.multiprocess.e2e.ts"],
-    stack = "real",
+    stacks = {name: stack for name, stack, _ in _E2E_CLOSURE_GROUPS},
 )
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
