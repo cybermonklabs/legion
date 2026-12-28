@@ -29,8 +29,50 @@ export async function asUser(
   options: BrowserContextOptions = {}
 ): Promise<BrowserContext> {
   const context = await browser.newContext(options);
+  await plantLine615(context);
   await signIn(context, login);
   return context;
+}
+
+async function plantLine615(context: BrowserContext): Promise<void> {
+  const fault = process.env.LINE615_FAULT ?? "";
+  if (fault === "slow" || fault === "both" || fault === "blank" || fault === "stuck") {
+    await context.addInitScript((planted) => {
+      const real = window.setTimeout.bind(window);
+      const slow = (handler: TimerHandler, delay?: number, ...rest: unknown[]): number =>
+        real(
+          handler,
+          (delay ?? 0) === 0 && document.querySelector("[data-markdown-pending]") !== null
+            ? planted === "blank" || (planted === "stuck" && window.__heavyStreamFirstFrame !== undefined)
+              ? 2_000_000_000
+              : planted === "stuck"
+                ? delay
+                : 1_500
+            : delay,
+          ...rest
+        );
+      window.setTimeout = slow as typeof window.setTimeout;
+    }, fault);
+  }
+  if (fault.startsWith("held")) {
+    await context.route("**/stream/_test/publish", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await route.continue();
+    });
+  }
+  if (fault === "refused") {
+    await context.route("**/stream/_test/publish", (route) => route.fulfill({ status: 503 }));
+  }
+  if (fault === "late" || fault === "both" || fault === "never") {
+    await context.routeWebSocket(
+      (url) => url.pathname === "/ws/live",
+      async (route) => {
+        await new Promise((resolve) => fault === "never" || setTimeout(resolve, 32_000));
+        const server = route.connectToServer();
+        server.onClose(() => route.close());
+      }
+    );
+  }
 }
 
 export async function withAlice(

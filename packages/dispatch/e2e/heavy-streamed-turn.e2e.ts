@@ -189,6 +189,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     expect(answer?.status, "Dispatch refused the frame the page published").toBe(200);
     const firstFrameAt = answer?.at ?? 0;
     const publishedAt = [firstFrameAt];
+    if (process.env.LINE615_FAULT?.startsWith("held")) await sleepUntil(Date.now() + 500);
     for (let frame = 1; frame < streamedFrames; frame += 1) {
       await sleepUntil(firstFrameAt + frame * streamedFrameGapMs);
       await publishAgentStreamFrame(session, streamFrame(frame));
