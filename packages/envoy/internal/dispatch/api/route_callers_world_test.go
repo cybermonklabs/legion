@@ -300,7 +300,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := tourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := newTourSecretsBroker(t)
@@ -355,7 +356,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	tour := &routeTour{
 		handler: handler, database: traced, served: served, routes: routes,
-		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		listener: listener, moveRegistrations: moveRegistrations, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  service,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, traced, "alice", model.ScopePerson),

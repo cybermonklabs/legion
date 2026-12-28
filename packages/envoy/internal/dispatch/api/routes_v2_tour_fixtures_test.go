@@ -34,6 +34,7 @@ type routeTour struct {
 	served                      *server
 	routes                      map[string]apiRoute
 	listener                    *fakeListener
+	moveRegistrations           *sync.Map
 	agentStream                 *agentstream.Memory
 	github                      *tourGitHub
 	secrets                     *tourSecretsBroker
@@ -77,7 +78,8 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := tourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -109,6 +111,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
+		sessionMoveConsumers:     []ServiceSubject{{Subject: sessionMoveWatch}},
 		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
@@ -124,7 +127,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
-		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		listener: listener, moveRegistrations: moveRegistrations, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
@@ -251,7 +254,7 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func tourDeliveryListener(t *testing.T, upstream string, moveRegistrations *sync.Map) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -262,6 +265,13 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 		`"roles":[],"capabilities":["aside","btw","steer"]}]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("view") == "live-move-registration":
+			registration, live := moveRegistrations.Load(strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			if !live {
+				http.NotFound(w, r)
+				return
+			}
+			WriteJSON(w, http.StatusOK, registration)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":

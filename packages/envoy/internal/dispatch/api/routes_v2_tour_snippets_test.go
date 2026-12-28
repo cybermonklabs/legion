@@ -136,7 +136,7 @@ func (tour *routeTour) linkGitHubReader(t *testing.T, login string) {
 	t.Helper()
 	reader := tourGitHubReaders[login]
 	connections := store.NewGitHubConnections(tour.database.Pool, testSigningKey)
-	if held, err := connections.Account(t.Context(), reader.principal); err != nil {
+	if held, err := connections.Get(t.Context(), reader.principal); err != nil {
 		t.Fatalf("read the GitHub account of %s: %v", login, err)
 	} else if held.State != store.GitHubUnlinked {
 		return
