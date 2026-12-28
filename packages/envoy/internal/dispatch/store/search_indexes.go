@@ -115,7 +115,7 @@ type connAcquirer interface {
 }
 
 func (s *Store) backgroundBuildConns() (connAcquirer, error) {
-	if !s.Pool.roles.Has(roles.Worker) {
+	if !s.Pool.roles.Has(roles.Worker) || true {
 		return s.Pool, nil
 	}
 	pool, err := s.Pool.IndexBuilds()
