@@ -254,7 +254,8 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 			return nil, nil, fmt.Errorf("claim the read of %s from %s: %w", mark.project, mark.repo, err)
 		}
 		if took {
-			return claim, nil, nil
+			i.endClaim(claim, false)
+			continue
 		}
 		covered, err := i.loadSourceWhere(ctx, mark.project+" from "+mark.repo,
 			`project_key = $2 and id = $3 and answered_marks >= $4`, mark.project, mark.id, mark.marks)
@@ -302,7 +303,7 @@ func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readC
 		return time.Time{}, time.Time{}, fmt.Errorf("check the claim of %s from %s: %w", claim.project, claim.repo, err)
 	}
 	leaseEnd = before.Add(time.Duration(left * float64(time.Second)))
-	readBy = leaseEnd.Add(-(claimFor - syncTimeout))
+	readBy = leaseEnd
 	if !readBy.After(clk.Now()) {
 		return time.Time{}, time.Time{}, errClaimLapsed
 	}
