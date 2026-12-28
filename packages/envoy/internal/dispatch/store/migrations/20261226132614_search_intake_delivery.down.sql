@@ -11,6 +11,9 @@ begin
     alter table delivery_intents
         drop constraint delivery_intents_reason_check,
         add constraint delivery_intents_reason_check check (reason in ('mention', 'direct', 'broadcast')) not valid;
+    if not exists (select 1 from delivery_intents where reason = 'search-intake') then
+        alter table delivery_intents validate constraint delivery_intents_reason_check;
+    end if;
     drop trigger delivery_intents_search_intake_reader on public.delivery_intents;
     drop trigger duty_holds_search_intake_reader on public.duty_holds;
     drop function public.search_intake_requires_reader();
