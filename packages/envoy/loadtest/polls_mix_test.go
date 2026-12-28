@@ -73,7 +73,7 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 		"66666666-6666-4666-8666-666666666661": "message",
 	}
 	seen := make(map[string]bool)
-	var questionRate, answerRate, cursorRate float64
+	var questionRate, answerRate float64
 	for _, rt := range mix.Routes {
 		synctest.Test(t, func(t *testing.T) {
 			var mu sync.Mutex
@@ -98,14 +98,8 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 					if req.URL.Path == "/api/v1/agents/ses-lg-0000/answers" {
 						got = "full answers"
 					}
-					switch {
-					case !query.Has("max_chars"):
-						got += " with a cursor"
-					case query.Get("max_chars") != "8000":
-						t.Errorf("answers poll %s sent a page limit other than 8000", req.URL)
-					}
-					if query.Has("since") || person != "" || bearer != "Bearer fixture" {
-						t.Errorf("answers poll %s did not send the default window and agent identity", req.URL)
+					if query.Get("max_chars") != "8000" || query.Has("since") || person != "" || bearer != "Bearer fixture" {
+						t.Errorf("answers poll %s did not send the configured page limit, default window, and agent identity", req.URL)
 					}
 				default:
 					t.Errorf("unexpected poll route %s", req.URL)
@@ -126,23 +120,19 @@ func TestThePollsMixDrivesBothPollsAtTenTimesTheirRates(t *testing.T) {
 				t.Fatalf("route %s sent no recognized request", rt.Name)
 			}
 			seen[class] = true
-			switch {
-			case strings.HasSuffix(class, "with a cursor"):
-				cursorRate += rt.Weight
+			if class == "empty answers" || class == "full answers" {
 				answerRate += rt.Weight
-			case strings.Contains(class, "answers"):
-				answerRate += rt.Weight
-			default:
+			} else {
 				questionRate += rt.Weight
 			}
 		})
 	}
-	for _, want := range []string{"artifact with blocks", "artifact copy", "artifact plain", "ask", "comment", "message", "empty answers", "full answers", "empty answers with a cursor", "full answers with a cursor"} {
+	for _, want := range []string{"artifact with blocks", "artifact copy", "artifact plain", "ask", "comment", "message", "empty answers", "full answers"} {
 		if !seen[want] {
 			t.Errorf("polls never sent the %q class", want)
 		}
 	}
-	if math.Abs(questionRate-641.7) > 0.1 || math.Abs(answerRate-374.1) > 0.1 || math.Abs(cursorRate-37.41) > 0.01 {
-		t.Errorf("question-map, answers and cursor answers configured rates = %.3f/s, %.3f/s and %.3f/s, want 641.7/s, 374.1/s and 37.41/s", questionRate, answerRate, cursorRate)
+	if math.Abs(questionRate-641.7) > 0.1 || math.Abs(answerRate-374.1) > 0.1 {
+		t.Errorf("question-map and answers configured rates = %.3f/s and %.3f/s, want 641.7/s and 374.1/s", questionRate, answerRate)
 	}
 }
