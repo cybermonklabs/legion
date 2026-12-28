@@ -413,8 +413,8 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 		w.finished(listed, jobs)
 		return listed
 	}
-	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Run: realRun}
-	draftOnly := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "no_ci_job"}
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed, Job: "ci", Run: realRun}
+	draftOnly := mergebot.OwnCI{State: mergebot.OwnCINotPassed, Job: "ci", Run: draftRun, Why: "no_ci_job"}
 	for _, row := range []struct {
 		name, status, conclusion string
 		attempt                  int
@@ -472,8 +472,10 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 
 			reads := ownCIReads(t, w)
 			read := func() mergebot.OwnCI { return reads.OwnCI(t.Context(), ownCIRepo, number, head, "main") }
-			if got := read(); got != row.want {
-				t.Fatalf("OwnCI = %+v, want %+v", got, row.want)
+			want := row.want
+			want.Job = "ci"
+			if got := read(); got != want {
+				t.Fatalf("OwnCI = %+v, want %+v", got, want)
 			}
 			if row.checkCache {
 				before := w.count("jobs")
