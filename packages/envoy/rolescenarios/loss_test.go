@@ -482,3 +482,113 @@ func TestALinkStandsWhenItsClaimDies(t *testing.T) {
 		t.Errorf("the same claim again hears %+v", got)
 	}
 }
+
+// The hub comes back from its last backup: the leases, the outcomes and the marks start empty, the links and the
+// role mail are those of the backup, and both times are noted. The replicas run on with what they have seen.
+func TestTheWholeHubComesBack(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sender, thief := r.agent("ses_sender").by, r.agent("ses_thief")
+	early, worker := r.holder("ses_early", "reviewer"), r.holder("ses_worker", "planner")
+	former, holder := r.holder("ses_former", "author"), r.agent("ses_holder")
+	r.suspends(early)
+	r.pass()
+	early.ownerHears("before the backup", nothingWaits)
+	r.resumes(early)
+	r.send(sender, early.role, "before the backup", "before the backup")
+	r.suspends(early)
+	r.pass()
+	early.ownerHears("mail before the backup", mailWaits)
+
+	copies := map[string]testnats.StreamSnapshot{linksStore: r.copyOf(linksStore)}
+	for n := range topology.RoleMailStreams {
+		copies[n.Name()] = r.copyOf(n.Name())
+	}
+
+	r.clock.Pass(30 * time.Minute)
+	worker.beat()
+	former.beat()
+	holder.role = former.role
+	holder.beat()
+	if got := holder.claim(hard); got.Result != native.RoleClaimResultHeld {
+		t.Fatalf("the takeover hears %+v", got)
+	}
+	r.send(sender, holder.role, "after the backup", "after the backup")
+	r.pass()
+	workerBefore, holderBefore, earlyBefore := worker.epoch, holder.epoch, early.epoch
+
+	for stream, old := range copies {
+		rolestoretest.SetBack(t, r.cluster, r.admin, stream, old)
+	}
+	for _, stream := range []string{leasesStore, "KV_" + bus.RoleOutcomesBucket, marksStore} {
+		r.lose(stream)
+	}
+	at := r.clock.Now().UTC().Truncate(time.Millisecond)
+	back := roles.Group{Side: service, LeasesLostAt: at, RestoredAt: at}
+	r.serve(back, back)
+	r.changesConnections()
+
+	steals := func(when string) {
+		t.Helper()
+		thief.role = early.role
+		if got := thief.triesToClaim(soft); got.Result == native.RoleClaimResultHeld {
+			t.Errorf("%s: a soft claim gets the suspended agent's role and hears %+v", when, got)
+		}
+	}
+	thief.beat()
+	steals("at once")
+	r.clock.Pass(31 * time.Second)
+	for range 3 {
+		for _, p := range r.replicas {
+			_ = p.engine.Pass(t.Context())
+		}
+	}
+	steals("31 s later, before its owner wrote its marks again")
+	for _, a := range []*agent{former, holder, worker} {
+		if got := a.triesToRead(0); got.Result != native.RoleCatchupResultClaimAgain {
+			t.Errorf("%s reads under its old epoch and hears %s", a.by.identity, got.Result)
+		}
+	}
+	worker.beat()
+	if got := worker.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= workerBefore {
+		t.Errorf("the running agent claims again and hears %+v, its epoch was %d", got, workerBefore)
+	}
+	holder.beat()
+	if got := holder.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= holderBefore {
+		t.Errorf("the last holder claims again and hears %+v, its epoch was %d", got, holderBefore)
+	}
+	if got := former.triesToClaim(soft); got.Result != native.RoleClaimResultUnavailable {
+		t.Errorf("the former holder claims and hears %+v", got)
+	}
+
+	r.suspends(early)
+	r.marks.Complete(owner)
+	steals("its owner wrote its marks again")
+	r.awaitWholePass()
+	early.ownerHears("the mail of the backup waits", mailWaits)
+	r.clock.Pass(2 * time.Hour)
+	thief.beat()
+	r.pass()
+	steals("two hours later")
+
+	r.resumes(early)
+	steals("just after its mark")
+	if got := early.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= earlyBefore {
+		t.Errorf("the suspended agent claims again and hears %+v, its epoch was %d", got, earlyBefore)
+	}
+	early.beat()
+	if got := early.handles(); !slices.Equal(got, []string{"before the backup"}) {
+		t.Errorf("the suspended agent handles %q", got)
+	}
+	worker.beat()
+	holder.beat()
+	for _, a := range []*agent{early, worker, holder} {
+		a.reads()
+		if a.gapAt == 0 {
+			t.Errorf("%s does not hear that messages may be missing", a.by.identity)
+		}
+	}
+	if got := r.send(sender, holder.role, "after the backup", "after the backup"); got.Outcome != rolelease.SendDelivered {
+		t.Errorf("the send whose copy went with the hub hears %+v on its next try", got)
+	}
+}

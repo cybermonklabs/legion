@@ -413,6 +413,29 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 	}
 }
 
+// The session claims a role that has mail and is suspended, all just before a pass reads the marks. So the pass has to
+// read the leases after them: an older copy of the leases lacks the role, and its owner would hear that nothing waits.
+func TestAPassReadsTheMarksBeforeTheLeases(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
+	comes := sync.OnceFunc(func() {
+		s.stores("tester", "m1")
+		s.claims("tester", "ses_a", native.RoleClaimModeSoft)
+		s.world.Mark(markOfA, standing)
+	})
+	before := func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Marks.All" {
+			comes()
+		}
+		return do()
+	}
+	if err := s.on(storetest.Around(s.world.Stores(), before)).Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.hears("a role with mail that was claimed just before the marks were read", native.AnswerStateWaits)
+}
+
 // The owner suspends the session after the send has read who holds the role, and hears of the message all
 // the same.
 func TestASendJudgesTheMarkAfterItsStore(t *testing.T) {
