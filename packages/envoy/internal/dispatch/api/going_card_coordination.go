@@ -52,7 +52,7 @@ func (s *server) holdShortCard(ctx context.Context, cancel context.CancelCauseFu
 	if ctx.Err() != nil {
 		return nil
 	}
-	acquiring, stopAcquiring := context.WithCancelCause(context.Background())
+	acquiring, stopAcquiring := context.WithCancelCause(asServer(context.Background()))
 	defer stopAcquiring(nil)
 	stopCancellation := context.AfterFunc(ctx, func() { stopAcquiring(context.Cause(ctx)) })
 	defer stopCancellation()
