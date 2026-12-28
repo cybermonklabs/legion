@@ -284,18 +284,9 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
   // so a frame that arrives while it waits for Codex or for saved replies goes after every Send it
   // restores. The pass leaves the queue once each Send is submitted to Codex: Codex's own take of
   // a Send, which can wait for a hook or a sweep, is awaited outside the queue and the attempt.
-  // A Send the pass leaves to its attempt's current owner and hands over later takes a place of
-  // its own.
   const recover = async (): Promise<void> => {
     const native: Promise<void>[] = []
-    let inPass = true
-    await inOrder(async () => {
-      try {
-        await recoveryPass(native, () => inPass)
-      } finally {
-        inPass = false
-      }
-    })
+    await inOrder(() => recoveryPass(native))
     for (const result of await Promise.allSettled(native)) {
       if (result.status === "rejected") {
         warn(`could not recover a Codex message: ${messageFor(result.reason)}`)
@@ -303,7 +294,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
     }
   }
 
-  const recoveryPass = async (native: Promise<void>[], inPass: () => boolean): Promise<void> => {
+  const recoveryPass = async (native: Promise<void>[]): Promise<void> => {
     const actorId = options.sessionId()
     try {
       await options.nativeReady?.()
@@ -328,6 +319,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
       hostHolds: (key) => submitted.has(key) && !hostWrote(key),
       recovery: {
         kind: "handoff",
+        ordered: true,
         async handoff(accepted) {
           checkActor(actorId)
           const { delivery, turn } = accepted
@@ -345,21 +337,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): CodexU
             })
             return
           }
-          const handOver = () =>
-            handOverOnceRecorded(
-              accepted,
-              actorId,
-              () => checkActor(actorId),
-              () => undefined,
-              (act) => act(),
-            )
-          if (inPass()) {
-            const handed = await handOver()
-            if (handed !== undefined) native.push(handed.queued)
-            return
-          }
-          const handed = await inOrder(handOver)
-          await handed?.queued
+          const handed = await handOverOnceRecorded(
+            accepted,
+            actorId,
+            () => checkActor(actorId),
+            () => undefined,
+            (act) => act(),
+          )
+          if (handed !== undefined) native.push(handed.queued)
         },
       },
       warn: (id, error) => warn(`could not recover Codex message ${id}: ${messageFor(error)}`),

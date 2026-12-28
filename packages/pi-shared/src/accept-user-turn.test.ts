@@ -494,6 +494,7 @@ test("a handled reservation recovers only an existing accept and checks native r
 test("a positive server receipt or stored reply prevents another native handoff", async () => {
   for (const outcome of [
     { write_receipt: "written", written_at: "2026-12-05T00:00:00Z" },
+    { write_receipt: "taken", taken: { reason: "row_unsaved" } },
     { write_receipt: "pending", answered: true },
     { write_receipt: "pending", reply_id: "stored-refusal" },
   ]) {

@@ -78,6 +78,8 @@ Both run the router's recovery at start and at each heartbeat, as the plugin's s
   The resumed process must queue the Send to Codex once.
 
 - `recovery-record-pending`: a plain Send that Dispatch accepts with its handoff pending; the proxy holds the session's handoff record, the driver SIGKILLs the `take` process while it is held, and the proxy then answers it 503, so Codex never had the Send.
+  Before resuming, require the same attempt to expire with a pending handoff, no native queue call, a visible Not delivered notice and no Retry.
+  The resumed handoff must remove the expiry without starting another attempt.
   The resumed process must ask for the record before it queues the Send: the proxy holds that record for three heartbeats, during which the resumed process must make no native queue call, and then the process must queue the Send to Codex once, with Dispatch holding its handoff recorded.
 
 - `recovery-untrusted`: a plain Send that Dispatch accepts with a pending write receipt while the admission hook is ready.

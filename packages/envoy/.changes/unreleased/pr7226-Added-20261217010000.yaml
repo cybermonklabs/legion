@@ -13,11 +13,11 @@ body: |-
   receipt replaces it, and it never replaces a written one. A migration adds the nullable handoff,
   handed_over_at and taken columns with not-valid checks and widens the receipt check to taken,
   rewriting no row.
-  The dashboard reads a gone session's attempt by its handoff record where the session records
-  one: a recorded handoff reads "Held: the session has not confirmed whether this message arrived.
-  Sending it again may run it twice." in the waiting line's place, and one never recorded reads
-  "Not delivered: the session ended without confirming a transcript write or storing a reply. …",
-  with no Retry either way; an attempt of a session that records no handoff reads as before. A
+  For a gone session, the dashboard shows "Held: the session has not confirmed whether this
+  message arrived. Sending it again may run it twice." if the handoff was recorded or the
+  session did not use handoff records. Only a handoff still pending at the deadline lets
+  Dispatch report non-delivery. A resumed session recording that handoff cancels the expiry
+  without claiming a take. Neither outcome offers Retry. A
   taken receipt reads on the card, the live row and the Inbox thread as "Taken by the session; its
   transcript record is not saved yet. It was not sent again." for row_unsaved, and for
   turn_incomplete as "Taken by the session; the session stopped before this turn finished." (or

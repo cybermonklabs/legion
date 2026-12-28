@@ -86,7 +86,10 @@ export function handoffRecords(options: HandoffRecordsOptions): HandoffRecords {
         attempt.attempt,
         { actor: { kind: "session", id: actor } }
       );
-      settled = answer.answered === true || answer.write_receipt === "written";
+      settled =
+        answer.answered === true ||
+        answer.write_receipt === "written" ||
+        answer.write_receipt === "taken";
     } catch (refusal) {
       return { recorded: false, refusal };
     }

@@ -296,7 +296,9 @@ function storedDeliveryNotice(
       ? [`Failed: ${latest.error ?? "delivery failed"}`]
       : attemptLines(outcome, attempt);
   if (streamed && STREAMED_ROW_OUTCOMES[outcome] !== true) {
-    const held = [heldNotice(attempt.heldReason ?? null), heldNotice("undecided_input")];
+    const reported = heldNotice(attempt.heldReason ?? null);
+    if (outcome === "pending" && sessionGone && reported !== undefined) return reported;
+    const held = [reported, heldNotice("undecided_input")];
     const heldLines = lines.filter((line) => held.includes(line));
     if (heldLines.length === 0) return undefined;
     if (outcome === "unconfirmed") return heldLines.join("\n");

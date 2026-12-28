@@ -61,6 +61,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let ended = false
   const waiting = new Map<string, Waiter>()
   let sweeping: Promise<void> = Promise.resolve()
+  let inserting: Promise<void> = Promise.resolve()
 
   const sweepOnce = async (): Promise<void> => {
     const directories = new Set([options.inboxDirectory(options.sessionId())])
@@ -151,49 +152,58 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     }
   }
 
+  const insert = async (item: CodexInboxItem) => {
+    requireOpen()
+    const ready = sweeping.then(() => options.synchronize?.())
+    sweeping = ready.then(
+      () => undefined,
+      () => undefined,
+    )
+    const bindingCurrent = await ready
+    requireOpen()
+    if (bindingCurrent !== undefined && !bindingCurrent()) {
+      throw new Error(
+        "the Codex session changed while its transcript was being read; the message is sent again",
+      )
+    }
+    if (!running) {
+      await options.queue({ ...item, content: queuedPrompt(item) })
+      return
+    }
+    const sessionId = options.sessionId()
+    const directory = options.inboxDirectory(sessionId)
+    const name = inboxItemName()
+    const written = Promise.withResolvers<void>()
+    written.promise.catch(() => undefined)
+    const landed = Promise.withResolvers<boolean>()
+    waiting.set(name, {
+      sessionId,
+      directory,
+      item,
+      landed: landed.promise,
+      resolve: written.resolve,
+      reject: written.reject,
+    })
+    try {
+      await putInbox(directory, item, name)
+      landed.resolve(true)
+    } catch (error) {
+      landed.resolve(false)
+      waiting.delete(name)
+      throw error
+    }
+    if (!running && !ended) void sweep()
+    return { taken: written.promise }
+  }
+
   return {
     async deliver(item) {
-      requireOpen()
-      const ready = sweeping.then(() => options.synchronize?.())
-      sweeping = ready.then(
+      const inserted = inserting.then(() => insert(item))
+      inserting = inserted.then(
         () => undefined,
         () => undefined,
       )
-      const bindingCurrent = await ready
-      requireOpen()
-      if (bindingCurrent !== undefined && !bindingCurrent()) {
-        throw new Error(
-          "the Codex session changed while its transcript was being read; the message is sent again",
-        )
-      }
-      if (!running) {
-        await options.queue({ ...item, content: queuedPrompt(item) })
-        return
-      }
-      const sessionId = options.sessionId()
-      const directory = options.inboxDirectory(sessionId)
-      const name = inboxItemName()
-      const written = Promise.withResolvers<void>()
-      written.promise.catch(() => undefined)
-      const landed = Promise.withResolvers<boolean>()
-      waiting.set(name, {
-        sessionId,
-        directory,
-        item,
-        landed: landed.promise,
-        resolve: written.resolve,
-        reject: written.reject,
-      })
-      try {
-        await putInbox(directory, item, name)
-        landed.resolve(true)
-      } catch (error) {
-        landed.resolve(false)
-        waiting.delete(name)
-        throw error
-      }
-      if (!running && !ended) void sweep()
-      await written.promise
+      await (await inserted)?.taken
     },
     turnStarted() {
       running = true

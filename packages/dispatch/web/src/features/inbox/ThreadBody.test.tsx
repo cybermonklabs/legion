@@ -352,6 +352,7 @@ for (const [receipt, earlierWritten] of [
       duplicate: false,
       envelope_id: "envelope-1",
       error: receipt === "unconfirmed" ? "not confirmed" : null,
+      handoff: "pending",
       held_at: null,
       held_reason: null,
       message_id: "message-1",

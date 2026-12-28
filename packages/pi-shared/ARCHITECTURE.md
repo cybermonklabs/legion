@@ -57,6 +57,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   An action never waits under the owner for something that needs the same attempt, such as the host's queue, a Stop or the person, since the two would then wait for each other for good.
   A Stop records its withdrawal outside the owner, since that record only ever adds, and each path that would hand the Send over reads it under the owner; a BTW's reply, which answers an attempt nothing else acts on, and Oh My Pi's moved-Send reply, which must not hold up the returned copies of its frame, do not take the owner.
   The owner is module state, and each host process bundles one copy, so it covers one process: after a restart, the saved state and Dispatch decide.
+  Codex processes restored reservations in order, including a step waiting for its attempt's owner.
+  The next delivery waits for the previous inbox insertion but not for the hook to take that input.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.

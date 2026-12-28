@@ -186,7 +186,8 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
 function classifyUserTurnReceipt(
   answer: AcceptedDeliveryAnswer
 ): AcceptedUserTurnDelivery["receipt"] {
-  if (answer.answered === true || answer.reply_id != null) return "settled";
+  if (answer.answered === true || answer.reply_id != null || answer.write_receipt === "taken")
+    return "settled";
   if (answer.write_receipt == null) return "legacy";
   return answer.write_receipt === "written" ? "written" : "unwritten";
 }
@@ -447,7 +448,8 @@ export interface QueuedRecovery {
 export async function recoverOnAttempt(
   key: string,
   step: () => Promise<void>,
-  queued: ((step: QueuedRecovery) => void) | undefined
+  queued: ((step: QueuedRecovery) => void) | undefined,
+  ordered = false
 ): Promise<void> {
   if (queuedRecoveries.has(key)) return;
   const action = queueOnAttempt(key, () => {
@@ -460,6 +462,7 @@ export async function recoverOnAttempt(
   }
   queuedRecoveries.add(key);
   queued?.({ key, ended: action.done });
+  if (ordered) await action.done;
 }
 
 export async function recoverReservations(options: {
@@ -470,6 +473,7 @@ export async function recoverReservations(options: {
     | { readonly kind: "native-only" }
     | {
         readonly kind: "handoff";
+        readonly ordered?: boolean;
         readonly handoff: (
           accepted: Extract<AcceptedUserTurnDelivery, { receipt: "unwritten" }>
         ) => Promise<void>;
@@ -490,7 +494,8 @@ export async function recoverReservations(options: {
     await recoverOnAttempt(
       key,
       () => recoveryStep(options, key, messageId, attempt),
-      options.queued
+      options.queued,
+      options.recovery.kind === "handoff" && options.recovery.ordered
     );
   }
 }

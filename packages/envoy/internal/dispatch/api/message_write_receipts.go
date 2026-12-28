@@ -322,7 +322,7 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt)
 	if err != nil {
 		return err
 	}
-	if !pending || deref(locked.Handoff) == model.HandoffRecorded {
+	if !pending || deref(locked.Handoff) != model.HandoffPending {
 		if _, err := tx.Exec(ctx, `update message_deliveries set write_receipt_due_at = null
 			where message_id = $1 and attempt = $2`, row.message, row.attempt); err != nil {
 			return err
@@ -359,7 +359,11 @@ func (s *server) recordDeliveryHandoff(w http.ResponseWriter, r *http.Request) {
 		stands: func(attempt model.MessageDelivery) bool {
 			return attempt.HandedOverAt != nil || messageDeliverySettled(attempt)
 		},
-		set: `handoff = 'recorded', handed_over_at = now()`,
+		set: `handoff = 'recorded', handed_over_at = now(),
+			state = case when write_receipt_expired_at is not null then 'sent' else state end,
+			error = case when write_receipt_expired_at is null then error end,
+			write_receipt = case when write_receipt_expired_at is not null then 'pending' else write_receipt end,
+			write_receipt_expired_at = null`,
 	})
 }
 

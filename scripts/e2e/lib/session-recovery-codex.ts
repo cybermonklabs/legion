@@ -568,8 +568,30 @@ async function codexRecoveryRecordPending(
   );
   dying.release.resolve();
   requireCondition(
-    accepted.handoff === "pending",
+    accepted.handoff === "pending" &&
+      !accepted.handed_over_at &&
+      !records(recovery.take).some((row) => row.kind === "queue-called"),
     `invalid premise: the killed process's Send has no pending handoff: ${JSON.stringify(accepted)}`
+  );
+  const expired = await waitFor("the gone deadline to settle the unoffered Send", async () => {
+    const attempt = await setup.latest(id);
+    return attempt.write_receipt_expired_at ? attempt : undefined;
+  });
+  requireCondition(
+    expired.attempt === accepted.attempt &&
+      expired.handoff === "pending" &&
+      expired.state === "failed" &&
+      expired.write_receipt === "unconfirmed" &&
+      !expired.handed_over_at &&
+      !expired.written_at &&
+      !expired.reply_id,
+    `the unoffered Send did not expire: ${JSON.stringify(expired)}`
+  );
+  await requireNotice(setup, recovery.session, id, /Not delivered:/);
+  const row = setup.page.locator(sendRowSelector(id));
+  requireCondition(
+    (await row.getByRole("button", { name: "Retry" }).count()) === 0,
+    "the accepted Send offered Retry despite possible recovery"
   );
   const record = setup.arm("handoff");
   const resume = setup.start(recovery.directory, "resume", [
@@ -600,10 +622,14 @@ async function codexRecoveryRecordPending(
   });
   const recorded = await setup.latest(id);
   requireCondition(
-    recorded.handoff === "recorded" && !!recorded.handed_over_at,
+    recorded.handoff === "recorded" &&
+      !!recorded.handed_over_at &&
+      !recorded.write_receipt_expired_at &&
+      recorded.state !== "failed" &&
+      recorded.attempt === expired.attempt,
     `the resumed process queued the Send with no handed-over record in Dispatch: ${JSON.stringify(recorded)}`
   );
-  await complete(setup, wire, recovery, id, { resume, requests: 0 }, accepted, { recorded });
+  await complete(setup, wire, recovery, id, { resume, requests: 0 }, accepted, { expired, recorded });
 }
 
 async function registerTake(

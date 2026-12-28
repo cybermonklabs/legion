@@ -167,7 +167,7 @@ func TestATranscriptUnreadReplyStaysBesideALaterReceiptOrExpiry(t *testing.T) {
 	t.Run("expiry", func(t *testing.T) {
 		t.Parallel()
 		world := newWriteReceiptWorld(t)
-		world.accept(t, "required")
+		world.accept(t, "handoff")
 		reportAttemptHeld(t, world, 1, "undecided_input")
 		if code, answer := postAttemptReply(t, world, "v1", map[string]any{"error": cannotTellReply, "reason": "transcript_unread"}); code != http.StatusOK {
 			t.Fatalf("transcript_unread reply: %d %+v", code, answer)

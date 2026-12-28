@@ -2,10 +2,10 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 import type { ReactNode } from "react";
 
 import type { Actor, MessageDeliveryMode } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 import { attemptLines, attemptOutcome, failureGuidance } from "./attempt-outcome";
 import {
   type DeliveryOutcome,

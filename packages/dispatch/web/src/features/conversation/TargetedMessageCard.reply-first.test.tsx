@@ -132,6 +132,7 @@ test("the delivery card shows held reasons beside the pending receipt and remove
 for (const end of ["gone", "expired"] as const) {
   test(`a ${end} session's held card keeps its held explanation beside the late-resume warning without Retry`, () => {
     const held = acceptedRow({
+      handoff: "pending",
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
       ...(end === "expired" ? { write_receipt_expired_at: "2026-10-12T01:00:06Z" } : {}),
       state: end === "expired" ? "failed" : "sent",
@@ -258,7 +259,7 @@ for (const end of ["gone", "expired"] as const) {
       expect(screen.queryByText(WAITING)).not.toBeInTheDocument();
       expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-      view.rerender(endedCard(end, { held_reason: "behind_undecided" }));
+      view.rerender(endedCard(end, { handoff: "pending", held_reason: "behind_undecided" }));
       expect(screen.getByText(/It may still arrive if the session resumes/)).toBeInTheDocument();
       expect(
         screen.getByText("Held: waiting behind an earlier message the session has not confirmed")
@@ -380,7 +381,7 @@ for (const end of ["live", "gone"] as const) {
         card(deliveryAttempts([attempt], "planner", "session:planner", [{ session_id: listed }]));
       const view = render(drawn(accepted));
       try {
-        if (held) {
+        if (held || end === "gone") {
           expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
           expect(screen.queryByText(/Delivered to/)).not.toBeInTheDocument();
         } else {
@@ -402,6 +403,7 @@ for (const end of ["live", "gone"] as const) {
 
 test("a cannot-tell reply ranks above Dispatch's own expiry and a gone session; without it the expiry shows", () => {
   const expired = codedReply({
+    handoff: "pending",
     write_receipt: "unconfirmed",
     write_receipt_expired_at: "2026-10-12T02:00:00Z",
     state: "failed",
@@ -457,6 +459,22 @@ test("a written receipt or a reply after a cannot-tell reply reads decided, not 
 });
 
 const NOT_DELIVERED = /^Not delivered: the session ended without confirming a transcript write/;
+
+for (const receipt of [true, false]) {
+  test(`losing the owner without a handoff gate or take stays undecided (receipt=${receipt})`, () => {
+    const view = render(endedCard("gone", { held_reason: null }, receipt));
+    try {
+      expect(screen.getByText(UNDECIDED_INPUT)).toBeInTheDocument();
+      expect(screen.queryByText(/^Delivered to|^Not delivered|^Failed:/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      view.rerender(endedCard("gone", { write_receipt: "written" }));
+      expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
+      expect(screen.queryByText(UNDECIDED_INPUT)).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a gone session's Send queued behind its running turn, its handoff never recorded, reads not delivered", () => {
   const view = render(endedCard("gone", { handoff: "pending", held_reason: null }));

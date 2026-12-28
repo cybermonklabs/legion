@@ -234,6 +234,33 @@ describe("createCodexDelivery", () => {
 
   afterEach(() => mock.restore())
 
+  test("a turn ending during the first insert cannot queue a later Send ahead of it", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    spyOn(codexInbox, "putInbox").mockImplementation(async (dir, item, name) => {
+      if (item.content === "first") {
+        entered.resolve()
+        await release.promise
+      }
+      return realPutInbox(dir, item, name)
+    })
+    delivery.turnStarted()
+    const first = delivery.deliver({ content: "first" })
+    await entered.promise
+    const second = delivery.deliver({ content: "second" })
+    try {
+      await delivery.turnEnded()
+      release.resolve()
+      await Promise.all([first, second])
+      expect(queued).toEqual(["first", "second"])
+    } finally {
+      release.resolve()
+      await delivery.stop()
+    }
+  })
+
   function duringPut(landed: boolean, between: () => unknown): Promise<void> {
     const ran = Promise.withResolvers<void>()
     spyOn(codexInbox, "putInbox").mockImplementation(async (...args) => {

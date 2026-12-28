@@ -2842,6 +2842,57 @@ describe("the live view's stop", () => {
     expect(replies).toEqual([]);
   });
 
+  test("a Stop withdraws a restored shell while its handoff waits", async () => {
+    const slug = "restored-shell-record-stop";
+    const work = mkdtempSync(join(tmpdir(), "envoy-restored-shell-stop-"));
+    const asked = Promise.withResolvers<void>();
+    const recorded = Promise.withResolvers<void>();
+    const body = "!touch ran";
+    const { agent, emit } = await bootStop(slug, {
+      ...createQueuedInputHost(),
+      cwd: work,
+      idle: () => false,
+      entries: [
+        {
+          type: "custom",
+          customType: COMMAND_RECEIPT_ENTRY,
+          data: {
+            session_id: session,
+            message_id: DIRECT_MESSAGE_ID,
+            attempt: 1,
+            state: "pending",
+            body,
+            confirmed_at_ms: Date.now(),
+            mode: "steer",
+            handoff_pending: true,
+          },
+        },
+      ],
+      dispatch: async (url) => {
+        if (!url.pathname.endsWith("/handoffs")) return undefined;
+        asked.resolve();
+        await recorded.promise;
+        return undefined;
+      },
+    });
+    try {
+      await watch();
+      await emit("agent_start");
+      const turnId = running();
+      agent.push(directDispatchEnvelope("steer", slug, { body }), `_INBOX.${slug}`);
+      await settled("the resumed shell's handoff record", asked.promise);
+      await interrupt(turnId, `${slug}-stop`);
+      await emit("agent_end");
+    } finally {
+      recorded.resolve();
+    }
+    await until("the restored shell frame to settle", () =>
+      relayAnswers(`_INBOX.${slug}`).some((answer) => answer !== "received")
+    );
+    expect(answers(`${slug}-stop`)).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
+    expect(existsSync(join(work, "ran"))).toBe(false);
+  });
+
   test("a Stop whose abort throws releases a shell Send that waits for its handoff record unwithdrawn, and its redelivery runs it", async () => {
     const slug = "shell-record-failed-stop";
     const work = mkdtempSync(join(tmpdir(), "envoy-shell-record-failed-stop-"));

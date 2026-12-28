@@ -1792,6 +1792,7 @@ test("the live view follows pending, unconfirmed and late written Sends without 
           reply_id: null,
           session_id: SESSION,
           state: write_receipt === "unconfirmed" ? "failed" : "sent",
+          handoff: "pending",
           write_receipt,
           ...(write_receipt === "unconfirmed"
             ? { write_receipt_expired_at: "2026-09-27T22:16:16Z" }
@@ -1953,13 +1954,13 @@ for (const [name, fields, own, drawn] of [
   ],
   [
     "held because its record cannot be saved, past Dispatch's expiry",
-    { ...EXPIRED, held_reason: "record_unsaved" },
+    { ...EXPIRED, handoff: "pending", held_reason: "record_unsaved" },
     [LATE_RESUME_LINE, RECORD_HELD_LINE],
     [RECORD_HELD_LINE],
   ],
   [
     "held behind a message the session has not confirmed, past Dispatch's expiry",
-    { ...EXPIRED, held_reason: "behind_undecided" },
+    { ...EXPIRED, handoff: "pending", held_reason: "behind_undecided" },
     [LATE_RESUME_LINE, BEHIND_HELD_LINE],
     [BEHIND_HELD_LINE],
   ],
@@ -2236,6 +2237,7 @@ test("the live view replaces the unconfirmed notice with a host's refusal stored
           reply_id: null,
           session_id: SESSION,
           state: "failed",
+          handoff: "pending",
           write_receipt: "unconfirmed",
           ...outcome,
         },

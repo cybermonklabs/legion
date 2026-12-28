@@ -386,6 +386,7 @@ test("a host's refusal stored after Dispatch's own expiry replaces the unconfirm
           reply_id: null,
           session_id: "planner",
           state: "failed",
+          handoff: "pending",
           write_receipt: "unconfirmed",
           ...outcome,
         },

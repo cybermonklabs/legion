@@ -172,13 +172,18 @@ begin build
 mkdir -p "$work/bin" "$work/old" "$work/plugins" "$work/claude"
 {
   go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
+    go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond &&
     go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
     go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
     go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
     go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/go-head.log" 2>&1 || fail "the head's Go builds failed; see logs/go-head.log"
 if [ -n "$old_root" ]; then
-  go -C "$old_root/packages/daemon" build -o "$work/old/legion" ./cmd/legion >"$evidence/logs/go-old.log" 2>&1 ||
+  {
+    go -C "$old_root/packages/daemon" build -o "$work/old/legion" ./cmd/legion &&
+      { [ ! -d "$old_root/packages/daemon/cmd/legiond" ] ||
+        go -C "$old_root/packages/daemon" build -o "$work/old/legiond" ./cmd/legiond; }
+  } >"$evidence/logs/go-old.log" 2>&1 ||
     fail "the old daemon did not build; see logs/go-old.log"
 fi
 (cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 || fail "bun install failed; see logs/bun-install.log"

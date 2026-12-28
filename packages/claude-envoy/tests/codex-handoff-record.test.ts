@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
-import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { actOnAttempt, resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
@@ -310,6 +311,28 @@ test("a fresh frame that arrives while a restarted process's recovery waits for 
   expect(session.calls.some((call) => call.startsWith("deliver"))).toBe(false)
   ready.resolve()
   await Promise.all([recovering, handingFresh])
+  expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
+    `deliver ${MESSAGE} after handoff recorded`,
+    `deliver ${LATER} after handoff recorded`,
+    `deliver ${FRESH} after handoff recorded`,
+  ])
+})
+
+test("a deferred reservation retains its order when the attempt owner leaves", async () => {
+  const session = await codexSession("busy-first", () => undefined)
+  const first = await session.router()
+  for (const id of [MESSAGE, LATER]) {
+    await first.prepare(frame(id), () => undefined, () => undefined)
+  }
+  resetUserTurnAcceptsForTests()
+  const router = await session.router()
+  const release = Promise.withResolvers<void>()
+  const owner = actOnAttempt(handledAttemptKey(MESSAGE, 1), () => release.promise)
+  const recovering = router.recover()
+  const fresh = await router.prepare(frame(FRESH), () => undefined, () => undefined)
+  const handing = fresh?.handoff()
+  release.resolve()
+  await Promise.all([owner, recovering, handing])
   expect(session.calls.filter((call) => call.startsWith("deliver"))).toEqual([
     `deliver ${MESSAGE} after handoff recorded`,
     `deliver ${LATER} after handoff recorded`,

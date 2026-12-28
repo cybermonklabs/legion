@@ -2626,6 +2626,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return { body: stored.body };
   };
 
+  const reserveDispatchInput = (
+    owner: Relay,
+    held: DeliveryClaim,
+    claim: RelayDeliveryClaim,
+    address: CommandAddress,
+    identity: DedupeIdentity | undefined,
+    state: "reserved" | "accepted"
+  ): PendingDispatchInput | undefined => {
+    if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages) return undefined;
+    const cancellation = new AbortController();
+    const withdrawn = Promise.withResolvers<undefined>();
+    cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+      once: true,
+    });
+    const input = { address, identity, cancellation, withdrawn: withdrawn.promise, state, claim };
+    owner.pendingInputs.set(held, input);
+    return input;
+  };
+
   const createRelayDeliveryClaim = (
     owner: Relay,
     relayed: ConsumerFrame,
@@ -2781,25 +2800,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             settledSend = true;
           else if (resumedCommand === undefined) {
             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
-            const reserve = (): PendingDispatchInput | undefined => {
-              if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
-                return undefined;
-              const cancellation = new AbortController();
-              const withdrawn = Promise.withResolvers<undefined>();
-              cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
-                once: true,
-              });
-              const reserved: PendingDispatchInput = {
-                address,
-                identity,
-                cancellation,
-                withdrawn: withdrawn.promise,
-                state: "reserved",
-                claim,
-              };
-              owner.pendingInputs.set(held, reserved);
-              return reserved;
-            };
             const delivery = rendered.delivery;
             const refuseAtBound = async (): Promise<void> => {
               owner.waitingHandoffs.delete(held);
@@ -2838,7 +2838,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               storedShell = body !== undefined && commandKind(body.body) === "shell";
             }
             if (needsReservation && !storedShell) {
-              input = reserve();
+              input = reserveDispatchInput(owner, held, claim, address, identity, "reserved");
               if (input === undefined) {
                 await refuseAtBound();
                 return;
@@ -3135,8 +3135,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             (accepted?.receipt === "unwritten" && accepted.handoffPending === true) ||
             pending.receipt.handoff_pending === true;
           if (owed || (resumedCommand !== undefined && pending.answer === undefined)) {
-            // A shell Send that owes its record keeps its queued input until it runs, so a Stop
-            // withdraws it as it withdraws a model Send, and only once the Stop takes.
+            if (input === undefined && typeof activeSessionContext?.withdrawQueued === "function") {
+              input = reserveDispatchInput(owner, held, claim, shellAddress, identity, "accepted");
+              if (input === undefined) {
+                returnPendingCommand(owner, commandKey);
+                owner.waitingHandoffs.delete(held);
+                claim.release();
+                return;
+              }
+            }
             const recorded = await recordHandedOver(
               { messageId: direct.id, attempt: direct.attempt },
               () =>

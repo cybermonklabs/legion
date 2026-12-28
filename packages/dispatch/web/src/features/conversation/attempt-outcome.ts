@@ -83,13 +83,11 @@ export function attemptOutcome(
   if (latest.writeReceipt === "written") return "written";
   if (latest.writeReceipt === "taken") return "taken";
   if (latest.replyReason === "transcript_unread") return "not-yet-known";
-  if (latest.handoff === "recorded" && ended(latest)) return "pending";
-  if (latest.handoff === "pending" && ended(latest)) return "unconfirmed";
-  if (latest.heldReason != null) {
-    if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")
-      return "pending";
-    return ended(latest) ? "unconfirmed" : "pending";
+  if (ended(latest)) {
+    if (latest.handoff === "pending") return "unconfirmed";
+    if (latest.acceptedAs === "user_turn" || latest.handoff === "recorded") return "pending";
   }
+  if (latest.heldReason != null) return "pending";
   if (latest.acceptedAs === "user_turn" && latest.writeReceipt == null) return "legacy-accepted";
   if (latest.writeReceiptExpiredAt != null) return "unconfirmed";
   if (latest.state === "failed") return "refused";
@@ -198,7 +196,7 @@ export function attemptLines(
       attempt?.acceptedAs === "user_turn" ? [waitingText, notYetKnownText] : [notYetKnownText];
     return held === undefined ? lines : [...lines, held];
   }
-  if (outcome === "pending" && undecided) return [undecidedInputText];
+  if (outcome === "pending" && (undecided || gone)) return [undecidedInputText];
   const notice = nativeWriteNotice(outcome);
   if (notice === undefined) return [];
   return (outcome === "pending" || outcome === "unconfirmed") && held !== undefined

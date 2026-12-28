@@ -97,6 +97,11 @@ The three share one module, which pins their dependency versions, and one image;
   Only the attempt's own session writes the attempt's report, and only a session its own count, with a credential that proves the session where its project records proven sessions.
   The transaction that records an attempt's reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt clears its hold; receipt expiry and a gone session leave it.
 
+- A Send's transport receipt does not establish that the session took the message.
+  At a gone deadline, Dispatch expires only an attempt that requested a handoff record and still has that handoff pending.
+  A recorded handoff or an older reservation with no handoff field remains undecided until a receipt, reply, refusal or withdrawal decides it.
+  A resumed handoff cancels the earlier expiry without reporting a take.
+
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
   First-device enrollment records the asks already waiting on that person without sending them.

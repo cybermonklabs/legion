@@ -8,7 +8,7 @@ const ATTEMPT = { messageId: "message-1", attempt: 1 };
 function rig(
   answers: (
     call: number
-  ) => Error | { readonly answered: true } | { readonly write_receipt: "written" } | undefined
+  ) => Error | { readonly answered: true } | { readonly write_receipt: "written" | "taken" } | undefined
 ) {
   let now = 1_000_000;
   let client: DispatchClient | undefined;
@@ -131,11 +131,13 @@ test("the route's ten minutes run on one clock for the plugin, and start again o
   expect(await third.step()).toBe("held");
 });
 
-test("a record Dispatch answers with the Send's write already received stops the Send's handoff", async () => {
-  const run = rig(() => ({ write_receipt: "written" }));
-  const send = run.records.record(ATTEMPT, "session-1", owned);
-  expect(await send.step()).toBe("settled");
-});
+for (const receipt of ["written", "taken"] as const) {
+  test(`a ${receipt} receipt received before handoff prevents a second offer`, async () => {
+    const run = rig(() => ({ write_receipt: receipt }));
+    const send = run.records.record(ATTEMPT, "session-1", owned);
+    expect(await send.step()).toBe("settled");
+  });
+}
 
 test("a wait for a record that Dispatch's router answers 404 NO_ROUTE ends no later than the route's ten minutes", async () => {
   const run = rig(() => noRoute());

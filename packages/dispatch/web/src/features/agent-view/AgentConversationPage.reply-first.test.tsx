@@ -670,6 +670,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
 for (const end of ["gone", "expired"] as const) {
   test(`an output hold never turns a ${end} attempt into Delivered or Retry`, async () => {
     const read = acceptedSend(false, {
+      handoff: "pending",
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
       ...(end === "expired" ? { write_receipt_expired_at: "2026-09-27T21:16:18Z" } : {}),
       state: end === "expired" ? "failed" : "sent",
@@ -716,6 +717,7 @@ for (const end of ["gone", "expired"] as const) {
 
 test("a gone session keeps its held attempt explanation beside the late-resume outcome", async () => {
   const read = acceptedSend(false, {
+    handoff: "pending",
     write_receipt: "pending",
     held_reason: "record_unsaved",
     held_at: "2026-09-27T21:16:17Z",
