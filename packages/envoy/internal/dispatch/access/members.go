@@ -103,11 +103,13 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 //
 // A change to restricted takes, in the lock order every access write takes (the comment above
 // LockGroupName), the person's machine-login approval lock, then the owner lock of each project
-// they see as a full member (lockProjectsSeenAsFull), then their people row. It is refused with a
+// they see as a full member (lockProjectsSeenAsFull), then their people row, as a lock wait
+// (store.ExecLockWait): an owner write holds that row for share (OwnerAllowed) through its whole
+// transaction, whose own lock waits wait past the role's default. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
-// transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
-// project they no longer see once restricted stays, on every session tied to them, a project it
-// reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
+// transfer to them that committed meanwhile is read. Each project they no longer see once
+// restricted stays, on every session tied to them, a project it reached
+// (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
 // logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
@@ -129,13 +131,16 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 			return model.Member{}, err
 		}
 	}
+	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for update`, login); err != nil {
+		return model.Member{}, fmt.Errorf("lock a member's row: %w", err)
+	}
 	var previous string
-	err = tx.QueryRow(ctx, `select member_kind from people where email = $1 for update`, login).Scan(&previous)
+	err = tx.QueryRow(ctx, `select member_kind from people where email = $1`, login).Scan(&previous)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Member{}, ErrMemberNotFound
 	}
 	if err != nil {
-		return model.Member{}, fmt.Errorf("lock a member's row: %w", err)
+		return model.Member{}, fmt.Errorf("read a member's kind: %w", err)
 	}
 	answer := model.Member{Email: login, MemberKind: string(kind)}
 	if model.MemberKind(previous) == kind {

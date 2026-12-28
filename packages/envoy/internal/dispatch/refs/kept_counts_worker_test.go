@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -349,14 +350,19 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
-		`analyze graph_tuples, graph_nodes`,
-		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
-			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
-			'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`,
 	} {
 		if _, err := w.pools[1].Exec(w.ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(w.ctx, w.pools[1], `analyze graph_tuples, graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_tuples, graph_nodes: %v", err)
+	}
+	statistics := `select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
+		'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
+		'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`
+	if _, err := w.pools[1].Exec(w.ctx, statistics); err != nil {
+		t.Fatalf("%s: %v", statistics, err)
 	}
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true

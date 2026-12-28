@@ -18,7 +18,6 @@
 ["TestBrowserTimingIDJoinsOnlyEligiblePersonRequests"]	300
 ["TestCallerAnswersWhatTheAuthLayerNoted"]	300
 ["TestClipIsWhatTheRequestLineLogs"]	300
-["TestClosedByClientIsOnlyTheClientsOwnCancel"]	300
 ["TestEachAnsweredRequestIsObservedOnceAtItsBoundary"]	300
 ["TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses"]	300
 ["TestFirstObservationsAtOnceKeepEverySeriesAndItsCount"]	300

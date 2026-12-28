@@ -313,9 +313,10 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	}
 	broker := NewBroker()
 	for _, test := range []struct {
-		name  string
-		event model.Event
-		want  string
+		name   string
+		event  model.Event
+		want   string
+		queues bool
 	}{
 		{
 			name:  "neither owner nor agent target",
@@ -366,9 +367,21 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 				Actor:      model.Actor{Kind: "user", ID: "alice"},
 				Payload:    map[string]any{},
 			},
-			want: "lock unlinked artifact for event",
+			want:   "lock unlinked artifact for event",
+			queues: true,
 		},
 	} {
+		t.Run(test.name+" queued primary acquisition", func(t *testing.T) {
+			var batch store.WriteBatch
+			err := broker.QueueLockOwners(&batch, "", test.event)
+			if test.queues {
+				if err != nil {
+					t.Fatalf("queue a valid primary owner: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("queued owner error = %v, want %q", err, test.want)
+			}
+		})
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {

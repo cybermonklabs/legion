@@ -422,65 +422,62 @@ func TestEveryLoggedChangeNotifiesAtCommit(t *testing.T) {
 
 func TestADirectChangeWaitsForTheWriterBeforeItSoNoCursorSkipsIt(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	before := latestChange(t, ctx, pool)
-	insert := `
-		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, partial)
-		values ('acme/widgets', $1::int, 'feat: ordered', 'https://github.com/acme/widgets/pull/' || $1::text, 'octocat', now(), true)`
+	for _, shadowed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("public-advisory=%t", shadowed), func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			if shadowed {
+				pool = shadowChangeLockPool(t, ctx, pool)
+			}
+			before := latestChange(t, ctx, pool)
+			insert := `
+				insert into delivery_pull_requests (repo, number, title, url, author, merged_at, partial)
+				values ('acme/widgets', $1::int, 'feat: ordered', 'https://github.com/acme/widgets/pull/' || $1::text, 'octocat', now(), true)`
 
-	a, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin A: %v", err)
-	}
-	defer func() { _ = a.Rollback(context.Background()) }()
-	if _, err := a.Exec(ctx, insert, 11); err != nil {
-		t.Fatalf("A's insert: %v", err)
-	}
+			a, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin A: %v", err)
+			}
+			defer func() { _ = a.Rollback(context.Background()) }()
+			if _, err := a.Exec(ctx, insert, 11); err != nil {
+				t.Fatalf("A's insert: %v", err)
+			}
 
-	bPool, bPID := oneConnectionPool(t, pool)
-	var wg sync.WaitGroup
-	bErr := make(chan error, 1)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		b, err := bPool.Begin(ctx)
-		if err != nil {
-			bErr <- err
-			return
-		}
-		defer func() { _ = b.Rollback(context.Background()) }()
-		if _, err := b.Exec(ctx, insert, 12); err != nil {
-			bErr <- err
-			return
-		}
-		bErr <- b.Commit(ctx)
-	}()
+			bPool, bPID := oneConnectionPool(t, pool)
+			var wg sync.WaitGroup
+			bErr := make(chan error, 1)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b, err := bPool.Begin(ctx)
+				if err != nil {
+					bErr <- err
+					return
+				}
+				defer func() { _ = b.Rollback(context.Background()) }()
+				if _, err := b.Exec(ctx, insert, 12); err != nil {
+					bErr <- err
+					return
+				}
+				bErr <- b.Commit(ctx)
+			}()
 
-	if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
-		t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
-	}
-	var waiting, waitingB int
-	if err := a.QueryRow(ctx, `
-		select count(*), count(*) filter (where pid = $1) from pg_locks
-		where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
-		  and database = (select oid from pg_database where datname = current_database())
-	`, bPID).Scan(&waiting, &waitingB); err != nil {
-		t.Fatalf("read the waiters on the change log's advisory lock: %v", err)
-	}
-	if waiting != 1 || waitingB != 1 {
-		t.Fatalf("%d backends wait on the change log's advisory lock, B (backend %d) among them %d times; want B alone", waiting, bPID, waitingB)
-	}
+			if err, early := storetest.WaitForQueuedBehind(t, a, bPID, bErr); early {
+				t.Fatalf("B answered (%v) before it waited on the change log's advisory lock A holds", err)
+			}
+			requireChangeLockWaiter(t, ctx, a, bPID)
 
-	if err := a.Commit(ctx); err != nil {
-		t.Fatalf("commit A: %v", err)
-	}
-	testwait.Returns(t, "B's insert and commit to return once A committed and let the change log's lock go", wg.Wait)
-	if err := <-bErr; err != nil {
-		t.Fatalf("B: %v", err)
-	}
-	changes := changesAfter(t, ctx, pool, before)
-	if len(changes) != 2 || changes[0].Ref != "11" || changes[1].Ref != "12" || changes[0].Seq >= changes[1].Seq {
-		t.Fatalf("changes = %+v, want A's (11) before B's (12)", changes)
+			if err := a.Commit(ctx); err != nil {
+				t.Fatalf("commit A: %v", err)
+			}
+			testwait.Returns(t, "B's insert and commit to return once A committed and let the change log's lock go", wg.Wait)
+			if err := <-bErr; err != nil {
+				t.Fatalf("B: %v", err)
+			}
+			changes := changesAfter(t, ctx, pool, before)
+			if len(changes) != 2 || changes[0].Ref != "11" || changes[1].Ref != "12" || changes[0].Seq >= changes[1].Seq {
+				t.Fatalf("changes = %+v, want A's (11) before B's (12)", changes)
+			}
+		})
 	}
 }
 
