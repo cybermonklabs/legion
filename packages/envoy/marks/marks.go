@@ -20,8 +20,8 @@ const (
 	Stands
 	// Ended is a mark that its owner, an operator, the session or a move has ended.
 	Ended
-	// Unknown is a mark that cannot be decoded, or a missing one in a store in which its owner has
-	// not yet put its marks right.
+	// Unknown is a mark that cannot be decoded or that the server cannot read, or a missing one in a
+	// store in which its owner has not yet put its marks right.
 	Unknown
 )
 

@@ -339,7 +339,9 @@ The three share one module, which pins their dependency versions, and one image;
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - An owner, a runtime that runs agents, keeps a mark on the session of each agent that it suspends, so that nobody takes the session's roles and its list of topics stays.
-  `marks` holds the rules on what a reader concludes from the store of marks, and `marks/markstore` reads and writes that store, `envoy_session_marks`; every reader uses both, and neither is internal, since an owner is another program.
+  `marks` holds the rules on what a reader concludes from the store of marks, `envoy_session_marks`.
+  `marks/markstore` reads and writes that store for a program that may read it at its leader, which an owner may not: such a read reaches the keys of every owner.
+  Neither is internal, since an owner is another program and uses the rules.
   `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
   The owner writes both.
   Fan-out ends a mark when its session has ended or has moved.
@@ -398,7 +400,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The mark store `envoy_session_marks` sits in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of its API, acknowledgement, flow-control or key routes.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
-  No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`: only the `STORE` account may have it.
+  No layout step creates it, and `topology.Declared` does not hold its row, `topology.SessionMarks`, since the caller gives that row the store's identity and the owners.
 
 - The search word counts (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, one count for every reader of the project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document; a rule that hides a row of a project from some of its readers makes the counts wrong for those readers.

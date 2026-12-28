@@ -47,22 +47,18 @@ type StreamValue struct {
 }
 
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
-// StreamValue only where ReadSubject finds the subject empty, and *UnreadableSubjectError where the
-// leader lists a message that it does not return.
+// StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
+// the leader goes on listing a message that it does not return.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
-	request := lastStoredMessageRequest{LastFor: subject}
-	stored, err := storedValue(ctx, api, stream, request)
+	stored, err := lastStored(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		read, guardErr := ReadSubject(ctx, api, stream, subject, writer)
-		if guardErr != nil || !read.Listed {
-			return StreamValue{}, guardErr
-		}
-		stored, err = storedValue(ctx, api, stream, request)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			api.CountUnreadable(stream, writer)
-			return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
-		}
+		return listedValue(ctx, api, stream, subject, writer)
 	}
+	return stored, err
+}
+
+func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
+	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
@@ -106,9 +102,6 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 		}
 	}
 }
-
-// IsKeyMarker reports whether header is that of a key-value message that deletes or purges its key.
-func IsKeyMarker(header nats.Header) bool { return kvOperation(header) != nats.KeyValuePut }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
@@ -180,7 +173,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
 		}
-		value.Marker = IsKeyMarker(header)
+		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
 	if !value.Marker {
 		value.Data = append([]byte{}, got.Message.Data...)

@@ -50,6 +50,7 @@ func (s *Store) Since(ctx context.Context, from Position) (News, error) {
 			return News{}, &Outage{Op: op, Err: err}
 		}
 		if at >= summary.LastSeq {
+			s.countUndecodable(news.Entries)
 			news.Next.Number = at
 			return news, nil
 		}
@@ -58,6 +59,7 @@ func (s *Store) Since(ctx context.Context, from Position) (News, error) {
 	if err != nil {
 		return News{}, &Outage{Op: op, Err: err}
 	}
+	s.countUndecodable(entries)
 	return News{Entries: entries, Next: Position{Store: summary.ID, Number: max(at, summary.LastSeq)}, IsWhole: true}, nil
 }
 
@@ -75,6 +77,7 @@ func (s *Store) MarksOf(ctx context.Context, owner string) ([]Entry, error) {
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
 	}
+	s.countUndecodable(entries)
 	return entries, nil
 }
 
@@ -101,7 +104,6 @@ func (s *Store) readAll(ctx context.Context, filter string, last uint64) ([]Entr
 			return nil, 0, err
 		}
 		if entry.IsUnreadable || entry.Data != nil {
-			s.countUndecodable(entry.Value)
 			entries = append(entries, entry)
 		}
 	}
@@ -120,7 +122,6 @@ func (s *Store) walk(ctx context.Context, filter string, at, last uint64) ([]Ent
 		}
 		at = stored.Seq
 		if entry, ok := entryOf(stored.Subject, Value{Data: stored.Data, Revision: stored.Seq}); ok {
-			s.countUndecodable(entry.Value)
 			entries = append(entries, entry)
 		}
 	}

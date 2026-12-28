@@ -61,15 +61,25 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 	return &nats.Msg{Data: []byte(next)}, nil
 }
 
-func TestAListedValueThatGoesOnMissingIsUnreadable(t *testing.T) {
-	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	requests := &answers{
-		missing,
-		`{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`,
-		`{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`,
-		missing,
+func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
+	const (
+		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
+		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+	)
+	for name, row := range map[string]struct {
+		answers answers
+		want    bus.StreamValue
+		err     error
+	}{
+		"a value that has come since":  {answers{missing, listed, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
+		"a value that goes on missing": {answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", "s.a", "test")
+			require.ErrorIs(t, err, row.err)
+			require.Equal(t, row.want, got)
+			require.Empty(t, row.answers)
+		})
 	}
-	_, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: requests}, "S", "s.a", "test")
-	require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-	require.Empty(t, *requests)
 }

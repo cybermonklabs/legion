@@ -260,12 +260,22 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		standing, _ := r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)
 		require.Contains(t, counted(), `writer="counting"} 1`)
+		news, err := counting.Since(ctx, markstore.Position{Store: "identity-a", Number: 1})
+		require.NoError(t, err)
+		require.False(t, news.IsWhole)
+		require.Contains(t, counted(), `writer="counting"} 3`, "one for Since and one for Read")
 		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+completeKey(t), []byte(`{"store":7}`))
 		require.NoError(t, err)
-		require.Contains(t, counted(), `writer="counting"} 3`)
-		_, err = counting.Since(ctx, markstore.Position{})
+		require.Contains(t, counted(), `writer="counting"} 5`)
+		for i, from := range []markstore.Position{{}, {Store: "identity-a", Number: 1}} {
+			news, err := counting.Since(ctx, from)
+			require.NoError(t, err)
+			require.True(t, news.IsWhole)
+			require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), fmt.Sprintf(`writer="counting"} %d`, 6+i), "one count for each call")
+		}
+		_, err = counting.MarksOf(ctx, owner)
 		require.NoError(t, err)
-		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 4`)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 8`)
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
 		standing, mark := r.standing(t, "ses_a")
@@ -335,6 +345,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		for _, at := range []markstore.Reading{empty, hidden} {
 			_, err = behind.Set(ctx, at, standsAs(second))
 			require.ErrorIs(t, err, bus.ErrUnreadableSubject, "a first write does not pass over it")
+			var refused *markstore.Refused
+			require.ErrorAs(t, err, &refused)
 		}
 
 		r.set(t, "ses_b", second)
@@ -362,6 +374,29 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		standing, mark := r.standing(t, "ses_a")
 		require.Equal(t, marks.Stands, standing)
 		require.Equal(t, first, mark.ID)
+
+		for _, subject := range []string{unreadable, unreadableComplete} {
+			stored, err := r.js.GetLastMsg(stream, subject)
+			require.NoError(t, err)
+			require.NoError(t, r.js.DeleteMsg(stream, stored.Sequence))
+		}
+		_, err = behind.End(ctx, hidden, native.MarkEndOperator, time.Now())
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject, "an end of a mark that nobody has read")
+		_, err = behind.Set(ctx, hidden, standsAs(second))
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		_, err = behind.SetComplete(ctx, beside)
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		standing, _ = r.standing(t, "ses_a")
+		require.Equal(t, marks.Unknown, standing)
+		require.Zero(t, r.read(t, "ses_a").Mark)
+	})
+	t.Run("a first write while the store is gone is no refusal", func(t *testing.T) {
+		r.make(t, "identity-a", 0)
+		empty := r.read(t, "ses_a")
+		require.NoError(t, r.js.DeleteStream(stream))
+		var outage *markstore.Outage
+		_, err := r.store.Set(testwait.Context(t), empty, standsAs(first))
+		require.ErrorAs(t, err, &outage)
 	})
 }
 

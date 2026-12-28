@@ -76,18 +76,28 @@ func (s *Store) write(ctx context.Context, op string, at Reading, key string, fo
 	if err := s.checkConnection(at); err != nil {
 		return 0, &Outage{Op: op, Err: err}
 	}
+	if found.IsUnreadable {
+		return 0, &Refused{Op: op, Err: &bus.UnreadableSubjectError{Stream: stream, Subject: keySubject + key}}
+	}
 	var revision uint64
 	var err error
-	if found.Data == nil {
-		revision, err = bus.CreateIfAbsent(ctx, s.api, stream, keySubject+key, s.writer, publish)
-	} else {
+	isSent := found.Data != nil
+	if isSent {
 		revision, err = publish(ctx, found.Revision)
+	} else {
+		revision, err = bus.CreateIfAbsent(ctx, s.api, stream, keySubject+key, s.writer, func(ctx context.Context, revision uint64) (uint64, error) {
+			isSent = true
+			return publish(ctx, revision)
+		})
 	}
 	switch {
+	case err == nil:
 	case errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return 0, &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrChanged, err)}
-	case err != nil:
-		return 0, writeFailure(op, err)
+	case kvpublish.IsOutage(err) || !isSent && !errors.Is(err, bus.ErrUnreadableSubject):
+		return 0, &Outage{Op: op, Err: err}
+	default:
+		return 0, &Refused{Op: op, Err: err}
 	}
 	if err := s.checkConnection(at); err != nil {
 		return 0, &Outage{Op: op, Err: err}

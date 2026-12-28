@@ -68,6 +68,8 @@ The whole search looks at that state in every state that it visits, and a search
   Where an older process of the owner was about to end the lost mark, its end can take the new mark away.
   A soft claim can take the role then until the owner has started the agent again.
   The model names the sessions of both cases in `quiet`, until their next mark.
+  A loss of the whole store can do the same where a process stands still between its check of the connection and its write, until the store is made again, and the key has the same number there.
+  The model makes that check and the write in one step, so it does not hold this case.
 
 - **A claim that read the mark before it was written, on an agent that was silent already.**
   `since` holds when the session's mark began to count.

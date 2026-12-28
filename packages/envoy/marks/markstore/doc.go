@@ -3,7 +3,10 @@
 //
 // Every write names the reading that it rests on: the store refuses it once the key has changed, and
 // the Store refuses it once the connection has, which a reconnect changes too. After a loss of the store
-// each connection from before is closed, so no write reaches a store that its writer has not read.
+// each connection from before is closed. One moment stays open: a process that stands still between this
+// check and its write, until the store is made again, writes into the new store on its next connection
+// where the key has the same number there. The owner's next pass then writes the mark again. A connection
+// that never comes back by itself (nats.NoReconnect) does not have this moment.
 //
 // # Ending a mark
 //

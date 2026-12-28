@@ -1,10 +1,6 @@
 package markstore
 
-import (
-	"errors"
-
-	"github.com/sjawhar/envoy/internal/kvpublish"
-)
+import "errors"
 
 // ErrChanged is wrapped by the error of a write whose key is no longer as its Reading found it. The
 // caller reads again and judges again.
@@ -38,10 +34,3 @@ type Refused struct {
 func (e *Refused) Error() string { return "markstore: " + e.Op + ": refused: " + e.Err.Error() }
 
 func (e *Refused) Unwrap() error { return e.Err }
-
-func writeFailure(op string, err error) error {
-	if kvpublish.IsOutage(err) {
-		return &Outage{Op: op, Err: err}
-	}
-	return &Refused{Op: op, Err: err}
-}
