@@ -10,8 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest committed event the
-// outbox still owes a destination, served by the process that holds the publisher hold alone.
+// OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest thing the outbox
+// still owes: a committed event it has not published, or a pending delivery intent, which can
+// outlast its event and counts from its own commit. The process that holds the publisher hold
+// alone serves it.
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
 
 const (
@@ -26,7 +28,8 @@ const readOldestUnsentSQL = `
 		   and (payload ->> 'pending') is distinct from 'true'),
 		(select min(created_at) from events
 		 where published_at is null and next_attempt_at is not null
-		   and (payload ->> 'pending') is distinct from 'true'))
+		   and (payload ->> 'pending') is distinct from 'true'),
+		(select min(created_at) from delivery_intents where state = 'pending'))
 `
 
 type oldestUnsent struct {
@@ -67,12 +70,11 @@ func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 		select {
 		case <-ctx.Done():
 			return
-		case fired := <-ticks.C():
+		case <-ticks.C():
 			if ctx.Err() != nil {
 				return
 			}
-			ticks.Took()
-			u.readAt(ctx, pool, fired)
+			u.readAt(ctx, pool, ticks.Took())
 			ticks.Next()
 		}
 	}

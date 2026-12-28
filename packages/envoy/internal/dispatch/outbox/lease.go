@@ -228,7 +228,7 @@ func New(deps Deps) *Outbox {
 	}
 	if deps.Metrics != nil {
 		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
-			"The age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			"The age in whole seconds of the oldest event or delivery the outbox still owes, one in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
 			func() (int64, bool) {
 				if !o.Publishing() {
 					return 0, false
