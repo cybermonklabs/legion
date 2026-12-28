@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,7 +115,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(ctx, issue, args.Release)
+			return b.claimPermitted(ctx, issue, args.Release, reopensFirst(issue.Key, change.Needs, earlier))
 		}
 		if change.Tool == "dispatch_issue_update" && !b.writer.credential.Holds(model.ScopeP0) {
 			var fields map[string]json.RawMessage
@@ -175,8 +176,22 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 	return issue.Key, err
 }
 
-func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
-	if !release && issue.ClosedAt != nil {
+func reopensFirst(key string, needs []int, earlier []goingplan.Row) bool {
+	for _, row := range earlier {
+		var update struct {
+			Issue  string `json:"issue"`
+			Status string `json:"status"`
+		}
+		if row.Tool == "dispatch_issue_update" && slices.Contains(needs, row.Number) && json.Unmarshal(row.Arguments, &update) == nil &&
+			update.Issue == key && update.Status != "" && update.Status != "done" {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release, reopened bool) error {
+	if !release && issue.ClosedAt != nil && !reopened {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
 	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
