@@ -4,52 +4,29 @@
 //
 //   bun perf/c-prototype.ts <origin>           the served stylesheet
 //   bun perf/c-prototype.ts --control          a build without Dispatch's stylesheet import
-//   bun perf/c-prototype.ts <origin> --pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws>]
+//   bun perf/c-prototype.ts <origin> --pictures <dir> [--experiment <id>] [--dispatch <url>]
+//                                              [--cdp <ws url> | --chrome <path>]
 //
 // The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
 // on the preview host, where the script sends the probe caller header that the edge would set.
-// The control builds the page from this tree with the `@import` of Dispatch's stylesheet left out
-// of web/src/styles.css (in memory; no file changes) and runs the same check on its stylesheet,
-// which must fail. Exit status: 0 when the check passes (or, with --control, when it fails).
+// The control builds the page from this tree twice, with and without the `@import` of Dispatch's
+// stylesheet in web/src/styles.css (in memory; no file changes), and runs the font check on each
+// build's stylesheet (perf/font-check.ts). It fails as it must only when the build with the import
+// passes and the build without it fails for that reason alone. Exit status: 0 when the check
+// passes (or, with --control, when the control fails as it must).
 // --pictures writes a picture of the screen and of the whole page for each page (Overview,
 // Timeline, Experiment), each window (1 day, 7 days) and each size, and for the --dispatch page.
-// Dispatch answers a browser that is not signed in with its sign-in page, which the script reports
-// as UNKNOWN; --cdp attaches to a signed-in browser and uses its own context. When the browser has
-// none of the page's fonts, the script says so: the pictures then show a fallback face.
+// A page that answers an HTTP error, shows a load error or does not draw its data within 30 s
+// fails. Dispatch answers a browser that is not signed in with its sign-in page, which the script
+// reports as UNKNOWN; --cdp attaches to a signed-in browser and uses its own context. When the
+// browser has none of the page's fonts, the script says so: the pictures then show a fallback face.
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { build } from "vite";
 import { openBrowser } from "./cdp";
-
-// Dispatch's own face for Inter (packages/dispatch/web/src/styles.css).
-const dispatchFont = "Dispatch Inter";
-const dispatchFontFile = join(
-  import.meta.dir,
-  "../../dispatch/web/src/fonts/inter/InterVariable-subset.woff2"
-);
-
-/** The failures of the font check on one stylesheet; `fetchAsset` reads a file it names. */
-async function fontFailures(css: string, fetchAsset: (path: string) => Promise<Uint8Array | null>) {
-  const failures: string[] = [];
-  const faces = [...css.matchAll(/@font-face\s*{([^}]*)}/g)].map(([, body]) => body ?? "");
-  const face = faces.find((body) =>
-    new RegExp(`font-family:\\s*["']?${dispatchFont}["']?\\s*;`).test(body)
-  );
-  if (!face) return [`The stylesheet has no @font-face for "${dispatchFont}".`];
-  const source = /url\(["']?([^"')]+\.woff2)["']?\)/.exec(face)?.[1];
-  if (!source) return [`The "${dispatchFont}" face names no woff2 file.`];
-  const bytes = await fetchAsset(source);
-  const expected = new Uint8Array(await Bun.file(dispatchFontFile).arrayBuffer());
-  if (!bytes) failures.push(`The font file ${source} is not served.`);
-  else if (Buffer.compare(Buffer.from(bytes), Buffer.from(expected)) !== 0) {
-    failures.push(`The font file ${source} is not Dispatch's InterVariable-subset.woff2.`);
-  }
-  // Dispatch applies the face only under html[data-issue-page-drawn], its issue page; its other
-  // pages, like these, use the theme's --font-sans. So the check asks for the face and its file.
-  return failures;
-}
+import { controlVerdict, fontFailures } from "./font-check";
 
 function identityFor(base: URL): Record<string, string> {
   const loopback = base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname);
@@ -78,7 +55,12 @@ async function served(origin: string) {
   return failures;
 }
 
-async function withoutDispatchImport() {
+/**
+ * Builds the page from this tree into a scratch folder and runs the font check on each stylesheet
+ * the build wrote. With `dropImport`, the build leaves out the `@import` of Dispatch's stylesheet
+ * from web/src/styles.css (in memory; no file changes). Null when the build wrote no stylesheet.
+ */
+async function builtFontFailures(dropImport: boolean) {
   const out = await mkdtemp(join(tmpdir(), "activity-look-control-"));
   try {
     await build({
@@ -96,14 +78,14 @@ async function withoutDispatchImport() {
             const code = await Bun.file(id).text();
             const dropped = code.replace(/^@import "[^"]*dispatch\/web\/src\/styles\.css";$/m, "");
             if (dropped === code) throw new Error("The control found no Dispatch import to drop.");
-            return dropped;
+            return dropImport ? dropped : code;
           },
         },
       ],
     });
     const assets = join(out, "assets");
     const sheets = (await readdir(assets)).filter((name) => name.endsWith(".css"));
-    if (sheets.length === 0) return ["The control build wrote no stylesheet."];
+    if (sheets.length === 0) return null;
     const failures: string[] = [];
     for (const sheet of sheets) {
       failures.push(
@@ -124,23 +106,26 @@ const pictureSizes = [
   { width: 390, height: 844, mobile: true },
 ] as const;
 
-// The page has drawn its data: no loading or warming notice, no status in view that still says
-// "Loading", text in its main region, and on the Timeline the bars of its chart.
-const drawn = `(() => {
-  if (document.readyState !== "complete") return false;
-  if (document.querySelector(".loading, .warming-notice")) return false;
+// What the page shows: "error" when it shows a page's load error (LoadError in
+// web/src/receipt.tsx), "content" when it has drawn its data (no loading or warming notice, no
+// status in view that still says "Loading", text in its main region, and on the Timeline the bars
+// of its chart), and null while it loads. An error page is never drawn.
+const pageState = `(() => {
+  if (document.querySelector(".load-error[role=alert]")) return "error";
+  if (document.readyState !== "complete") return null;
+  if (document.querySelector(".loading, .warming-notice")) return null;
   const visible = (element) => { const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0; };
   for (const status of document.querySelectorAll("[role=status]"))
-    if (visible(status) && /^\\s*Loading/.test(status.textContent ?? "")) return false;
-  if ((document.querySelector("main")?.textContent ?? "").trim().length === 0) return false;
+    if (visible(status) && /^\\s*Loading/.test(status.textContent ?? "")) return null;
+  if ((document.querySelector("main")?.textContent ?? "").trim().length === 0) return null;
   const result = document.querySelector('[data-testid="timeline-result"]');
-  if (!result) return true;
+  if (!result) return "content";
   const canvas = result.querySelector(".minimap-plot canvas");
-  if (!canvas || !canvas.width || !canvas.height) return false;
+  if (!canvas || !canvas.width || !canvas.height) return null;
   const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data ?? [];
-  for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return true;
-  return false;
+  for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return "content";
+  return null;
 })()`;
 
 // The body's fonts when none of them is installed and the text falls back to a monospace face, as
@@ -162,8 +147,7 @@ async function pictures(
   origin: string,
   out: string,
   experiment: string,
-  dispatch?: string,
-  cdpUrl?: string
+  options: { dispatch?: string; cdpUrl?: string; chrome?: string }
 ) {
   const base = new URL(origin);
   const shots = ["/", "/timeline", "/experiment"].flatMap((path) =>
@@ -172,9 +156,9 @@ async function pictures(
       url: new URL(`${path}?${new URLSearchParams({ experiment, hours: String(hours) })}`, base),
     }))
   );
-  if (dispatch) shots.push({ name: "dispatch", url: new URL(dispatch) });
+  if (options.dispatch) shots.push({ name: "dispatch", url: new URL(options.dispatch) });
   await mkdir(out, { recursive: true });
-  const browser = await openBrowser({ cdpUrl });
+  const browser = await openBrowser({ cdpUrl: options.cdpUrl, chrome: options.chrome });
   const { cdp } = browser;
   const failures: string[] = [];
   let fontNoted = false;
@@ -207,8 +191,14 @@ async function pictures(
           );
           await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: size.mobile }, sessionId);
           const loaded = cdp.once("Page.loadEventFired", sessionId, 60_000);
+          const documentAnswer = cdp.once<{ response: { status: number } }>(
+            "Network.responseReceived",
+            sessionId,
+            60_000,
+            (event) => event.type === "Document"
+          );
           await cdp.send("Page.navigate", { url: shot.url.href }, sessionId);
-          await loaded;
+          const [{ response }] = await Promise.all([documentAnswer, loaded]);
           const read = async (expression: string) =>
             (
               await cdp.send<{ result: { value?: unknown } }>(
@@ -218,13 +208,22 @@ async function pictures(
               )
             ).result.value;
           const deadline = Date.now() + 30_000;
-          let ready = false;
-          while (!ready && Date.now() < deadline) {
-            ready = (await read(drawn)) === true;
-            if (!ready) await Bun.sleep(250);
+          let state = await read(pageState);
+          while (state !== "content" && state !== "error" && Date.now() < deadline) {
+            await Bun.sleep(250);
+            state = await read(pageState);
           }
           const label = `${shot.name}-${size.width}x${size.height}`;
-          if (!ready) failures.push(`${label}: the page did not draw its data within 30 s.`);
+          if (response.status >= 400) {
+            failures.push(`${label}: the page answered HTTP ${response.status}.`);
+          } else if (state === "error") {
+            const message = await read(
+              `document.querySelector(".load-error[role=alert]")?.textContent ?? ""`
+            );
+            failures.push(`${label}: the page shows a load error: ${String(message).trim()}`);
+          } else if (state !== "content") {
+            failures.push(`${label}: the page did not draw its data within 30 s.`);
+          }
           if (shot.name === "dispatch" && (await read(signIn)) === true) {
             failures.push(
               `UNKNOWN ${label}: Dispatch shows its sign-in page; attach a signed-in browser with --cdp.`
@@ -269,29 +268,30 @@ const { values, positionals } = parseArgs({
     experiment: { type: "string", default: "linux-exp-vlx-x86-02" },
     dispatch: { type: "string" },
     cdp: { type: "string" },
+    chrome: { type: "string" },
   },
 });
 if (values.control) {
-  const failures = await withoutDispatchImport();
-  for (const failure of failures) console.log(failure);
-  console.log(
-    failures.length > 0
-      ? "Control fails as it must: without Dispatch's stylesheet the font check fails."
-      : "BROKEN: the font check passed without Dispatch's stylesheet."
-  );
-  process.exit(failures.length > 0 ? 0 : 1);
+  // The same build twice, so that a failure can come only from the import the control leaves out.
+  const verdict = controlVerdict(await builtFontFailures(false), await builtFontFailures(true));
+  console.log(verdict.text);
+  process.exit(verdict.ok ? 0 : 1);
 }
 const [origin] = positionals;
 if (!origin) {
   console.error(
-    "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws url>]] | --control"
+    "Usage: bun perf/c-prototype.ts <origin> [--pictures <dir> [--experiment <id>] [--dispatch <url>] [--cdp <ws url> | --chrome <path>]] | --control"
   );
   process.exit(2);
 }
 const failures = await served(origin);
 if (values.pictures) {
   failures.push(
-    ...(await pictures(origin, values.pictures, values.experiment, values.dispatch, values.cdp))
+    ...(await pictures(origin, values.pictures, values.experiment, {
+      dispatch: values.dispatch,
+      cdpUrl: values.cdp,
+      chrome: values.chrome,
+    }))
   );
 }
 for (const failure of failures) console.log(failure);

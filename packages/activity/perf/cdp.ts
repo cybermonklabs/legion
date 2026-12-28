@@ -1,8 +1,9 @@
 // A small client for the Chrome DevTools Protocol over the browser's WebSocket, with one flat
 // session per page. perf/c-speed.ts uses it to open each sample in a new browser context, which
 // agent-browser does not offer, and to read the page's own clock.
+import { rmSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 
 type Pending = {
@@ -66,14 +67,17 @@ export class Cdp {
     return answer.promise;
   }
 
-  /** Resolves with the first event of `method` in `sessionId` that `match` accepts. */
-  once(
+  /**
+   * Resolves with the first event of `method` in `sessionId` that `match` accepts; `T` names the
+   * part of the event's parameters the caller reads.
+   */
+  once<T = Record<string, unknown>>(
     method: string,
     sessionId: string | undefined,
     timeoutMs: number,
     match: (params: Record<string, unknown>) => boolean = () => true
-  ): Promise<Record<string, unknown>> {
-    const seen = Promise.withResolvers<Record<string, unknown>>();
+  ): Promise<T> {
+    const seen = Promise.withResolvers<T>();
     const timer = setTimeout(() => {
       this.#listeners.delete(listener);
       seen.reject(new Error(`No ${method} within ${timeoutMs} ms`));
@@ -82,7 +86,7 @@ export class Cdp {
       if (event.method !== method || event.sessionId !== sessionId || !match(event.params)) return;
       clearTimeout(timer);
       this.#listeners.delete(listener);
-      seen.resolve(event.params);
+      seen.resolve(event.params as T);
     };
     this.#listeners.add(listener);
     return seen.promise;
@@ -132,6 +136,20 @@ export async function openBrowser(options: {
     ],
     { stdout: "ignore", stderr: "pipe" }
   );
+  // A run that is stopped (Ctrl C, kill) or ends without `stop` takes its browser and profile
+  // with it, so no headless browser outlives the script; from the spawn on, as a stop can come
+  // while the browser starts.
+  const cleanUp = () => {
+    child.kill();
+    rmSync(profile, { recursive: true, force: true });
+  };
+  process.once("exit", cleanUp);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => {
+      cleanUp();
+      process.exit(128 + constants.signals[signal]);
+    });
+  }
   const reader = child.stderr.getReader();
   let text = "";
   const deadline = Date.now() + 30_000;
@@ -143,7 +161,7 @@ export async function openBrowser(options: {
     endpoint = /DevTools listening on (ws:\/\/\S+)/.exec(text)?.[1];
   }
   if (!endpoint) {
-    child.kill();
+    cleanUp();
     throw new Error(`Chromium did not report its DevTools address:\n${text}`);
   }
   // Keep reading so the browser never blocks on a full stderr pipe.

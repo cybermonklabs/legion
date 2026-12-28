@@ -35,3 +35,18 @@ export async function precompressAssets(dir: string): Promise<number> {
   );
   return compressed.filter(Boolean).length;
 }
+
+/**
+ * The Vite build step that writes those copies beside the built assets. Dispatch's build and
+ * Activity's build (packages/activity/vite.config.ts) both use it.
+ */
+export const precompressedAssets = {
+  name: "precompressed-assets",
+  apply: "build" as const,
+  async writeBundle(options: { dir?: string }) {
+    if (options.dir === undefined) {
+      throw new Error("precompressed-assets: the build names no output directory");
+    }
+    await precompressAssets(join(options.dir, "assets"));
+  },
+};

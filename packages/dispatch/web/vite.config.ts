@@ -12,7 +12,7 @@ import {
   viteBundleInputs,
   viteRuntimeGeneratedCode,
 } from "../../../scripts/third-party-notices";
-import { precompressAssets } from "./src/precompressed-assets";
+import { precompressedAssets } from "./src/precompressed-assets";
 
 const proofEditor = createRequire(
   createRequire(import.meta.url).resolve("@legion/proof-editor/headless")
@@ -115,17 +115,6 @@ const hiddenSourceMaps: Plugin = {
         maps.map((map) => rename(join(assets, map), join(sourceMaps, basename(map))))
       );
     },
-  },
-};
-
-const precompressedAssets: Plugin = {
-  name: "precompressed-assets",
-  apply: "build",
-  async writeBundle(options) {
-    if (options.dir === undefined) {
-      throw new Error("precompressed-assets: the build names no output directory");
-    }
-    await precompressAssets(join(options.dir, "assets"));
   },
 };
 
