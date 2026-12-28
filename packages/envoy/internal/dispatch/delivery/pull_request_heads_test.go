@@ -2606,16 +2606,18 @@ const (
 	mergeCommit   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
+// withoutBranchCommitReads hides branch_commit_reads and branch_tips, so a write that seeds them
+// fails, and its restore puts the same two tables back, with every column and check each later
+// migration gave them. It renames them rather than dropping them: a restore that re-ran their
+// first migration alone would leave out what a later migration added (the refusal column of
+// 20261227175023_results_fact_refusals).
 func withoutBranchCommitReads(t *testing.T, ctx context.Context, pool *store.Pool) (restore func()) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "drop table branch_commit_reads, branch_tips"); err != nil {
-		t.Fatalf("drop branch_commit_reads: %v", err)
+	if _, err := pool.Exec(ctx, "alter table branch_commit_reads rename to hidden_branch_commit_reads; alter table branch_tips rename to hidden_branch_tips"); err != nil {
+		t.Fatalf("hide branch_commit_reads and branch_tips: %v", err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, "delete from schema_migrations where version = $1::bigint", branchCommitReadsMigration); err != nil {
-			t.Fatalf("forget the migration of branch_commit_reads: %v", err)
-		}
-		if err := storetest.WithTestDeadline(t, &store.Store{Pool: pool}).Migrate(ctx); err != nil {
+		if _, err := pool.Exec(ctx, "alter table hidden_branch_commit_reads rename to branch_commit_reads; alter table hidden_branch_tips rename to branch_tips"); err != nil {
 			t.Fatalf("put branch_commit_reads and branch_tips back: %v", err)
 		}
 	}
