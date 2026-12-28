@@ -131,7 +131,11 @@ func (s *server) readShownRoster(ctx context.Context) (routeRoster, error) {
 	if roster.shown, err = s.projectVisibleSessions(ctx, ids, viewer); err != nil {
 		return routeRoster{}, err
 	}
-	roster.holders = roleHolders(roster.sessions, roster.shown)
+	named, err := s.withoutHiddenRoles(ctx, roster.sessions)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	roster.holders = roleHolders(named, roster.shown)
 	return roster, nil
 }
 

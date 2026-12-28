@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   Fields that hold an agent's id as text no longer name an agent that the reader cannot see.
-  An issue's `route_status`, `route_holder` and the filter `route_status=` take a role that only such an agent holds as a role that nobody holds.
+  An issue's `route_status`, `route_holder` and the filter `route_status=` take a role that only such an agent holds as a role that nobody holds. The same applies to a role whose name gives a private project that the reader may not see, whoever holds it.
   A question's `claimant` is null where the issue shows its claim holder as Dispatch. That holder's `last_seen` is null and its `holder_state` is `unknown`; `takeable_at` is set once the claim can be taken.
   The `session` of a check result or of a step is empty, a handoff has no `step_session`, a project's controller has no session, and the event of a new comment has no `suppressed_route_session_id`.
   A near-copy check that such an agent caused has `actor_kind` `system` and `actor_id` `dispatch`.
