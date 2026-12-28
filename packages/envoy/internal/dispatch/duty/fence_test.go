@@ -1,0 +1,224 @@
+package duty_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const fencedLease = "fenced-loop"
+
+func fencedWrites(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `create table fenced_writes (holder text primary key)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writtenBy(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select holder from fenced_writes order by holder`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return holders
+}
+
+func fenceOf(t *testing.T, database *store.Store) context.Context {
+	t.Helper()
+	fence, err := duty.AdvanceGeneration(t.Context(), database.Pool, fencedLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, end := duty.WithFence(t.Context(), fence)
+	t.Cleanup(end)
+	return ctx
+}
+
+func TestAFencedWriteOfAHolderWhoseGenerationASuccessorAdvancedWritesNothing(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fencedWrites(t, database)
+	former := fenceOf(t, database)
+	successor := fenceOf(t, database)
+
+	if _, err := duty.ExecFenced(former, database.Pool, `insert into fenced_writes (holder) values ('former')`); !errors.Is(err, duty.ErrFenced) {
+		t.Fatalf("the former holder's write answered %v, want %v", err, duty.ErrFenced)
+	}
+	if cause := context.Cause(former); !errors.Is(cause, duty.ErrFenced) {
+		t.Errorf("the former holder's pass goes on after its refused write (cause %v), want it ended by %v", cause, duty.ErrFenced)
+	}
+	if _, err := duty.ExecFenced(successor, database.Pool, `insert into fenced_writes (holder) values ('successor')`); err != nil {
+		t.Fatalf("the successor's write: %v", err)
+	}
+	if got := writtenBy(t, database); !slices.Equal(got, []string{"successor"}) {
+		t.Fatalf("written by %q, want the successor alone", got)
+	}
+}
+
+func TestAWriteWithNoFenceLandsWhateverTheGeneration(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fencedWrites(t, database)
+	fenceOf(t, database)
+	fenceOf(t, database)
+
+	if _, err := duty.ExecFenced(t.Context(), database.Pool, `insert into fenced_writes (holder) values ('unleased statement')`); err != nil {
+		t.Fatalf("an unfenced statement: %v", err)
+	}
+	tx, err := duty.BeginFenced(t.Context(), database.Pool, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("an unfenced transaction: %v", err)
+	}
+	if _, err := tx.Exec(t.Context(), `insert into fenced_writes (holder) values ('unleased transaction')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := writtenBy(t, database); !slices.Equal(got, []string{"unleased statement", "unleased transaction"}) {
+		t.Fatalf("written by %q, want both unfenced writes", got)
+	}
+}
+
+func TestASuccessorsAdvanceWaitsForAnOlderHoldersOpenFencedWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fencedWrites(t, database)
+	ctx := t.Context()
+	former := fenceOf(t, database)
+	tx, err := duty.BeginFenced(former, database.Pool, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("open the former holder's write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	type advance struct {
+		fence duty.Fence
+		err   error
+	}
+	advanced := make(chan advance, 1)
+	go func() {
+		fence, err := duty.AdvanceGeneration(ctx, conn, fencedLease)
+		advanced <- advance{fence, err}
+	}()
+	if _, early := storetest.WaitForQueuedBehind(t, tx, conn.Conn().PgConn().PID(), advanced); early {
+		t.Fatal("the successor's advance answered while the former holder's fenced write was open")
+	}
+	if _, err := tx.Exec(ctx, `insert into fenced_writes (holder) values ('former')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the former holder's write: %v", err)
+	}
+	successor := testwait.Receive(t, "the successor's advance", advanced)
+	if successor.err != nil {
+		t.Fatalf("the successor's advance: %v", successor.err)
+	}
+	if got := writtenBy(t, database); !slices.Equal(got, []string{"former"}) {
+		t.Fatalf("written by %q, want the former holder's write, which began before the advance", got)
+	}
+	if _, err := duty.ExecFenced(former, database.Pool, `insert into fenced_writes (holder) values ('former, after the advance')`); !errors.Is(err, duty.ErrFenced) {
+		t.Fatalf("the former holder's write after the advance answered %v, want %v", err, duty.ErrFenced)
+	}
+}
+
+func TestAPassOfAHolderThatLostItsLeaseWritesNothingOnceItsSuccessorHoldsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	other := storetest.SecondProcess(t, database)
+	fencedWrites(t, database)
+	ctx := t.Context()
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	var formerRan bool
+	var formerErr, formerCause error
+	formerDone := make(chan struct{})
+	formerLeases := leasesOf(t, database)
+	go func() {
+		defer close(formerDone)
+		formerRan = duty.ExclusiveFenced(ctx, nil, formerLeases, fencedLease, time.Time{}, 0, func(ctx context.Context) {
+			close(entered)
+			<-release
+			_, formerErr = duty.ExecFenced(ctx, database.Pool, `insert into fenced_writes (holder) values ('former')`)
+			formerCause = context.Cause(ctx)
+		})
+	}()
+	defer func() {
+		letGo()
+		<-formerDone
+	}()
+	testwait.Receive(t, "the former holder's pass", entered)
+	dutytest.LoseLease(t, database.Pool, fencedLease)
+
+	var successorErr error
+	if !duty.ExclusiveFenced(ctx, nil, leasesOf(t, other), fencedLease, time.Time{}, 0, func(ctx context.Context) {
+		_, successorErr = duty.ExecFenced(ctx, other.Pool, `insert into fenced_writes (holder) values ('successor')`)
+	}) {
+		t.Fatal("the successor did not take the lease the former holder lost")
+	}
+	if successorErr != nil {
+		t.Fatalf("the successor's write: %v", successorErr)
+	}
+	letGo()
+	testwait.Receive(t, "the former holder's pass to end", formerDone)
+	if formerRan {
+		t.Error("the former holder's pass, whose write was refused, reported a pass that ran")
+	}
+	if !errors.Is(formerErr, duty.ErrFenced) || !errors.Is(formerCause, duty.ErrFenced) {
+		t.Errorf("the former holder's write answered %v and its pass ended by %v, want %v for both", formerErr, formerCause, duty.ErrFenced)
+	}
+	if got := writtenBy(t, database); !slices.Equal(got, []string{"successor"}) {
+		t.Fatalf("written by %q, want the successor alone", got)
+	}
+}
+
+func TestAHolderIdleInAFencedWriteDelaysItsSuccessorByTheIdleBoundAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fencedWrites(t, database)
+	fence, err := duty.AdvanceGeneration(t.Context(), database.Pool, fencedLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	former, end := duty.WithFence(t.Context(), fence.WithIdleBound(2*time.Second))
+	t.Cleanup(end)
+	tx, err := duty.BeginFenced(former, database.Pool, pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("open the former holder's write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `insert into fenced_writes (holder) values ('former')`); err != nil {
+		t.Fatal(err)
+	}
+	successor := fenceOf(t, database)
+	if _, err := duty.ExecFenced(successor, database.Pool, `insert into fenced_writes (holder) values ('successor')`); err != nil {
+		t.Fatalf("the successor's write: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err == nil {
+		t.Error("the former holder's idle write committed after its successor's advance")
+	}
+	if got := writtenBy(t, database); !slices.Equal(got, []string{"successor"}) {
+		t.Fatalf("written by %q, want the successor alone", got)
+	}
+}

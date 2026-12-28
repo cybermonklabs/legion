@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Test worker builds publish a separate `test-<commit>` tag without a production attestation.
-  Production releases reuse a worker commit tag only if it has the expected digest and a
-  production attestation. They refuse to replace a tag that points to another digest.
-time: 2026-12-10T22:25:00Z
-custom:
-    Issue: INFRA-1464

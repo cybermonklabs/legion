@@ -417,6 +417,11 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	}
 }
 
+func consumerDrained(info *natsgo.ConsumerInfo) bool {
+	defaultState := info.Delivered.Stream == 0 && info.AckFloor.Stream == 0
+	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
+}
+
 func (s *serverChangeSoak) heartbeat(registration []byte) {
 	ticker := time.NewTicker(serverChangeHeartbeat)
 	defer ticker.Stop()
