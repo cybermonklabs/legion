@@ -162,10 +162,12 @@ func tourSteps() []tourStep {
 //     body to its own tag, and a row that names NoETag carries no ETag.
 //
 // contract, unauthenticated, missing-objects and conditional-reads walk one tour together
-// (tourGroupWalk): each step is set up once, in its contract subtest, and its unauthenticated,
-// missing-objects and conditional-reads subtests send their requests on that setup before contract
-// sends its own. Those requests are refused or read, so none may commit a write but a DPoP proof
-// or a session's tie (serveWatched). A step set up on a tour of its own (SetupIsolated) is set up
+// (tourGroupWalk): each step is set up once, in its contract subtest. Its unauthenticated and
+// missing-objects subtests send their requests on that setup before contract sends its own, and
+// its conditional-reads subtest reads it after. Those requests before contract are refused, so
+// none may commit a write but a DPoP proof or a session's tie (serveWatched). A read may write (a
+// search's record, a GitHub cache), so conditional-reads comes after contract, whose own request
+// of a GET step is the same read. A step set up on a tour of its own (SetupIsolated) is set up
 // again for each subtest, as is each step a filtered run leaves out of contract. The other
 // subtests run beside that walk, each on a tour of its own: unknown-keys fingerprints the whole
 // database around each write step, replays counts the whole event log, and undeclared-members
@@ -373,8 +375,9 @@ type tourGroupWalk struct {
 }
 
 type tourCheck struct {
-	group, name string
-	hold        func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest)
+	group, name   string
+	afterContract bool
+	hold          func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest)
 }
 
 func newTourGroupWalk(names ...string) *tourGroupWalk {
@@ -431,8 +434,17 @@ func (walk *tourGroupWalk) step(tour *routeTour, contract *tourContract, step to
 			if step.SetupIsolated == nil {
 				shared = true
 				for _, check := range checks {
-					walk.groups[check.group].Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+					if !check.afterContract {
+						walk.groups[check.group].Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+					}
 				}
+				defer func() {
+					for _, check := range checks {
+						if check.afterContract {
+							walk.groups[check.group].Run(check.name, func(t *testing.T) { check.hold(t, tour, route, request) })
+						}
+					}
+				}()
 			}
 			response := tour.send(t, route, request, "")
 			if response.Code != step.Status {
@@ -462,19 +474,19 @@ func (walk *tourGroupWalk) checks(step tourStep, route apiRoute, mounted bool) [
 		switch group {
 		case "unauthenticated":
 			if !mounted || route.Caller.Kind != callerNone {
-				checks = append(checks, tourCheck{group, step.name(), func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+				checks = append(checks, tourCheck{group, step.name(), false, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
 					holdUnauthenticated(t, tour, step, route, request)
 				}})
 			}
 		case "missing-objects":
 			for _, missing := range step.Missing {
-				checks = append(checks, tourCheck{group, step.name() + " " + missing.Param, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+				checks = append(checks, tourCheck{group, step.name() + " " + missing.Param, false, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
 					holdMissingObject(t, tour, route, request, missing)
 				}})
 			}
 		case "conditional-reads":
 			if step.Method == http.MethodGet && step.Status == http.StatusOK {
-				checks = append(checks, tourCheck{group, step.name(), func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
+				checks = append(checks, tourCheck{group, step.name(), true, func(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) {
 					if holdConditionalReads(t, tour, route, request) {
 						walk.held++
 					}
@@ -536,7 +548,7 @@ func holdConditionalReads(t *testing.T, tour *routeTour, route apiRoute, request
 		if ifNoneMatch != "" {
 			sending.Header.Set("If-None-Match", ifNoneMatch)
 		}
-		return tour.serveWatched(t, sending)
+		return tour.serve(sending)
 	}
 	return requireConditionalReads(t, route, read)
 }
