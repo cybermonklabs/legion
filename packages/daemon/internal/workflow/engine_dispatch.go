@@ -88,7 +88,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 	}
-	taskRootClose := e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
+	taskRootClose := claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
 	verifiedTaskRootClose := taskRootClose && fact.VerifiedCloseAt != nil
 	if taskRootClose && (verifiedTaskRootClose || issue.ClosedOnChecksAt != nil) {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
@@ -118,14 +118,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if len(retained) != 0 {
 			return intake.Result{}, e.reenterChild(ctx, tx, *issue, fact, retained)
 		}
-	}
-	if !e.taskSynchronize && issue.StoppedBy != "" && fact.Status == "todo" &&
-		fact.StatusChanged && !fact.Observed && fact.OutdatedBy == 0 && statusMoved(issue, fact) && !staleOwnEcho(fact) &&
-		(fact.DispatchUser() != "" || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact)) {
-		if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
-			return intake.Result{}, err
-		}
-		issue.StoppedBy = ""
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor

@@ -79,7 +79,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
-	verifiedReopen := e.taskSynchronize && issue.ClosedOnChecksAt != nil && issue.Parent == nil &&
+	verifiedReopen := issue.ClosedOnChecksAt != nil && issue.Parent == nil &&
 		claim.IsTreeRoot(issue.Key, issue.Tree) && intake.TaskRootReopened(ctx, issue.Key, issue.LastDispatchSeq)
 	if place.RetainedClosedChecks || verifiedReopen {
 		started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq

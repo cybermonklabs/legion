@@ -12,7 +12,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -373,9 +371,6 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		"writerDispatch": oldDigest, "candidateDispatch": newDigest}
 	evidence["synchronizeReceipt"], evidence["synchronizeHead"] = synchronizeID, r.head
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
-	if input.Server.Ref == "legion-v35.2.2" {
-		verifyTaskImportRollback(t, r, input.Client, input.Server, worker, run, kept)
-	}
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
 }
@@ -502,142 +497,4 @@ func killTaskImportDaemon(t *testing.T, harness *twoTreeHarness) int {
 	harness.captureServerObservations()
 	harness.process = nil
 	return pid
-}
-
-func verifyTaskImportRollback(t *testing.T, r *lateCompletionLive, candidate, target twoTreeBuild, worker claim.Token, run string, kept *report.Receipt) {
-	t.Helper()
-	t.Setenv("COMPLETION_ROLLBACK_EVIDENCE_DIR", filepath.Join(filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT")), "way-back"))
-	r.stopHeadForCompletionRollback()
-	for _, name := range []string{"project-exact-report", "repeat-exact-report"} {
-		output, err := taskImportRollbackCommand(t, r, candidate)
-		writeProofFile(t, filepath.Join(os.Getenv("COMPLETION_ROLLBACK_EVIDENCE_DIR"), name+".log"), string(output))
-		if err != nil {
-			t.Fatalf("project the original Dispatch report with the daemon stopped: %v\n%s", err, output)
-		}
-	}
-	r.applyDocumentedCompletionRollback(target, false)
-	r.twoTree.cfg.DispatchURL = r.dispatch.base
-	r.d = r.twoTree.boot(target, target, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("resume the rolled-back project: %d %s", status, body)
-	}
-	status, body = r.d.request(http.MethodGet, "/legion/v1/issues/"+r.key+"/record?claim="+url.QueryEscape(string(worker)), nil, true)
-	var issue api.Issue
-	if err := json.Unmarshal(body, &issue); err != nil || status != http.StatusOK {
-		t.Fatalf("read the rolled-back issue record: %d %s, %v", status, body, err)
-	}
-	implementation := issue.Workers[claim.RoleImplementer]
-	if issue.Phase == phase.Implementing || implementation.HandoffRecord == nil || implementation.HandoffRecord.ID != kept.HandoffID ||
-		implementation.HandoffCommit != kept.Commit {
-		t.Fatalf("the earlier daemon still owes implementation after Dispatch accepted %s for run %s: phase %s, implementation %+v",
-			kept.ID, run, issue.Phase, implementation)
-	}
-	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
-	tester := r.token(claim.RoleTester)
-	held := r.twoTree.pane(tester)
-	var testerRun string
-	if err := r.st.Pool().QueryRow(t.Context(), `select record->>'id' from step_starts
-		where issue = $1 and claim = $2 and role = 'tester' and run = 'open'`, r.key, tester).Scan(&testerRun); err != nil || testerRun == "" {
-		t.Fatalf("read the earlier daemon's tester run: %q, %v", testerRun, err)
-	}
-	testerPlace, _ := retainedWriterPlacement(t, r, testerRun, taskImportWorkspace(t, held))
-	for _, event := range daemonMessages(t, r.twoTree.logs.String(), "supervise: launched") {
-		if event["claim"] == string(worker) {
-			t.Fatalf("rollback relaunched the original implementation after receipt %s: %+v", kept.ID, event)
-		}
-	}
-	if reports := r.dispatch.handoffs(r.key); len(reports) != 1 || reports[0].ID != kept.HandoffID {
-		t.Fatalf("rollback replaced or duplicated handoff %s: %+v", kept.HandoffID, reports)
-	}
-	r.twoTree.stop()
-	if _, _, err := r.st.Pause(t.Context(), store.PauseRequest{
-		Project: r.cfg.Project, By: store.PauseActor{Kind: store.PauseByOperator}, At: time.Now(),
-		Reason: "Keep the earlier daemon stopped during the new plan control", StopRow: pause.StopRow,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
-	read := func() dispatch.WorkflowSnapshot {
-		t.Helper()
-		snapshot, err := client.WorkflowSnapshot(t.Context(), r.key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return snapshot
-	}
-	if _, found := taskAttemptOf(read(), testerRun); found {
-		t.Fatal("the earlier tester already had native custody before re-upgrade")
-	}
-	r.d = r.twoTree.boot(candidate, candidate, nil)
-	r.await("the original tester to continue after the second upgrade", time.Minute, func() bool {
-		a, found := taskAttemptOf(read(), testerRun)
-		return found && a.Current && len(a.Launches) == 1
-	})
-	assertImportedWriterPlacement(t, read(), testerRun, held, testerPlace)
-	if !sameRollbackPane(held, r.twoTree.pane(tester)) {
-		t.Fatal("re-upgrade replaced the earlier tester process or its session")
-	}
-	r.testerCall.release()
-	if result := r.testerCall.awaitResult(t, time.Minute); result.isError {
-		t.Fatalf("the original tester could not submit its result: %s", result.text)
-	}
-	var testerReceipt string
-	r.await("Dispatch to accept the original tester's report", time.Minute, func() bool {
-		a, ok := taskAttemptOf(read(), testerRun)
-		if !ok || a.Report == nil || !a.Report.ForLaunch(r.key, testerRun, held.Claim.Generation, held.Session) {
-			return false
-		}
-		testerReceipt = a.Report.ID
-		return testerReceipt != ""
-	})
-	r.twoTree.stop()
-	r.d = r.twoTree.boot(candidate, candidate, nil)
-	replayed := read()
-	test := assertImportedWriterPlacement(t, replayed, testerRun, held, testerPlace)
-	impl, found := taskAttemptOf(replayed, run)
-	if !found || impl.Report == nil || impl.Report.ID != kept.ID || test.Report == nil || test.Report.ID != testerReceipt ||
-		len(test.Launches) != 1 || len(r.dispatch.handoffs(r.key)) != 2 || slices.ContainsFunc(replayed.Attempts, func(a dispatch.WorkflowAttempt) bool {
-		return a.Task == test.Task && a.ID != testerRun
-	}) {
-		t.Fatalf("replay lost a report or duplicated the earlier tester: %+v", replayed.Attempts)
-	}
-	r.twoTree.stop()
-	snapshot, err := client.WorkflowSnapshot(t.Context(), r.key)
-	if err != nil || snapshot.Plan == nil {
-		t.Fatalf("read the selected task plan before replacing it: %+v, %v", snapshot.Plan, err)
-	}
-	newID := uuid.NewString()
-	selected, err := client.PutTaskPlan(t.Context(), r.key, newID, dispatch.TaskPlanWrite{
-		Source: "default", Generation: uint64(snapshot.Plan.Generation + 1),
-		Tasks: []dispatch.WorkflowTask{
-			{ID: "first", Role: "implementer", Merges: new(false)},
-			{ID: "second", Role: "implementer", Merges: new(false)},
-			{ID: "check", Role: "reviewer", Needs: []string{"second"}, Attests: []string{"first"}},
-		},
-	})
-	if err != nil || selected.ID != newID {
-		t.Fatalf("select a new graph with distinct dependency and attestation inputs: %+v, %v", selected, err)
-	}
-	output, err := taskImportRollbackCommand(t, r, candidate)
-	writeProofFile(t, filepath.Join(os.Getenv("COMPLETION_ROLLBACK_EVIDENCE_DIR"), "refuse-new-graph.log"), string(output))
-	if err == nil || !strings.Contains(string(output), newID) || !strings.Contains(string(output), "remains in Dispatch") {
-		t.Fatalf("rolling back a new plan should identify its unavailable disposition: %v\n%s", err, output)
-	}
-	snapshot, err = client.WorkflowSnapshot(t.Context(), r.key)
-	if err != nil || snapshot.Plan == nil || snapshot.Plan.ID != newID {
-		t.Fatalf("unavailable rollback changed the selected plan: %+v, %v", snapshot.Plan, err)
-	}
-}
-
-func taskImportRollbackCommand(t *testing.T, r *lateCompletionLive, candidate twoTreeBuild) ([]byte, error) {
-	t.Helper()
-	h := r.twoTree
-	cmd := exec.CommandContext(t.Context(), filepath.Join(filepath.Dir(candidate.Legion), "legiond"),
-		"rollback-task-workflow", "--config", filepath.Join(h.work, "legion.yaml"))
-	cmd.Dir = h.home
-	cmd.Env = append(fixtureenv.Isolated(h.home), "HOME="+h.home, "HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy,
-		"NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca)
-	cmd.Env = append(cmd.Env, h.environment...)
-	return cmd.CombinedOutput()
 }
