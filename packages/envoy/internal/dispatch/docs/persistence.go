@@ -101,14 +101,12 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
-	limited, cancel := context.WithTimeout(ctx, coldReadTimeout)
-	defer cancel()
-	stamp, err := p.loadStoredWithin(limited, room, use)
-	if err != nil && limited.Err() != nil && ctx.Err() == nil {
-		store.ReportLimitReached(p.log(), "a stored document's load", coldReadTimeout)
-		return DocumentStamp{}, fmt.Errorf("%w (%s): %w: %w", errLoadTimedOut, coldReadTimeout, limited.Err(), err)
-	}
-	return stamp, err
+	var stamp DocumentStamp
+	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
+		stamp, err = p.loadStoredWithin(ctx, room, use)
+		return err
+	})
+	return stamp, loadTimedOut(err)
 }
 
 func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {

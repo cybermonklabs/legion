@@ -32,15 +32,14 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 		return HeadingDecision{}, false, nil
 	}
 	var tree *pmdoc.Node
-	load := func() (err error) {
-		tree, _, err = s.loadTree(ctx, artifactID)
-		return err
-	}
 	var err error
+	load := func() { tree, _, err = s.loadTree(ctx, artifactID) }
 	if tx, holds := q.(pgx.Tx); holds {
-		err = store.AllowIdleDuring(ctx, tx, coldReadTimeout, load)
+		if lost := store.AllowIdleDuring(ctx, tx, coldReadTimeout, load); err == nil {
+			err = lost
+		}
 	} else {
-		err = load()
+		load()
 	}
 	if err != nil || tree == nil {
 		return HeadingDecision{}, false, err

@@ -316,8 +316,8 @@
 // A scrape opens no pool.
 //
 // dispatch_db_idle_transaction_sessions_ended_total counts the sessions of the store's pools that
-// Postgres ended for sitting idle in a transaction (Idle transactions, below). It stays at 0 on a
-// healthy server.
+// Postgres ended for sitting idle in a transaction, whichever limit ended them (Idle transactions,
+// below). It stays at 0 on a healthy server.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
@@ -454,6 +454,9 @@
 // seconds for the load of a document, for a command run's calls, for the writes under a pull
 // request head's lock and for the close of a deleted document's room, 70 seconds for the document's
 // previous writer, and 5 minutes for a compaction's read, which holds no lock that a write waits for.
+// Four transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
+// (130 seconds, a setting), the two passes over the text of versions (10 seconds each) and the task
+// progress worker (half a second).
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
@@ -461,7 +464,7 @@
 // document room's, has no limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
-// past its limit" with the pool's application_name, the backend's process id and the place in the
+// past its limit" with the pool (store.Pool.Stats), the backend's process id and the place in the
 // code. Postgres's own log names the same id beside "terminating connection due to
 // idle-in-transaction timeout". A process that stays frozen logs and counts nothing, so its sessions
 // show in Postgres's log alone. Work that its own limit ends logs "dispatch: work that a transaction

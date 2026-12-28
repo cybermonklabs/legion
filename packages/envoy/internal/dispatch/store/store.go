@@ -137,8 +137,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
+	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
-		reportIdleSessionEnds(config.ConnConfig, options.idleSessionEnded)
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds("requests", onPgError, options.idleSessionEnded)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -149,7 +150,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes, onPgError: onPgError, idleSessionEnded: options.idleSessionEnded}}, nil
 }
 
 var sessionSettings = map[string]string{

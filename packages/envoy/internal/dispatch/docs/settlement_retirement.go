@@ -90,7 +90,7 @@ func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-c
 	if s.awaitingRetirement != nil {
 		s.awaitingRetirement(room)
 	}
-	return s.awaitPreviousWriter(ctx, retiring)
+	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring)
 }
 
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {

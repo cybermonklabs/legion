@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -34,13 +33,6 @@ const (
 	goingCallTime       = 60 * time.Second
 	goingCallSlots      = 16
 )
-
-// reportCallLimit logs that a command run's call reached goingCallTime while a transaction waited for it.
-func (s *server) reportCallLimit(ctx context.Context) {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		store.ReportLimitReached(s.log(), "a command run's call", goingCallTime)
-	}
-}
 
 type AgentListener struct {
 	s          *server

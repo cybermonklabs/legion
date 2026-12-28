@@ -50,7 +50,7 @@ func registerIdleSessionMetric(registry *metrics.Registry, logger *slog.Logger) 
 	return func(session store.EndedSession) {
 		counter.Inc()
 		logger.Warn("dispatch: Postgres ended a session that sat idle in a transaction past its limit",
-			"application_name", session.Application, "backend_pid", session.PID, "place", session.Place)
+			"pool", session.Pool, "backend_pid", session.PID, "place", session.Place)
 	}
 }
 

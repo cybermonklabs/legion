@@ -376,12 +376,10 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return false, err
 	}
-	limited, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	write(limited)
-	if limited.Err() != nil && ctx.Err() == nil {
-		store.ReportLimitReached(r.Logger, "the records of a pull request's head", limit)
-	}
+	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
+		write(ctx)
+		return ctx.Err()
+	})
 	return true, nil
 }
 

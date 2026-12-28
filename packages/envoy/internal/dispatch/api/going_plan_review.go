@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -127,7 +129,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.GoingPlanReviewInput, "send the displayed plan and version with an approve or reject decision")
 		return
 	}
-	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
+	plan, err := s.keepGoingReview(r.Context(), goingCallTime, id, person, signIn, input)
 	var refused goingplan.Refusal
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -142,16 +144,31 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) keepGoingReview(ctx context.Context, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
-	ctx, cancel := context.WithTimeout(ctx, goingCallTime)
-	defer cancel()
-	defer s.reportCallLimit(ctx)
+func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
+	var plan *goingplan.Plan
+	err := store.Within(ctx, s.log(), limit, "the review of a command run's plan", func(ctx context.Context) (err error) {
+		plan, err = s.keepGoingReviewWithin(ctx, limit, id, person, signIn, input)
+		return err
+	})
+	if !errors.Is(err, store.ErrLimitReached) {
+		return plan, err
+	}
+	var commit *commitPastBoundError
+	if errors.As(err, &commit) {
+		return nil, errorf(apicode.TransactionOutcomeUnknown,
+			"the review ran past its limit of %s while its commit ran, so it may have been applied: read the plan to see", limit)
+	}
+	return nil, errorf(apicode.TransactionTimeout,
+		"the review ran past its limit of %s and was stopped before its commit, so nothing was written, and sending it again is safe", limit)
+}
+
+func (s *server) keepGoingReviewWithin(ctx context.Context, limit time.Duration, id string, person model.Actor, signIn goingGrant, input goingReviewInput) (*goingplan.Plan, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.AllowIdle(ctx, tx, goingCallTime); err != nil {
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return nil, err
 	}
 	login := model.CanonicalLogin(person.ID)
@@ -240,6 +257,9 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		if ctx.Err() != nil && !pgconn.SafeToRetry(err) {
+			return nil, &commitPastBoundError{err: err}
+		}
 		return nil, err
 	}
 	return &next, nil

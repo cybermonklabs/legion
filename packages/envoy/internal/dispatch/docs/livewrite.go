@@ -132,7 +132,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 		}
 		done := state.liveWriter.done
 		s.unlockState(artifactID, state)
-		if err := s.awaitPreviousWriter(ctx, done); err != nil {
+		if err := s.awaitEarlierWork(ctx, previousWriter, done); err != nil {
 			return nil, err
 		}
 	}
@@ -151,17 +151,19 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 		if writer == nil {
 			return nil
 		}
-		if err := s.awaitPreviousWriter(ctx, writer.done); err != nil {
+		if err := s.awaitEarlierWork(ctx, previousWriter, writer.done); err != nil {
 			return err
 		}
 	}
 }
 
-// awaitPreviousWriter waits for the document's previous writer, or for the retirement of its room, to close done. After its
+const previousWriter = "the document's previous writer"
+
+// awaitEarlierWork waits for work, the document's previous writer or the retirement of its room, to close done. After its
 // commit that writer may load the room it publishes into, and then reads its text back, so a write's transaction waits for
 // writerWait, one of each, at most. The session's own idle bound covers the first writerGrace of the wait: consecutive writes
 // of one document wait for each other often and briefly, and the longer bound costs three statements.
-func (s *Service) awaitPreviousWriter(ctx context.Context, done <-chan struct{}) error {
+func (s *Service) awaitEarlierWork(ctx context.Context, work string, done <-chan struct{}) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		select {
@@ -171,29 +173,33 @@ func (s *Service) awaitPreviousWriter(ctx context.Context, done <-chan struct{})
 			return ctx.Err()
 		}
 	}
-	limited, cancel := context.WithTimeout(ctx, s.writerWait)
-	defer cancel()
-	grace := time.NewTimer(s.writerGrace)
-	defer grace.Stop()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-grace.C:
-	}
-	return store.AllowIdleDuring(ctx, tx, s.writerWait, func() error {
+	err := store.Within(ctx, s.log(), s.writerWait, work, func(limited context.Context) error {
+		grace := time.NewTimer(s.writerGrace)
+		defer grace.Stop()
 		select {
 		case <-done:
 			return nil
 		case <-limited.Done():
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			store.ReportLimitReached(s.log(), "the document's previous writer", s.writerWait)
-			return fmt.Errorf("%w: the document's previous write did not end within %s", ErrServiceUnavailable, s.writerWait)
+			return limited.Err()
+		case <-grace.C:
 		}
+		var gaveUp error
+		lost := store.AllowIdleDuring(ctx, tx, s.writerWait, func() {
+			select {
+			case <-done:
+			case <-limited.Done():
+				gaveUp = limited.Err()
+			}
+		})
+		if gaveUp != nil {
+			return gaveUp
+		}
+		return lost
 	})
+	if errors.Is(err, store.ErrLimitReached) {
+		return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+	}
+	return err
 }
 
 func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
@@ -330,7 +336,7 @@ func (s *Service) loadForWrite(ctx context.Context, artifactID string) (loaded p
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) (*crdt.Doc, error) {
 	loaded, err := s.loadForWrite(ctx, write.artifactID)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if !blamesDocument(err) {
 			return nil, err
 		}
 		s.failRoom(write.artifactID, err)

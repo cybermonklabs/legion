@@ -102,7 +102,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 		}
 	}
-	defer a.s.reportCallLimit(ctx)
+	defer store.ReportDeadline(ctx, a.s.log(), goingCallTime, "the write of a command run's approved row")
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)

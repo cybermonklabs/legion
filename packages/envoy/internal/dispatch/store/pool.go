@@ -63,6 +63,10 @@ func logRefusal() {
 // statement as the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
+	// onPgError is the shared pool's handler of a Postgres error before WithIdleSessionEnded's report, which names the pool,
+	// so that each separate pool reports under its own name (openPoolLocked).
+	onPgError        pgconn.PgErrorHandler
+	idleSessionEnded func(EndedSession)
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
 	// pool's close take one lock and a caller that loses the race is told the pool is closed
@@ -255,7 +259,7 @@ var ErrPoolClosed = errors.New("connection pool is closed")
 // the loads have their own, opened on demand and closed with this pool: one per store, not one
 // per caller who wants to read a document.
 func (p *Pool) Rooms() (*pgxpool.Pool, error) {
-	return p.separate(&p.rooms, p.sizes.Rooms, "document rooms", roomsApplicationName, nil)
+	return p.separate(&p.rooms, p.sizes.Rooms, "rooms", roomsApplicationName, nil)
 }
 
 // RoomAppends is where a document room stores its browser updates: a batch of one room's queued
@@ -264,7 +268,7 @@ func (p *Pool) Rooms() (*pgxpool.Pool, error) {
 // the appends wait for no request and hold no connection a request could use, and a request
 // waits for none of them.
 func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
-	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "document room appends", roomAppendsApplicationName, nil)
+	return p.separate(&p.roomAppends, p.sizes.RoomAppends, "room-appends", roomAppendsApplicationName, nil)
 }
 
 // Healthy reports the highest schema migration Postgres has applied, read within
@@ -500,7 +504,7 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Listener"); err != nil {
 		return nil, err
 	}
-	listen, err := p.separate(&p.listen, listenerPoolSize, "listener", "", nil)
+	listen, err := p.separate(&p.listen, listenerPoolSize, "listen", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -690,7 +694,7 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 		return nil, ErrPoolClosed
 	}
 	if p.leaseCallers == nil {
-		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "loop leases", "", nil)
+		leases, err := p.openSeparateLocked(&p.leases, p.sizes.Leases, "leases", "", nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1044,7 +1048,7 @@ func (s PoolSizes) total() int {
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "", nil)
+	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "outbox", "", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1094,7 +1098,7 @@ func (p *Pool) OpenRelay() error {
 	if p.relay.Load() != nil {
 		return nil
 	}
-	opened, err := p.openPoolLocked(p.sizes.Relay, p.sizes.Relay, "delivery relay", relayApplicationName, nil)
+	opened, err := p.openPoolLocked(p.sizes.Relay, p.sizes.Relay, "relay", relayApplicationName, nil)
 	if err != nil {
 		return err
 	}
@@ -1153,7 +1157,7 @@ const compactionPoolSize = 2
 // its own it takes neither. Like the rooms pool it is outside the nested-acquire guard, because a
 // separate pool cannot close the cycle the guard prevents.
 func (p *Pool) Compaction() (*pgxpool.Pool, error) {
-	return p.separate(&p.compaction, p.sizes.Compaction, "document compaction", compactionApplicationName, nil)
+	return p.separate(&p.compaction, p.sizes.Compaction, "compaction", compactionApplicationName, nil)
 }
 
 // compactionApplicationName is how a connection of the compaction pool (Pool.Compaction) names
@@ -1201,7 +1205,7 @@ var textTreeSessionSettings = map[string]string{
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second
 // connection while it holds one.
 func (p *Pool) TextTrees() (*Pool, error) {
-	opened, err := p.separate(&p.textTrees, p.sizes.TextTrees, "display tree fill", "", textTreeSessionSettings)
+	opened, err := p.separate(&p.textTrees, p.sizes.TextTrees, "text-trees", "", textTreeSessionSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -1234,15 +1238,15 @@ const horizonPoolSize = 2
 // close the cycle the guard prevents: none of those statements (each one batch or one row) asks
 // for a second connection while it holds one.
 func (p *Pool) Horizon() (*pgxpool.Pool, error) {
-	return p.separate(&p.horizon, p.sizes.Horizon, "event horizon", "", nil)
+	return p.separate(&p.horizon, p.sizes.Horizon, "horizon", "", nil)
 }
 
 // githubGraphQLPool supplies sessions for one lane. Cooldown queries use the shared pool.
 func (p *Pool) githubGraphQLPool(bulk bool) (*pgxpool.Pool, error) {
 	if bulk {
-		return p.separate(&p.githubGraphQLBulk, p.sizes.GitHubGraphQLBulk, "GitHub bulk GraphQL", "dispatch-github-graphql-bulk", nil)
+		return p.separate(&p.githubGraphQLBulk, p.sizes.GitHubGraphQLBulk, "github-graphql-bulk", "dispatch-github-graphql-bulk", nil)
 	}
-	return p.separate(&p.githubGraphQLTargeted, p.sizes.GitHubGraphQLTargeted, "GitHub targeted GraphQL", "dispatch-github-graphql-targeted", nil)
+	return p.separate(&p.githubGraphQLTargeted, p.sizes.GitHubGraphQLTargeted, "github-graphql-targeted", "dispatch-github-graphql-targeted", nil)
 }
 
 const (
@@ -1391,7 +1395,7 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, nil, func(config *pgxpool.Config) {
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health", healthApplicationName, nil, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	})
 }
@@ -1439,6 +1443,9 @@ func (p *Pool) openPoolLocked(size, minConns int32, name, applicationName string
 		if applicationName != "" {
 			config.ConnConfig.RuntimeParams["application_name"] = applicationName
 		}
+	}
+	if p.idleSessionEnded != nil {
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(name, p.onPgError, p.idleSessionEnded)
 	}
 	for _, fn := range configure {
 		fn(config)

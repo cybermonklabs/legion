@@ -216,6 +216,7 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback(ctx)
 	pid := tx.Conn().PgConn().PID()
 	if _, err := tx.Exec(ctx, `set local idle_in_transaction_session_timeout = 100`); err != nil {
 		t.Fatal(err)
@@ -229,7 +230,7 @@ func TestTheServerCountsAndLogsASessionEndedForSittingIdle(t *testing.T) {
 	}
 	requireCount("1")
 	line := logs.String()
-	for _, part := range []string{"sat idle in a transaction", "application_name=", "backend_pid=" + strconv.FormatUint(uint64(pid), 10) + " ", "TestTheServerCountsAndLogsASessionEndedForSittingIdle (pool_metrics_test.go:"} {
+	for _, part := range []string{"sat idle in a transaction", "pool=requests ", "backend_pid=" + strconv.FormatUint(uint64(pid), 10) + " ", "TestTheServerCountsAndLogsASessionEndedForSittingIdle (pool_metrics_test.go:"} {
 		if !strings.Contains(line, part) {
 			t.Errorf("the log of the ended session is %q, want it to hold %q", line, part)
 		}

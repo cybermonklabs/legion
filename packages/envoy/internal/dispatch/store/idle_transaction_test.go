@@ -24,6 +24,10 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	outbox, err := database.Pool.Outbox()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, end := range []struct {
 		name string
 		pool interface {
@@ -33,9 +37,10 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		code     string
 		reported bool
 	}{
-		{"the shared pool's, for sitting idle", database.Pool, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
-		{"the rooms pool's, for sitting idle", rooms, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
-		{"the shared pool's, by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
+		{"requests", database.Pool, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
+		{"rooms", rooms, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
+		{"outbox", outbox, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
+		{"requests, ended by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
 			t.Helper()
 			if _, err := watcher.Pool.Exec(ctx, `select pg_terminate_backend($1)`, int64(pid)); err != nil {
 				t.Fatal(err)
@@ -46,12 +51,9 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin: %v", end.name, err)
 		}
-		want := EndedSession{PID: tx.Conn().PgConn().PID()}
-		if err := tx.QueryRow(ctx, `select current_setting('application_name')`).Scan(&want.Application); err != nil {
-			t.Fatalf("%s: read its name: %v", end.name, err)
-		}
+		want := EndedSession{Pool: end.name, PID: tx.Conn().PgConn().PID()}
 		end.stop(t, tx, want.PID)
-		testwait.Until(t, "the session "+end.name+" to end", func() (int, bool) {
+		testwait.Until(t, "the session of "+end.name+" to end", func() (int, bool) {
 			var live int
 			if err := watcher.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = $1`, int64(want.PID)).Scan(&live); err != nil {
 				t.Fatal(err)

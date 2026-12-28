@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -33,8 +34,9 @@ func AllowIdle(ctx context.Context, tx pgx.Tx, limit time.Duration) error {
 	return nil
 }
 
-// AllowIdleDuring is AllowIdle for the time of one wait. The bound that tx had holds again once wait returns.
-func AllowIdleDuring(ctx context.Context, tx pgx.Tx, limit time.Duration, wait func() error) error {
+// AllowIdleDuring is AllowIdle for the time of one wait. The bound that tx had holds again once wait returns. Its error is
+// the transaction's own, and says nothing of what wait found.
+func AllowIdleDuring(ctx context.Context, tx pgx.Tx, limit time.Duration, wait func()) error {
 	var before string
 	if err := tx.QueryRow(ctx, "select current_setting('"+idleTransactionSetting+"')").Scan(&before); err != nil {
 		return fmt.Errorf("read the transaction's idle bound: %w", err)
@@ -42,36 +44,54 @@ func AllowIdleDuring(ctx context.Context, tx pgx.Tx, limit time.Duration, wait f
 	if err := AllowIdle(ctx, tx, limit); err != nil {
 		return err
 	}
-	waited := wait()
-	if _, err := tx.Exec(ctx, "set local "+idleTransactionSetting+" = '"+before+"'"); err != nil && waited == nil {
+	wait()
+	if _, err := tx.Exec(ctx, "set local "+idleTransactionSetting+" = '"+before+"'"); err != nil {
 		return fmt.Errorf("put the transaction's idle bound back: %w", err)
 	}
-	return waited
+	return nil
 }
 
-// ReportLimitReached logs that work which a transaction waits for was ended by its own limit. Its caller gets the answer of
-// an outage, so this line alone shows a limit that is too short for the work. work says what the transaction waited for.
-func ReportLimitReached(logger *slog.Logger, work string, limit time.Duration) {
-	logger.Warn("dispatch: work that a transaction waits for reached its own limit", "work", work, "limit", limit, "place", placeOutsideStore())
+// ErrLimitReached is Within's answer for work that its limit ended.
+var ErrLimitReached = errors.New("work reached its own limit")
+
+// Within runs run, work that a transaction waits for, for limit at most. Where the limit ends it while ctx still runs, the
+// answer is ErrLimitReached and one line in the log names the work and the caller of Within. Whoever waits for the work gets
+// the answer of an outage, so that line alone shows a limit that is too short.
+func Within(ctx context.Context, logger *slog.Logger, limit time.Duration, work string, run func(context.Context) error) error {
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := run(limited)
+	if err == nil || limited.Err() == nil || ctx.Err() != nil {
+		return err
+	}
+	ReportDeadline(limited, logger, limit, work)
+	return fmt.Errorf("%w: %s did not end within %s: %w", ErrLimitReached, work, limit, err)
+}
+
+// ReportDeadline is the report of Within for a caller that got ctx with its limit already set. It logs only once ctx has
+// reached its deadline, so it can be deferred.
+func ReportDeadline(ctx context.Context, logger *slog.Logger, limit time.Duration, work string) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		logger.Warn("dispatch: work that a transaction waits for reached its own limit", "work", work, "limit", limit, "place", placeOutsideStore())
+	}
 }
 
 // EndedSession is a session that Postgres ended for sitting idle in a transaction.
 type EndedSession struct {
-	// Application is the application_name of the session's pool.
-	Application string
+	// Pool is the session's pool, by its name in Pool.Stats.
+	Pool string
 	// PID is the backend's process id, by which Postgres's own log names the session.
 	PID uint32
 	// Place is the code that sent the session's next statement, whose transaction sat idle.
 	Place string
 }
 
-func reportIdleSessionEnds(config *pgx.ConnConfig, ended func(EndedSession)) {
-	keepOpen := config.OnPgError
-	config.OnPgError = func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
+func reportingIdleSessionEnds(pool string, next pgconn.PgErrorHandler, ended func(EndedSession)) pgconn.PgErrorHandler {
+	return func(conn *pgconn.PgConn, pgErr *pgconn.PgError) bool {
 		if pgErr.Code == pgerrcode.IdleInTransactionSessionTimeout {
-			ended(EndedSession{Application: conn.ParameterStatus("application_name"), PID: conn.PID(), Place: placeOutsideStore()})
+			ended(EndedSession{Pool: pool, PID: conn.PID(), Place: placeOutsideStore()})
 		}
-		return keepOpen(conn, pgErr)
+		return next(conn, pgErr)
 	}
 }
 

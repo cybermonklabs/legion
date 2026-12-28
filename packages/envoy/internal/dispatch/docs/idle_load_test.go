@@ -21,9 +21,7 @@ import (
 
 func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 	t.Parallel()
-	const bound = 400 * time.Millisecond
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	const quoted = "c-quoted"
 	for _, write := range []struct {
 		name string
 		run  func(ctx context.Context, service *Service, artifactID string) error
@@ -41,7 +39,7 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 			return err
 		}},
 		{"a comment on a mark", func(ctx context.Context, service *Service, artifactID string) error {
-			_, err := service.VerifyMark(ctx, artifactID, MarkComment, quoted)
+			_, err := service.VerifyMark(ctx, artifactID, MarkComment, quotedForTheLoad)
 			return err
 		}},
 		{"a rebuild", func(ctx context.Context, service *Service, artifactID string) error {
@@ -55,41 +53,72 @@ func TestAWriteOutwaitsASlowDocumentLoad(t *testing.T) {
 			return err
 		}},
 	} {
-		t.Run(write.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
-			impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-				config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
-			})
-			versioned := NewPgVersioned(impatient)
-			service := newReadCacheService(t, impatient, versioned)
-			seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
-			if err := joinedWrite(service, func(ctx context.Context) error {
-				_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quoted, By: alice}, "Alpha", nil)
-				return err
-			}); err != nil {
-				t.Fatalf("mark the comment's quote: %v", err)
-			}
-			closeDocumentRoom(t, service, artifactID)
-			release := versioned.HoldFoldsForTest()
-			testcleanup.Add(t, release)
-			wrote := make(chan error, 1)
-			go func() {
-				wrote <- joinedWrite(service, func(ctx context.Context) error {
-					if err := write.run(ctx, service, artifactID); err != nil {
-						return err
-					}
-					return requireIdleBound(ctx, "400ms")
-				})
-			}()
-			testwait.Quiet(t, "the write's end", wrote, 3*bound, "the wait is the load that the write sits idle for")
-			release()
-			if err := testwait.Receive(t, "the write to end once its document loads", wrote); err != nil {
-				t.Fatalf("the write behind a load of %s: %v, want it to wait", 3*bound, err)
-			}
-		})
+		testAWriteBehindALoad(t, write.name+", for a fold slot", write.run, func(t *testing.T, versioned *PgVersioned) func() { return versioned.HoldFoldsForTest() })
+		testAWriteBehindALoad(t, write.name+", for a connection", write.run, holdRoomsPool)
 	}
+}
+
+func holdRoomsPool(t *testing.T, versioned *PgVersioned) (release func()) {
+	t.Helper()
+	rooms, err := versioned.store.Pool.Rooms()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
+	var held []*pgxpool.Conn
+	for range rooms.Config().MaxConns {
+		conn, err := rooms.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("hold a connection of the rooms pool: %v", err)
+		}
+		held = append(held, conn)
+	}
+	return sync.OnceFunc(func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	})
+}
+
+const quotedForTheLoad = "c-quoted"
+
+func testAWriteBehindALoad(t *testing.T, name string, write func(ctx context.Context, service *Service, artifactID string) error, hold func(*testing.T, *PgVersioned) func()) {
+	t.Helper()
+	const bound = 400 * time.Millisecond
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
+		impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+		})
+		versioned := NewPgVersioned(impatient)
+		service := newReadCacheService(t, impatient, versioned)
+		seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quotedForTheLoad, By: alice}, "Alpha", nil)
+			return err
+		}); err != nil {
+			t.Fatalf("mark the comment's quote: %v", err)
+		}
+		closeDocumentRoom(t, service, artifactID)
+		release := hold(t, versioned)
+		testcleanup.Add(t, release)
+		wrote := make(chan error, 1)
+		go func() {
+			wrote <- joinedWrite(service, func(ctx context.Context) error {
+				if err := write(ctx, service, artifactID); err != nil {
+					return err
+				}
+				return requireIdleBound(ctx, "400ms")
+			})
+		}()
+		testwait.Quiet(t, "the write's end", wrote, 3*bound, "the wait is the load that the write sits idle for")
+		release()
+		if err := testwait.Receive(t, "the write to end once its document loads", wrote); err != nil {
+			t.Fatalf("the write behind a load of %s: %v, want it to wait", 3*bound, err)
+		}
+	})
 }
 
 func requireIdleBound(ctx context.Context, want string) error {
@@ -166,6 +195,49 @@ func TestAWriteOutwaitsThePreviousWriterOfItsDocument(t *testing.T) {
 	}
 }
 
+func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Alpha paragraph.\n")
+	versioned := NewPgVersioned(database)
+	service := newReadCacheService(t, database, versioned)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	closeDocumentRoom(t, service, artifactID)
+	release := versioned.HoldFoldsForTest()
+	testcleanup.Add(t, release)
+	waiting, wrote := make(chan uint32, 1), make(chan error, 1)
+	go func() {
+		wrote <- joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			waiting <- tx.Conn().PgConn().PID()
+			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+	}()
+	pid := testwait.Receive(t, "the write's session", waiting)
+	testwait.Until(t, "the write to sit idle while its document loads, its longer limit set", func() (string, bool) {
+		var state, last string
+		if err := database.Pool.QueryRow(context.Background(), `select state, query from pg_stat_activity where pid = $1`, int64(pid)).Scan(&state, &last); err != nil {
+			t.Fatalf("read the write's session: %v", err)
+		}
+		return state + ": " + last, state == "idle in transaction" && strings.HasPrefix(last, "set local idle_in_transaction_session_timeout")
+	})
+	if _, err := database.Pool.Exec(context.Background(), `select pg_terminate_backend($1)`, int64(pid)); err != nil {
+		t.Fatalf("end the write's session: %v", err)
+	}
+	testwait.Until(t, "the write's session to end", func() (storetest.Backend, bool) {
+		backend := storetest.ReadBackend(database, pid)
+		return backend, backend.Err == nil && !backend.There
+	})
+	release()
+	if err := testwait.Receive(t, "the write to end", wrote); !errors.Is(err, errWaitingTransaction) {
+		t.Errorf("the write whose session ended while its document loaded = %v, want %v", err, errWaitingTransaction)
+	}
+	if service.roomFailed(artifactID) {
+		t.Error("a write that lost its session failed the room of its document, whose load was fine")
+	}
+}
+
 func TestACloseStopsWaitingForALoadingRoomWhenItsTimeEnds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -219,12 +291,13 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 			_, err := service.Text(ctx, artifactID)
 			return err
 		}},
+		{"a room's", func(ctx context.Context) error { return service.warmLiveDocument(ctx, artifactID) }},
 	} {
 		coldReadTimeout = 300 * time.Millisecond
 		release := versioned.HoldFoldsForTest()
 		if err := joinedWrite(service, func(ctx context.Context) error {
-			if err := load.run(ctx); !errors.Is(err, ErrServiceUnavailable) {
-				t.Errorf("%s load past its limit = %v, want ErrServiceUnavailable", load.name, err)
+			if err := load.run(ctx); !errors.Is(err, ErrServiceUnavailable) || errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s load past its limit = %v, want ErrServiceUnavailable and not the deadline of the load", load.name, err)
 			}
 			return requireIdleBound(ctx, store.IdleTransactionTimeout.String())
 		}); err != nil {
@@ -240,7 +313,7 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 		}
 		closeDocumentRoom(t, service, artifactID)
 	}
-	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "loadStored (persistence.go:") {
+	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "docs.(*PgVersioned).loadStored (persistence.go:") {
 		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
 	}
 }

@@ -895,7 +895,7 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 	})
 }
 
-// SetWriterWaitForTest sets how long a write waits for its document's previous writer (awaitPreviousWriter), and how much of
+// SetWriterWaitForTest sets how long a write waits for its document's previous writer (awaitEarlierWork), and how much of
 // that the session's own idle bound covers.
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
