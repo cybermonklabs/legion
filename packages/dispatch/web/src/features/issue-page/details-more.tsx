@@ -30,7 +30,7 @@ import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/
 import { pressStillReaders } from "../writes/write-store";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
-import { useListPages } from "./details-leaves";
+import { useListPages } from "./details-list-pages";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";

@@ -24,7 +24,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { useListPages } from "./details-leaves";
+import { useListPages } from "./details-list-pages";
 import { historyLogKey } from "./history-log";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";

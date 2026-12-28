@@ -21,6 +21,7 @@ import { pick, pickNamed } from "../../../__tests__/list-picks";
 import { answerRequests } from "../../../__tests__/network";
 import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document";
 import { answerIssuePatches } from "../../../__tests__/send-answers";
+import { answerWaitingReads } from "../../../__tests__/waiting-reads";
 import { api, type WriteBounds } from "../../../api/client";
 import type {
   Issue,
@@ -167,10 +168,18 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
 
 function renderHeader(shown: IssueDetails) {
   const reads = [
+    // The header's tree names the parent with the title from the parent's own read
+    // (`HeaderTree`), so a child's header makes that read.
+    spyOn(api, "getIssue").mockImplementation(async (key: string) =>
+      key === shown.key ? shown : { ...shown, closed_at: null, key, parent: null, title: key }
+    ),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
   ];
+  // The header counts what waits on the reader from its own reads (`answerWaitingReads`); these
+  // rows are about the status writers, so nothing waits.
+  const waitingReads = answerWaitingReads(shown);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={signedIn()}>
@@ -183,6 +192,7 @@ function renderHeader(shown: IssueDetails) {
   return () => {
     view.unmount();
     for (const read of reads) read.mockRestore();
+    waitingReads();
   };
 }
 
@@ -509,6 +519,9 @@ describe("every other status write of the page sends its write with no dry run",
       await screen.findByRole("button", { name: pickNamed("Status") });
       await pick(user, "Status", "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+      expect(screen.getByRole("button", { name: pickNamed("Status") })).toHaveAccessibleName(
+        "Status Backlog"
+      );
     } finally {
       cleanup();
     }

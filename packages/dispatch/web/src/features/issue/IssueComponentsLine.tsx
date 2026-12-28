@@ -34,7 +34,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
-import { useDetailsRefusal } from "./HeaderDetails";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueComponents } from "./useIssueComponents";
 
 export const SOURCES_LOADING = "Loading architecture sources…";
@@ -109,7 +109,7 @@ export function IssueComponentsLine({
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
   const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useSidebarRefusal(refusal);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
