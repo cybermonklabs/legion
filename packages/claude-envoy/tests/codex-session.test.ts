@@ -7,6 +7,7 @@ import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
 } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
@@ -19,7 +20,6 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
-import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"

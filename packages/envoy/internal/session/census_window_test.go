@@ -42,7 +42,7 @@ func TestACensusRowAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 	base := known.watch()
 	base.End(t.Context())
 	kv := base.KV()
-	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	window := kvwatchtest.NewWindowWatch(kvwatchtest.MarkerFirst(kv))
 	waits := &kvwatchtest.ReadWait{}
 	known.openMu.Lock()
 	known.watchOptions = append(known.watchOptions, waits.Option())

@@ -9,6 +9,7 @@ go_library(
         "held_stream_read.go",
         "held_waits.go",
         "kvwatchtest.go",
+        "marker_first.go",
         "read_wait.go",
         "window.go",
     ],

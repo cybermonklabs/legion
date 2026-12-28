@@ -22,6 +22,7 @@ const (
 
 const (
 	reaperAgeWarning     = "session reaper could not settle the session bucket's maximum age"
+	reaperStreamWarning  = "session reaper could not read the notification stream's state"
 	reaperDeleteWarning  = "session reaper kept a record it could not delete"
 	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
 )
@@ -81,7 +82,10 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	if len(candidates) == 0 {
 		return 0
 	}
-	stream := reaper.streamState(ctx)
+	stream, err := reaper.streamState(ctx)
+	if err != nil {
+		r.logger().Warn(reaperStreamWarning, slog.String("error", err.Error()))
+	}
 	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
@@ -200,28 +204,34 @@ func (reaper SessionReaper) deleteConsumer(ctx context.Context, sessionID string
 	reaper.DeleteConsumer(ctx, sessionID)
 }
 
-func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
+func (reaper SessionReaper) streamState(ctx context.Context) (*nats.StreamState, error) {
 	if reaper.Client == nil {
-		return nats.StreamState{}
+		return nil, nil
 	}
 	js := reaper.Client.JS()
 	if js == nil {
-		return nats.StreamState{}
+		return nil, errors.New("the client has no JetStream context")
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
-		return nats.StreamState{}
+		return nil, err
 	}
-	return info.State
+	return &info.State, nil
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
-	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream *nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
+	if reaper.Client == nil || lastSeen <= 0 {
+		return 0, false
+	}
+	if stream == nil {
+		return 0, true
+	}
+	if stream.LastSeq == 0 {
 		return 0, false
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
 	for _, subject := range bus.SessionOwnSubjects(sessionID) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
+		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, *stream, readsEnd)
 		count += stored
 		if partial {
 			return count, true

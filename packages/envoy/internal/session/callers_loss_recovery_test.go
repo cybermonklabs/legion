@@ -136,15 +136,15 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 				if err := r.client.Publish(contracts.Envelope{Topic: contracts.AgentSubject(contracts.NoProject, sessionID), Source: "agent", EventID: "caller-loss", DedupeKey: "caller-loss", IssuedAt: time.Now().UnixMilli()}); err != nil {
 					t.Fatal(err)
 				}
-				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
-					t.Fatal("the fixture did not store its message")
+				if state, err := reaper.streamState(r.ctx); err != nil || state.LastSeq == 0 {
+					t.Fatalf("the fixture did not store its message: %+v, %v", state, err)
 				}
-				var state natsgo.StreamState
-				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() error { state = reaper.streamState(r.ctx); return nil }); err != nil || state.LastSeq != 0 {
-					t.Fatalf("lost stream read = %+v, %v; want zero state", state, err)
+				var state *natsgo.StreamState
+				if err := r.lose(t, "$JS.API.STREAM.INFO."+bus.Stream, func() (err error) { state, err = reaper.streamState(r.ctx); return err }); !errors.Is(err, bus.ErrRequestLostWithConnection) || state != nil {
+					t.Fatalf("lost stream read = %+v, %v; want no state and the loss", state, err)
 				}
-				if state := reaper.streamState(r.ctx); state.LastSeq == 0 {
-					t.Fatal("the next reaper pass did not read the stored message")
+				if state, err := reaper.streamState(r.ctx); err != nil || state.LastSeq == 0 {
+					t.Fatalf("the next reaper pass did not read the stored message: %+v, %v", state, err)
 				}
 				return
 			}

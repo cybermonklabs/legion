@@ -239,7 +239,11 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			requireReaperUnreadableMetrics(t, met, row.writer, int64(wantErrors))
 
 			reads.Heal()
-			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, reaper.streamState(ctx), reaper.clock.Now().Add(reapStoredReadBudget))
+			stream, err := reaper.streamState(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's state: %v", err)
+			}
+			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, reaper.clock.Now().Add(reapStoredReadBudget))
 			if count != 1 || bounded {
 				t.Errorf("the healed stored-message walk = %d, bounded=%t; want the one project message and a complete count", count, bounded)
 			}
