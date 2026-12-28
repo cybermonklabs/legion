@@ -1080,7 +1080,12 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	}
 	if read.stopped {
 		if until := holdUntil(read.stop); !until.IsZero() {
-			remember(&r.readFailed, key, verifyFailure{revision: request.Revision, at: now, retryAt: until, limitUntil: until})
+			if failed.revision != request.Revision {
+				failed = verifyFailure{revision: request.Revision}
+			}
+			// The retry state starts aging when the installation can be read again.
+			failed.at, failed.retryAt, failed.limitUntil = until, until, until
+			remember(&r.readFailed, key, failed)
 			r.noteHeld(heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA), read.stop)
 		}
 		return read.goOn()
