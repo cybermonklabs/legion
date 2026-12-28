@@ -155,7 +155,7 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-start_process nats "$nats_bin" -envoy-stream -p -1 -store_dir "$work/nats-store"
+start_process nats "$nats_bin" -envoy-stream -clickhouse-durable -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
   grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
