@@ -1,3 +1,5 @@
+//go:build sandbox_runtime_suite
+
 package sandbox
 
 import (
@@ -11,9 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestRuntimeSuite(t *testing.T) {
+// The suite's tests stay together in this order: the target's shards deal tests by their place in
+// the binary's list, so its six shards give each of them a shard, and a deadline, of its own.
+
+func TestRuntimeSuiteOmp(t *testing.T) {
 	t.Parallel()
-	runtimetest.Run(t, suiteFixture)
+	runtimetest.Run(t, suiteFixture, runtime.BackendOmp)
+}
+
+func TestRuntimeSuiteClaude(t *testing.T) {
+	t.Parallel()
+	runtimetest.Run(t, suiteFixture, runtime.BackendClaude)
 }
 
 func TestRuntimeSuiteControlUnfenced(t *testing.T) {

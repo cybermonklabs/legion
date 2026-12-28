@@ -82,7 +82,8 @@ func controlRun(t *testing.T) (context.Context, string) {
 }
 
 // runChild runs the test t names, and its subtest sub when sub is not empty, in a child process of
-// this test binary with the given flags, and returns the child's output.
+// this test binary with the given flags, and returns the child's output. It logs the child's
+// arguments and how long it ran, so a log shows how much of its time a child used.
 func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 	t.Helper()
 	bin, err := os.Executable()
@@ -98,7 +99,10 @@ func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 	}
 	ctx, timeout := controlRun(t)
 	args := append([]string{"-test.run=" + strings.Join(name, "/"), timeout, "-testwait.margin=" + childMargin.String()}, flags...)
-	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	began := time.Now()
+	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
+	t.Logf("child %s ran %.3fs", strings.Join(args, " "), time.Since(began).Seconds())
+	return out, err
 }
 
 func checkSuiteControl(t *testing.T, c control) {

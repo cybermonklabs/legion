@@ -182,7 +182,7 @@ go_tagged_test(
     of = "tmux_test",
     deadline = 60,
     services = [],
-    shards = 5,
+    shards = 6,
     tag = "tmux_runtime_suite",
     tags = ["x86_64"],
     tools = ["tmux"],

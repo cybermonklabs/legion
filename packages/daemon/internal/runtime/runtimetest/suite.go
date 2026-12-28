@@ -25,29 +25,24 @@ type Fixture struct {
 	StopGrace    time.Duration
 }
 
-// Run checks the role lifecycle with each harness: start a tester and an implementer, stop the
+// Run checks the role lifecycle with one harness: start a tester and an implementer, stop the
 // tester, replace it with a new incarnation of the same claim, fence the old incarnation, and
 // freeze and thaw where the runtime implements runtime.Freezer. Control checks that the same
-// steps catch a planted fault. Call Run, and Control for each Fault, each from a top-level test of
-// its own, so that a sharded target can run them in deadlines of their own. Each harness's
-// lifecycle runs in a child process of this test binary, as a control's does, so that its waits
-// keep childMargin before its deadline, not testwait.Margin.
-func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
+// steps catch a planted fault. Call Run for each harness, and Control for each Fault, each from a
+// top-level test of its own, so that a sharded target gives each a shard, and a deadline, that no
+// other test shares. The lifecycle runs in a child process of this test binary, as a control's
+// does, so that its waits keep childMargin before its deadline, not testwait.Margin.
+func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backend runtime.Backend) {
 	t.Helper()
-	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
-		t.Run(string(backend), func(t *testing.T) {
-			t.Parallel()
-			if *suiteChild {
-				lifecycle(t, factory(t, backend), backend, "")
-				return
-			}
-			out, err := runChild(t, "", "-runtimetest.child", "-test.v")
-			if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
-				t.Fatalf("runtime suite %s in a child process: want a pass of %s, got %v\n%s", backend, t.Name(), err, out)
-			}
-			t.Logf("runtime suite %s passed in a child process:\n%s", backend, out)
-		})
+	if *suiteChild {
+		lifecycle(t, factory(t, backend), backend, "")
+		return
 	}
+	out, err := runChild(t, "", "-runtimetest.child", "-test.v")
+	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
+		t.Fatalf("runtime suite %s in a child process: want a pass of %s, got %v\n%s", backend, t.Name(), err, out)
+	}
+	t.Logf("runtime suite %s passed in a child process:\n%s", backend, out)
 }
 
 // Control requires Run's steps to fail at the intended assertion under fault. It runs the fault in
