@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "marks",
+    srcs = [
+        "doc.go",
+        "marks.go",
+        "measure.go",
+        "slice.go",
+        "watch.go",
+        "work.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/marks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+    ],
+)
+
+go_test(
+    name = "marks_test",
+    size = "small",  # keep
+    srcs = [
+        "marks_test.go",
+        "watch_test.go",
+    ],
+    data = ["testdata/served-series.txt"],
+    deps = [
+        ":marks",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)

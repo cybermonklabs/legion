@@ -1,0 +1,12 @@
+A slice whose answer the store refused forgets the mark until the comparison of the next minute.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -418,7 +418,7 @@
+         drop(breaks(putEnded(x, op.s, op.mark, "session"), "lateEndHarmless", op.gen != op.mark.gen), f)
+       else drop(lookAt(x, f, Set(op.s)), f)
+     } else if (op.verdict == op.answer.st and (op.verdict == "missing" or op.answer.id == op.mark.id)) drop(x, f)
+-    else if (op.answer.rev != x.mail.get(op.s).rev) drop(lookAt(x, f, Set(op.s)), f)
++    else if (op.answer.rev != x.mail.get(op.s).rev) drop(x, f)
+     else drop(putMail(x, op, op.verdict), f)
+   }
+   // ---- The role service.

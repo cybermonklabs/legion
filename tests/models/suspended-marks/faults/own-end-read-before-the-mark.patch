@@ -5,8 +5,8 @@ Fan-out reads the end of a session first and the mark after it.
    pure def look(x: World, f: str, s: str): World =
      if (not(isIdle(x, f)) or not(leads(x, f)) or not(x.todo.get(f).contains(s))) x
      else begin({ ...x, todo: x.todo.setBy(f, old => old.exclude(Set(s))) }, f,
--      { ...IDLE, kind: "look", s: s, term: x.terms.get(f), id: storesOf(x), answer: x.mail.get(s) })
-+      { ...IDLE, kind: "look", s: s, term: x.terms.get(f), id: storesOf(x), answer: x.mail.get(s),
+-      { ...IDLE, kind: "look", s: s, id: storesOf(x), answer: x.mail.get(s) })
++      { ...IDLE, kind: "look", s: s, id: storesOf(x), answer: x.mail.get(s),
 +        verdict: x.lists.get(s).st, gen: x.lists.get(s).gen })
    // What the slice's owner owes the mark in op. "Nothing waits" names the newest
    // copy that it was judged by, not the newest at the time of the write, and the stores that it holds

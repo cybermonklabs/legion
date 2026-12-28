@@ -1,0 +1,4 @@
+# TYPE envoy_marks_mail_waits_seconds gauge
+# TYPE envoy_marks_oldest_seconds gauge
+# TYPE envoy_marks_owner_incomplete gauge
+# TYPE envoy_marks_standing gauge

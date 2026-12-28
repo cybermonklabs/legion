@@ -36,6 +36,41 @@ module suspended_marks_test {
     .then(hearsBoth("P")).then(rests)
     .expect(frozenHearsMail)
 
+  // F judged that nothing waits, and pauses before it writes that. G takes the slice and copies a message. F's answer
+  // lands before G looks.
+  run lateAnswerBeforeTheNextOwnersLookTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a"))).then(steps("F", 3))
+    .then(do(takeOver(w, "G"))).then(do(publish(w, "a"))).then(do(copy(w, "G"))).then(steps("F", 1))
+    .then(whole(judge(compareRoles(w), "a"), "judge")).then(hearsBoth("P"))
+    .expect(w.mail.get("a").st == "none" and w.records.get("a").st == "suspended")
+    .then(do(slicePrompt(w)))
+    .expect(w.mail.get("a").st == "waits")
+    .then(rests)
+    .expect(frozenHearsMail and wakesBeforeTheMinute)
+
+  // F's answer comes after G's. Its revision has moved.
+  run lateAnswerAfterTheNextOwnersTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a"))).then(steps("F", 3))
+    .then(do(takeOver(w, "G"))).then(do(publish(w, "a"))).then(do(copy(w, "G"))).then(looks("G"))
+    .then(steps("F", 1)).then(rests)
+    .expect(wakesBeforeTheMinute)
+
+  // The same, but G has judged that mail waits when F's answer lands, so G's write is refused.
+  run lateAnswerUnderTheNextOwnersWriteTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a"))).then(steps("F", 3))
+    .then(do(takeOver(w, "G"))).then(do(publish(w, "a"))).then(do(copy(w, "G"))).then(do(look(ask(w, "G"), "G", "a"))).then(steps("G", 3))
+    .then(steps("F", 1)).then(whole(judge(compareRoles(w), "a"), "judge")).then(hearsBoth("P"))
+    .expect(w.mail.get("a").st == "none" and w.records.get("a").st == "suspended")
+    .then(steps("G", 1)).then(rests)
+    .expect(frozenHearsMail and wakesBeforeTheMinute)
+
+  // F has judged a mark whose key is empty. G answers that mark, the mark ends, and G removes the answer. F's answer
+  // lands once the marker of that removal has gone too.
+  run lateAnswerAfterARemovalTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a"))).then(steps("F", 3))
+    .then(do(takeOver(w, "G"))).then(looks("G")).then(gives("P")).then(asks("P", "mark")).then(looks("G"))
+    .expect(w.mail.get("a").st == "missing" and w.marks.get("a").st == "ended").then(do(expireMarker(w, "a")))
+    .then(steps("F", 1))
+    .expect(w.mail.get("a").st == "none" and w.mail.get("a").id != 0)
+    .then(rests)
+    .expect(frozenHearsMail and wakesBeforeTheMinute and startsForCause)
+
   // The servers lose "waits since" before the owner has heard it.
   run lostWakeNeverReadBackTest = from(asleep).then(mails).then(looks("F")).then(do(loseWake(w, "a"))).then(rests)
     .expect(frozenHearsMail)
