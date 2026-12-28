@@ -3,10 +3,12 @@ package rolestore
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -27,6 +29,12 @@ func (p presences) Read(ctx context.Context, session, process string) (rolelease
 	seen, err := atLeader(ctx, func(ctx context.Context) (presence.SessionPresence, error) {
 		return presence.ReadSession(ctx, p.js, session)
 	})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		// ReadSession neither counts a listed record that the leader cannot read nor names it bus.ErrUnreadableSubject.
+		if own := p.absent(ctx, session, process); errors.Is(own, bus.ErrUnreadableSubject) {
+			err = own
+		}
+	}
 	if err != nil {
 		return rolelease.Presence{}, err
 	}
