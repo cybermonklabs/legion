@@ -127,11 +127,7 @@ func (w *callerWriter) name(status int) {
 			}
 		}
 	}
-	policy := taggedAnswerCacheControl
-	if status >= http.StatusBadRequest && (w.request.Method == http.MethodGet || w.request.Method == http.MethodHead) {
-		policy = "private, no-store"
-	}
-	header.Set("Cache-Control", policy)
+	header.Set("Cache-Control", taggedAnswerCacheControl)
 }
 
 func (w *callerWriter) WriteHeader(status int) {
