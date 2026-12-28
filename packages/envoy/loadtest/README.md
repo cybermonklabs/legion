@@ -576,7 +576,7 @@ From `packages/envoy`:
 From `packages/envoy`:
 
 ```bash
-go test ./loadtest/...
+go test -tags testhooks ./loadtest/...
 bash loadtest/stack.test.sh
 bash loadtest/cluster/cluster.test.sh --parts
 bash loadtest/cluster/cluster.test.sh <part>

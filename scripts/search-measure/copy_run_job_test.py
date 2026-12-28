@@ -521,7 +521,8 @@ class ScoringJoinTest(JobFixture):
         def psql(sql):
             if "schema_migrations" in sql:
                 return all_migrations
-            if sql.startswith("DELETE"):
+            if "DELETE FROM public.server_processes" in sql:
+                self.assertTrue(sql.startswith("SET statement_timeout = '30s';\n"), sql)
                 self.assertIsNone(run.server)
                 with self.events.open("a") as stream:
                     stream.write("clear\n")
@@ -1340,6 +1341,24 @@ class BuildTest(JobFixture):
         self.assertEqual(builds[0][-1], "./cmd/dispatch")
         self.assertEqual(builds[1][:3], ["go", "build", "-o"])
         self.assertNotIn("-ldflags", builds[1])
+
+    def test_only_a_commit_whose_build_gives_a_test_setting_gets_the_tagged_server(self):
+        hooked = self.build("change", self.other)
+        hooked["rows"]["DISPATCH_TEST_HOOKS"] = "1"
+        self.plan["builds"] = [self.build("main"), hooked]
+        run = self.job()
+        run.trees.update({self.commit: self.tool, self.other: self.tool})
+        builds = []
+
+        def command(args, **_):
+            builds.append((args[-1], args[2:4] == ["-tags", "testhooks"]))
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch-migrate")
+        self.assertEqual(builds, [("./cmd/dispatch", False), ("./cmd/dispatch", True), ("./cmd/dispatch-migrate", False)])
 
 
 class RoundTripTest(unittest.TestCase):
