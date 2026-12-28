@@ -29,7 +29,6 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
-import { runsSetupApart } from "./playwright-argv";
 import { controlPortVariable } from "./process-control";
 import { stubSelection } from "./stub/selection";
 
@@ -150,7 +149,7 @@ async function requireOneCookieKey(url: string): Promise<void> {
 export const prepareLayoutAfterSharding =
   process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
-async function startBrowserStacks(config: FullConfig) {
+export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
@@ -163,7 +162,7 @@ async function startBrowserStacks(config: FullConfig) {
     if (supervised || hasPreviousFixture) {
       throw new Error("A cross-build browser run cannot reuse another stack");
     }
-    return undefined;
+    return;
   }
   await refuseMissingBrowsers(config.filteredProjects, supervised);
   const databaseTemplate = process.env.DISPATCH_E2E_PG_TEMPLATE;
@@ -204,25 +203,7 @@ async function startBrowserStacks(config: FullConfig) {
         databaseTemplate,
       });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
-  return stacks;
-}
 
-let stacksStarted: Promise<void> | undefined;
-
-let teardownBegan = false;
-
-export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
-  if (teardownBegan) {
-    throw new Error(`${named}: the run's teardown has begun, so it starts no stack`);
-  }
-  const starting = startBrowserStacks(config);
-  stacksStarted = starting.then(
-    () => {},
-    () => {}
-  );
-  const stacks = await starting;
-  if (stacks === undefined) return;
-  const count = config.workers;
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
     await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
@@ -232,26 +213,8 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   console.error(`startup phase ${Date.now() / 1000} browser stacks ready`);
 }
 
-let stacksStarting: Promise<void> | undefined;
-
-let reporterAwaitsStacks = false;
-
-export function markReporterWillAwaitStacks(): void {
-  reporterAwaitsStacks = true;
-}
-
-export async function browserStacksReady(): Promise<void> {
-  await stacksStarting;
-}
-
-export async function closeBrowserStackStarts(): Promise<void> {
-  teardownBegan = true;
-  await stacksStarted;
-}
-
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
-  teardownBegan = false;
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
   const stub = stubSelection({
@@ -261,13 +224,6 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
     projects: stubProjectNames,
   });
   if (stub.onlyStub) return;
-  if (!prepareLayoutAfterSharding) {
-    if (reporterAwaitsStacks && !runsSetupApart(process.argv)) {
-      stacksStarting = prepareBrowserStacks(config);
-      stacksStarting.catch(() => {});
-    } else {
-      await prepareBrowserStacks(config);
-    }
-  }
+  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
   return openCliTranspilerCache();
 }

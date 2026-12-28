@@ -21,17 +21,8 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
-When the hook starts the stacks in a run that has the shard reporter
-(`e2e/shard-reporter.ts`), it returns while they start, so they boot while
-Playwright loads the spec files; the shard reporter's `preprocess`, which
-Playwright awaits before it starts a worker, waits for them and their preflight
-and fails the run if either fails. A layout shard starts its stacks in that
-`preprocess` instead, after it assigns the rows. A run whose reporters leave
-out the shard reporter, UI mode and the test server wait for the stacks in the
-hook. Teardown waits for a start in flight, and no stack starts once teardown
-has begun.
 The hook also makes one directory for the run under the temporary directory,
-as it returns. Bun
+once its preflight has passed, or as it returns for servers you started. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
@@ -2424,12 +2415,10 @@ then. So a passing row still pays one picture for each page open at each context
 and keeps none of them.
 
 `globalSetup`:
-The setup hook normally starts the stacks, and the teardown hook stops them
-(e2e/global-setup.ts, e2e/global-teardown.ts). The stacks are checked before any row: by the
-setup hook, or by the shard reporter's `preprocess` in a run that has it. The Bazel release
-launchers own their stacks. The hook checks them but does not manage their lifetimes. A
-stub-only run and a run that reuses servers start no stack. A deployed run starts only its
-local fake services.
+The setup hook checks the stacks before any row (e2e/global-setup.ts). It normally starts them,
+and the teardown hook stops them (e2e/global-teardown.ts). The Bazel release launchers own
+their stacks. The hook checks them but does not manage their lifetimes. A stub-only run and a
+run that reuses servers start no stack. A deployed run starts only its local fake services.
 Before any of that, in every run, it builds the library every Chromium preloads (`projects`
 below) with `cc`, in a directory it makes for the run under the machine's temporary directory,
 which this user alone reads and no other run names; the teardown removes it. A machine without

@@ -4,12 +4,7 @@ import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
 import { titleSeparator } from "./configurations";
-import {
-  browserStacksReady,
-  markReporterWillAwaitStacks,
-  prepareBrowserStacks,
-  prepareLayoutAfterSharding,
-} from "./global-setup";
+import { prepareBrowserStacks, prepareLayoutAfterSharding } from "./global-setup";
 import { named, rowId, shownRow } from "./leg-rows";
 import {
   dependencyProjects,
@@ -157,9 +152,7 @@ export default class ShardReporter implements Reporter {
       readonly listsEveryCase?: boolean;
       readonly weightsFile?: string;
     } = {}
-  ) {
-    markReporterWillAwaitStacks();
-  }
+  ) {}
 
   printsToStdio(): boolean {
     return false;
@@ -174,7 +167,6 @@ export default class ShardReporter implements Reporter {
     suite: Suite;
     testRun: TestRun;
   }): Promise<void> {
-    await browserStacksReady();
     const shard = config.shard;
     if (!shard) return;
     testRun.skipSharding();

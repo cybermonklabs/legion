@@ -62,19 +62,6 @@ export function readsAsAnOption(token: string): boolean {
   return token.length > 1 && token.startsWith("-") && !/^-(\d+|\d*\.\d+)(e[+-]?\d+)?$/.test(token);
 }
 
-export function runsSetupApart(argv: readonly string[]): boolean {
-  let command: string | undefined;
-  for (let index = 2; index < argv.length; index += 1) {
-    const word = optionThatEnds(argv[index] ?? "");
-    if (word === undefined) continue;
-    if (word === "--") break;
-    if (/^--ui(?:-host|-port)?(?:=|$)/.test(word)) return true;
-    if (command === undefined && !readsAsAnOption(word)) command = word;
-    index += valuesTakenAt(argv, index);
-  }
-  return command === "test-server" || command === "run-test-mcp-server";
-}
-
 export function optionThatEnds(token: string): string | undefined {
   let word = token;
   while (word.length > 2 && word[1] !== "-" && readsAsAnOption(word)) {
