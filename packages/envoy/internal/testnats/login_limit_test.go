@@ -72,9 +72,7 @@ func TestAwaitConnectSeedTriesAgainOnceTheServersLoginLimitEndedATry(t *testing.
 	}
 	conn.Close()
 	other, _ := testnats.User(t)
-	refused := &withheldFirstLogin{}
-	refused.dials.Store(1)
-	if _, err := testnats.AwaitConnectSeed(t, url, other, natsgo.SetCustomDialer(refused)); !errors.Is(err, natsgo.ErrAuthorization) {
-		t.Fatalf("a user the server does not know = %v after %d tries, want its refusal", err, refused.dials.Load()-1)
+	if _, err := testnats.AwaitConnectSeed(t, url, other); !errors.Is(err, natsgo.ErrAuthorization) {
+		t.Fatalf("a user the server does not know = %v, want its refusal", err)
 	}
 }

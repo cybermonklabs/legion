@@ -251,7 +251,12 @@ func TestAuthCalloutOnTheHubServer(t *testing.T) {
 
 		t.Run("a token client is placed in the global account and its grant holds", func(t *testing.T) {
 			before := rig.requests.Load()
-			client, errs := connect(t, uri, "", natsgo.Token(sessionToken))
+			errs := make(chan error, 16)
+			// One try: a second login is a second callout request.
+			client, err := testnats.ConnectSeed(t, uri, "", natsgo.Token(sessionToken),
+				natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
 			rig.requireRequests(t, before+1, "a client that is no static user is sent to the callout")
 			sub, err := client.SubscribeSync(deliverS1)
 			require.NoError(t, err)
