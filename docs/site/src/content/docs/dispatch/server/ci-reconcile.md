@@ -305,7 +305,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Each record settles alone, and one can lack a failure that another holds; the [settlement contract](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/README.md#ci-check-settlement) says when.
   A write that fails is named at WARN, `ci reconcile did not land every write of a head's check runs`, with `record_changed`, whether the head's own record changed; the pass counts that record and reads the head again after the wait.
   A write that would take the record past its bound is refused whole: the store writes the record as it was, marked Overflowed, so the head never settles.
-  Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
+
+- Only a completed suite is recorded: a suite that is not completed can hold the head as a queued run does (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`), so one left queued with no run of its own would hold it for ever.
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.
   Only a suite whose App can hold a head is recorded, GitHub Actions' (App 15368) or one naming no App (`contracts.GithubSuiteCanHold`), as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
@@ -362,7 +363,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   When the pass reaches 30 seconds, the holder waits five seconds after releasing the lease before polling again.
   If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
   With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
-  It answers the verify requests in two groups, each oldest first:
+
+- The pass answers the verify requests in two groups, each oldest first:
   first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
   A head Dispatch holds no row of, or whose row it cannot read, counts as open, and every request of either group still gets its whole GitHub read.
   Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
