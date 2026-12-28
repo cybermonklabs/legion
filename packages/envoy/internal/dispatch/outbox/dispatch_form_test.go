@@ -232,57 +232,6 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 	}
 }
 
-// TestTheOutboxReadsEachFormAsTheSQLReadersDo holds the outbox's reading of a recorded subject
-// (sessionOfSubject, which nodeOfSubject reads) to model.SessionOfTopicSQL, which
-// the answers window and the census read the outbox's records through: a session's own topic and
-// Dispatch's form of its copy with no project, under keys of two, five and ten characters and one
-// with a digit after its first letter, and for a session id with an equals sign, each name the one
-// session both read; a malformed form, an owner's topic and the three other forms of a session's
-// copy (the broker's wake, the listener's notice and the merge-state copy) name none in either.
-func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	built := func(subject string, err error) string {
-		t.Helper()
-		if err != nil {
-			t.Fatalf("build a form of s1: %v", err)
-		}
-		return subject
-	}
-	for _, row := range []struct{ subject, session string }{
-		{contracts.LegacyAgentSubject("s1"), "s1"},
-		{dispatchForm(t, contracts.NoProject, "s1"), "s1"},
-		{dispatchForm(t, "TT", "s1"), "s1"},
-		{dispatchForm(t, "INFRA", "s1"), "s1"},
-		{dispatchForm(t, "ABCDEFGHIJ", "s1"), "s1"},
-		{dispatchForm(t, "A1", "s1"), "s1"},
-		{dispatchForm(t, "TT", "s=1"), "s=1"},
-		{"notifications.dispatch.agent.ABCDEFGHIJK.s1", ""},
-		{"notifications.dispatch.agent.T.s1", ""},
-		{"notifications.dispatch.agent.1T.s1", ""},
-		{"notifications.dispatch.agent.TT.s~1", ""},
-		{"notifications.dispatch.issue.T-1.comment.created", ""},
-		{built(native.BrokerWakeSubject("s1")), ""},
-		{built(native.NoticeSubject("TT", "s1")), ""},
-		{built(native.MergeStateSubject("acme", "widgets", "7", "s1")), ""},
-	} {
-		if outbox, ok := sessionOfSubject(row.subject); outbox != row.session || ok != (row.session != "") {
-			t.Errorf("the outbox reads %s as session %q (%t), want %q", row.subject, outbox, ok, row.session)
-		}
-		var read *string
-		if err := database.Pool.QueryRow(context.Background(), `select `+model.SessionOfTopicSQL("$1::text"), row.subject).Scan(&read); err != nil {
-			t.Fatalf("read the session %s names: %v", row.subject, err)
-		}
-		named := ""
-		if read != nil {
-			named = *read
-		}
-		if named != row.session {
-			t.Errorf("model.SessionOfTopicSQL reads %s as session %q, want %q", row.subject, named, row.session)
-		}
-	}
-}
-
 // TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing holds an event whose
 // refused_destinations hold Dispatch's form of s1's copy under a project to sending s1 nothing
 // again, on that form or on s1's own topic, which the session route names (the control: with

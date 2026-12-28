@@ -52,8 +52,8 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
-// person's words, takes its event's created_at and its subject's place among the event's sessions,
+// store may not import), each read by subjectnames.SessionOfSubject. A row is not written at the
+// commit, is of a person's words, takes its event's created_at and its subject's place among the event's sessions,
 // and leaves a row that stands as it is. An owner, role or intent subject, a session past
 // native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and an event whose
 // created_at is not finite give no row; such an event is logged once, by the batch that reads it,
@@ -334,7 +334,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := SessionOfSubject(subject.String)
+		session, ok := subjectnames.SessionOfSubject(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -373,10 +373,4 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// SessionOfSubject is subjectnames.SessionOfSubject, the session whose own subject the given subject
-// is.
-func SessionOfSubject(subject string) (string, bool) {
-	return subjectnames.SessionOfSubject(subject)
 }

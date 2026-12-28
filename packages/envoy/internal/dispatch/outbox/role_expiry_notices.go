@@ -492,11 +492,10 @@ func copyOfEvent(item contracts.Envelope, want bus.KeptCopyKind, sourceEventID, 
 func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role string) (eventType string, routed bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select type,
-			published_destinations && $2::text[] or exists (
-				select 1 from comment_fallback_copies where event_id = $1 and destination = any($2::text[])
-			)
+			exists (select 1 from unnest(published_destinations) as d(topic) where `+subjectnames.RoleClaimSQL("d.topic")+` = $2)
+			or exists (select 1 from comment_fallback_copies f where f.event_id = $1 and `+subjectnames.RoleClaimSQL("f.destination")+` = $2)
 		from events where id = $1
-	`, eventID, subjectnames.RoleForms(role)).Scan(&eventType, &routed)
+	`, eventID, role).Scan(&eventType, &routed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}

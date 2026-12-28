@@ -35,17 +35,22 @@ var sessionForms = []string{
 	contracts.LegacyAgentSubject(namedSession), contracts.AgentSubject("TEST", namedSession), native.DispatchAgentPrefix + "TEST." + namedSession,
 }
 
+var legionForms = []string{
+	contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion), contracts.RoleSubject("OTHER", namedLegion),
+}
+
 // TestEachReaderOfARecordedNameReadsBothForms holds each reader of a recorded name in the outbox to
 // one reading of a session's subject, whether it was recorded in the old form, under its project or
 // on Dispatch's form of the session's copy, and of a role's topic in the old form or under its
 // project: the delivered graph points its delivered_to at the session and at the role's claim (a
 // free-form role under a project being that project's own claim); an event recorded routed to
-// either form of a Legion role's topic was routed to the role, by its own record or by a fallback
-// row an older build left; an event that reached any form of a session's destination sends it
+// a Legion role's topic, under another project's name too, was routed to the role, by its own record
+// or by a fallback row an older build left; a destination in one form was reached by a copy recorded
+// in any other; an event that reached any form of a session's destination sends it
 // nothing again and owes it nothing; the publish of an event whose write recorded no recipients
 // writes the row of the session or the role for a copy an earlier batch recorded in any form, and
-// none for an address that batch was refused at; a comment's copy and a delivery intent's lane are
-// decided for the session their subject names; and a copy behind an earlier event that owes a role's
+// none for an address that batch was refused at; a delivery intent's lane is decided for the session
+// its subject names; and a copy behind an earlier event that owes a role's
 // topic waits for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
@@ -75,7 +80,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 	})
 
-	t.Run("an event routed to either form of a role's topic was routed to the role", func(t *testing.T) {
+	t.Run("an event routed to any form of a role's topic was routed to the role", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		database := storetest.Open(t)
@@ -84,7 +89,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."},
 		})
-		for _, form := range []string{contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion)} {
+		for _, form := range legionForms {
 			var published, fallback int64
 			if err := database.Pool.QueryRow(ctx, `
 				insert into events (type, actor, payload, notify, published_destinations, seq)
@@ -115,6 +120,22 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 		if routed, err := routedIn(ctx, database, unrouted.ID, namedLegion); err != nil || routed {
 			t.Errorf("control: event %d, routed to no role, reads as routed to %s (%v)", unrouted.ID, namedLegion, err)
+		}
+	})
+
+	t.Run("a destination in one form was reached by a copy recorded in any other", func(t *testing.T) {
+		t.Parallel()
+		for _, forms := range [][]string{sessionForms, legionForms} {
+			for _, bound := range forms {
+				for _, recorded := range forms {
+					if !reachedAddressee([]string{recorded}, destination{subject: bound}) {
+						t.Errorf("a copy recorded on %s does not read as reaching the destination %s", recorded, bound)
+					}
+				}
+			}
+		}
+		if reachedAddressee(legionForms, destination{subject: sessionForms[1]}) || reachedAddressee(sessionForms, destination{subject: legionForms[1]}) {
+			t.Error("control: a role's copies read as reaching a session, or a session's as reaching a role")
 		}
 	})
 
@@ -183,25 +204,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 					}
 				}
 			})
-		}
-	})
-
-	t.Run("a copy of a comment with delivery intents is decided for the session every form names", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.Open(t)
-		seedIssue(t, database, "T-1", nil)
-		target := "session:" + namedSession
-		seedDelivery(t, database, comment, target, namedSession, "sent")
-		for _, form := range sessionForms {
-			send := &chainSend{dest: destination{subject: form, postIntentComment: comment, postIntentTargets: []string{target}}}
-			state, err := decideIntentCopy(ctx, Deps{Store: database}, send)
-			if err != nil {
-				t.Fatalf("decide the copy to %s: %v", form, err)
-			}
-			if state != skipped {
-				t.Errorf("the copy to %s of a comment whose mention reached %s is decided %v, want it skipped", form, namedSession, state)
-			}
 		}
 	})
 
@@ -282,8 +284,8 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 // a batch's send to any form is stored under the old form's id, every form of one session's
 // destination goes on one chain, and what an event owes names the old form. An issue event keeps
 // one copy under each form of the issue's name, each under its own name's id, so a subscriber of
-// the project's issues receives it; and an event whose project-form copy was not recorded reached
-// sends that copy again.
+// the project's issues receives it; and an event recorded under one of the two names alone, as a
+// build before or after this one leaves it, sends the other and nothing on the recorded one.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -370,33 +372,42 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		}
 	})
 
-	t.Run("an issue event whose project-form copy was not reached sends it again", func(t *testing.T) {
+	t.Run("an issue event recorded under one form of the issue's name sends the other alone", func(t *testing.T) {
 		t.Parallel()
-		rig := newStoredCopyRig(t)
-		database := storetest.Open(t)
-		broker := events.NewBroker()
-		seedIssue(t, database, "TT-1", nil)
-		event := appendEvent(t, database, broker, model.Event{
-			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
-		})
-		old, project := contracts.LegacyDispatchIssueSubject("TT-1", event.Type), contracts.DispatchIssueSubject("TT", "TT-1", event.Type)
-		if _, err := database.Pool.Exec(context.Background(), `
-			update events set published_destinations = array[$2], attempt_count = 1 where id = $1
-		`, event.ID, old); err != nil {
-			t.Fatalf("record the old-form copy reached alone: %v", err)
+		const eventType = "message.created"
+		old, project := contracts.LegacyDispatchIssueSubject("TT-1", eventType), contracts.DispatchIssueSubject("TT", "TT-1", eventType)
+		if destinationKey(old) != ownerTopicKey || destinationKey(project) != ownerTopicKey {
+			t.Errorf("the issue's two names are ordered under %q and %q, want both under %q", destinationKey(old), destinationKey(project), ownerTopicKey)
 		}
-		stop := runOutbox(t, database, rig.client, broker)
-		defer stop()
-		waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
-		if reached, _ := publishedDestinations(t, database, event.ID); !slices.Equal(reached, []string{old, project}) {
-			t.Errorf("the event records %q reached, want %q", reached, []string{old, project})
-		}
-		if got := storedMsgIDs(t, rig.reader, old); len(got) != 0 {
-			t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), old)
-		}
-		if got, want := storedMsgIDs(t, rig.reader, project), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), project)}; !slices.Equal(got, want) {
-			t.Errorf("the stream holds the project-form copy under %q, want %q", got, want)
+		for _, row := range []struct{ recorded, owed string }{{old, project}, {project, old}} {
+			t.Run("recorded on "+row.recorded, func(t *testing.T) {
+				t.Parallel()
+				rig := newStoredCopyRig(t)
+				database := storetest.Open(t)
+				broker := events.NewBroker()
+				seedIssue(t, database, "TT-1", nil)
+				event := appendEvent(t, database, broker, model.Event{
+					IssueKey: new("TT-1"), Type: eventType, Actor: alice,
+					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
+				})
+				if _, err := database.Pool.Exec(context.Background(), `
+					update events set published_destinations = array[$2], attempt_count = 1 where id = $1
+				`, event.ID, row.recorded); err != nil {
+					t.Fatalf("record the copy on %s reached alone: %v", row.recorded, err)
+				}
+				stop := runOutbox(t, database, rig.client, broker)
+				defer stop()
+				waitFor(t, "the issue's event published", func() bool { return publishedAt(t, database, event.ID) != nil })
+				if reached, _ := publishedDestinations(t, database, event.ID); !slices.Equal(reached, []string{row.recorded, row.owed}) {
+					t.Errorf("the event records %q reached, want %q", reached, []string{row.recorded, row.owed})
+				}
+				if got := storedMsgIDs(t, rig.reader, row.recorded); len(got) != 0 {
+					t.Errorf("the stream holds %d copies on %s, which was reached before, want none", len(got), row.recorded)
+				}
+				if got, want := storedMsgIDs(t, rig.reader, row.owed), []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", event.ID), row.owed)}; !slices.Equal(got, want) {
+					t.Errorf("the stream holds the copy on %s under %q, want %q", row.owed, got, want)
+				}
+			})
 		}
 	})
 }

@@ -296,7 +296,7 @@ func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) gr
 }
 
 func nodeOfSubject(subject string) (kind, id string, ok bool) {
-	if session, found := sessionOfSubject(subject); found {
+	if session, found := subjectnames.AgentSession(subject); found {
 		return graphstore.KindSession, session, true
 	}
 	if role, found := subjectnames.RoleClaim(subject); found {

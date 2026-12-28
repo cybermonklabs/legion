@@ -66,7 +66,10 @@ const ownerTopicKey = "owner"
 // every key, where a send to any other key holds back that key alone (planChains,
 // chainSend.after).
 func destinationKey(subject string) string {
-	key := subjectnames.OldForm(subject)
+	return recordedKeyLane(subjectnames.OldForm(subject))
+}
+
+func recordedKeyLane(key string) string {
 	if strings.HasPrefix(key, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
@@ -430,10 +433,7 @@ func planChains(events []*batchEvent) []*chain {
 				hold.named[dest.key()] = struct{}{}
 			}
 			for key := range event.delivered {
-				if strings.HasPrefix(key, dispatchTopicPrefix) {
-					key = ownerTopicKey
-				}
-				hold.named[key] = struct{}{}
+				hold.named[recordedKeyLane(key)] = struct{}{}
 			}
 			unknown[event.owner] = append(unknown[event.owner], hold)
 		}

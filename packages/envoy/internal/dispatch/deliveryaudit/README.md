@@ -90,7 +90,7 @@ are the union of two sets:
   form, `notifications.agent.<id>` or `notifications.agent.<project>.<id>`, and by
   `notifications.dispatch.agent.<project>.<id>`, Dispatch's form of a session's copy with `_` for no
   project. A role topic names `role:<key>`, the key of the claim the listener reads it by: the bare
-  role for `notifications.role.<token>`, for a Legion role under its own project and for any role
+  role for `notifications.role.<token>`, for a Legion role under any project and for any role
   under `_`, and `<project>.<role>` for any other role under a project. A copy can be sent and not be
   there: a mention, a fallback copy that an older build held back, and a copy to a role whose subject
   is longer than 2,696 bytes.
@@ -114,13 +114,12 @@ mention and a session target are different rows, also when the role resolved to 
 
 A target's subject is the subject the outbox uses for it: `session:<id>` is
 `notifications.agent.<id>`, and `role:<token>` is `notifications.role.<token>`. A delivery a
-release records on Dispatch's form, `notifications.dispatch.agent.<project>.<id>`, addresses the
-same `session:<id>` target.
-Which subjects are Dispatch's form, and the session each names, is the Go grammar of
-`native.ParseDispatchAgentSubject` (`packages/envoy/listenerwire/native/subjects.go`), which
-`comments.sql` reads through the text of `subjectnames.DispatchFormSessionSQL`
-(`packages/envoy/internal/dispatch/subjectnames/subjectnames.go`).
-A subject outside that grammar addresses no session.
+release records on `notifications.agent.<project>.<id>`, or on Dispatch's form,
+`notifications.dispatch.agent.<project>.<id>`, addresses the same `session:<id>` target.
+`comments.sql` is a script `psql` runs, so it writes the rules of `internal/dispatch/subjectnames`
+a second time. Both are held to one table of names,
+`internal/dispatch/subjectnames/subjectnamestest`. A subject whose row there has no `Session` and no
+`Claim` addresses no target.
 
 ## `comments.csv` columns
 

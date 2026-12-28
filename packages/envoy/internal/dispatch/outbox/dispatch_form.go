@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-func sessionOfSubject(subject string) (string, bool) {
-	return subjectnames.AgentSession(subject)
-}
-
 func recordedKey(subject string) string {
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return subject

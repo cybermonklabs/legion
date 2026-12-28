@@ -24,8 +24,8 @@ import (
 // TestEachReaderOfARecordedNameReadsBothForms plants one session's delivery on each form of its
 // name, each on a server of its own: a person's comment whose comment.created event the outbox
 // recorded under the session's old-form agent subject, under its form under project TEST or on
-// Dispatch's form, beside an event the session wrote, which makes it known. The catch-up pass (store.CatchUpRecipients) writes the row of
-// event_recipients that the answers read finds it by.
+// Dispatch's form, beside an event the session wrote, which makes it known. The catch-up pass
+// (store.CatchUpRecipients) writes the row of event_recipients that the answers read finds it by.
 // GET /api/v1/agents/known and GET /api/v1/agents/{session_id}/answers answer each the same, and
 // the answers list the comment.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
@@ -68,6 +68,9 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		if known.Code != http.StatusOK || answers.Code != http.StatusOK {
 			t.Fatalf("with the comment recorded under %s: agents known %d %s, answers %d %s, want 200 each",
 				form, known.Code, known.Body.String(), answers.Code, answers.Body.String())
+		}
+		if known := askKnownSessions(t, handler, session); len(known) != 1 || known[0].SessionID != session {
+			t.Errorf("with the comment recorded under %s, agents known answers %+v, want %s alone", form, known, session)
 		}
 		var listed displaymodel.SessionAnswersResponse
 		if err := json.Unmarshal(answers.Body.Bytes(), &listed); err != nil {

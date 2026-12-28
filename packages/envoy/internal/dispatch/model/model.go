@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -3145,18 +3144,6 @@ func DeliveryTaken(state string) bool {
 // 20261125131000, and events_person_words_published, 20261223090103): a change of this list is a
 // new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
-
-// DispatchFormSessionSQL is subjectnames.DispatchFormSessionSQL, the session that Dispatch's form of
-// a session's copy names.
-func DispatchFormSessionSQL(subject string) string {
-	return subjectnames.DispatchFormSessionSQL(subject)
-}
-
-// SessionOfTopicSQL is subjectnames.AgentSessionSQL, the session that a topic the outbox recorded
-// names on any form of a session's copy.
-func SessionOfTopicSQL(topic string) string {
-	return subjectnames.AgentSessionSQL(topic)
-}
 
 // PersonWordsSQL is the actor-and-type condition that the partial indexes PersonWordsEventTypesSQL's
 // doc names share, over the events row named alias: a person's event of one of its types

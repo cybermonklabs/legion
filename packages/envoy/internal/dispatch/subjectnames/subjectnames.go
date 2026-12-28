@@ -82,18 +82,6 @@ func RoleClaim(subject string) (string, bool) {
 	return claim.Key, true
 }
 
-// RoleForms is every role topic a build can record for the claim key: the topic of the key itself
-// and, for a bare key, the role under the project it works for (contracts.RoleProject, NoProject
-// for a free-form role). A Legion role named under another project or under NoProject is left out:
-// RoleClaimOf refuses it and the listener's role lane drops it, so no build records one.
-func RoleForms(key string) []string {
-	forms := []string{contracts.RoleTopicPrefix + key}
-	if !strings.Contains(key, ".") {
-		forms = append(forms, contracts.RoleSubject(contracts.RoleProject(key), key))
-	}
-	return forms
-}
-
 var projectKey = strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$")
 
 func prefixPattern(prefix string) string {
@@ -125,12 +113,13 @@ func AgentSessionSQL(expr string) string {
 // after the prefix is the role itself. Two tokens whose first is NoProject or a project key give
 // the bare role when the first is NoProject or the role is a Legion role whose token is a project's
 // (contracts.RoleProject), and <project>.<role> otherwise. Any other shape is the name after the
-// prefix, as contracts.CanonicalRole reads it.
+// prefix, as contracts.CanonicalRole reads it. The token is matched in lower case, since upper()
+// follows the database's locale.
 func RoleClaimSQL(expr string) string {
 	prefix := prefixPattern(contracts.RoleTopicPrefix)
 	name := `regexp_replace(` + expr + `, '` + prefix + `', '')`
 	first, role := `split_part(`+name+`, '.', 1)`, `split_part(`+name+`, '.', 2)`
-	legionRole := `(` + role + ` ~ '^legion-[a-z0-9]+-.' and upper(split_part(` + role + `, '-', 2)) ~ '` + contracts.ProjectKeyPattern + `')`
+	legionRole := role + ` ~ '^legion-` + strings.ToLower(projectKey) + `-.'`
 	return `(case
 		when ` + expr + ` !~ '` + prefix + `' or ` + name + ` = '' or ` + name + ` ~ '[*>]' then null
 		when ` + name + ` ~ '^(` + contracts.NoProject + `|` + projectKey + `)\.[^.]+$'

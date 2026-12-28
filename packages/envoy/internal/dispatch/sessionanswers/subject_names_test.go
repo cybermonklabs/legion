@@ -10,85 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-// TestTheNameReadersAndTheirSQLAgree holds each reader of a recorded name in Go and its SQL twin
-// to the same name for the same subject, the twin run on Postgres over the subject bound as a
-// parameter: a session's agent subject in the old form, under a project and under NoProject, and
-// Dispatch's form of its copy, name the session (subjectnames.AgentSession, AgentSessionSQL), and a
-// subject with more tokens, an empty session, a wildcard session, a malformed form or another family
-// names none; each role row of
-// subjectnames' TestTheRoleReaderReadsTheClaimKey names the claim the listener reads it by, or
-// none (subjectnames.RoleClaim, RoleClaimSQL).
-func TestTheNameReadersAndTheirSQLAgree(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	const session, legion, freeForm = "session-named", "legion-test-x-planner", "lead-reviewer"
-	type reader struct {
-		name string
-		goes func(string) (string, bool)
-		sql  func(string) string
-	}
-	agent := reader{"the agent subject's session", subjectnames.AgentSession, subjectnames.AgentSessionSQL}
-	role := reader{"the role topic's claim", subjectnames.RoleClaim, subjectnames.RoleClaimSQL}
-	for _, row := range []struct {
-		reader  reader
-		subject string
-		want    string
-		names   bool
-	}{
-		{agent, contracts.LegacyAgentSubject(session), session, true},
-		{agent, contracts.AgentSubject("TEST", session), session, true},
-		{agent, contracts.AgentSubject(contracts.NoProject, session), session, true},
-		{agent, contracts.AgentTopicPrefix + "*." + session, session, true},
-		{agent, native.DispatchAgentPrefix + "TEST." + session, session, true},
-		{agent, native.DispatchAgentPrefix + contracts.NoProject + "." + session, session, true},
-		{agent, native.DispatchAgentPrefix + "TEST." + strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("s", native.NativeSessionIDMaxBytes), true},
-		{agent, native.DispatchAgentPrefix + "TEST." + strings.Repeat("s", native.NativeSessionIDMaxBytes+1), "", false},
-		{agent, native.DispatchAgentPrefix + "test." + session, "", false},
-		{agent, native.DispatchAgentPrefix + "TEST.bad~session", "", false},
-		{agent, native.DispatchAgentPrefix + "TEST." + session + ".more", "", false},
-		{agent, contracts.AgentTopicPrefix + "INFRA.a.b", "", false},
-		{agent, contracts.AgentTopicPrefix, "", false},
-		{agent, contracts.AgentTopicPrefix + "INFRA.", "", false},
-		{agent, contracts.AgentTopicPrefix + ">", "", false},
-		{agent, contracts.DispatchIssueSubject("TEST", "TEST-1", "comment.created"), "", false},
-		{role, contracts.RoleTopicPrefix + legion, legion, true},
-		{role, contracts.RoleSubject("TEST", legion), legion, true},
-		{role, contracts.RoleTopicPrefix + freeForm, freeForm, true},
-		{role, contracts.RoleSubject(contracts.NoProject, freeForm), freeForm, true},
-		{role, contracts.RoleSubject("PRIV", freeForm), "PRIV." + freeForm, true},
-		{role, contracts.RoleSubject("OTHER", legion), legion, true},
-		{role, contracts.RoleTopicPrefix + "*", "", false},
-		{role, contracts.RoleSubject("TEST", ">"), "", false},
-		{role, contracts.RoleTopicPrefix, "", false},
-	} {
-		t.Run(row.reader.name+" of "+row.subject, func(t *testing.T) {
-			t.Parallel()
-			got, names := row.reader.goes(row.subject)
-			if got != row.want || names != row.names {
-				t.Errorf("in Go, %s of %q is %q, %v, want %q, %v", row.reader.name, row.subject, got, names, row.want, row.names)
-			}
-			var read *string
-			if err := database.Pool.QueryRow(t.Context(), `select `+row.reader.sql(`$1::text`), row.subject).Scan(&read); err != nil {
-				t.Fatalf("read %s of %q in SQL: %v", row.reader.name, row.subject, err)
-			}
-			if (read != nil) != row.names || (read != nil && *read != row.want) {
-				t.Errorf("in SQL, %s of %q is %s, want %q, %v", row.reader.name, row.subject, quoted(read), row.want, row.names)
-			}
-		})
-	}
-}
-
-func quoted(value *string) string {
-	if value == nil {
-		return "null"
-	}
-	return `"` + *value + `"`
-}
 
 // TestEachReaderOfARecordedNameReadsBothForms records a person's comments as an older build's outbox
 // published them, with no row of event_recipients: one copy of the session's under its old-form

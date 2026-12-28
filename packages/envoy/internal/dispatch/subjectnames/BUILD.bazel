@@ -15,9 +15,10 @@ go_test(
     name = "subjectnames_test",
     size = "small",
     srcs = ["subjectnames_test.go"],
-    embed = [":subjectnames"],
+    services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/listenerwire/native",
+        ":subjectnames",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
     ],
 )

@@ -163,8 +163,7 @@ readings as (
                    then 'role:' || case
                        when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
                             and (split_part(d.name, '.', 1) = '_'
-                                 or (split_part(d.name, '.', 2) ~ '^legion-[a-z0-9]+-.'
-                                     and upper(split_part(split_part(d.name, '.', 2), '-', 2)) ~ '^[A-Z][A-Z0-9]{1,9}$'))
+                                 or split_part(d.name, '.', 2) ~ '^legion-[a-z][a-z0-9]{1,9}-.')
                            then split_part(d.name, '.', 2)
                        else d.name
                    end
