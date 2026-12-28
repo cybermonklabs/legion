@@ -138,8 +138,8 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
 
 const textVersionsOpenWritersQuery = `
-with inserters as materialized (
-       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
+with writers as materialized (
+       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      in_transaction as materialized (
        select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
@@ -151,7 +151,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
    and ` + ClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
-            else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
+            else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
 const textVersionsFillWindow = 5000
@@ -187,7 +187,7 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	}
 	var oldestOpen *time.Time
 	var unreadable bool
-	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery).Scan(&oldestOpen, &unreadable); err != nil {
+	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery, "INSERT").Scan(&oldestOpen, &unreadable); err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
 	}
 	if unreadable {
