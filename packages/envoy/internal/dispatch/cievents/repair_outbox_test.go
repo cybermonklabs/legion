@@ -61,6 +61,84 @@ func TestAStoredAnswerTheBrokerRefusesDoesNotHoldBackTheOthers(t *testing.T) {
 	}
 }
 
+// Stored answers the broker refuses hold back no other repository's answer past one pass. Each read
+// stops before its publish, and the refused repositories' answers are the older.
+//   - acme's three answers are refused: the pass tries one of them, its other two wait with it, and
+//     the pass publishes delta's.
+//   - acme's, beta's and gamma's answers are refused: the pass stops after three refusals in a row,
+//     as when the broker refuses every publish, and delta's waits; once the refused answers' retry
+//     waits pass, the next pass publishes delta's first, as its publish never failed.
+//
+// The control: a replay that tries each refused answer in turn stops at acme's third and leaves
+// delta's unpublished; one that takes the oldest answers first, whatever their failures, tries the
+// three refused repositories again on the pass after their waits and leaves delta's unpublished.
+func TestRefusedStoredAnswersHoldBackNoOtherRepositoryPastAPass(t *testing.T) {
+	t.Parallel()
+	type refusedAccount struct {
+		name    string
+		objects int
+	}
+	for _, row := range []struct {
+		name    string
+		refused []refusedAccount
+		passes  int
+	}{
+		{"one repository's three answers", []refusedAccount{{"acme", 3}}, 1},
+		{"three repositories' answers", []refusedAccount{{"acme", 1}, {"beta", 1}, {"gamma", 1}}, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			var accounts []*budgetAccount
+			refused, stored := map[string]bool{}, 1
+			for i, a := range row.refused {
+				accounts = append(accounts, &budgetAccount{name: a.name, id: int64(101 + i), objects: a.objects, used: 1, reset: reset})
+				refused[contracts.GithubCIRepairSubject(a.name, "app")] = true
+				stored += a.objects
+			}
+			delta := &budgetAccount{name: "delta", id: 109, objects: 1, used: 1, reset: reset}
+			accounts = append(accounts, delta)
+			rig := newBudgetRig(t, budgetSetup{}, accounts...)
+			for _, a := range accounts {
+				rig.seen(a)
+			}
+			rig.step.ReadPace = time.Millisecond
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+			rig.step.stopBeforePublish = nil
+			if rows := rig.outboxRows(""); rows != stored {
+				t.Fatalf("the first pass left %d stored answers, want %d", rows, stored)
+			}
+			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '1 minute' where repo <> 'delta/app'`)
+			tried := map[string]int{}
+			rig.step.publishRefused = func(subject string) error {
+				if !refused[subject] {
+					return nil
+				}
+				tried[subject]++
+				return errors.New("the broker refuses the subject")
+			}
+			for pass := range row.passes {
+				if pass > 0 {
+					rig.exec(`update ci_repair_outbox set retry_at = now()`)
+				}
+				clear(tried)
+				rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+				for subject, n := range tried {
+					if n != 1 {
+						t.Fatalf("pass %d tried the refused subject %s %d times, want once: its other answers wait with it",
+							pass+1, subject, n)
+					}
+				}
+			}
+			if n := rig.storedAnswers(delta.name); n != 1 {
+				t.Fatalf("after %d passes the broker holds %d of delta's answers, want its one answer published", row.passes, n)
+			}
+		})
+	}
+}
+
 // A stored answer that does not decode is set aside: no later pass selects it again, so such rows
 // cannot fill a pass's batch, and its claim gets back a lease from when it was stored, so its object
 // is read once more once the lease lapses. acme's object is read and the read stops before its
