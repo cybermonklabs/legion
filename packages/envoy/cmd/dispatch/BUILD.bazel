@@ -917,6 +917,15 @@ _MEMORY_STORED_PARTS = {
 }
 
 # keep
+_MEMORY_PARTS_OF_SEVERAL_SHAPES = [
+    "dispatch_memory_write_limits_breaks_code_test",
+    "dispatch_memory_stored_tables_links_test",
+    "dispatch_memory_stored_breaks_images_spans_test",
+    "dispatch_memory_stored_delimiters_footnotes_test",
+    "dispatch_memory_stored_escapes_test",
+]
+
+# keep
 go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
@@ -969,6 +978,7 @@ go_test_part(
     deadline = 60,
     services = ["postgres_large"],
     shared = True,
+    tags = ["cpu:3"],
 )
 
 # keep
@@ -985,6 +995,7 @@ go_test_part(
         deadline = 60,
         services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres"],
         shared = True,
+        tags = ["cpu:3"],
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"
@@ -1004,11 +1015,12 @@ go_test_part(
         deadline = 60,
         services = [service],
         shared = True,
+        tags = ["cpu:3" if name in _MEMORY_PARTS_OF_SEVERAL_SHAPES else cpu],
     )
-    for parts, service in [
-        (_FULL_MARGIN_MEMORY_HEAVIEST_PARTS, "postgres_large"),
-        (_MEMORY_WRITE_LIMIT_PARTS, "postgres"),
-        (_MEMORY_STORED_PARTS, "postgres_large"),
+    for parts, service, cpu in [
+        (_FULL_MARGIN_MEMORY_HEAVIEST_PARTS, "postgres_large", "cpu:3"),
+        (_MEMORY_WRITE_LIMIT_PARTS, "postgres", "cpu:2"),
+        (_MEMORY_STORED_PARTS, "postgres_large", "cpu:2"),
     ]
     for name, case in parts.items()
 ]
