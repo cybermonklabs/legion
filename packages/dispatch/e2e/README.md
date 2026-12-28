@@ -601,7 +601,7 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_saved_edit_recovery` | Removed and hidden documents, rollback, and login isolation, with v40.2.0 |
 | `e2e_cross_build_previous_before_comment_body` | Comment edits (a)–(d), with v35.150.1 |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
-| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
+| `e2e_cross_build_previous_stale_reconnect` | The earlier page's reconnect after restore and a separate explicit count-zero upgrade |
 | `e2e_cross_build_previous_returning_tab` | Returning after restore, returning while deleted, and writing at count 0 |
 | `e2e_cross_build_previous_safe_delete` | The current page and callers without a page build |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
