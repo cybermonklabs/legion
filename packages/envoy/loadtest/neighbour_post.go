@@ -17,6 +17,7 @@ func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 		"A database's CPU is its share of the instance's work times the instance's CPU, its share from %s.",
 		run.ProfileSHA256, first, first+n-1, run.Hour.Format(time.RFC3339), run.Multiple, run.WindowStart.Format(time.RFC3339), run.WindowEnd.Format(time.RFC3339), f.VCPUs, f.ShareSource)
 	md.line("Each series is read in full clock minutes: a sample that covers parts of two minutes is shared out between them by time.")
+	renderNeighbourCalls(&md, run)
 	renderNeighbourFactors(&md, run)
 	renderNeighbourCalibration(&md, f)
 	renderNeighbourWorkCost(&md, f)
@@ -38,6 +39,33 @@ func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 	return md.String()
 }
 
+func renderNeighbourCalls(md *markdown, run neighbourFile) {
+	first, n := run.StartMinute, neighbourWindowMinutes(run.StartMinute, run.Minutes)
+	md.line("\n## Calls and transactions\n")
+	md.line("Production's records count more calls than they name statements of. The load sends those too, as many as production counts as utility calls as the start and the end of a transaction and the rest as reads of one row by its key. "+
+		"What they read in production, and how they are grouped, is an assumption. "+
+		"Each other statement of the load is a transaction of its own, so a database can have more transactions than production's. Each figure is a mean second of %s.\n", neighbourWindowSpan(run.StartMinute, run.Minutes))
+	x := fmt.Sprintf("x%g", run.Multiple)
+	md.header("Database", "Production's calls "+x, "Sent", "Of them unnamed", "Production's transactions "+x, "Sent")
+	for _, d := range run.Databases {
+		var calls, transactions, sent, unnamed, sentTransactions float64
+		for m := first; m < first+n; m++ {
+			calls, transactions = calls+d.CallsTarget[m], transactions+d.TransactionsTarget[m]
+			for _, s := range d.Statements {
+				sent += float64(s.Sent[m])
+				if s.Transactions == nil {
+					sentTransactions += float64(s.Sent[m])
+				} else {
+					unnamed += float64(s.Sent[m])
+					sentTransactions += float64(s.Transactions[m])
+				}
+			}
+		}
+		mean := func(v float64) string { return fmt.Sprintf("%.1f", v/float64(60*n)) }
+		md.row(d.Name, mean(calls), mean(sent), mean(unnamed), mean(transactions), mean(sentTransactions))
+	}
+}
+
 func renderNeighbourFactors(md *markdown, run neighbourFile) {
 	if run.Trial == nil {
 		return
@@ -50,14 +78,26 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 	}
 	md.line("\n## The reads' factors\n")
 	md.line("The reads of the other databases run at another number of calls than %g times production's, each database's by one factor of its own, the same in every run of this profile: %s. "+
-		"Within the hour, the reads of a minute change by %+.1f%% to %+.1f%% beside that, so that the minute, its writes included, costs production's CPU there and not only its work. "+
+		"Within the hour, the reads of a minute change by %+.1f%% to %+.1f%% beside that, so that the minute, its writes and unnamed calls included, costs production's CPU there and not only its work. "+
 		"Their writes run at %g times production's. "+
-		"Each factor aims its database's work, its writes' included, at %g of production's at the multiple, by what its calls took in %s of the trial %s (sha256 %s, of the profile %s), the minutes after the tables were in memory.\n",
+		"Each factor aims its database's work, its writes' and unnamed calls' included, at %g of production's at the multiple, by what its calls took in %s of the trial %s (sha256 %s, of the profile %s), the minutes after the tables were in memory.\n",
 		run.Multiple, strings.Join(factors, ", "), 100*least, 100*most, run.Multiple, t.Aim, neighbourWindowSpan(t.FactorStartMinute, t.FactorMinutes), t.File, t.SHA256, t.ProfileSHA256)
-	md.header("Database", "Reads' factor", "Share of the neighbours' work", "Work target in those minutes, s/s", "Work, s/s", "Its writes' part of that, s/s", "CPU, s/s", "Blocks a call in the trial, of production's", "Ruling")
+	md.header("Database", "Reads' factor", "Share of the neighbours' work", "Work target in those minutes, s/s", "Work, s/s", "Its writes' and unnamed calls' part of that, s/s", "CPU, s/s", "Blocks a call in the trial, of production's", "Ruling")
 	for _, d := range t.Databases {
 		md.row(d.Name, fmt.Sprintf("%.3f", d.Factor), neighbourPercent(d.WorkShare), fmt.Sprintf("%.3f", d.WorkTarget), fmt.Sprintf("%.3f", d.Work), fmt.Sprintf("%.3f", d.WritesWork), fmt.Sprintf("%.3f", d.CPU),
 			fmt.Sprintf("%.3f", d.Blocks.OfProduction), mdCell(d.Ruling))
+	}
+	if r := t.Raised; r != nil {
+		var costs []string
+		for _, f := range r.ForecastBefore {
+			i := slices.IndexFunc(run.Groups, func(g neighbourGroup) bool { return g.Name == f.Group })
+			target := run.Groups[i].CPUTarget.sum() / 60
+			costs = append(costs, fmt.Sprintf("%s's %.3f CPU s/s of a target of %.3f", f.Group, f.Hour*target, target))
+		}
+		md.line("\n## The common share of the reads\n")
+		md.line("With each database's work and calls at %g times production's, the hour's CPU was forecast below its target: %s. "+
+			"So every read runs %.3f times as often again, one common share, at most %g, that brings the forecast to %g of the targets together. "+
+			"That share is no part of a database's factor.\n", run.Multiple, strings.Join(costs, "; "), r.Share, neighbourCommonShareMost, neighbourTrialAim)
 	}
 	renderNeighbourFit(md, run)
 }

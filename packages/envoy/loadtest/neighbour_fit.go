@@ -18,6 +18,8 @@ import (
 const (
 	neighbourFitRuns      = 4
 	neighbourFitTolerance = 0.1
+	// neighbourCommonShareMost is the most that every read may rise by to bring the CPU to its target.
+	neighbourCommonShareMost = 1.3
 )
 
 // neighbourLimitSlack is what rounding may leave a figure past a limit that it was set to meet.
@@ -83,6 +85,13 @@ type neighbourLowered struct {
 	Databases      []neighbourMissingWork `json:"databases"`
 	Missing        float64                `json:"missing_work_s_per_s"`
 	MissingShare   float64                `json:"missing_work_share"`
+}
+
+// neighbourRaised is the one share that every read was raised by, beside its database's factor, and the
+// forecast without it, with each database's work and calls at production's own.
+type neighbourRaised struct {
+	Share          float64             `json:"common_share"`
+	ForecastBefore []neighbourForecast `json:"forecast_before"`
 }
 
 type neighbourMissingWork struct {
@@ -228,6 +237,7 @@ func (t *neighbourTrial) fit(p neighbourProfile) {
 		}
 	}
 	f.NoFit = strings.Join(why, "; ")
+	t.forecast(p)
 	for _, g := range neighbourGroupCosts(p, func(d neighbourDatabase) neighbourMinutes {
 		cost := d.workTarget().scaled(f.WorkCPU)
 		for m, calls := range d.Target.Calls {
@@ -306,35 +316,34 @@ func (t *neighbourTrial) productionOutside() string {
 }
 
 // lower multiplies every factor above neighbourFactorMost that no ruling keeps, a small database's too,
-// by the largest one share that brings the forecast within its limits, which is linear in that share.
+// by the largest one share that brings the forecast within its limits.
 // It changes nothing and gives false where no share does, or where one takes a factor below its bound.
 func (t *neighbourTrial) lower(p neighbourProfile) bool {
 	whole, before := slices.Clone(t.Databases), t.Forecast
 	lowers := func(d neighbourTrialDatabase) bool { return d.Factor > neighbourFactorMost && d.Ruling == "" }
-	at := func(share float64) {
+	within := func(share float64) bool {
 		for i, d := range whole {
 			if lowers(d) {
 				t.Databases[i].Factor, t.Databases[i].MinuteFactors = share*d.Factor, d.MinuteFactors.scaled(share)
 			}
 		}
 		t.forecast(p)
+		return !slices.ContainsFunc(t.Forecast, neighbourForecast.over)
 	}
-	at(0)
-	share := 1.0
-	for i, none := range t.Forecast {
-		least, most := none.shares(), before[i].shares()
-		for j := range most {
-			if most[j] > 1+neighbourCPUTolerance {
-				share = min(share, (1+neighbourCPUTolerance-least[j])/(most[j]-least[j]))
-			}
+	share, above := 0.0, 1.0
+	for range 50 {
+		if mid := (share + above) / 2; within(mid) {
+			share = mid
+		} else {
+			above = mid
 		}
 	}
-	at(max(0, share))
+	within(share)
 	if slices.ContainsFunc(t.Forecast, func(f neighbourForecast) bool { return f.over() || f.least() < 1 }) ||
 		slices.ContainsFunc(t.Databases, func(d neighbourTrialDatabase) bool {
 			return d.WorkShare >= neighbourFactorWorkShare && d.Ruling == "" && d.Factor < neighbourFactorLeast
 		}) {
-		at(1)
+		within(1)
 		return false
 	}
 	low := &neighbourLowered{Share: share, ForecastBefore: before}
@@ -355,6 +364,79 @@ func (t *neighbourTrial) lower(p neighbourProfile) bool {
 	low.MissingShare = ratio(low.Missing, all)
 	t.Lowered = low
 	return true
+}
+
+// raise takes a load that would fall short of a group's target to neighbourTrialAim of all the targets
+// together: each database's work goes to production's own, and then every read rises by one share. That
+// share is no part of a factor. Where the load stays short, notRaised says why.
+func (t *neighbourTrial) raise(p neighbourProfile) {
+	t.Raised, t.notRaised = nil, ""
+	if t.FactorMinutes < neighbourInMemoryMinutes || t.forecasts(func(f neighbourForecast) bool { return f.least() < 1 }) == "" {
+		return
+	}
+	switch {
+	case t.Fit == nil:
+		t.notRaised = "a common share of the reads needs a fit, and the trial holds " + t.missingRuns(p)
+		return
+	case t.Fit.NoFit != "":
+		t.notRaised = "a common share of the reads needs a fit, and the runs alone give no fit"
+		return
+	}
+	up := *t
+	up.Databases, up.Aim = slices.Clone(t.Databases), 1
+	if err := up.setFactors(p); err != nil {
+		t.notRaised = err.Error()
+		return
+	}
+	whole, before := slices.Clone(up.Databases), up.Forecast
+	at := func(share float64) float64 {
+		for i, d := range whole {
+			up.Databases[i].MinuteFactors = d.MinuteFactors.scaled(share)
+		}
+		up.forecast(p)
+		return neighbourForecastOfAll(p, up.Forecast)
+	}
+	none := at(0)
+	share := (neighbourTrialAim - none) / (at(1) - none)
+	if share > neighbourCommonShareMost+neighbourLimitSlack {
+		t.notRaised = fmt.Sprintf("at production's own work and calls it is %s, so all reads would have to rise by a common share of %.3f, above %g", neighbourForecastsText(before), share, neighbourCommonShareMost)
+		return
+	}
+	at(share)
+	if bad := up.forecasts(func(f neighbourForecast) bool { return f.over() || f.least() < 1 }); bad != "" {
+		t.notRaised = fmt.Sprintf("a common share of %.3f of the reads leaves a group outside its limits: %s", share, bad)
+		return
+	}
+	up.Raised = &neighbourRaised{Share: share, ForecastBefore: before}
+	*t = up
+}
+
+// neighbourForecastOfAll is the hour's CPU of every group together, of their targets.
+func neighbourForecastOfAll(p neighbourProfile, forecasts []neighbourForecast) float64 {
+	var cpu, target float64
+	for _, f := range forecasts {
+		i := slices.IndexFunc(p.Groups, func(g neighbourGroup) bool { return g.Name == f.Group })
+		cpu, target = cpu+f.Hour*p.Groups[i].CPUTarget.sum(), target+p.Groups[i].CPUTarget.sum()
+	}
+	return ratio(cpu, target)
+}
+
+// commonShare is what every read is raised by beside its database's factor.
+func (t *neighbourTrial) commonShare() float64 {
+	if t == nil || t.Raised == nil {
+		return 1
+	}
+	return t.Raised.Share
+}
+
+// fitted is what the whole instance would spend on that work and those calls a second, by the fit.
+func (t *neighbourTrial) fitted(work, calls float64) float64 {
+	return t.Idle.CPU + t.Fit.WorkCPU*work + t.Fit.CallCPU*calls
+}
+
+func (r neighbourRaised) String() string {
+	return fmt.Sprintf("with each database's work and calls at production's own the hour's CPU would be %s, so all reads are raised by one common share of %.3f, which is no part of a factor",
+		neighbourForecastsText(r.ForecastBefore), r.Share)
 }
 
 func (t neighbourTrial) fitLine() string {
@@ -404,6 +486,12 @@ func (t *neighbourTrial) fitFigures() map[string]float64 {
 		what := "the cost of " + c.Group + "'s own work and calls"
 		shares(what, c.neighbourForecast)
 		out[what+", every minute's together,"] = c.CPU.sum()
+	}
+	if r := t.Raised; r != nil {
+		out["the common share of every read"] = r.Share
+		for _, f := range r.ForecastBefore {
+			shares(f.Group+"'s forecast without the common share", f)
+		}
 	}
 	if l := t.Lowered; l != nil {
 		out["the common share"], out["the missing work"], out["the missing work's share"] = l.Share, l.Missing, l.MissingShare

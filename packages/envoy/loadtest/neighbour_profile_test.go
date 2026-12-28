@@ -120,6 +120,8 @@ var neighbourTestStatements = map[string]string{
 	"d1": "select key from issues where key = $1",
 }
 
+var neighbourTestExec = map[string]float64{"dispatch": 4e6, "broker": 1.2e6, "legion_infra": 2e6, "legion_bet_v2": 2e6, "legion_linux_k8s": 1e6, "postgres": 0}
+
 func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) string {
 	t.Helper()
 	f := newStoredTestFixture(t)
@@ -128,7 +130,7 @@ func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) s
 	for i := range 60 {
 		f.files[neighbourSeriesCPUUsage][0]["points"].([]map[string]any)[179-i]["value"] = map[string]any{"doubleValue": 900.0}
 	}
-	exec := map[string]float64{"dispatch": 4e6, "broker": 1.2e6, "legion_infra": 2e6, "legion_bet_v2": 2e6, "legion_linux_k8s": 1e6, "postgres": 0}
+	exec := neighbourTestExec
 	for _, db := range slices.Sorted(maps.Keys(exec)) {
 		user := map[string]string{"user": db}
 		f.insights(neighbourSeriesAggExec, db, user, everyMinute(exec[db]))

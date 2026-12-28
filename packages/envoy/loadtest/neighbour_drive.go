@@ -52,7 +52,10 @@ func runNeighbourDrive(args []string) error {
 neighbour load of the profile on the test-owned databases loadgen neighbour-seed made: each
 database's statements (own, borrowed or fitted; an idle database runs none) and its writes, open
 loop, each at its calls in each selected minute of the profile's replayed hour, a read's with its
-database's factor in them where a trial set one (neighbour-profile -trial). With -start-minute S
+database's factor in them where a trial set one (neighbour-profile -trial), and the calls that
+production makes of the database beyond those (unnamed): half of its utility calls are
+transactions, each a start and an end around reads of one row by its key, and for each transaction
+that production has beyond these and the statements one such read runs alone. With -start-minute S
 and -minutes W, profile minute m runs in window minute m-S; 0 minutes means the rest of the hour.
 The measured window starts as the warm-up ends: -warmup after the schedule's start, or
 with -warmup-end-file at the first look for that file, every `+endFilePoll.String()+` from -warmup-min on,
@@ -184,10 +187,13 @@ type neighbourDriven struct {
 	run        neighbourDatabaseRun
 }
 
+// neighbourDrivenStatement sends s as often as calls says in each minute, or, of the unnamed calls, as
+// many units.
 type neighbourDrivenStatement struct {
 	s       neighbourStatement
 	draw    neighbourDraw
 	write   *neighbourWrite
+	unnamed *neighbourUnnamed
 	calls   neighbourMinutes
 	mu      sync.Mutex
 	run     neighbourStatementRun
@@ -396,21 +402,107 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	}
 	d.statements = append(d.statements, writes...)
 	d.run.WritesNotRun = notRun
+	unnamed, err := neighbourUnnamedCalls(ctx, conn, d)
+	if err != nil {
+		return d, err
+	}
+	if unnamed != nil {
+		d.statements = append(d.statements, unnamed)
+	}
 	return d, nil
 }
 
-func neighbourFittedStatements(ctx context.Context, conn *pgx.Conn, db neighbourDatabase) ([]neighbourStatement, error) {
-	var table, key string
-	err := conn.QueryRow(ctx, `select format('%I.%I', n.nspname, c.relname), a.attname from pg_index i
+const neighbourOriginUnnamed = "unnamed"
+
+// neighbourUnnamed is, in each minute, the calls that production makes of a database beyond those of
+// its statements: the transactions, each with a start and an end that are calls of their own, the reads
+// inside them, and the reads that run alone.
+type neighbourUnnamed struct{ transactions, inside, alone neighbourMinutes }
+
+// unit is the i-th thing sent in a minute, or in a mean minute of the hour outside the measured window:
+// one read, or a transaction and the reads inside it, each spread evenly over the minute.
+func (u neighbourUnnamed) unit(measured bool, m, i int) (reads int, transaction bool) {
+	at := func(v neighbourMinutes) float64 {
+		if measured {
+			return v[m]
+		}
+		return v.sum() / 60
+	}
+	transactions := at(u.transactions)
+	upTo := func(i int, share float64) int { return int(math.Floor(float64(i) * share)) }
+	share := ratio(transactions, transactions+at(u.alone))
+	n := upTo(i, share)
+	if upTo(i+1, share) == n {
+		return 1, false
+	}
+	each := at(u.inside) / transactions
+	return upTo(n+1, each) - upTo(n, each), true
+}
+
+// neighbourUnnamedCalls brings d to production's calls: Query Insights counts every call and names few
+// of the short ones, and each costs the server CPU whatever it reads. A program's transaction sends a
+// start and an end, which production counts as utility calls, so half of those is its transactions. The
+// transactions that production has beyond these and d's own statements are one statement each. The rest
+// reads one row by its key. It is nil where d's statements make production's calls already.
+func neighbourUnnamedCalls(ctx context.Context, conn *pgxpool.Conn, d *neighbourDriven) (*neighbourDrivenStatement, error) {
+	var u neighbourUnnamed
+	var calls, units neighbourMinutes
+	for m := range calls {
+		named := 0.0
+		for _, s := range d.statements {
+			named += s.calls[m] + float64(s.run.SyntheticStatements[m])
+		}
+		target := d.db.Target
+		calls[m] = max(0, target.Calls[m]-named)
+		u.transactions[m] = min(target.Utility[m], calls[m]) / 2
+		u.inside[m] = calls[m] - 2*u.transactions[m]
+		if u.transactions[m] == 0 {
+			u.alone[m] = u.inside[m]
+		} else {
+			u.alone[m] = min(u.inside[m], max(0, target.Transactions[m]-u.transactions[m]-named))
+		}
+		u.inside[m] -= u.alone[m]
+		units[m] = u.transactions[m] + u.alone[m]
+	}
+	if calls.sum() == 0 {
+		return nil, nil
+	}
+	table, key, err := neighbourKeyedTable(ctx, conn.Conn())
+	if err != nil {
+		return nil, fmt.Errorf("its unnamed calls: %w", err)
+	}
+	k := pgx.Identifier{key}.Sanitize()
+	text := fmt.Sprintf("select %s from %s where %s = $1", k, table, k)
+	desc, err := conn.Conn().Prepare(ctx, "", text)
+	if err != nil {
+		return nil, err
+	}
+	params := []neighbourParam{{N: 1, Kind: paramColumn, Table: table, Column: key, oid: desc.ParamOIDs[0]}}
+	pool, err := readNeighbourPool(ctx, conn, table, []string{key})
+	if err != nil {
+		return nil, err
+	}
+	return &neighbourDrivenStatement{calls: units, unnamed: &u, s: neighbourStatement{Hash: neighbourOriginUnnamed, Origin: neighbourOriginUnnamed, Calls: calls, Text: text},
+		run:  neighbourStatementRun{Hash: neighbourOriginUnnamed, Text: text, Origin: neighbourOriginUnnamed, Params: params, ProfileCalls: calls, Transactions: new([60]int64)},
+		draw: neighbourDraw{params: params, pools: map[string]neighbourPool{table: pool}}}, nil
+}
+
+func neighbourKeyedTable(ctx context.Context, conn *pgx.Conn) (table, key string, err error) {
+	err = conn.QueryRow(ctx, `select format('%I.%I', n.nspname, c.relname), a.attname from pg_index i
 		join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
 		join pg_attribute a on a.attrelid = c.oid and a.attnum = i.indkey[0]
 		where i.indisprimary and i.indnatts = 1 and n.nspname not in ('pg_catalog', 'information_schema')
 		order by pg_table_size(c.oid) desc, 1 limit 1`).Scan(&table, &key)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errors.New("it is fitted, and its schema holds no table with a key of one column to fit its reads to")
+		err = errors.New("its schema holds no table with a key of one column to fit a read to")
 	}
+	return table, key, err
+}
+
+func neighbourFittedStatements(ctx context.Context, conn *pgx.Conn, db neighbourDatabase) ([]neighbourStatement, error) {
+	table, key, err := neighbourKeyedTable(ctx, conn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("it is fitted: %w", err)
 	}
 	k := pgx.Identifier{key}.Sanitize()
 	tuples := max(1, int64(min(1000, math.Round(db.Fitted.TuplesPerRead))))
@@ -438,40 +530,49 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 				hour[m] += int(s.run.SyntheticStatements[m])
 				mean += float64(s.run.SyntheticStatements[m]) / 60
 				if m >= opt.startMinute && m < opt.startMinute+opt.minutes {
-					s.run.Scheduled[m] = int64(hour[m])
+					for i := range hour[m] {
+						_, _, n := s.unit(true, m, i)
+						s.run.Scheduled[m] += n
+					}
 				}
 			}
 			spread := func(slot time.Time, i, n int) time.Time {
 				return slot.Add(time.Duration((float64(i) + phase) / float64(n) * float64(opt.minute)))
 			}
-			send := func(measured bool, m int) {
+			send := func(measured bool, m, i int) {
+				statements, transaction, calls := s.unit(measured, m, i)
 				if d.busy.Load() >= opt.inFlight {
-					s.count(measured, m, func(run *neighbourStatementRun) { run.Dropped[m]++ })
+					s.count(measured, m, func(run *neighbourStatementRun) { run.Dropped[m] += calls })
 					return
 				}
 				d.busy.Add(1)
-				var args []any
+				args := make([][]any, statements)
 				var tuples int64
-				if s.write != nil {
-					args, tuples = s.write.args(r, measured, m)
-				} else {
-					args = s.draw.args(r)
+				for i := range args {
+					if s.write != nil {
+						args[i], tuples = s.write.args(r, measured, m)
+					} else {
+						args[i] = s.draw.args(r)
+					}
 				}
 				sent.Go(func() {
 					defer d.busy.Add(-1)
 					started := time.Now()
-					tag, err := discardRows(callCtx, d.pool, s.s.Text, args)
+					tag, err := sendNeighbourUnit(callCtx, d.pool, s.s.Text, args, transaction)
 					took := float64(time.Since(started).Microseconds()) / 1e3
 					s.count(measured, m, func(run *neighbourStatementRun) {
 						s.latency[m] += took
 						if err != nil {
-							run.Errors[m]++
+							run.Errors[m] += calls
 							if run.FirstError == "" {
 								run.FirstError = truncText(err.Error(), 300)
 							}
 							return
 						}
-						run.Sent[m]++
+						run.Sent[m] += calls
+						if run.Transactions != nil {
+							run.Transactions[m]++
+						}
 						if s.write != nil {
 							run.Tuples[m] += tuples
 							run.TuplesWritten[m] += tag.RowsAffected()
@@ -499,7 +600,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 						if !warm.waitBefore(ctx, at) {
 							break warmup
 						}
-						send(false, 0)
+						send(false, 0, i)
 					}
 				}
 				windowStart, ok := warm.wait(ctx)
@@ -524,7 +625,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 						if !at.Before(end) || !sleepUntil(ctx, at) {
 							return
 						}
-						send(measured, m)
+						send(measured, m, i)
 					}
 				}
 			})
@@ -544,9 +645,41 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 	}
 }
 
+// unit is what the i-th sending of a minute holds: its statements, whether they run in a transaction of
+// their own, and the calls that makes.
+func (s *neighbourDrivenStatement) unit(measured bool, m, i int) (statements int, transaction bool, calls int64) {
+	if s.unnamed == nil {
+		return 1, false, 1
+	}
+	statements, transaction = s.unnamed.unit(measured, m, i)
+	calls = int64(statements)
+	if transaction {
+		calls += 2
+	}
+	return statements, transaction, calls
+}
+
+func sendNeighbourUnit(ctx context.Context, pool *pgxpool.Pool, text string, args [][]any, transaction bool) (pgconn.CommandTag, error) {
+	if !transaction {
+		return discardRows(ctx, pool, text, args[0])
+	}
+	return pgconn.CommandTag{}, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		for _, a := range args {
+			if _, err := discardRows(ctx, tx, text, a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+type neighbourQuerier interface {
+	Query(ctx context.Context, text string, args ...any) (pgx.Rows, error)
+}
+
 // discardRows runs a statement and drops each row as it arrives: Exec keeps the whole result.
-func discardRows(ctx context.Context, pool *pgxpool.Pool, text string, args []any) (pgconn.CommandTag, error) {
-	rows, err := pool.Query(ctx, text, args...)
+func discardRows(ctx context.Context, conn neighbourQuerier, text string, args []any) (pgconn.CommandTag, error) {
+	rows, err := conn.Query(ctx, text, args...)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}

@@ -185,7 +185,7 @@ func (m neighbourMinutes) scaled(f float64) neighbourMinutes {
 
 func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighbourDatabaseRun {
 	d := neighbourDatabaseRun{Name: db.Name, TestDatabase: neighbourTestDatabase(db.Name), Group: db.Group, Source: db.Source, SourceWhy: db.SourceWhy,
-		OwnMixWorkShare: db.OwnMixWorkShare, StatBlocks: db.StatBlocks, Gaps: db.Gaps, DiskTarget: db.Target.Disk.scaled(1.0 / 60), BufferCacheTarget: db.Target.BufferCache.scaled(1.0 / 60)}
+		OwnMixWorkShare: db.OwnMixWorkShare, StatBlocks: db.StatBlocks, Gaps: db.Gaps, CallsTarget: db.Target.Calls, TransactionsTarget: db.Target.Transactions, DiskTarget: db.Target.Disk.scaled(1.0 / 60), BufferCacheTarget: db.Target.BufferCache.scaled(1.0 / 60)}
 	if db.Mix != nil {
 		factor := db.Mix.Factor
 		d.Factor = &factor
@@ -337,8 +337,11 @@ type neighbourMixScale struct {
 	SparseMinutes []int            `json:"sparse_minutes,omitempty"`
 }
 
+// neighbourDatabaseTarget holds what production did in each minute, at the multiple. Utility is the part
+// of Calls that are no query, nearly all of them the start or the end of a transaction.
 type neighbourDatabaseTarget struct {
 	Calls        neighbourMinutes `json:"calls"`
+	Utility      neighbourMinutes `json:"utility_calls"`
 	ExecMs       neighbourMinutes `json:"exec_ms"`
 	IOMs         neighbourMinutes `json:"io_ms"`
 	LockMs       neighbourMinutes `json:"lock_ms"`

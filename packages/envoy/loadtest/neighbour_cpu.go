@@ -135,8 +135,8 @@ the issue pod), the run's instance in each selected minute of neighbour.json's m
 (cpu/usage_time), its vCPUs (cpu/reserved_cores), its Query Insights work per database (execution −
 I/O − lock, the profile's measure) and each database's blocks read by source (blocks_read_count).
 It writes each database's work in each minute (µs at the run's multiple: databases, work_us) and,
-from neighbour.json's own server figures, the time its reads and its writes took there
-(reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
+from neighbour.json's own server figures, the time its reads took there and the time its writes and
+unnamed calls took (reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
 second, its writes too (calls_sent_per_s), and,
 for each group and each database, its test databases' CPU in each minute (their share of the work
 times the instance's CPU) and block accesses by source beside the targets neighbour.json carries
@@ -554,7 +554,7 @@ func neighbourServerMs(d neighbourDatabaseRun, first, n int) (reads, writes neig
 			continue
 		}
 		into := &reads
-		if s.Origin == neighbourOriginWrites {
+		if s.Origin == neighbourOriginWrites || s.Origin == neighbourOriginUnnamed {
 			into = &writes
 		}
 		for m := first; m < first+n; m++ {

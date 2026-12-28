@@ -54,6 +54,31 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	}
 }
 
+// TestAMinutesUnnamedCallsKeepProductionsTransactions: 100 utility calls are 50 transactions, which hold
+// the reads but for those of the 80 transactions that production has and no statement of the load is.
+func TestAMinutesUnnamedCallsKeepProductionsTransactions(t *testing.T) {
+	u := neighbourUnnamed{transactions: everyNeighbourMinute(50), inside: everyNeighbourMinute(275), alone: everyNeighbourMinute(30)}
+	u.transactions[7], u.inside[7], u.alone[7] = 0, 0, 40
+	for _, c := range []struct {
+		measured                          bool
+		m, units                          int
+		transactions, inside, alone, most int
+	}{{true, 3, 80, 50, 275, 30, 6}, {true, 7, 40, 0, 0, 40, 0}} {
+		var transactions, inside, alone, most int
+		for i := range c.units {
+			reads, transaction := u.unit(c.measured, c.m, i)
+			if transaction {
+				transactions, inside, most = transactions+1, inside+reads, max(most, reads)
+			} else {
+				alone += reads
+			}
+		}
+		if transactions != c.transactions || inside != c.inside || alone != c.alone || most != c.most {
+			t.Errorf("minute %d sends %d transactions around %d reads, at most %d in one, and %d reads alone; want %d, %d, %d and %d", c.m, transactions, inside, most, alone, c.transactions, c.inside, c.most, c.alone)
+		}
+	}
+}
+
 // TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute: on seeded databases, each
 // statement sends in minute m of the measured hour its calls of minute m, every call returning, so
 // each minute's share sent is whole; its parameters are drawn from the columns its text compares
@@ -62,7 +87,9 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 // tables' shares of each operation, keeping every key, check and foreign key, a delete taking no
 // claim a delivery refers to and the deliveries it inserts referring only to the half of claims
 // its deletes do not take; a write on a table the schema lacks is named with its share; the
-// warm-up's calls count in no measured minute; and each database stands beside production's sizes.
+// warm-up's calls count in no measured minute; the calls that production makes beyond those of its
+// statements are sent, its utility calls as the start and the end of transactions, its other
+// transactions as one read each; and each database stands beside production's sizes.
 func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing.T) {
 	name := neighbourTestNames(t)
 	profile := neighbourTestProfile(name)
@@ -70,6 +97,10 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 	profile.Databases[0].Statements = append(profile.Databases[0].Statements,
 		neighbourStatement{Hash: "list", Calls: everyNeighbourMinute(1), MeanBlocks: 90, Text: "select project from claims where token = any($1::text[])"},
 		neighbourStatement{Hash: "constants", Calls: everyNeighbourMinute(1), Text: "select issue, (select json_build_object($2, c.state)) from claims c where c.project = $1"})
+	target := &profile.Databases[0].Target
+	target.Calls, target.Utility, target.Transactions = everyNeighbourMinute(120), everyNeighbourMinute(20), everyNeighbourMinute(75)
+	target.Calls[5] = 150
+	target.Utility[59], target.Transactions[59] = 0, 0
 	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
 	f := neighbourTestDrive(t, admin, profile, neighbourTestNoDrop, name("legion_infra"), name("ledger"))
 
@@ -89,6 +120,19 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 		want := int64(profile.Databases[0].Statements[0].Calls[m])
 		if s1.Scheduled[m] != want || s1.Sent[m] != want || s1.Errors[m] != 0 {
 			t.Errorf("s1 in minute %d: %d scheduled, %d sent, %d failed (%s); want its %d calls of that minute sent", m, s1.Scheduled[m], s1.Sent[m], s1.Errors[m], s1.FirstError, want)
+		}
+	}
+	unnamed := drivenStatement(t, infra, "unnamed")
+	for m, want := range map[int]struct{ calls, transactions int64 }{0: {120, 75}, 5: {150, 75}, 59: {120, 120}} {
+		var sent, named int64
+		for _, s := range infra.Statements {
+			sent += s.Sent[m]
+			if s.Hash != unnamed.Hash {
+				named += s.Sent[m]
+			}
+		}
+		if sent < want.calls-6 || sent > want.calls+6 || named+unnamed.Transactions[m] < want.transactions-3 || named+unnamed.Transactions[m] > want.transactions+3 || unnamed.Errors != [60]int64{} {
+			t.Errorf("legion_infra sent %d calls in minute %d, %d of them its statements', and the others in %d transactions (%s); want production's %d calls in %d transactions", sent, m, named, unnamed.Transactions[m], unnamed.FirstError, want.calls, want.transactions)
 		}
 	}
 	if list := drivenStatement(t, infra, "list"); list.ListValues <= neighbourArrayValues || list.ProbedBlocks < 60 || list.ProbedBlocks > 120 || list.Errors != [60]int64{} {

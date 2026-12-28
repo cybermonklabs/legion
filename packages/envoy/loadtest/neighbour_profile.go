@@ -203,14 +203,15 @@ each snapshot's start (started_at) and SHA-256 (sizes.older, sizes.newer), besid
 With -trial FILE, the `+neighbourCPUFileName+` of a calibration's trial (the first minutes of the whole load on
 this profile made without it), each database's reads take one factor more, since a call on synthetic
 data does not cost what production's call costs. Over the trial's minutes after the tables were in
-memory, with T the database's work target, C the work it did and W the part of C that its writes took,
+memory, with T the database's work target, C the work it did and W the part of C that its writes and
+its unnamed calls (loadgen neighbour-drive) took,
   k = max(0, `+fmt.Sprint(neighbourTrialAim)+` x T - W) / (C - W),
 and each minute's reads take k moved to what the minute's writes leave of its own target
 (minute_factors): (`+fmt.Sprint(neighbourTrialAim)+` x the minute's target - its writes' work) over what its reads would do without
 a factor, at least 0, its writes' work following the statements they send. The reads then run at
 another number of calls than -multiple times production's. The writes keep theirs. `+fmt.Sprint(neighbourTrialAim)+` is the middle
 of the band the hour's CPU is judged by. C is `+neighbourCPUFileName+`'s work_us, and W is C times the share of the server's
-time in the database's statements that its writes took (writes_server_ms beside reads_server_ms). The
+time in the database's statements that its writes and unnamed calls took (writes_server_ms beside reads_server_ms). The
 minutes are the trial's from the first one from which on every minute's blocks from disk are at most
 `+fmt.Sprintf("%g%%", 100*neighbourInMemoryDiskShare)+` of the block accesses of all the neighbour databases together. A database with no read scheduled
 takes no factor; one whose reads are scheduled and took nothing in those minutes is refused by name.
@@ -226,6 +227,12 @@ where a cost is negative or a run is over `+fmt.Sprintf("%.0f%%", 100*neighbourF
 what -multiple times production's own work and calls would cost each group beside its CPU target: all
 the work and calls of its databases, those of statements that the load does not drive too, since the
 target is their share of the instance's whole CPU.
+The forecast is each group's CPU with those factors: by a fit where the runs alone give one, times
+what the trial cost beside its own fitted cost, with production's calls whatever the factors; else at
+the CPU that a second of work cost in the trial. Where it falls short of a target, each database's
+work goes to production's own, and every read then rises by one common share, at most `+fmt.Sprint(neighbourCommonShareMost)+`, that
+brings the groups' CPU together to `+fmt.Sprint(neighbourTrialAim)+` of their targets by the fit. The share is no part of a
+factor; raised records it and the forecast without it.
 The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWorkShare)+` or more of the neighbours' work:
   `+neighbourOutcomeBounds+`  each is from `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`; neither -idle nor -alone is needed;
   `+neighbourOutcomeStands+`          one is above that and at most `+fmt.Sprint(neighbourFactorMostFitted)+`, the runs alone give a fit, and the forecast of
@@ -238,7 +245,8 @@ The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWo
                          factor outside `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`, which stands as it is;
   `+neighbourOutcomeStop+`                   anything else, and whatever the factors: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, a
                          database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not
-                         known, or a forecast below its target, none of which a ruling lifts.
+                         known, or a forecast below its target that no common share lifts, none of
+                         which a ruling lifts.
 -out then holds the profile, whose trial records the trial's file, its sha256, the sha256 of the
 profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
 factors come from (factor_start_minute, factor_minutes), the aim, for each database its factor, its
@@ -913,7 +921,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 }
 
 func neighbourTargetOf(f neighbourHourFigures, db string, multiple float64) neighbourDatabaseTarget {
-	return neighbourDatabaseTarget{Calls: f.calls[db].scaled(multiple), ExecMs: f.exec[db].scaled(multiple / 1e3),
+	return neighbourDatabaseTarget{Calls: f.calls[db].scaled(multiple), Utility: f.byOperation[db]["UTILITY"].scaled(multiple), ExecMs: f.exec[db].scaled(multiple / 1e3),
 		IOMs: f.io[db].scaled(multiple / 1e3), LockMs: f.lock[db].scaled(multiple / 1e3),
 		Disk: f.disk[db].scaled(multiple), BufferCache: f.bufferCache[db].scaled(multiple), Transactions: f.transactions[db].scaled(multiple)}
 }
@@ -1102,6 +1110,7 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 			continue
 		}
 		minutes(want.Name+"'s calls target", got.Target.Calls, want.Target.Calls)
+		minutes(want.Name+"'s utility calls target", got.Target.Utility, want.Target.Utility)
 		minutes(want.Name+"'s execution time target", got.Target.ExecMs, want.Target.ExecMs)
 		minutes(want.Name+"'s disk block target", got.Target.Disk, want.Target.Disk)
 		minutes(want.Name+"'s buffer cache block target", got.Target.BufferCache, want.Target.BufferCache)

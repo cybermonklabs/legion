@@ -654,6 +654,8 @@ func (f *neighbourFill) plannedIssues() int64 {
 
 // markWide marks the column that holds the width of t's rows: text that no index, key or check reads
 // and no statement compares, and of it the first that the fewest statements name, where they name any.
+// A JSON column holds it only where no other can: the server prints each document that a statement returns,
+// which costs far more for each block than production's reads take.
 // One column holds it, since production's read of whole plans touches the blocks of one stored value a row.
 // The statements are those of every database of the schema, whose rows hold their width alike: Query
 // Insights holds so few of one database's that they can name a short column alone.
@@ -671,7 +673,7 @@ func (f *neighbourFill) markWide(t *fillTable) bool {
 		}
 	}
 	var wide *fillColumn
-	fewest := math.MaxInt
+	wideJSON, fewest := false, math.MaxInt
 	for _, c := range t.cols {
 		typ := f.resolved(c.typOID)
 		if c.generated || c.identity || c.unique || c.indexed || c.null || c.useDef || len(c.values) > 0 || typmodOf(c.typ) > 0 ||
@@ -692,11 +694,12 @@ func (f *neighbourFill) markWide(t *fillTable) bool {
 				readers++
 			}
 		}
-		if wide == nil || readers > 0 && readers < fewest {
-			wide = c
+		json := typ.name == "json" || typ.name == "jsonb"
+		if readers == 0 {
+			readers = math.MaxInt
 		}
-		if readers > 0 {
-			fewest = min(fewest, readers)
+		if wide == nil || wideJSON && !json || wideJSON == json && readers < fewest {
+			wide, wideJSON, fewest = c, json, readers
 		}
 	}
 	if wide != nil {
@@ -963,7 +966,7 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 			inner = append(inner, fmt.Sprintf("null::%s as %s", c.typ, ident))
 			continue
 		}
-		if !c.notNull {
+		if !c.notNull && !c.wide {
 			null := nullRows(c.prime)
 			if c.rare {
 				null = fmt.Sprintf("g %% %d <> 0", neighbourRareRows)

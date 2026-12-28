@@ -193,27 +193,29 @@ type neighbourScheduleMinute struct {
 }
 
 type neighbourDatabaseRun struct {
-	Name              string                  `json:"name"`
-	TestDatabase      string                  `json:"test_database"`
-	Group             string                  `json:"group"`
-	Source            string                  `json:"source"`
-	SourceWhy         string                  `json:"source_why"`
-	OwnMixWorkShare   float64                 `json:"own_mix_work_share"`
-	StatBlocks        *neighbourStatBlocks    `json:"stat_blocks,omitempty"`
-	Gaps              []string                `json:"gaps,omitempty"`
-	Factor            *neighbourMinutes       `json:"factor,omitempty"`
-	WorkTarget        neighbourMinutes        `json:"work_target_s_per_s"`
-	CPUTarget         neighbourMinutes        `json:"cpu_target_s_per_s"`
-	DiskTarget        neighbourMinutes        `json:"disk_target_per_s"`
-	BufferCacheTarget neighbourMinutes        `json:"buffer_cache_target_per_s"`
-	ProductionBytes   int64                   `json:"production_bytes"`
-	RunBytes          int64                   `json:"run_bytes"`
-	Relations         []neighbourRelationRun  `json:"relations"`
-	Statements        []neighbourStatementRun `json:"statements"`
-	Writes            []neighbourWriteRun     `json:"writes,omitempty"`
-	NotRun            []neighbourNotRun       `json:"not_run,omitempty"`
-	NotRunShare       float64                 `json:"not_run_share"`
-	WritesNotRun      []neighbourNotRun       `json:"writes_not_run,omitempty"`
+	Name               string                  `json:"name"`
+	TestDatabase       string                  `json:"test_database"`
+	Group              string                  `json:"group"`
+	Source             string                  `json:"source"`
+	SourceWhy          string                  `json:"source_why"`
+	OwnMixWorkShare    float64                 `json:"own_mix_work_share"`
+	StatBlocks         *neighbourStatBlocks    `json:"stat_blocks,omitempty"`
+	Gaps               []string                `json:"gaps,omitempty"`
+	Factor             *neighbourMinutes       `json:"factor,omitempty"`
+	CallsTarget        neighbourMinutes        `json:"calls_target"`
+	TransactionsTarget neighbourMinutes        `json:"transactions_target"`
+	WorkTarget         neighbourMinutes        `json:"work_target_s_per_s"`
+	CPUTarget          neighbourMinutes        `json:"cpu_target_s_per_s"`
+	DiskTarget         neighbourMinutes        `json:"disk_target_per_s"`
+	BufferCacheTarget  neighbourMinutes        `json:"buffer_cache_target_per_s"`
+	ProductionBytes    int64                   `json:"production_bytes"`
+	RunBytes           int64                   `json:"run_bytes"`
+	Relations          []neighbourRelationRun  `json:"relations"`
+	Statements         []neighbourStatementRun `json:"statements"`
+	Writes             []neighbourWriteRun     `json:"writes,omitempty"`
+	NotRun             []neighbourNotRun       `json:"not_run,omitempty"`
+	NotRunShare        float64                 `json:"not_run_share"`
+	WritesNotRun       []neighbourNotRun       `json:"writes_not_run,omitempty"`
 }
 
 type neighbourWriteRun struct {
@@ -249,6 +251,9 @@ type neighbourRelationRun struct {
 	Churn           float64 `json:"churn,omitempty"`
 }
 
+// neighbourStatementRun counts calls. Where the calls run inside transactions, Scheduled, Sent, Errors
+// and Dropped hold each start and end too, and Transactions how many transactions the calls sent made, a
+// read alone one of its own.
 type neighbourStatementRun struct {
 	Hash                string            `json:"hash"`
 	Text                string            `json:"text"`
@@ -263,6 +268,7 @@ type neighbourStatementRun struct {
 	Scheduled           [60]int64         `json:"scheduled"`
 	SyntheticStatements [60]int64         `json:"synthetic_statements"`
 	Sent                [60]int64         `json:"sent"`
+	Transactions        *[60]int64        `json:"transactions,omitempty"`
 	Errors              [60]int64         `json:"errors"`
 	Dropped             [60]int64         `json:"dropped"`
 	RunMeanMs           neighbourMinutes  `json:"run_mean_ms"`

@@ -370,7 +370,7 @@ create table tasks (issue text not null, generation bigint not null, version int
 create table notes (id bigint primary key, body text, decision jsonb, record jsonb, reason text not null);
 create table files (id bigint primary key, doc jsonb not null);
 create table images (id bigint primary key, raw bytea not null);
-create table duties (id bigint primary key, branch text not null, block text not null);`
+create table duties (id bigint primary key, data jsonb, branch text not null, block text not null);`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
 	name := neighbourTestNames(t)("legion")
@@ -388,7 +388,7 @@ create table duties (id bigint primary key, branch text not null, block text not
 			{Hash: "3", Origin: neighbourSourceOwn, MeanBlocks: 900, MeanRows: 200,
 				Text: "select i.key from issues i where i.project = $1 and exists ( select $2 from plan_tasks t where t.issue = i.key)"},
 			{Hash: "4", Origin: neighbourSourceOwn, MeanBlocks: 300, MeanRows: 30, Text: "select id, branch from duties where id = any($1)"}}},
-		{Name: sibling, Schema: neighbourSchemaDaemon, Statements: []neighbourStatement{{Hash: "5", Origin: neighbourSourceOwn, MeanBlocks: 900, MeanRows: 200, Text: "select id, branch, block from duties"}}}}}
+		{Name: sibling, Schema: neighbourSchemaDaemon, Statements: []neighbourStatement{{Hash: "5", Origin: neighbourSourceOwn, MeanBlocks: 900, MeanRows: 200, Text: "select id, data, branch, block from duties"}}}}}
 	dropNeighbourTestDatabases(t, admin, profile)
 	record, err := seedNeighbours(ctx, neighbourSeedOptions{dsn: admin, profile: profile, only: []string{name}, batchRows: 2000,
 		schema: neighbourSchemaFile{Databases: map[string]string{name: neighbourSchemaDaemon, sibling: neighbourSchemaDaemon},
@@ -418,6 +418,7 @@ create table duties (id bigint primary key, branch text not null, block text not
 		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                     1,
 		"select (sum(octet_length(task)) > 1.5 * sum(pg_column_size(task)))::int from starts":                                            1,
 		"select (sum(octet_length(doc::text)) > 1.5 * sum(pg_column_size(doc)))::int from files":                                         1,
+		"select (count(body) > 0.9 * count(*))::int from notes":                                                                          1,
 		"select (sum(octet_length(raw)) > 1.5 * sum(pg_column_size(raw)))::int from images":                                              1,
 		"select (pg_table_size('files') between 0.95 * 3 * (1 << 20) and 1.1 * 3 * (1 << 20))::int":                                      1,
 		"select count(distinct issue) from issue_plans":                                                                                  200,
