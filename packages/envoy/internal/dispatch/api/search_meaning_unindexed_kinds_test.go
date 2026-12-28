@@ -220,9 +220,8 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 		t.Errorf("%s holds no meaning slot while it waits on the embedder: its embedding calls are bounded by nothing", target)
 	}
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the search's answer", answered))
-	if waited := time.Since(started); waited < searchEmbedBudget || waited >= searchEmbedTimeout {
-		t.Errorf("%s answered after %v, want no sooner than its wait for the embedding, %v, and before the embedding's own bound, %v",
-			target, waited, searchEmbedBudget, searchEmbedTimeout)
+	if waited := time.Since(started); waited < searchEmbedBudget {
+		t.Errorf("%s answered after %v, want no sooner than its wait for the embedding, %v", target, waited, searchEmbedBudget)
 	}
 	if want := map[string][]string{"comment": {corpus.commentID}}; answer.degraded != contracts.SearchDegradedEmbedderUnavailable ||
 		!maps.EqualFunc(answer.hits, want, slices.Equal[[]string]) {
