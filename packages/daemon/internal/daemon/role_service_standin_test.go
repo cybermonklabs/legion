@@ -1,183 +1,60 @@
 package daemon
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-type roleReply struct {
-	name   string
-	answer notify.RoleAnswer
-	code   int
-	lost   bool
-	// unheard is a decision whose answer does not reach the daemon.
-	unheard bool
-}
-
 var (
-	serviceStored       = roleReply{name: "stored", answer: notify.RoleAnswer{Outcome: "stored"}}
-	serviceEnded        = roleReply{name: "ended", answer: notify.RoleAnswer{Outcome: "ended", Reason: "expired"}}
-	serviceUnclaimed    = serviceRefuses("unclaimed")
-	serviceLapsed       = roleReply{name: "refused, its holder unresponsive", answer: notify.RoleAnswer{Outcome: "refused", Reason: "holder_lapsed", Holder: "ses_silent", HolderState: "unresponsive"}}
-	serviceGone         = roleReply{name: "refused, its holder gone", answer: notify.RoleAnswer{Outcome: "refused", Reason: "holder_lapsed", Holder: "ses_deleted", HolderState: "gone"}}
-	serviceMode         = serviceRefuses("forbidden_mode")
-	serviceTooLarge     = serviceRefuses("too_large")
-	serviceKeyTaken     = serviceRefuses("key_taken")
-	serviceUnknownWord  = serviceRefuses("moved_on")
-	serviceCaller       = serviceRefuses(notify.FaultCaller)
-	serviceProject      = serviceRefuses(notify.FaultProject)
-	serviceUnreadable   = roleReply{name: "the error 400", code: 400}
-	serviceForbidden    = roleReply{name: "the error 403", code: 403}
-	serviceConflict     = roleReply{name: "the error 409", code: 409}
-	serviceBroken       = roleReply{name: "the error 500", code: 500}
-	serviceUnavailable  = roleReply{name: "unavailable", answer: notify.RoleAnswer{Outcome: "unavailable", RetryAfter: time.Second}}
-	serviceMaybeStored  = roleReply{name: "unavailable, maybe_stored", answer: notify.RoleAnswer{Outcome: "unavailable", Reason: "maybe_stored", RetryAfter: time.Second}}
-	serviceSilent       = roleReply{name: "no answer", lost: true}
-	errServiceNoAnswer  = errors.New("the role service did not answer")
-	errServiceNotReadIn = errors.New("the role service answered unavailable")
+	serviceStored      = rolestandin.Example("stored")
+	serviceEnded       = rolestandin.Example("ended as expired")
+	serviceUnclaimed   = rolestandin.Example("refused as unclaimed")
+	serviceLapsed      = rolestandin.Lapsed("ses_silent", native.HolderUnresponsive)
+	serviceGone        = rolestandin.Lapsed("ses_deleted", native.HolderGone)
+	serviceMode        = rolestandin.Example("refused as forbidden_mode")
+	serviceTooLarge    = rolestandin.Example("refused as too_large")
+	serviceKeyTaken    = rolestandin.Example("refused as key_taken")
+	serviceUnknownWord = rolestandin.Example("refused for a reason that this build does not know")
+	serviceCaller      = rolestandin.Example("refused as forbidden_caller")
+	serviceProject     = rolestandin.Example("refused as topic_not_in_project")
+	serviceUnreadable  = rolestandin.Reply{Name: "the error 400", Code: 400}
+	serviceForbidden   = rolestandin.Reply{Name: "the error 403", Code: 403}
+	serviceConflict    = rolestandin.Reply{Name: "the error 409", Code: 409}
+	serviceBroken      = rolestandin.Reply{Name: "the error 500", Code: 500}
+	serviceUnavailable = rolestandin.Example("unavailable")
+	serviceMaybeStored = rolestandin.Example("unavailable while the message may be stored")
+	serviceLimited     = rolestandin.Example("unavailable to a sender past its rate")
+	serviceSilent      = rolestandin.Reply{Name: "no answer", Silent: true}
+	leaseUnavailable   = &native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}
+	leaseNotAllowed    = &native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}
 )
-
-func serviceRefuses(reason string) roleReply {
-	return roleReply{name: "refused, " + reason, answer: notify.RoleAnswer{Outcome: "refused", Reason: reason}}
-}
-
-func serviceDelivers(session string, epoch uint64) roleReply {
-	return roleReply{name: "delivered to " + session, answer: notify.RoleAnswer{Outcome: "delivered", Holder: session, HolderState: "live", Epoch: epoch}}
-}
-
-func (r roleReply) decides() bool {
-	return !r.lost && r.code == 0 && r.answer.Outcome != "unavailable"
-}
-
-type roleSend struct {
-	topic, message, key, payload string
-}
-
-// roleServiceStandIn is the role service as the daemon meets it: it keeps the answer that it decided for a
-// publication id, and gives a repeat of that id the same answer whoever holds the role by then.
-type roleServiceStandIn struct {
-	t        *testing.T
-	mu       sync.Mutex
-	reply    roleReply
-	decided  map[string]roleReply
-	sent     []roleSend
-	reached  map[string][]string
-	holders  map[string]notify.Holder
-	unread   error
-	answered func(roleReply)
-}
-
-func newRoleService(t *testing.T, reply roleReply) *roleServiceStandIn {
-	return &roleServiceStandIn{t: t, reply: reply, decided: map[string]roleReply{}, reached: map[string][]string{}, holders: map[string]notify.Holder{}}
-}
-
-func (s *roleServiceStandIn) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return notify.Published{}, err
-	}
-	if !strings.HasPrefix(topic, notify.RoleTopicPrefix) {
-		s.t.Errorf("the role service was sent %s, which is no role's topic", topic)
-	}
-	s.mu.Lock()
-	s.sent = append(s.sent, roleSend{topic: topic, message: message, key: key, payload: string(encoded)})
-	reply, repeated := s.decided[key]
-	if !repeated {
-		reply = s.reply
-		if reply.decides() {
-			s.decided[key] = reply
-		}
-		if reply.answer.Outcome == "delivered" {
-			s.reached[reply.answer.Holder] = append(s.reached[reply.answer.Holder], key)
-		}
-	}
-	answered, unheard := s.answered, s.reply.unheard
-	s.mu.Unlock()
-	if answered != nil {
-		answered(reply)
-	}
-	switch {
-	case reply.lost, unheard:
-		return notify.Published{}, errServiceNoAnswer
-	case reply.code != 0:
-		return notify.Published{}, notify.RoleServiceError(topic, reply.code, "refused by the stand-in")
-	}
-	return reply.answer.Published(topic)
-}
-
-func (s *roleServiceStandIn) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	return s.Publish(ctx, topic, message, payload, key)
-}
-
-func (s *roleServiceStandIn) RoleHolder(_ context.Context, role string) (notify.Holder, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.holders[role], s.unread
-}
-
-func (s *roleServiceStandIn) WaitsForAnswer() bool { return true }
-
-func (s *roleServiceStandIn) answers(reply roleReply) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.reply = reply
-}
-
-func (s *roleServiceStandIn) holds(role, session string, epoch uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.holders[role] = notify.Holder{Session: session, State: notify.StateLive, Epoch: epoch, Side: notify.RoleService}
-}
-
-func (s *roleServiceStandIn) sends() []roleSend {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.sent)
-}
-
-func (s *roleServiceStandIn) keys() []string {
-	var keys []string
-	for _, sent := range s.sends() {
-		keys = append(keys, sent.key)
-	}
-	return keys
-}
-
-func (s *roleServiceStandIn) keysThatReached(session string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.reached[session])
-}
 
 type servedRow struct {
 	refusalRow
-	runner  *outbox
-	service *roleServiceStandIn
-	id      int64
-	topic   string
-	role    string
-	// target is the session that the message is for: a held message's launch, or whoever holds the role.
-	target string
+	runner   *outbox
+	service  *rolestandin.Service
+	listener *listenerStandIn
+	id       int64
+	topic    string
+	role     string
+	target   string
 }
 
-func (row refusalRow) served(t *testing.T, reply roleReply) *servedRow {
+func (row refusalRow) served(t *testing.T, reply rolestandin.Reply) *servedRow {
 	t.Helper()
 	listener := newListenerStandIn(t, 0, "")
 	runner, id, topic := row.queue(t, listener)
-	r := &servedRow{refusalRow: row, runner: runner, service: newRoleService(t, reply), id: id, topic: topic,
+	r := &servedRow{refusalRow: row, runner: runner, service: rolestandin.New(t, "legion", reply), listener: listener, id: id, topic: topic,
 		role: strings.TrimPrefix(topic, notify.RoleTopicPrefix), target: "ses_live"}
 	for role, session := range listener.holders {
-		r.service.holds(role, session, 0)
+		r.service.Holds(role, session, notify.StateLive, 0)
 	}
 	if row.heldMessage {
 		r.target = launchSession(t, runner, r.role)
@@ -185,8 +62,8 @@ func (row refusalRow) served(t *testing.T, reply roleReply) *servedRow {
 	if row.kind == record.OutboxKindControllerNotice {
 		r.target = "ses_controller"
 	}
-	r.service.holds(r.role, r.target, 0)
-	runner.notices = r.service
+	r.service.Holds(r.role, r.target, notify.StateLive, 0)
+	runner.notices = plan{roleService: r.service.Client()}.roles(listener.url)
 	return r
 }
 
@@ -199,6 +76,15 @@ func (r *servedRow) waits(t *testing.T) bool {
 	t.Helper()
 	_, waits := outboxRowOf(t, r.runner.pool, r.id)
 	return waits
+}
+
+func (r *servedRow) lastError(t *testing.T) string {
+	t.Helper()
+	var said string
+	if err := r.runner.pool.QueryRow(t.Context(), `select last_error from outbox where id = $1`, r.id).Scan(&said); err != nil {
+		t.Fatal(err)
+	}
+	return said
 }
 
 func roleStarts(t *testing.T, r *outbox) int {

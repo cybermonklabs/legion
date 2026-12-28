@@ -69,6 +69,7 @@ type roleServiceVectors struct {
 	Subjects []struct {
 		Caller      roleCallerValue `json:"caller"`
 		Send        string          `json:"send"`
+		Read        string          `json:"read"`
 		ReplyPrefix string          `json:"reply_prefix"`
 	} `json:"subjects"`
 	RefusedCallers  []roleCallerValue `json:"refused_callers"`
@@ -345,6 +346,9 @@ func TestRoleServiceSubjectsAndReplies(t *testing.T) {
 		prefix, err := native.RoleServiceReplyPrefix(row.Caller.Kind, row.Caller.Identity, row.Caller.ContextID)
 		require.NoError(t, err)
 		require.Equal(t, row.ReplyPrefix, prefix)
+		read, err := native.RoleReadSubject(row.Caller.Kind, row.Caller.Identity)
+		require.Equal(t, row.Read, read)
+		require.Equal(t, row.Read == "", err != nil, "%+v: %v", row.Caller, err)
 	}
 	for _, caller := range vectors.RefusedCallers {
 		_, err := native.RoleSendSubject(caller.Kind, caller.Identity, caller.ContextID)

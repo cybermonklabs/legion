@@ -26,11 +26,11 @@ func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credentia
 	}
 }
 
-func roleHolderLookup(envoyURL string, credential listenerCredential) func(ctx context.Context, role string) (notify.Holder, error) {
-	if envoyURL == "" {
+func (p plan) roleHolder(envoyURL string) func(ctx context.Context, role string) (notify.Holder, error) {
+	if envoyURL == "" && p.roleService == nil {
 		return nil
 	}
-	return credential.publisher(envoyURL).RoleHolder
+	return p.roles(envoyURL).RoleHolder
 }
 
 type sessionStopsInFlight struct {

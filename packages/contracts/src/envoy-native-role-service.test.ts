@@ -16,6 +16,7 @@ import {
   type RoleRequestAuthority,
   type RoleSendRequest,
   type RoleServiceCaller,
+  roleReadSubject,
   roleScopeMaySend,
   roleSendSubject,
   roleServiceOnBehalfOf,
@@ -190,7 +191,7 @@ describe("a caller's authority", () => {
 
 describe("a caller's subjects", () => {
   test("are its vector's, and its send subject names it alone", () => {
-    for (const { caller, send, reply_prefix } of vectors.subjects) {
+    for (const { caller, send, read, reply_prefix } of vectors.subjects) {
       const { kind, identity, context_id } = caller as RoleServiceCaller;
       expect(roleSendSubject(kind, identity, context_id)).toBe(send);
       expect(parseRoleServiceSubject(send)).toEqual({
@@ -198,6 +199,8 @@ describe("a caller's subjects", () => {
         caller: caller as RoleServiceCaller,
       });
       expect(roleServiceReplyPrefix(kind, identity, context_id)).toBe(reply_prefix);
+      if (read === undefined) expect(() => roleReadSubject(kind, identity)).toThrow();
+      else expect(roleReadSubject(kind, identity)).toBe(read);
     }
   });
 
@@ -205,6 +208,7 @@ describe("a caller's subjects", () => {
     for (const { kind, identity, context_id } of vectors.refused_callers) {
       expect(() => roleSendSubject(kind, identity, context_id)).toThrow();
       expect(() => roleServiceReplyPrefix(kind, identity, context_id)).toThrow();
+      if (context_id === "") expect(() => roleReadSubject(kind, identity)).toThrow();
     }
     for (const verb of ["", "Send", "send.all", "*"]) {
       expect(() => roleServiceSubject(verb, "dispatch", "dispatch-a", "")).toThrow();

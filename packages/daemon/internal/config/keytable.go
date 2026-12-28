@@ -146,6 +146,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readString, func(f *fileConfig, v *string) { f.ConsumerNames = v }),
 		},
 		{
+			Name: "role_service", Default: "`false`: the Envoy listener serves the roles", RequiredBy: "when the role service serves the Legion roles of the daemon's stack",
+			Description: "Which side takes the daemon's messages to roles and answers who holds a role: `true` for the Envoy role service, `false` for the Envoy listener. The daemon never tries the other side after a call that failed. It needs `dispatch_url`. The daemon does not start while its row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES` is missing or states another scope, and it waits, not ready, while no answer comes. A release before this key refuses it.",
+			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.RoleService = v }),
+		},
+		{
 			Name: "controller_p0", Default: "`false`: Dispatch refuses the controller a write that makes work P0, as it refuses every other role", RequiredBy: "no",
 			Description: "Whether the project's controller may make work in its own project P0 with its own broker credential. It requires `dispatch_token_broker: true`. Turning it off does not revoke the controller's status authority.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.ControllerP0 = v }),

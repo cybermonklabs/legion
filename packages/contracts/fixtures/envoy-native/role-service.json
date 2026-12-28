@@ -2588,6 +2588,7 @@
         "context_id": ""
       },
       "send": "envoy.roles.v1.send.dispatch.dispatch-a",
+      "read": "envoy.roles.v1.read.dispatch.dispatch-a",
       "reply_prefix": "_INBOX_envoy.dispatch.dispatch-a.roles"
     },
     {
@@ -2597,6 +2598,7 @@
         "context_id": ""
       },
       "send": "envoy.roles.v1.send.daemon.daemon-a",
+      "read": "envoy.roles.v1.read.daemon.daemon-a",
       "reply_prefix": "_INBOX_envoy.daemon.daemon-a.roles"
     },
     {

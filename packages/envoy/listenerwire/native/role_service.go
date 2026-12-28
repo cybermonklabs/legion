@@ -182,6 +182,15 @@ func RoleSendSubject(kind, identity, contextID string) (string, error) {
 	return RoleServiceSubject(RoleSendVerb, kind, identity, contextID)
 }
 
+// RoleReadSubject is the subject on which a service, a daemon or Dispatch, signed in as identity, asks who holds a role.
+// A session asks on RoleCallSubject.
+func RoleReadSubject(kind, identity string) (string, error) {
+	if kind != RoleCallerDaemon && kind != RoleCallerDispatch {
+		return "", fmt.Errorf("native: a %q caller does not ask who holds a role as a service", kind)
+	}
+	return RoleServiceSubject(RoleCallVerbRead, kind, identity, "")
+}
+
 // RoleServiceReplyPrefix is the prefix of the replies that a caller takes from the role service,
 // which each of them extends. It lies below the caller's inbox, whose other replies the role service
 // may not publish.

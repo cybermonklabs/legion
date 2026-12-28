@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "notify.go",
         "role_answer.go",
+        "role_service.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/notify",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -13,7 +14,12 @@ go_library(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/roleholder",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
@@ -29,6 +35,7 @@ go_test(
         "publish_request_test.go",
         "role_answer_test.go",
         "role_holder_test.go",
+        "role_service_test.go",
         "session_test.go",
         "transport_test.go",
     ],
@@ -39,8 +46,11 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/notify/rolestandin",
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 

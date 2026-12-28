@@ -9,6 +9,7 @@ go_library(
         "listenerwire.go",
         "moveback_sender.go",
         "stored_header_block.go",
+        "summary.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],

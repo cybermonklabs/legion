@@ -11,6 +11,7 @@ import {
   isContextId,
   isNativeSessionId,
   isSubjectToken,
+  type RoleCallVerb,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
 import { type NativeJsonSource, textBytes } from "./envoy-native-text";
@@ -361,6 +362,17 @@ export function roleServiceSubject(
 
 export function roleSendSubject(kind: string, identity: string, context: string): string {
   return roleServiceSubject(ROLE_SEND_VERB, kind, identity, context);
+}
+
+/**
+ * The subject on which a service, a daemon or Dispatch, signed in as `identity`, asks who holds a role. A session asks
+ * on `roleCallSubject`.
+ */
+export function roleReadSubject(kind: string, identity: string): string {
+  if (kind !== "daemon" && kind !== "dispatch") {
+    throw new Error(`a ${kind} caller does not ask who holds a role as a service`);
+  }
+  return roleServiceSubject("read" satisfies RoleCallVerb, kind, identity, "");
 }
 
 /**

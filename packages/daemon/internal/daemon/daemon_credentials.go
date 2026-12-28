@@ -204,6 +204,14 @@ func listenerUnanswered(err error) bool {
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
+func (p plan) roles(envoyURL string) notify.Roles {
+	listener := p.listener.publisher(envoyURL)
+	if p.roleService == nil {
+		return listener
+	}
+	return notify.BySide(p.roleService, listener)
+}
+
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
 		return notify.NewWithTransport(envoyURL, c.transport)
