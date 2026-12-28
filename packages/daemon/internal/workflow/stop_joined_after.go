@@ -1,0 +1,23 @@
+package workflow
+
+import "context"
+
+type stopJoinedAfterKey struct{}
+
+type stopJoinedAfter struct {
+	issue string
+	keys  map[string]bool
+}
+
+// WithStopJoinedAfter carries the descendants of issue that took their place beneath it after the
+// move that stops it: Dispatch's log of each holds, after that move, its creation or a change of its
+// parent, or it stands beneath one that does. Dispatch's stop reached the tree as it stood when the
+// move committed, so none of them is a recipient. The stop this fact applies to issue leaves each as
+// it stands, however this daemon's records place it now.
+func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) context.Context {
+	joined := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		joined[key] = true
+	}
+	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined})
+}

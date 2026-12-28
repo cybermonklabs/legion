@@ -17,6 +17,8 @@ import (
 // authorizedStopDoors is an inventory: each call in this package's production source that can
 // impose a stop or take the holding leave, named by the function that makes it, with how many such
 // calls were reviewed. A holding leave whose holds argument is the literal true is named with it.
+// The private mutator applyStop, which ApplyStop wraps, is a door of its own: a call of it imposes
+// the stop without the public door.
 // The census fails on a door it does not list, so a new door cannot land without review. It reads
 // call sites only and proves no authority decision: a listed door that stops for any writer passes.
 //
@@ -47,10 +49,12 @@ var authorizedStopDoors = map[string]int{
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue
 	"verificationPark: ApplyStop":                         1, // the controller's park keeps the issue's phase
 	"managingParentPark: ApplyStop":                       1, // R35's park holds what is beneath the child (R36), sparing the child
+	"ApplyStop: applyStop":                                1, // the public door's own body; ApplyStop's callers are its doors above
 	"applyStop: MarkStopped":                              1, // the one workflow write of a stop source
 
 	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
 	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
+	"stopReached: applyStop":                              1, // an issue a stop already holds keeps that stop; this stop reaches what runs beneath it
 	"stopBeneathUnrecorded: MarkStopped":                  1, // a stop naming an issue this project does not record marks the trees beneath it
 }
 
@@ -120,6 +124,18 @@ func (e *Engine) plantedStop(ctx context.Context, tx pgx.Tx, issue record.Issue)
 		unclassified, _ := classifyStopDoors(planted)
 		if want := []string{"plantedStop: ApplyStop", "plantedStop: MarkStopped"}; !slices.Equal(unclassified, want) {
 			t.Fatalf("the planted stop left unreviewed %q, want %q", unclassified, want)
+		}
+	})
+	t.Run("control: the private stop mutator called from a new function is named", func(t *testing.T) {
+		t.Parallel()
+		planted := stopDoorsIn(t, map[string]string{"planted.go": `package workflow
+func (e *Engine) plantedPrivateStop(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	_, _, err := e.applyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: issue.Key})
+	return err
+}`})
+		unclassified, stale := classifyStopDoors(planted)
+		if want := []string{"plantedPrivateStop: applyStop"}; !slices.Equal(unclassified, want) || len(stale) != 0 {
+			t.Fatalf("the planted call of applyStop left unreviewed %q and missing %q, want unreviewed %q and nothing missing", unclassified, stale, want)
 		}
 	})
 }
@@ -209,7 +225,7 @@ func stopDoorOf(node ast.Node) string {
 	switch sel.Sel.Name {
 	case "MarkStopped":
 		return sel.Sel.Name
-	case "dispatchIssue", "stopReached", "labelRemoved", "verificationPark", "managingParentPark", "ApplyStop":
+	case "dispatchIssue", "stopReached", "labelRemoved", "verificationPark", "managingParentPark", "ApplyStop", "applyStop":
 		if onEngine {
 			return sel.Sel.Name
 		}

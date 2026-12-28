@@ -109,6 +109,21 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 	return nil
 }
 
+// RecordProjectRepository reads repo from GitHub as the branch pass does, when a project's write
+// names it as the default repository: it records the repository's default branch and, for each
+// project that names repo, GitHub's id of it, so a project's id is recorded at its setup.
+func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) error {
+	readAt := time.Now()
+	readCtx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, "repository_branches"), repositoryBranchReadLimit)
+	answer, err := readRepository(readCtx, client, repo)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("read %s: %w", repo, err)
+	}
+	return errors.Join(recordRepositoryBranch(ctx, pool, broker, repo, answer.DefaultBranch, readAt),
+		recordProjectRepositoryIDs(ctx, pool, repo, answer.ID))
+}
+
 const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
 
 func lockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {

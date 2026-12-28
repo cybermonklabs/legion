@@ -655,23 +655,14 @@ func closeAskRule(ctx context.Context, q queryer, key string) ([]string, error) 
 	return asks, nil
 }
 
-// openBeneathStatement reads every issue beneath the closing one, at every depth up to the parent
-// depth cap, whose status is not done. A child is done by more paths than this close (a person's
-// done where the parent status rule holds in no project), so a done child can still have an open
-// issue beneath it, and that issue holds the close too.
-var openBeneathStatement = `
-	with recursive beneath as (
-		select i.key, i.project_key, i.status, 1 as depth, array[$1::text, i.key] as path
-		from issues i where i.parent_key = $1 and i.key <> $1
-		union all
-		select i.key, i.project_key, i.status, b.depth + 1, b.path || i.key
-		from beneath b join issues i on i.parent_key = b.key
-		where b.depth < ` + parentDepthCapSQL + ` and not (i.key = any(b.path))
-	)
-	select key, project_key from beneath where status <> 'done' order by key`
-
+// openChildren reads the direct children of the closing issue whose status is not done. R41 ("A
+// parent cannot close before its children") holds at each level, so the child rule counts direct
+// children only, for the verified and the reasoned close alike: a done child with an open issue
+// beneath it does not hold its parent's close. Within the parent status rule's projects such a done
+// child is a violation the repair reopens. The stop of a reasoned cancellation still reaches every
+// open descendant through closed ones (issue_stop_fanout.go).
 func openChildren(ctx context.Context, q queryer, key string) ([]closeReasonDetail, error) {
-	rows, err := q.Query(ctx, openBeneathStatement, key)
+	rows, err := q.Query(ctx, `select key, project_key from issues where parent_key = $1 and status <> 'done' order by key`, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open children of %s: %w", key, err)
 	}
@@ -695,7 +686,7 @@ func closeChildReason(issue string, children []closeReasonDetail, sees func(stri
 			hidden++
 		}
 	}
-	return fmt.Sprintf("%s stays open: the issues beneath it %s are not done.", issue, namedAndCounted(named, hidden)), named
+	return fmt.Sprintf("%s stays open: its children %s are not done.", issue, namedAndCounted(named, hidden)), named
 }
 
 func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueCloseRecord {

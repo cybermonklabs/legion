@@ -15,7 +15,8 @@ import (
 )
 
 // bindingIdentityRig records pull request envelopes that carry GitHub's ids, as the listener
-// sends them, against a fake GitHub that answers each repository's commits with none.
+// sends them, against a fake GitHub that answers each repository's commits with none: the pull's
+// list names no last commit, so the read compares base and head, and that comparison is empty.
 type bindingIdentityRig struct {
 	t      *testing.T
 	ctx    context.Context
@@ -32,6 +33,9 @@ func newBindingIdentityRig(t *testing.T) *bindingIdentityRig {
 	for _, repo := range fake.installationRepos {
 		fake.handle("GET /repos/"+repo+"/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 			mustEncode(t, w, []any{})
+		})
+		fake.handle("GET /repos/"+repo+"/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, map[string]any{"commits": []any{}})
 		})
 	}
 	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), nil, nil, NewAttributor())
@@ -77,10 +81,6 @@ func (r *bindingIdentityRig) recordTitled(repo string, number int, repositoryID,
 		"updated_at":         fmt.Sprintf("2026-02-%02dT00:00:00Z", r.at),
 		"pull_repository_id": strconv.FormatInt(repositoryID, 10), "pull_request_id": strconv.FormatInt(pullID, 10),
 	}
-	if repositoryID == 0 && pullID == 0 {
-		delete(payload, "pull_repository_id")
-		delete(payload, "pull_request_id")
-	}
 	if _, err := r.intake.recordPullRequestHead(r.ctx, payload, number); err != nil {
 		r.t.Fatalf("record %s#%d: %v", repo, number, err)
 	}
@@ -100,6 +100,8 @@ type bindingIdentityCase struct {
 	credited bool
 	// unidentified records the bound head before its binding with no GitHub ids.
 	unidentified bool
+	// before runs after the bound head's first record and before its binding.
+	before func(r *bindingIdentityRig, number int, pullID int64)
 }
 
 // A task binding credits only the pull request GitHub's immutable ids name (R34): a rename keeps
@@ -110,16 +112,16 @@ func TestATaskBindingFollowsItsPullRequestByGitHubsIDs(t *testing.T) {
 	runBindingIdentityCases(t, []bindingIdentityCase{
 		{"a rename keeps the binding through both ids", 3581, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingRenamed, n, 31, id)
-		}, true, false},
+		}, true, false, nil},
 		{"another repository under the bound name and number gets no credit", 3582, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingOld, n, 41, id)
-		}, false, false},
+		}, false, false, nil},
 		{"another pull request under the bound repository and name gets no credit", 3586, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingOld, n, 31, id+1)
-		}, false, false},
+		}, false, false, nil},
 		{"a bound head holding no ids gives no credit by the name", 3587, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingOld, n, 31, id)
-		}, false, true},
+		}, false, true, nil},
 	})
 }
 
@@ -130,15 +132,18 @@ func TestATaskBindingNamesNoPullRequestItsIDsDoNotSingleOut(t *testing.T) {
 	runBindingIdentityCases(t, []bindingIdentityCase{
 		{"control: the pull request id under another repository id is no match", 3583, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingRenamed, n, 99, id)
-		}, false, false},
+		}, false, false, nil},
+		// The second binding is made before the first: once the first binds the ids, GitHub's ids
+		// credit the other name's head to it, and a plan binds no head another issue holds.
 		{"control: an id that reaches two bindings names neither", 3584, func(r *bindingIdentityRig, n int, id int64) storedHead {
+			return r.record(bindingRenamed, n, 31, id)
+		}, false, false, func(r *bindingIdentityRig, n int, id int64) {
 			r.record(bindingOther, n, 31, id)
 			r.bind(bindingOther, n, seedHeadIssue(r.t, r.ctx, r.pool, n+100))
-			return r.record(bindingRenamed, n, 31, id)
-		}, false, false},
+		}},
 		{"control: the bound name keeps its binding", 3585, func(r *bindingIdentityRig, n int, id int64) storedHead {
 			return r.record(bindingOld, n, 31, id)
-		}, true, false},
+		}, true, false, nil},
 	})
 }
 
@@ -158,6 +163,9 @@ func runBindingIdentityCases(t *testing.T, cases []bindingIdentityCase) {
 				t.Fatalf("%s#%d before its binding is credited to %s, want nobody", old, tc.number, *first.IssueKey)
 			}
 			requirePullProviderIDs(t, r.ctx, r.pool, old, tc.number, firstRepository, firstPull)
+			if tc.before != nil {
+				tc.before(r, tc.number, pullID)
+			}
 			r.bind(old, tc.number, issue)
 			got, want := tc.observe(r, tc.number, pullID), ""
 			if tc.credited {
@@ -166,6 +174,46 @@ func runBindingIdentityCases(t *testing.T, cases []bindingIdentityCase) {
 			if creditedTo(got.IssueKey) != want || tc.credited && got.AttributionSource != string(sourceTaskBinding) {
 				t.Fatalf("%s#%d is credited to %q from %q, want %q from the task binding",
 					got.Repo, tc.number, creditedTo(got.IssueKey), got.AttributionSource, want)
+			}
+		})
+	}
+}
+
+// A task binding credits its issue only where the pull's repository id is the one the issue's
+// project recorded (ruling (a)): a head bound under id 222 while the project recorded 111 gives
+// the binding no credit. Control: the same binding under the recorded id keeps its credit.
+func TestATaskBindingHoldsOnlyTheProjectsRecordedRepositoryID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		recorded int64
+		credited bool
+	}{
+		{"a binding under another repository id than the project's recorded one gives no credit", 111, false},
+		{"control: a binding under the project's recorded id keeps its credit", 222, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBindingIdentityRig(t)
+			const number = 3588
+			issue, pullID := seedHeadIssue(t, r.ctx, r.pool, number), testPullIDOf(222, number)
+			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, bindingOld, tc.recorded)
+			// A plan's binding (api bindTaskPull) asks this before it binds the pull.
+			if held, reason, err := RepositoryIDHeld(r.ctx, r.pool, issue, 222); err != nil || held != tc.credited {
+				t.Fatalf("binding %s#%d under repository id 222 to %s, project %s recorded %d: held %t (%q, %v), want %t",
+					bindingOld, number, issue, deliveryProject, tc.recorded, held, reason, err, tc.credited)
+			}
+			if first := r.record(bindingOld, number, 222, pullID); first.IssueKey != nil {
+				t.Fatalf("%s#%d before its binding is credited to %s, want nobody", bindingOld, number, *first.IssueKey)
+			}
+			r.bind(bindingOld, number, issue)
+			got, want := r.record(bindingOld, number, 222, pullID), ""
+			if tc.credited {
+				want = issue
+			}
+			if creditedTo(got.IssueKey) != want || tc.credited && got.AttributionSource != string(sourceTaskBinding) {
+				t.Fatalf("%s#%d under repository id 222, project %s recorded %d: credited to %q from %q, want %q",
+					bindingOld, number, deliveryProject, tc.recorded, creditedTo(got.IssueKey), got.AttributionSource, want)
 			}
 		})
 	}
@@ -199,9 +247,7 @@ func TestATitleKeyIsHeldOnlyByTheRepositoryIDItsProjectRecorded(t *testing.T) {
 			t.Parallel()
 			r := newBindingIdentityRig(t)
 			issue := seedHeadIssue(t, r.ctx, r.pool, 3590)
-			if tc.bound > 0 {
-				seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, bindingOld, tc.bound)
-			}
+			seedProjectRepositoryID(t, r.ctx, r.pool, deliveryProject, bindingOld, tc.bound)
 			for _, p := range tc.prior {
 				r.record(bindingOld, int(p[0]), p[1], testPullIDOf(p[1], int(p[0])))
 			}
@@ -227,9 +273,7 @@ func TestAnUnheldIdentityNamesItsReason(t *testing.T) {
 		{31, 0, "the pull request carries no GitHub repository id"},
 		{31, 41, "project DLVY recorded GitHub repository id 31 for acme/widgets"},
 	} {
-		if tc.bound > 0 {
-			seedProjectRepositoryID(t, ctx, pool, deliveryProject, bindingOld, tc.bound)
-		}
+		seedProjectRepositoryID(t, ctx, pool, deliveryProject, bindingOld, tc.bound)
 		got, err := unheldIdentityReasons(ctx, pool, tc.pull, []string{issue})
 		if err != nil {
 			t.Fatal(err)
@@ -248,6 +292,7 @@ func TestTheRepositoryReadRecordsEachProjectsRepositoryIDOnce(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/bound"
 	seedProjectRepository(t, ctx, pool, "BOUND", "Bound", repo)
+	seedProjectRepositoryID(t, ctx, pool, "BOUND", repo, 0)
 	fake := newFakeGitHub(t)
 	var id atomic.Int64
 	id.Store(31)
@@ -276,14 +321,21 @@ func TestTheRepositoryReadRecordsEachProjectsRepositoryIDOnce(t *testing.T) {
 	}
 	recorded("BOUND", 31)
 	seedProjectRepository(t, ctx, pool, "REUSE", "Reuse", repo)
+	seedProjectRepositoryID(t, ctx, pool, "REUSE", repo, 0)
 	recorded("REUSE", 41)
 	recorded("BOUND", 31)
 }
 
+// seedProjectRepositoryID records id as the GitHub id of repo for project, and 0 removes any id
+// recorded, so the project has none.
 func seedProjectRepositoryID(t *testing.T, ctx context.Context, pool *store.Pool, project, repo string, id int64) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3)
-		on conflict (project, repo) do update set repository_id = excluded.repository_id`, project, repo, id); err != nil {
+	statement := `insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3)
+		on conflict (project, repo) do update set repository_id = excluded.repository_id`
+	if id == 0 {
+		statement = `delete from project_repository_ids where project = $1 and repo = $2 and $3::bigint = 0`
+	}
+	if _, err := pool.Exec(ctx, statement, project, repo, id); err != nil {
 		t.Fatalf("record repository id %d of %s for %s: %v", id, repo, project, err)
 	}
 }

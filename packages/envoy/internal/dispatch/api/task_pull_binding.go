@@ -189,6 +189,13 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	if !current.Identified() {
 		return unidentifiedTaskPull(task, repository)
 	}
+	// GitHub's ids name the pull request, and its repository's id must be the one the issue's
+	// project recorded from GitHub's repository read (ruling (a)): another id binds nothing.
+	if held, reason, err := delivery.RepositoryIDHeld(ctx, tx, issue, current.RepositoryID); err != nil {
+		return err
+	} else if !held {
+		return unverifiedTaskPull(task, repository, reason)
+	}
 	if current.Issue != "" && current.Issue != issue {
 		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
@@ -221,6 +228,10 @@ func unknownTaskPull(task workflowstore.PlanTask, repository string) error {
 
 func unidentifiedTaskPull(task workflowstore.PlanTask, repository string) error {
 	return errorf(apicode.PlanInput, "task %s needs GitHub's ids of pull request %s#%d to be read before binding", task.ID, repository, task.PullRequest)
+}
+
+func unverifiedTaskPull(task workflowstore.PlanTask, repository, reason string) error {
+	return errorf(apicode.PlanInput, "task %s cannot bind pull request %s#%d: %s", task.ID, repository, task.PullRequest, reason)
 }
 
 func outsideTaskPull(task workflowstore.PlanTask, repository string) error {

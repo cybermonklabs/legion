@@ -291,6 +291,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
+    case "issue.stopped": {
+      const { by, cause } = event.payload;
+      const write =
+        cause === "backlog"
+          ? `${by} moved to backlog, icebox or triage`
+          : cause === "label_removed"
+            ? `legion label removed from ${by}`
+            : `${by} closed as cancelled`;
+      return `Stop notice: ${write}`;
+    }
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"

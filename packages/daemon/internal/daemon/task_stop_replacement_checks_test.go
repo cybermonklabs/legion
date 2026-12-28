@@ -50,5 +50,5 @@ func checkStopReplacementStopped(t *testing.T, w *workflowRuntime, r *issueRig, 
 	if err := w.launchSelectedTask(ctx, replaced, next); err != nil {
 		t.Fatalf("launch the replacement after the issue resumed: %v", err)
 	}
-	checkStopReplacementDelivered(t, w, r, conn, old)
+	checkStopReplacementDelivered(t, w, r, conn, old, replaced, next)
 }

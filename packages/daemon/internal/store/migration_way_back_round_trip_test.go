@@ -196,7 +196,7 @@ func TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward(t *
 		t.Fatalf("this release's database differs from the release before's in its versions alone (%q, %q): the comparison cannot see the slice's schema", extra, missing)
 	}
 	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
-	if extra, missing := shapeDiff(databaseState(t, store), want); len(extra)+len(missing) != 0 {
+	if extra, missing := shapeDiff(slices.DeleteFunc(databaseState(t, store), cancelledCloseSeqKept), want); len(extra)+len(missing) != 0 {
 		t.Fatalf("after the slice's ways back the database holds %q the release before's does not, and lacks %q", extra, missing)
 	}
 	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ('supervise', 'LEGION-1',

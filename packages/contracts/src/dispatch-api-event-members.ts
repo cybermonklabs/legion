@@ -54,6 +54,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "issue.pull_request_closed": "no_text",
   "issue.released": "no_text",
   "issue.role_holders_changed": "no_text",
+  "issue.stopped": "no_text",
   "issue.updated": "changes_text",
   "merge_bot.group_recorded": "no_text",
   "merge_window.stack_lending_changed": "no_text",

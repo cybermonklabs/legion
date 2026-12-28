@@ -44,6 +44,7 @@ go_library(
         "late_counts.go",
         "launches.go",
         "line_before_rank.go",
+        "linger_kept.go",
         "merge_history.go",
         "merger_completion.go",
         "news_holders.go",

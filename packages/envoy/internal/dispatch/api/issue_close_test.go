@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -392,25 +393,81 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 	}
 }
 
-// A person's done of a child runs no close check where the parent status rule holds in no project,
-// so a child can be done with its own child still open. The close of the root counts every issue
-// beneath it, not its children alone; the control closes once the grandchild is done.
-func TestAVerifiedCloseRefusesAnOpenGrandchildBeneathADoneChild(t *testing.T) {
+// R41 (approved spec v176, #w-close-tree): "A parent cannot close before its children." The child
+// rule holds at each level and counts the closing issue's direct children (Main's ruling on
+// INFRA-3570, 2026-12-28). A person's done of a child runs no close check where the parent status
+// rule holds in no project, so a child can be done with its own child still open; that grandchild
+// does not hold its grandparent's verified close, which is no cancellation and notifies no one.
+func TestAVerifiedCloseAboveAClosedChildSucceedsWithItsGrandchildOpenAndNotifiesNoOne(t *testing.T) {
 	t.Parallel()
-	rig := newCloseRig(t, "VCIG")
-	rig.protectedMerge(t, 70)
-	child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
-	grandchild := createChildIssue(t, rig.handler, rig.project, child.Key, "A grandchild spec\n")
-	rig.patchDone(t, child.Key)
-	if status := readMarkedIssueState(t, rig.database, child.Key).status; status != "done" {
-		t.Fatalf("premise: %s after a person's done stands %s, want done with %s open beneath it", child.Key, status, grandchild.Key)
+	for _, tc := range []struct{ name, project, foreign string }{
+		{name: "a grandchild of the same project", project: "VCIG"},
+		{name: "a grandchild of another project", project: "VCIK", foreign: "VCIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, tc.project)
+			rig.protectedMerge(t, 70)
+			grandchildProject := rig.project
+			if tc.foreign != "" {
+				if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": tc.foreign, "name": "Elsewhere"}, "alice"); response.Code != http.StatusCreated {
+					t.Fatalf("create project %s: %d %s", tc.foreign, response.Code, response.Body.String())
+				}
+				grandchildProject = tc.foreign
+			}
+			child := createChildIssue(t, rig.handler, rig.project, rig.issue, "A child spec\n")
+			grandchild := createChildIssue(t, rig.handler, grandchildProject, child.Key, "A grandchild spec\n")
+			rig.patchDone(t, child.Key)
+			if status := readMarkedIssueState(t, rig.database, child.Key).status; status != "done" {
+				t.Fatalf("premise: %s after a person's done stands %s, want done with %s open beneath it", child.Key, status, grandchild.Key)
+			}
+			wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+			if mark := rig.closedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+				t.Fatalf("the close of %s with %s open beneath its done child recorded %+v, want verified", rig.issue, grandchild.Key, mark)
+			}
+			if status := readMarkedIssueState(t, rig.database, grandchild.Key).status; status == "done" {
+				t.Fatalf("%s after the close of %s stands done, want it open: a close moves no issue beneath it", grandchild.Key, rig.issue)
+			}
+			var notices int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where type = $1`, contracts.DispatchIssueStopped).Scan(&notices); err != nil {
+				t.Fatalf("count the stop notifications: %v", err)
+			}
+			if notices != 0 {
+				t.Fatalf("the verified close of %s with %s open beneath its done child %s notified %d issues, want none", rig.issue, grandchild.Key, child.Key, notices)
+			}
+		})
 	}
-	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, grandchild.Key)
-	if status := rig.status(t); status == "done" {
-		t.Fatalf("%s after the refused close stands %s, want it open while %s is open beneath %s", rig.issue, status, grandchild.Key, child.Key)
+}
+
+// TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandchild is the pair of the
+// case above on a reasoned cancellation, in both scopes: every direct child of the cancelled issue
+// closed and the closed child's own child open. The cancellation succeeds, the closed child is
+// passed through, and the open grandchild alone is notified, with the cancelled cause.
+func TestAReasonedCancellationAboveAClosedChildSucceedsAndNotifiesItsOpenGrandchild(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, project string }{
+		{name: "a grandchild of the same project", project: brokerTestProject},
+		{name: "a grandchild of another project", project: legionOtherProject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFoldRig(t)
+			closedChild := f.rig.issueIn(t, brokerTestProject, f.child, "in_progress", "legion")
+			openUnderClosed := f.rig.issueIn(t, tc.project, closedChild, "in_progress", "legion")
+			for _, key := range []string{f.grandchild, closedChild} {
+				f.rig.moveAsPerson(t, key, "done")
+			}
+			if cancelled := f.reasonedClose(t); cancelled.Code != http.StatusOK {
+				t.Fatalf("with every child of %s closed and %s open beneath the closed %s, the reasoned close answered %d %s; want 200",
+					f.child, openUnderClosed, closedChild, cancelled.Code, cancelled.Body.String())
+			}
+			payload := newestEventPayload[map[string]any](t, f.rig.database, "issue.closed", f.child)
+			if mark, ok := payload["close"].(map[string]any); !ok || mark["disposition"] != model.IssueCloseCancelled {
+				t.Fatalf("premise: the reasoned close of %s recorded close %v, want disposition cancelled", f.child, payload["close"])
+			}
+			f.requireCancelledNotices(t, "the reasoned cancellation", []string{openUnderClosed})
+		})
 	}
-	rig.patchDone(t, grandchild.Key)
-	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
 }
 
 func TestAVerifiedCloseNamesOnlyTheChildrenItsCallerMayRead(t *testing.T) {

@@ -996,17 +996,26 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 }
 
 func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
-	return m.dropTaskDelivery(ctx, launch, nil)
+	return m.dropTaskDelivery(ctx, launch, nil, false)
 }
 
 func (m *Machine) DropBoundTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) error {
-	return m.dropTaskDelivery(ctx, launch, &proof)
+	return m.dropTaskDelivery(ctx, launch, &proof, false)
 }
 
-func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof *claim.TaskLaunchProof) error {
+// DropSettledTaskDelivery drops the launch's delivery once Dispatch holds its task's report, but not
+// while the claim still owes the result of the prompt that carried it (resultPending): that result marks
+// the delivery ran (promptResulted, markDeliveryRan), and a drop before it leaves the mark no row, so the
+// mark is lost without a word (markDeliveryRan takes ErrNoSuchDelivery as done).
+func (m *Machine) DropSettledTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
+	return m.dropTaskDelivery(ctx, launch, nil, true)
+}
+
+func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch, proof *claim.TaskLaunchProof, settled bool) error {
 	m.mu.Lock()
 	defer m.unlock()
-	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || proof != nil && p.TaskLaunchProof != *proof {
+	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch || proof != nil && p.TaskLaunchProof != *proof ||
+		settled && m.resultPending() {
 		return nil
 	}
 	m.forgetSend()

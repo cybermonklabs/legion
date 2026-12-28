@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // listedTodoRig is the native route (taskSynchronize): writeRoot runs in its slot, and its child
@@ -120,6 +121,94 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 			if !readmitted {
 				t.Errorf("%s was not re-admitted on its own todo (%s first): generation %d, stopped by %q; the rig must re-admit it",
 					writeChild, map[bool]string{true: "listing", false: "event"}[readFirst], got.Generation, got.StoppedBy)
+			}
+		})
+	}
+}
+
+// lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
+// by id (IssueEvent finds nothing).
+type lostTodoReadDispatch struct{ *eventLogDispatch }
+
+func (lostTodoReadDispatch) IssueEvent(context.Context, string, int64) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+
+// TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce: the listing holds the
+// stopped, parked child at its record (listingHoldsStoppedTodo), and only the issue worker's apply
+// of the person's todo clears the stop. When the stream never delivers that event, the listing must
+// hand the stored event at the proven move (sequence 2, id 1002) to the issue worker, which reads it
+// back from Dispatch and applies it as a delivery: the child resumes at its own move, once, and
+// last_dispatch_seq moves only forward. The snapshot recovery (recoverTaskChildTodo) does not cover
+// this child: it takes only a reopen with retained check results. Where the stored event cannot be
+// read back, the stop and the hold stay and the issue is read and listed again.
+func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t *testing.T) {
+	t.Parallel()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	for _, tc := range []struct {
+		name     string
+		event    string // "": the stream never delivers the todo; "before"/"after": it does, before or after the replay runs
+		lostRead bool
+	}{
+		{name: "the stream never delivers the todo"},
+		{name: "control: the stream delivers the todo before the replay runs", event: "before"},
+		{name: "control: the stream delivers the todo after the replay ran", event: "after"},
+		{name: "the stored todo cannot be read back", lostRead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newListedTodoRig(t, person, map[string]any{})
+			gate := make(chan struct{})
+			r.queue.ready = gate
+			if tc.lostRead {
+				r.w.dispatch = lostTodoReadDispatch{r.w.dispatch.(*eventLogDispatch)}
+			}
+			drained := func() {
+				t.Helper()
+				testwait.Eventually(t, "the issue worker runs what the listing handed it", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			r.listed()
+			if tc.event == "before" {
+				r.todoEvent()
+			}
+			close(gate)
+			if tc.lostRead {
+				testwait.Eventually(t, "the listing owes another read of "+writeChild+" at its todo's sequence 2", func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return r.queue.retryReads[writeChild] == 2
+				})
+				if got := readIssue(t, r.w.pool, writeChild); got.StoppedBy != writeRoot || got.Generation != 1 || got.LastDispatchSeq != 1 {
+					t.Fatalf("%s whose stored todo cannot be read back stands at sequence %d, generation %d, stopped by %q; want it still held, "+
+						"stopped by %s at generation 1 and sequence 1", writeChild, got.LastDispatchSeq, got.Generation, got.StoppedBy, writeRoot)
+				}
+				return
+			}
+			drained()
+			if tc.event == "after" {
+				r.todoEvent()
+			}
+			for pass, what := range []string{"after the listing", "after a second listing"} {
+				if pass == 1 {
+					r.listed()
+					drained()
+				}
+				got := readIssue(t, r.w.pool, writeChild)
+				if got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != 2 || got.LastDispatchSeq != 2 {
+					t.Fatalf("%s %s stands at %s/%s, sequence %d, generation %d, re-admitted at %d, stopped by %q: "+
+						"want it resumed once, at generation 2 on its own todo at sequence 2, with no stop",
+						writeChild, what, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.ReadmittedSeq, got.StoppedBy)
+				}
+			}
+			r.queue.mu.Lock()
+			owed := r.queue.retryReads[writeChild]
+			r.queue.mu.Unlock()
+			if owed != 0 {
+				t.Errorf("the resumed %s still owes a read at %d", writeChild, owed)
 			}
 		})
 	}

@@ -11,10 +11,11 @@ import (
 // TestAManagingParentsParkNotifiesTheOpenIssuesBeneathTheChildInOtherProjects is the remote
 // witness of the managing parent's park (R35), which Dispatch commits as the child's move to
 // backlog with status_role managing_parent. R36 holds the open issues beneath it in every
-// project: each open issue of another project beneath the parked child is notified with the
-// park's cause, also beneath a closed child of the parked child's project. The open issue of the
-// parked child's own project is not notified: that project's daemon holds it by its own walk
-// (daemon/internal/workflow TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild).
+// project: each open issue beneath the parked child is notified with the park's cause, its own
+// project's included, also beneath a closed child of the parked child's project, which is passed
+// through. Dispatch infers no reach from a shared project (issue_stop_fanout.go, TREE option B), so
+// the open issue of the parked child's own project is notified although that project's daemon also
+// holds it by its own walk (daemon/internal/workflow TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild).
 func TestAManagingParentsParkNotifiesTheOpenIssuesBeneathTheChildInOtherProjects(t *testing.T) {
 	t.Parallel()
 	rig := provenSessionsRigOn(t, testServerOptions{})
@@ -38,11 +39,11 @@ func TestAManagingParentsParkNotifiesTheOpenIssuesBeneathTheChildInOtherProjects
 	// with status_role managing_parent.
 	requireManagingParkHistory(t, rig, parent, child)
 
-	want := []string{foreignUnder, foreignUnderClosed}
+	want := []string{localUnder, foreignUnder, foreignUnderClosed}
 	slices.Sort(want)
 	notices := stopNotices(t, rig)
 	if got := reachedBy(notices); !slices.Equal(got, want) {
-		t.Fatalf("the park of %s notified %v, want exactly %v: %s is held by its own project's daemon and the closed %s is passed through",
+		t.Fatalf("the park of %s notified %v, want exactly %v: every open issue beneath it, %s of its own project included, and not the closed %s, which is passed through",
 			child, got, want, localUnder, closedLocal)
 	}
 	source := rig.lastSeqOf(t, child)

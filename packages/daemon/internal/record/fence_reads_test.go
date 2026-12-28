@@ -159,6 +159,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
 		},
+		"store Store.RecordTaskScopeEnd": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
+		},
 		"store Store.RecordTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordTaskTake(ctx, store.SavedTaskTake{
 				Issue: "A-1", Task: taskID, TeamRun: rowID, RequestID: rowID, ReadinessRevision: 1,

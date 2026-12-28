@@ -1,0 +1,30 @@
+-- 20261228042008_issue_todo_move_seq.up.sql — the sequence of an issue's own move back to todo
+-- (record.Issue.TodoMoveSeq).
+--
+-- issues.todo_move_seq holds the sequence, in the issue's Dispatch event log, of the newest move that
+-- set its status to todo. The workflow writes it when it records the status todo from that move: a
+-- Dispatch event that changes the status to todo, the daemon's own write of todo as its event
+-- applies, or a listing whose event log shows the move (intake.DispatchIssue.TodoMove). A todo the
+-- daemon cannot tie to such a move leaves the column as it stands, and a write never lowers it.
+--
+-- A root's re-admission re-enters each child left at done with status todo while its tree was not
+-- live. The child's re-admission sequence (issues.readmitted_seq) is this move, not the child's
+-- newest Dispatch sequence: a stop sent after the move still stops the child's new run, and an
+-- earlier one does not.
+--
+-- Every row this migration finds holds 0, because no release before this one recorded the move. A
+-- root's re-admission leaves a child whose row holds 0 out of its tree: no sequence it could record
+-- is proven to be the child's move back to todo.
+--
+-- The release before names each column of issues it reads and writes (record's issueColumns and
+-- putIssueSQL), so it neither reads nor writes this one, and its insert takes the default 0. There
+-- is no down file: the way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack), run with every daemon of the database stopped and before the release before
+-- starts. It drops the column, which the release before never reads, and deletes this migration's
+-- version row, so a roll forward adds the column again with 0 on every row.
+--
+-- begin;
+-- alter table issues drop column if exists todo_move_seq;
+-- delete from schema_version where version = 20261228042008;
+-- commit;
+alter table issues add column todo_move_seq bigint not null default 0 check (todo_move_seq >= 0);

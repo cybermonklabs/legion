@@ -206,7 +206,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if parked, err := e.managingParentPark(ctx, tx, left, fact); err != nil || parked {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.DispatchUser() != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
+		return intake.Result{}, e.leaveHolding(ctx, tx, left, fact.Status, movedBy(fact), fact.PersonActor != "" || controllerStatusWrite(fact), stopSeq(fact), kept...)
 	}
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() && record.HeldFor(*issue, record.HoldTaskStopped) {
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
@@ -365,7 +365,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 			return err == nil, err
 		}
-		return true, e.ApplyStop(ctx, tx, issue, in)
+		_, err := e.ApplyStop(ctx, tx, issue, in)
+		return true, err
 	case resumesPark(issue, fact):
 		issue.Status = fact.Status
 		if fact.Status == "todo" {
@@ -397,7 +398,7 @@ func (e *Engine) managingParentPark(ctx context.Context, tx pgx.Tx, issue record
 	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
 		return err == nil, err
 	}
-	if err := e.ApplyStop(ctx, tx, issue, in); err != nil {
+	if _, err := e.ApplyStop(ctx, tx, issue, in); err != nil {
 		return false, err
 	}
 	return true, e.leave(ctx, tx, issue, fact.Status, movedBy(fact))
@@ -447,6 +448,9 @@ func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	issue.Title, issue.Rank, issue.Priority, issue.Resolved, issue.Parent, issue.LastDispatchSeq = fact.Title, fact.Rank, fact.Priority, fact.Resolved, record.ParentOf(fact.Parent), fact.Seq
 	issue.HandedOver, issue.DispatchStatus, issue.Ancestry = fact.HandedOver, fact.Status, ancestry
+	if move := fact.TodoMove(); move > 0 {
+		issue.TodoMoveSeq = move
+	}
 	return issue, nil
 }
 

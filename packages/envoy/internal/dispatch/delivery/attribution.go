@@ -1,10 +1,12 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -326,8 +328,33 @@ func attributionNamed(repo string) string {
 		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
 }
 
+// attributionCandidateHeld holds every candidate, a task binding's included, by the repository id
+// its issue's project recorded (attributionHeld): a binding names its pull request by GitHub's ids,
+// and those ids credit the bound issue only where the pull's repository is the project's own.
 func attributionCandidateHeld(repo, repoID string) string {
-	return `(c.source = '` + string(sourceTaskBinding) + `' or ` + attributionHeld(repo, repoID) + `)`
+	return attributionHeld(repo, repoID)
+}
+
+// RepositoryIDHeld answers whether issue's project recorded repositoryID, GitHub's id of a pull
+// request's repository, for the repository the issue resolves to, as attributionHeld holds it,
+// and where it did not, why (unheldIdentityReasons). A plan binds a pull request to a task only
+// under that match.
+func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, repositoryID int64) (bool, string, error) {
+	var held bool
+	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+		select `+attributionHeld("", "$2::bigint")+` from issues i `+refs.IssueRepoJoin+` where i.key = $1`,
+		issue, repositoryID).Scan(&held)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", fmt.Errorf("read whether %s's project recorded GitHub repository id %d: %w", issue, repositoryID, err)
+	}
+	if held {
+		return true, "", nil
+	}
+	reasons, err := unheldIdentityReasons(ctx, q, repositoryID, []string{issue})
+	if err != nil {
+		return false, "", fmt.Errorf("read why %s's project holds no GitHub repository id %d: %w", issue, repositoryID, err)
+	}
+	return false, cmp.Or(reasons[issue], "the issue "+issue+" is not stored"), nil
 }
 
 var attributionOneColumns = attributionColumns{

@@ -937,10 +937,12 @@ var upsertHeadPullID = `coalesce(
 	case when not ` + upsertHeadReplaced + ` then excluded.pull_request_id end,
 	case when ` + upsertHeadSameIdentity + ` then stored.pull_request_id end)`
 
+// A merged, complete envelope without GitHub's ids leaves its identity refresh due whether or not
+// it was credited: without the ids attributionHeld credits nobody, and the refresh reads them.
 var upsertHeadEnvelopeIdentityDue = `($17::boolean and excluded.state = 'merged' and excluded.attribution_complete
-	and excluded.issue_key is not null and ` + upsertHeadPullID + ` is null)`
+	and ` + upsertHeadPullID + ` is null)`
 
-const insertHeadEnvelopeIdentityDue = `($17::boolean and $6 = 'merged' and $13::boolean and $7::text is not null and not ` + upsertHeadNewIdentity + `)`
+const insertHeadEnvelopeIdentityDue = `($17::boolean and $6 = 'merged' and $13::boolean and not ` + upsertHeadNewIdentity + `)`
 
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
@@ -2258,6 +2260,16 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	if err != nil || !attributed.commitMessagesCanDecide() {
 		return attributed, err
 	}
+	// attributionHeld holds a key only for the repository id a project recorded, so where the pull
+	// names a repository id no project recorded, no commit message can credit an issue: the read
+	// stays complete, crediting nobody, and reads no commit list. A pull naming no id reads it.
+	unrecorded, err := repositoryIDUnrecorded(ctx, pool, facts.ids.repositoryID)
+	if err != nil {
+		return headAttributionResult{source: string(sourceNone)}, err
+	}
+	if unrecorded {
+		return attributed, nil
+	}
 	if read.stored != nil {
 		keys, err := read.stored()
 		if err != nil {
@@ -2307,6 +2319,21 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
 	attributed.messages = messagesRead
 	return attributed, err
+}
+
+// repositoryIDUnrecorded answers whether repositoryID is a GitHub repository id that no project
+// recorded as its repository's (project_repository_ids, recordProjectRepositoryIDs); 0 or less is
+// no id, and answers false.
+func repositoryIDUnrecorded(ctx context.Context, db store.Queryer, repositoryID int64) (bool, error) {
+	if repositoryID <= 0 {
+		return false, nil
+	}
+	var recorded bool
+	if err := db.QueryRow(ctx, `select exists (select from project_repository_ids where repository_id = $1)`,
+		repositoryID).Scan(&recorded); err != nil {
+		return false, fmt.Errorf("read whether a project recorded GitHub repository id %d: %w", repositoryID, err)
+	}
+	return !recorded, nil
 }
 
 // readInputsOf is what a write whose read time is checkedAt stores in read_inputs_digest of the

@@ -25,8 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
+// payload names none (withTestIDs).
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
-	return in.pullRequestWriter().recordPullRequestHead(ctx, payload, number)
+	return in.pullRequestWriter().recordPullRequestHead(ctx, withTestIDs(payload, payload["repo"], number), number)
 }
 
 func seedHeadIssue(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
@@ -1384,13 +1386,15 @@ func TestALegacyMergeEnvelopeLeavesAnIdentityRefreshDue(t *testing.T) {
 				"kind": "pr", "action": "closed", "merged": "true", "repo": repo, "number": "71",
 				"title": issue, "head_repo": repo, "head_ref": "legion/" + issue, "head_sha": headSHA,
 				"base_ref": "main", "merge_commit_sha": mergeCommit, "updated_at": updated,
+				// A legacy envelope names no GitHub ids; withTestIDs fills none for a payload naming them.
+				"pull_repository_id": "0", "pull_request_id": "0",
 			}
 			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 				t.Fatal(err)
 			}
 			read := readHead(t, ctx, pool, repo, number)
-			if read.State != "merged" || read.IssueKey == nil || *read.IssueKey != issue {
-				t.Fatalf("stored head = %+v, want a merged pull attributed to %s", read, issue)
+			if read.State != "merged" || read.IssueKey != nil { // ruling (a): name-only credit removed
+				t.Fatalf("stored head = %+v, want a merged pull credited to nobody: it names no GitHub ids", read) // ruling (a): name-only credit removed
 			}
 			var complete bool
 			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
@@ -1507,8 +1511,8 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 		t.Fatalf("reconcile the pull request heads: %v", err)
 	}
 	read := readHead(t, ctx, pool, "acme/widgets", 71)
-	if read.IssueKey == nil || *read.IssueKey != issue || read.CheckedAt == nil {
-		t.Fatalf("#71 after the pass = %+v, want %s from GitHub's answer, stamped read", read, issue)
+	if read.IssueKey != nil || read.CheckedAt == nil { // ruling (a): name-only credit removed
+		t.Fatalf("#71 after the pass = %+v, want nobody: repository id 32 is not the project's 31; stamped read", read) // ruling (a): name-only credit removed
 	}
 	requirePullProviderIDs(t, ctx, pool, "acme/widgets", 71, 32, 7172)
 	if again, err := ListStalePullRequestHeads(ctx, pool, PullRequestHeadBatch); err != nil || len(again) != 0 {

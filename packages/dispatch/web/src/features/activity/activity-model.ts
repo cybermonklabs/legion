@@ -122,6 +122,16 @@ function describe(
     }
     case "issue.deployed":
       return `deployed ${event.payload.repo}#${event.payload.number} to production (run ${event.payload.run_id})`;
+    case "issue.stopped": {
+      const { by, cause } = event.payload;
+      const write =
+        cause === "backlog"
+          ? `moved ${by} to backlog, icebox or triage`
+          : cause === "label_removed"
+            ? `removed the legion label from ${by}`
+            : `closed ${by} as cancelled`;
+      return `${write}; its stop notice reached this issue`;
+    }
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "cleared the role holders"

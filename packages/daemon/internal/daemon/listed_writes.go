@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -103,7 +104,68 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 	if err != nil || moved == nil || moved.Status != "todo" {
 		return change, 0, err
 	}
+	outdates, err := w.todoOutdatesStops(*recorded, events, moved.Seq)
+	if err != nil || !outdates {
+		if err == nil {
+			w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
+				"issue", recorded.Key, "todo", moved.Seq, "listed", listed.Seq, "recorded", recorded.LastDispatchSeq)
+		}
+		return change, 0, err
+	}
 	return change, moved.Seq, nil
+}
+
+// todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
+// outdate each stop notice (issue.stopped) in its event log after the record and below that move.
+// The listing records that move as the re-admission's sequence (TodoMoveSeq, then ReadmittedSeq),
+// and settleStopReached refuses a notice below it on the sequence alone. So the move must carry the
+// authority the workflow asks of a todo that resumes a stopped issue (workflow.StoppedTodoEvent: a
+// person's move, or the controller's move of a child), read from the stored event. The record has
+// taken no stop (listingReadmits). A raw log entry names no asker, so the daemon's own todo a person
+// asked for answers no here: the listing re-admits nothing and reads the issue again, and the stop
+// and the todo each apply on their own events.
+func (w *workflowRuntime) todoOutdatesStops(recorded record.Issue, events []json.RawMessage, seq int64) (bool, error) {
+	var stoppedBy string
+	var move *intake.DispatchIssue
+	for i, raw := range events {
+		var head struct {
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return false, fmt.Errorf("read event %d of %d of %s for the stops before its todo at %d: %w", i+1, len(events), recorded.Key, seq, err)
+		}
+		if head.Seq <= recorded.LastDispatchSeq || head.Seq > seq {
+			continue
+		}
+		if head.Seq == seq {
+			entries, err := decodeEventLog(w.dispatchProject, recorded.Key, events[i:i+1])
+			if err != nil {
+				return false, err
+			}
+			move = entries[0].issue
+			continue
+		}
+		if head.Type != intake.StopReachedEventType || stoppedBy != "" {
+			continue
+		}
+		fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, recorded.Key, raw)
+		if err != nil {
+			return false, fmt.Errorf("decode the stop notice at %d of %s before its todo at %d: %w", head.Seq, recorded.Key, seq, err)
+		}
+		if stop, ok := fact.(intake.StopReached); ok && stop.By != "" {
+			stoppedBy = stop.By
+		}
+	}
+	if stoppedBy == "" {
+		return true, nil
+	}
+	if move == nil {
+		return false, nil
+	}
+	stopped := recorded
+	stopped.StoppedBy = stoppedBy
+	return workflow.StoppedTodoEvent(stopped, *move), nil
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
@@ -111,9 +173,11 @@ func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
 		return false
 	}
 	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
-		// A native verifying root whose history read covers its todo (TaskRootHistory, set by the
-		// task admission) re-admits too, so its listing must prove the move as well.
-		return listed.HandedOver && (recorded.Readmittable() || listed.TaskRootHistory != nil)
+		// A native verifying root that admission re-admits on its listing (the eligibility
+		// admission reads, with the history read the task admission attached) re-admits too, so its
+		// listing must prove the move as well. A running root outside verification re-admits on
+		// no listing, so its listing is not held for a move it does not need.
+		return listed.HandedOver && (recorded.Readmittable() || admit.NativeOrdinaryRootAdmission(recorded, listed))
 	}
 	return recorded.Status != "todo" && !workflow.RunsNextChange(recorded)
 }

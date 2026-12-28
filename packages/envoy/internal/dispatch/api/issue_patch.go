@@ -234,6 +234,16 @@ type issueWriteResult struct {
 	admissionReply  json.RawMessage
 }
 
+// parkPlansStop answers whether a status write to status, from the status prior its issue stood in
+// when the write read it before any lock, is planned as a stop. A park is a stop only from a status
+// that is not parked (stopCauseOf): a move between two parked statuses, backlog to icebox, stops
+// nothing, so it plans no stop and takes no lock for one. A park this read misses, of an issue that
+// left the parked statuses before the write locked it, is refused 409 PARENT_CONTENDED under the
+// locks. A status the write could not read ("") is not parked, so a park from it plans a stop.
+func parkPlansStop(prior, status string) bool {
+	return isBacklogStatus(status) && !isBacklogStatus(prior)
+}
+
 func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
 	mutation := goingMutation(ctx)
@@ -435,7 +445,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
 	// stop the plan misses.
 	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
-	mayPark := input.Status != nil && isBacklogStatus(status)
+	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
+	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
+	// below; a reopen this read misses is refused once the issue is locked. A blocker is met by its
+	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
+	// and must not commit between that read and the admission's commit. A move between two open
+	// statuses changes no blocker and no stop's open descendants, and takes none. The same read gives
+	// the status a park moves out of (parkPlansStop).
+	mayReopen, prior := false, ""
+	if input.Status != nil && !closes {
+		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`), i.status from issues i where i.key = $1`, key).Scan(&mayReopen, &prior); err != nil &&
+			!errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+	}
+	mayPark := input.Status != nil && parkPlansStop(prior, status)
 	mayRemoveLegion := false
 	if input.Labels != nil && !carriesLegion(labels) {
 		var current []string
@@ -446,19 +470,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		mayRemoveLegion = carriesLegion(current)
 	}
 	mayStop := mayCancel || mayPark || mayRemoveLegion
-	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
-	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
-	// above; a reopen this read misses is refused once the issue is locked. A blocker is met by its
-	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
-	// and must not commit between that read and the admission's commit. A move between two open
-	// statuses changes no blocker and no stop's open descendants, and takes none.
-	mayReopen := false
-	if input.Status != nil && !closes {
-		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`) from issues i where i.key = $1`, key).Scan(&mayReopen); err != nil &&
-			!errors.Is(err, pgx.ErrNoRows) {
-			return issueWriteResult{}, err
-		}
-	}
 	// A planned stop takes the dependency locks that every parent write and every status write that
 	// opens or closes an issue takes, so no issue joins or leaves the stopped issue's open descendants
 	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a

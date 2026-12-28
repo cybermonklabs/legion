@@ -19,7 +19,7 @@ func TestAStoppedTasksPendingDeliveryIsNotDeliveredAfterItsReplacement(t *testin
 			ctx := t.Context()
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
-			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.store, r.sup.deps.Store, r.sup.deps.Specs = st, st, stopReplacementSpecs{}
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
 			if err != nil || st.RecordTaskTake(ctx, take, custodyTestAttempt) != nil {
 				t.Fatalf("take the task: %v", err)
@@ -30,6 +30,17 @@ func TestAStoppedTasksPendingDeliveryIsNotDeliveredAfterItsReplacement(t *testin
 			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 			if err := w.launchSelectedTask(ctx, stopReplacementSnapshot(take.TeamRun, false), slot); err != nil {
 				t.Fatal(err)
+			}
+			// The daemon binds a task's delivery only to a worker that has said ready (task_launch.go:494-573),
+			// so ready the spawned worker, with no connection yet, and reconcile once more to bind its delivery.
+			spawned, _, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			held, spawnedHeld := r.sup.Machine(spawned.Claim)
+			if err != nil || !spawnedHeld {
+				t.Fatalf("the launch %+v has no worker: %v", spawned, err)
+			}
+			r.sayReady(spawned.Claim, held)
+			if err := w.launchSelectedTask(ctx, stopReplacementSnapshot(take.TeamRun, false), slot); err != nil {
+				t.Fatalf("bind the ready worker's delivery: %v", err)
 			}
 			old, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
 			m, exists := r.sup.Machine(old.Claim)

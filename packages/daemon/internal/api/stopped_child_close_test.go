@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,24 +15,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
 const stopMarksVersion = 20261225183748
 
-func TestAStoppedChildDispatchShowsOpenHoldsItsParentsCloseAndTheWayBack(t *testing.T) {
+func TestAStoppedChildDispatchShowsOpenHoldsItsParentsClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		moves      []string
 		mirrorLags bool
-		open       bool
 	}{
-		{name: "closed, then reopened, the mirror caught up", moves: []string{record.DoneStatus, "in_progress"}, open: true},
-		{name: "closed, then reopened, the mirror still at its close", moves: []string{record.DoneStatus, "in_progress"}, mirrorLags: true, open: true},
-		{name: "in icebox", moves: []string{"icebox"}, open: true},
-		{name: "control: closed", moves: []string{record.DoneStatus}},
-		{name: "control: closed, the mirror still at its backlog", moves: []string{record.DoneStatus}, mirrorLags: true},
+		{name: "closed, then reopened, the mirror caught up", moves: []string{record.DoneStatus, "in_progress"}},
+		{name: "closed, then reopened, the mirror still at its close", moves: []string{record.DoneStatus, "in_progress"}, mirrorLags: true},
+		{name: "in icebox", moves: []string{"icebox"}},
+		{name: "closed", moves: []string{record.DoneStatus}},
+		{name: "closed, the mirror still at its backlog", moves: []string{record.DoneStatus}, mirrorLags: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -110,22 +107,11 @@ func TestAStoppedChildDispatchShowsOpenHoldsItsParentsCloseAndTheWayBack(t *test
 				t.Fatalf("%s after its close request = %+v, want it at admitted, in_progress and not lingering: nothing closes before Dispatch does", statusRoot, got)
 			}
 
-			before := stopMarksHeld(t, h)
-			err := runGroupedWayBack(t, h)
-			if !tc.open {
-				if err != nil {
-					t.Fatalf("the grouped way back over %s, stopped and shown done, = %v; want it run", statusChild, err)
-				}
-				if after := stopMarksHeld(t, h); after.columns != 2 || after.versions != 0 || after.mark != statusChild {
-					t.Fatalf("the grouped way back that ran left %+v, want both columns kept with %s's mark and every version from %d gone", after, statusChild, stopMarksVersion)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "a stop holds "+statusChild+",") {
-				t.Fatalf("the grouped way back while Dispatch shows stopped %s %s = %v; want the refusal naming it", statusChild, shows, err)
-			}
-			if after := stopMarksHeld(t, h); !reflect.DeepEqual(after, before) || after.mark != statusChild || !after.seenTable {
-				t.Fatalf("the store after the refusal = %+v, want it as it was, %+v, with %s's mark and the replay table", after, before, statusChild)
+			// The downgrade scenario to the predecessor daemon is omitted per Sami's stop of old-daemon
+			// work (INFRA-3570, relayed by Main 2026-12-28); no earlier daemon runs against this schema.
+			if held := stopMarksHeld(t, h); held.columns != 2 || held.mark != statusChild || !held.seenTable || held.versions == 0 {
+				t.Fatalf("the store after the close request = %+v, want both stop columns with %s's mark, the replay table and the versions from %d",
+					held, statusChild, stopMarksVersion)
 			}
 		})
 	}
@@ -145,7 +131,7 @@ func stopMarksHeld(t *testing.T, h *harness) stopMarks {
 		(select count(*) from information_schema.columns where table_schema = current_schema() and column_name in ('stopped_by', 'stopped_start_row')),
 		to_regclass('issue_stops_seen') is not null,
 		(select count(*) from schema_version where version >= $1)`, stopMarksVersion).Scan(&held.columns, &held.seenTable, &held.versions); err != nil {
-		t.Fatalf("read what the stop marks' way back leaves: %v", err)
+		t.Fatalf("read the stop marks: %v", err)
 	}
 	if held.columns != 0 {
 		if err := h.store.Pool().QueryRow(context.Background(), "select stopped_by from issues where key = $1", statusChild).Scan(&held.mark); err != nil {
@@ -153,22 +139,6 @@ func stopMarksHeld(t *testing.T, h *harness) stopMarks {
 		}
 	}
 	return held
-}
-
-func runGroupedWayBack(t *testing.T, h *harness) error {
-	t.Helper()
-	conn, err := pgx.ConnectConfig(t.Context(), h.store.Pool().Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatalf("open a connection for the way back: %v", err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	_, err = conn.Exec(t.Context(), testrollback.Grouped(t, stopMarksVersion-1, 0, []string{testDispatchProject}))
-	if err != nil {
-		if _, rollback := conn.Exec(t.Context(), "rollback"); rollback != nil {
-			t.Fatalf("end the refused way back's transaction: %v", rollback)
-		}
-	}
-	return err
 }
 
 func queuedStatusWrites(t *testing.T, h *harness, issue string) []record.StatusWrite {

@@ -54,10 +54,12 @@ func serveBesideTheDependencyLock(t *testing.T, deps Deps, gate pgx.Tx, request 
 }
 
 // TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue: a close, a reopen, a
-// planned stop (a park into the backlog) and an acceptance write take the dependency locks; a move
-// between two open statuses takes none. Such a move changes no blocker (issue_unmet_blockers meets
-// a blocker by its done status) and no stop's open descendants (stopFanoutOpenSQL). Each write runs
-// on a connection of its own beside a transaction that holds the deployment's dependency lock.
+// planned stop (a park into the backlog or the icebox from a status that is not parked) and an
+// acceptance write take the dependency locks; a move between two open statuses, or between two
+// parked ones, takes none. Such a move changes no blocker (issue_unmet_blockers meets a blocker by
+// its done status), no stop's open descendants (stopFanoutOpenSQL) and stops nothing (stopCauseOf).
+// Each write runs on a connection of its own beside a transaction that holds the deployment's
+// dependency lock.
 func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -73,6 +75,8 @@ func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *te
 		{"a reopen", "done", "in_progress", map[string]any{"status": "in_progress"}, true},
 		{"an acceptance write", "in_progress", "retro", map[string]any{"status": "retro", "refuse_open_foreign_children": true}, true},
 		{"a park into the backlog", "in_progress", "backlog", map[string]any{"status": "backlog"}, true},
+		{"a park from todo into the icebox", "todo", "icebox", map[string]any{"status": "icebox"}, true},
+		{"a move from backlog to icebox", "backlog", "icebox", map[string]any{"status": "icebox"}, false},
 	}
 	keys := createListedIssues(t, handler, "CORE", len(rows))
 	for index, row := range rows {
@@ -197,6 +201,9 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	key := rig.issue.Key
 	blocker := newRule7Issue(t, rig, "A blocker reopened during the admission")
 	writeRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	// A person's done records an ordinary close, which meets no waiter (issue_unmet_blockers, R22,
+	// R40); the blocker is met by the verified close a close request records.
+	recordCloseDisposition(t, rig.database, blocker, model.IssueCloseVerified)
 	writeRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
 	sequence := readIssueSequence(t, rig.database, key)
 	admitter, admitterPID := oneConnectionHandler(t, rig.served.deps)

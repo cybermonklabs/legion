@@ -474,6 +474,11 @@ func TestAControllersOwnDispatchParkOfAVerifyingIssueHoldsItsStop(t *testing.T) 
 		rig := newHeldParkRig(t)
 		rig.fact(controllersOwnMove(t, 2, waitChild, "backlog", "", true, waitRoot))
 		rig.wantNoStop("a session's backlog without status_role")
+		for _, key := range []string{waitChild, parkGrandchild} {
+			if got := statusWrites(t, rig.pool, key); len(got) != 0 {
+				t.Fatalf("a session's backlog without status_role queued the status writes %+v for %s, want none: Dispatch's backlog stands", got, key)
+			}
+		}
 	})
 	t.Run("the controller's own backlog of a running root", func(t *testing.T) {
 		t.Parallel()
@@ -498,6 +503,13 @@ func TestAControllersOwnDispatchParkOfAVerifyingIssueHoldsItsStop(t *testing.T) 
 		rig.fact(controllersOwnMove(t, 2, waitRoot, "in_progress", "controller", false))
 		if got := rig.issue(waitRoot); got.StoppedBy != "" || got.Phase != phase.Testing {
 			t.Fatalf("the controller's own in_progress left %s at %s/%s, stopped by %q; want it kept testing, with no stop", waitRoot, got.Phase, got.Status, got.StoppedBy)
+		}
+		if got := rig.issue(waitRoot); got.Status != "testing" || got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 2 {
+			t.Fatalf("the controller's own in_progress left %s with status %q and Dispatch status %q at sequence %d; want testing kept, Dispatch's in_progress recorded at 2",
+				waitRoot, got.Status, got.DispatchStatus, got.LastDispatchSeq)
+		}
+		if got := statusWrites(t, rig.pool, waitRoot); len(got) != 0 {
+			t.Fatalf("the controller's own in_progress of %s queued the status writes %+v, want none: Dispatch's in_progress stands", waitRoot, got)
 		}
 	})
 	t.Run("the controller's own todo of the stopped child", func(t *testing.T) {

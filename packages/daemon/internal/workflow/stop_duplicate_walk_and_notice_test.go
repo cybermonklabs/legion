@@ -164,8 +164,12 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 			r := newDuplicateStopRig(t, false)
 			r.deliver(ownStopEvent, tc.firstStop, false)
 			r.admissionPass()
-			if stopped := r.snapshot(); stopped.inWorkflow || stopped.flow != 0 || len(stopped.fence) != 0 {
-				t.Fatalf("premise: G's own status event did not stop it, with no fence row: %+v", stopped)
+			// An issue's own stop claims a fence row under its own key by design, so a replay of that
+			// stop applies nothing; any other row would be a stop this test did not deliver.
+			stopped := r.snapshot()
+			_, own := stopped.fence[stopDescendant]
+			if stopped.inWorkflow || stopped.flow != 0 || len(stopped.fence) > 1 || (len(stopped.fence) == 1 && !own) {
+				t.Fatalf("premise: G's own status event did not stop it, with at most its own-key fence row: %+v", stopped)
 			}
 			r.drainEnds(0)
 			r.checkReleases("G's own stop")
@@ -179,8 +183,10 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 			r.drainEnds(before.lastEnd)
 			r.checkSurvivor("late notice", before)
 			r.checkReleases("late notice")
-			if got := r.snapshot().fence; len(got) != 0 {
-				t.Errorf("the late notice claimed the stop fence %+v, want no row: it applied nothing", got)
+			got := maps.Clone(r.snapshot().fence)
+			delete(got, stopDescendant) // G's own stop's row, written by design; any other row fails.
+			if len(got) != 0 {
+				t.Errorf("the late notice claimed the stop fence %+v, want no row but G's own: it applied nothing", r.snapshot().fence)
 			}
 		})
 	}
@@ -284,10 +290,10 @@ func TestALateNoticeCannotStopANewerRun(t *testing.T) {
 // makes when the consumer missed the person's move of G back to todo at resumeSeq (m) and a later
 // listing shows G at todo at listingSeq (L), after a rename. A notice at G's sequence s is outdated
 // by the move that reopened G, not by the listing:
-//   - m < s < L: Dispatch wrote the stop after G reopened, so it stops the new run. EXPECTED RED until
-//     E6's change to the listing readmission: at this commit it records max(LastDispatchSeq, the
-//     listing's sequence) as ReadmittedSeq (admit.go readmit from applyListed), so the stop at s is
-//     taken for an outdated one.
+//   - m < s < L: Dispatch wrote the stop after G reopened, so it stops the new run. This needs E6's
+//     listing readmission: the listing proves the move through TodoMoveSeq (intake.ReadmissionSeq),
+//     and a listing that recorded its own sequence as ReadmittedSeq would take the stop at s for an
+//     outdated one.
 //   - s < m: Dispatch wrote the stop before G reopened, so it applies nothing (the control).
 func TestAListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *testing.T) {
 	const listingSeq = laterNoticeSeq + 1
@@ -322,11 +328,11 @@ func TestAListingReadmissionOutdatesOnlyAStopBeforeTheReopeningMove(t *testing.T
 			// Pinned here, in the arm that is red until E6's change, so a stamp between the move and
 			// the stop (4 for a move at 3) cannot pass both arms.
 			if before.readmittedSeq != resumeSeq {
-				t.Errorf("EXPECTED RED until E6's listing readmission change: the listing at %d readmitted G with readmitted_seq %d, "+
+				t.Errorf("the listing at %d readmitted G with readmitted_seq %d, "+
 					"want the sequence of the move back to todo, %d", listingSeq, before.readmittedSeq, resumeSeq)
 			}
 			if result.OutdatedBy != 0 {
-				t.Errorf("EXPECTED RED until E6's listing readmission change: the notice at %d, after G's move back to todo at %d, "+
+				t.Errorf("the notice at %d, after G's move back to todo at %d, "+
 					"was outdated by %d; the listing at %d readmitted G with readmitted_seq %d, want the move's %d",
 					tc.seq, resumeSeq, result.OutdatedBy, listingSeq, before.readmittedSeq, resumeSeq)
 			}
@@ -627,7 +633,11 @@ func (r *duplicateStopRig) checkStop(stage, by string, wantFence bool) map[strin
 		r.t.Errorf("(a) %s: in workflow=%t, open flow=%d, stopped_by=%q; want stopped by %q", stage, got.inWorkflow, got.flow, got.stoppedBy, by)
 	}
 	seen, found := got.fence[by]
-	if wantFence && (len(got.fence) != 1 || !found || seen.BySeq != walkSeq) {
+	others := len(got.fence)
+	if _, own := got.fence[stopDescendant]; own && by != stopDescendant {
+		others-- // G's own earlier stop's row, written by design; any other row still counts.
+	}
+	if wantFence && (others != 1 || !found || seen.BySeq != walkSeq) {
 		r.t.Errorf("(a) %s: stop fence=%+v; want one row with by_key=%s and by_seq=%d", stage, got.fence, by, walkSeq)
 	}
 	return got.fence

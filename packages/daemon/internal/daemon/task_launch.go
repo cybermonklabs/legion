@@ -334,8 +334,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if !ended && (!reported || c.State == supervise.StateWorking) {
 					return nil
 				}
-				if err := m.DropTaskDelivery(ctx, *p.TaskLaunch); err != nil {
+				// A reported task's drop waits for its turn's result, as settleTaskDelivery's does.
+				drop := m.DropTaskDelivery
+				if !ended {
+					drop = m.DropSettledTaskDelivery
+				}
+				if err := drop(ctx, *p.TaskLaunch); err != nil {
 					return err
+				}
+				if held := m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
+					return nil
 				}
 			}
 		}

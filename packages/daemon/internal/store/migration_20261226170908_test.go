@@ -7,6 +7,14 @@ import (
 
 const cancelledCloseSeqVersion = 20261226170908
 
+// cancelledCloseSeqKept is the line of the schema that the way back of cancelledCloseSeqVersion leaves
+// on purpose: it keeps cancelled_close_seq and its values beside the release before, and the next upgrade
+// keeps them (TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills). A comparison of the
+// schema after a chain of ways back through it with the release before's takes this line off.
+func cancelledCloseSeqKept(line string) bool {
+	return line == "column dispatch_issues.cancelled_close_seq bigint NO 0"
+}
+
 // TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills: the way back of
 // cancelledCloseSeqVersion keeps cancelled_close_seq and its values beside the release before and
 // deletes the version row. The next upgrade keeps them and marks each project with rows for a refill,

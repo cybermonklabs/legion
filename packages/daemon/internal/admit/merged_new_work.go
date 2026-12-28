@@ -22,6 +22,7 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	stored.Project, stored.Title, stored.HandedOver = a.project, o.Title, true
 	stored.Rank, stored.Priority, stored.Resolved = o.Rank, o.Priority, o.Resolved
 	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = nil
