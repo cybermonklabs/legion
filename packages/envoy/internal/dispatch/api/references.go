@@ -129,86 +129,6 @@ func (s *server) readReferences(
 	}
 	edges := listed.edges
 	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
-			reader := s.readDisplayTrees(r.Context(), trees)
-			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
-			answer.Node.shape(reader, footnotes, prefixes)
-			reader.resolve()
-			return answer, true
-		}
-	} else {
-		var found bool
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			address := query.ID
-			if node, found, err = documentAtAddress(r.Context(), s.deps.Store.Pool, who, address); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			if !found {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no document at %s", address))
-				return graphReferencesRead{}, false
-			}
-			query.ID = node.ID
-		} else {
-			nodeCtx := r.Context()
-			if query.Direction == "in" {
-				nodeCtx = refs.WithResultNodes(nodeCtx)
-			}
-			if node, found, err = refs.Node(nodeCtx, s.deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
-				s.writeHandlerError(w, r, err)
-				return graphReferencesRead{}, false
-			}
-			if !found {
-				s.writeHandlerError(w, r, errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return graphReferencesRead{}, false
-			}
-			if query.Direction == "in" && ref.Kind == "artifact" {
-				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
-					s.writeHandlerError(w, r, err)
-					return graphReferencesRead{}, false
-				}
-			}
-		}
-	}
-	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
-	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
-		}
-		query.Through = &safe
-	}
-	trees := wantsDisplayTrees(r)
-	edges := []refs.Edge{}
-	var listed graphEdgeList
-	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return graphReferencesRead{}, false
-		}
-		listed, edges = read, read.edges
-	}
-	if viewerHidesRows(r.Context()) {
-		sees := projectSeen(r.Context())
-		projectStatusReference(&node, sees)
-		for i := range edges {
-			edge := &edges[i]
-			if projectStatusReference(&edge.Node, sees) && edge.Excerpt != nil {
-				source := edge.Source().Head
-				if source == "" {
-					source = listed.statusCommentTexts[edge.Node.ID]
-				}
-				s.projectStatusReferenceExcerpt(edge, source, sees)
-			}
-		}
-	}
-	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
@@ -325,14 +245,6 @@ func (p *referenceSubjects) projectNode(node *model.GraphNode) bool {
 		}
 	}
 	return true
-}
-
-func missingReferencedDocument(query refs.Query, ref text.Ref) error {
-	address, _ := documentAddressOf(ref)
-	if ref.Kind == "artifact" && query.Direction == "in" {
-		return errorf(apicode.NotFound, "no %s at %s", query.Kind, address)
-	}
-	return errorf(apicode.NotFound, "no document at %s", address)
 }
 
 const graphNodeText = -1
