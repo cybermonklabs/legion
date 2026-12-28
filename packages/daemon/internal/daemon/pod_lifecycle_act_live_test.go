@@ -338,16 +338,19 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 		podLifeUnsettledWindow, what, u.triggered.Format(time.RFC3339Nano), p.acts.Uncertain.Operation, r.pod1.Sandbox, r.pod1.UID, p.ownActReading(s))
 }
 
-// ownActLetsItsStartGoOn is act-forced-own: with no project release, the operator pauses the
-// project, the implementer's own act is planted with the start the resume will write, its pod is
+// ownActLetsItsStartGoOn is act-forced-own: with no project release, the implementer's turn ends,
+// the operator pauses the project, the implementer's own act is planted with the start the resume will write, its pod is
 // held deleting so the act cannot be read, and the operator resumes. The resume's start of the
 // queued implementer must go on over its own act: the daemon ends the pod, and the implementer
 // runs in a new pod.
 func (p *podLife) ownActLetsItsStartGoOn(s *upgradeStep) {
 	r := p.upgradeRun
-	if ok, read := p.active(s, "running turn"); !ok {
-		s.fail("UNKNOWN: the implementer's turn is not open before the pause: %s", read)
-	}
+	// A pause's end cuts off no turn (supervise/end.go: ErrInTurn), so the turn ends first.
+	r.model.let()
+	s.await(time.Minute, "the implementer to be between turns before the pause", func() (bool, string) {
+		role := r.listed(r.implementer)
+		return role["inTurn"] == false && role["locator"] != nil, upgradeClaimLine(role)
+	})
 	if n := r.releaseRecords(s); n != 0 {
 		s.fail("UNKNOWN: %d project release records stand before the own act is planted", n)
 	}

@@ -45,7 +45,7 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
   The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
   A `FAIL` line names the start that fired: the last release start, resume start or operator request the daemon logged before the write.
 
-- `act-forced-own` runs no release. The operator pauses the project, and the implementer's claim reads queued.
+- `act-forced-own` runs no release. The implementer's turn ends, the operator pauses the project, and the implementer's claim reads queued.
   The driver records an act on the volume of the issue's Sandbox whose record carries the start the resume will write. That start is read from the issue record and its plan in the daemon's store; the record's generation is the claim's generation plus one.
   The driver then holds the pod deleting under the finalizer, so the act cannot be read, and the operator resumes the project.
   The resume's start of the implementer must go on over its own act within five minutes: the daemon ends the pod or suspends its Sandbox. After the driver removes the finalizer, the implementer must run in a new pod.
