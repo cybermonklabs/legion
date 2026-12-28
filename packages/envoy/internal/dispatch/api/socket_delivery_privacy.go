@@ -133,6 +133,9 @@ func (h *deliveryHub) rereadLater(g *hubGeneration, sub *deliverySub, err error)
 	h.mu.Lock()
 	sub.rereadAt = h.clock.Now().Add(deliveryLiveRetry)
 	kind := sub.view.spec.kind
+	if g.ctx.Err() == nil && g.conns[sub.conn][sub.id] == sub {
+		sub.tellUnreadLocked()
+	}
 	h.mu.Unlock()
 	if g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live could not read what a view's reader sees; retrying", "view", kind, "error", err)

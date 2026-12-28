@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub.go	2026-12-28 11:15:58.184284103 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub.go	2026-12-28 11:15:58.704283671 +0000
+@@ -70,7 +70,7 @@
+ 		switch {
+ 		case err != nil:
+ 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
+-		case oldest > 0 && seq < oldest-1, spec.classes().reads == viewReadsLegion:
++		case oldest > 0 && seq < oldest-1:
+ 		default:
+ 			held = &frame.Resume.Revs
+ 		}

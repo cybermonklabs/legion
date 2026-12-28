@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 11:15:59.709282834 +0000
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go	2026-12-28 11:16:00.626282071 +0000
+@@ -567,7 +567,7 @@
+ // refused before would go on showing a refusal that may no longer hold. The page stays subscribed, and the first read
+ // that works sends it the snapshot.
+ func (sub *deliverySub) tellUnreadLocked() bool {
+-	if !sub.needsSnapshot || sub.toldUnread {
++	if !sub.needsSnapshot || sub.told || sub.toldUnread {
+ 		return false
+ 	}
+ 	sub.conn.Send(liveRefusal(sub.id, apicode.InternalError.V1Name(), unreadLiveViewMessage))

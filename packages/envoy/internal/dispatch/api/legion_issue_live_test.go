@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -549,4 +550,135 @@ func passLegionDue(t *testing.T, rig *hubRig) {
 		}
 		return dirty, len(dirty) == 0
 	})
+}
+
+type heldLegionIssue struct {
+	rig                *hubRig
+	held, blocker, ask string
+}
+
+func newHeldLegionIssue(t *testing.T) heldLegionIssue {
+	t.Helper()
+	return newHeldLegionIssueOn(t, testServerOptions{})
+}
+
+func newHeldLegionIssueOn(t *testing.T, options testServerOptions) heldLegionIssue {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
+	world := heldLegionIssue{rig: hubOn(t, handler, database, deps, newStillHubClock(), nil)}
+	seedLegionProjects(t, handler, "SEEN", "HIDE")
+	nameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
+	nameLegionDaemon(t, handler, "HIDE", "http://legion-hide.internal:13370")
+	world.held = seedLegionIssue(t, database, "SEEN", 1, "Held by work of another project", "a", nil, "")
+	world.blocker = seedLegionIssue(t, database, "HIDE", 1, "The work that holds it", "a", nil, "")
+	world.ask = createSessionAsk(t, handler, world.blocker, "Which way?")
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	seedLegionObservation(t, database, "HIDE", world.blocker, legion.FieldPhase, `"planning"`, at)
+	seedLegionObservation(t, database, "SEEN", world.held, legion.FieldPhase, `"awaiting_person"`, at)
+	seedLegionObservation(t, database, "SEEN", world.held, legion.FieldWaitingOn, fmt.Sprintf(`{"kind":"ask","ask":%q}`, world.ask), at)
+	seedLegionObservation(t, database, "SEEN", legion.AdmissionKey, legion.FieldAdmission,
+		fmt.Sprintf(`{"cap":1,"active":[],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, world.blocker, world.held), at)
+	seedMember(t, database, deps, "limited@example.com", "restricted", "SEEN")
+	seedMember(t, database, deps, "full@example.com", "full", "")
+	return world
+}
+
+func (world heldLegionIssue) subscribe(t *testing.T, caller model.Actor, view DeliveryLiveView) *fakeLiveConn {
+	t.Helper()
+	return world.resume(t, caller, view, nil)
+}
+
+func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view DeliveryLiveView, held *DeliveryLiveResume) *fakeLiveConn {
+	t.Helper()
+	viewer, err := world.rig.hub.server.viewerOf(t.Context(), caller)
+	if err != nil {
+		t.Fatalf("read the projects %v sees: %v", caller, err)
+	}
+	caller.Viewer = &viewer
+	frame := subscribeFrame(legionIssueSub, view)
+	frame.Caller, frame.readerEpoch, frame.Visible = caller, world.rig.hub.server.socketAccess.Epoch(), viewer.Sees
+	frame.Resume = held
+	conn := newFakeLiveConn()
+	world.rig.hub.Subscribe(conn, frame)
+	passLegionDue(t, world.rig)
+	return conn
+}
+
+func TestAPageRefusedALegionViewIsAnsweredWhenItResumesOnceItsReaderIsLetInAgain(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	for name, row := range map[string]struct {
+		view    func(heldLegionIssue) DeliveryLiveView
+		refused string
+	}{
+		"an issue": {func(w heldLegionIssue) DeliveryLiveView { return legionIssueSubscription(w.blocker) }, "NOT_FOUND"},
+		"a board":  {func(heldLegionIssue) DeliveryLiveView { return legionView("HIDE") }, "PROJECT_NOT_FOUND"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newHeldLegionIssue(t)
+			rig, caller := world.rig, model.BrowserActor(person)
+			makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			world.subscribe(t, model.BrowserActor("alice"), row.view(world))
+			page := world.subscribe(t, caller, row.view(world))
+			held := page.snapshot(t, legionIssueSub)
+			rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+			settleLegionHub(t, rig)
+			accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+			rig.hub.server.socketAccess.Invalidate()
+			from := rig.mark()
+			announce(t, rig, "HIDE")
+			passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "HIDE")
+			page.refusal(t, legionIssueSub, row.refused)
+			rig.hub.Close(page)
+
+			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			rig.hub.server.socketAccess.Invalidate()
+			page = world.resume(t, caller, row.view(world), &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs})
+			if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+				t.Errorf("the page that was refused and let in again is sent %q, want the whole answer", sent)
+			}
+		})
+	}
+}
+
+func TestALegionBoardIsAnsweredWholeOnceItsProjectNamesItsDaemonAgain(t *testing.T) {
+	t.Parallel()
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	page := world.subscribe(t, model.BrowserActor("alice"), legionView("SEEN"))
+	page.snapshot(t, legionIssueSub)
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
+
+	from := rig.mark()
+	if removed := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/projects/SEEN/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+		t.Fatalf("remove SEEN's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
+	}
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	page.refusal(t, legionIssueSub, "LEGION_NOT_CONFIGURED")
+
+	from = rig.mark()
+	nameLegionDaemon(t, rig.handler, "SEEN", "http://legion-seen.internal:13370")
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "SEEN")
+	if sent := sentTo(page); !strings.Contains(sent, `"type":"snapshot"`) {
+		t.Errorf("the page of a board whose project names its daemon again is sent %q, want the whole answer", sent)
+	}
+}
+
+func sentTo(conn *fakeLiveConn) string {
+	var frames []byte
+	for {
+		select {
+		case sent := <-conn.frames:
+			raw, _ := json.Marshal(sent.frame)
+			frames = append(append(frames, raw...), '\n')
+		default:
+			return string(frames)
+		}
+	}
 }

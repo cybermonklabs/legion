@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -512,10 +515,19 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 	if _, err := delivery.GetSettings(ctx, requests.Pool); err != nil {
 		t.Fatalf("declared configured settings read: %v", err)
 	}
-	var role string
+	// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
+	if err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		requireClosedToRequest(t, ctx, tx, "delivery_settings")
+		return nil
+	}); err != nil {
+		t.Fatalf("read the settings table as a request: %v", err)
+	}
+	seedExec(t, f.database, "open the settings table", `alter table delivery_settings disable row level security`)
+	seedExec(t, f.database, "grant the settings table", `grant select on delivery_settings to dispatch_app`)
+	probe, _ := storetest.WithOwnRequestStatements(ctx)
 	var rows int
-	if err := requests.Pool.QueryRow(ctx, `select current_user::text, (select count(*) from delivery_settings)`).Scan(&role, &rows); err != nil || role != store.RequestRole || rows != 0 {
-		t.Fatalf("settings read left role=%q raw rows=%d (%v), want dispatch_app and zero rows", role, rows, err)
+	if err := requests.Pool.QueryRow(probe, `select count(*) from delivery_settings`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("with the settings table open a request reads %d rows (%v), want the one row that the refusal hid", rows, err)
 	}
 }
 
@@ -702,16 +714,26 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		after.StagingApplyJobName == nil || *after.StagingApplyJobName != *settings.StagingApplyJobName {
 		t.Fatalf("pipeline projection changed stored card configuration: %+v (%v)", after, err)
 	}
+	// Pull request 46 names the repository for CARDHIDE. A member outside CARDHIDE then reads the runs there only while a
+	// project they see holds the repository, and pull request 45's run only once its words are read.
+	seedExec(t, f.database, "let CARDOPEN hold the repository", `update projects set default_repo = $1 where key = 'CARDOPEN'`, settings.DeployRepo)
 	for _, pull := range []struct {
 		number      int
 		head, issue string
 	}{{45, "visible-check-head", visible}, {46, "hidden-check-head", hidden}} {
 		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: pull.head, HeadRef: "work", BaseRef: "main", State: "open",
+			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: pull.head, HeadRef: "work", BaseRef: "main", State: "merged",
 			IssueKey: &pull.issue, AttributionSource: "title_body", AttributionComplete: true, Title: pull.issue + ": check work",
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
+		Repo: settings.DeployRepo, Number: 45, Title: visible + ": check work", URL: "https://github.com/acme/widgets/pull/45",
+		Author: "octocat", CreatedAt: &started, MergedAt: new(started.Add(time.Hour)), IssueKey: &visible,
+		Attribution: &delivery.AttributionInputs{TitleKeys: []string{visible}, HeadRepo: &settings.DeployRepo},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	seedExec(t, f.database, "attribute the newest check runs", `
 		update delivery_runs set pr_number = case run_id when 1000 then 46 else 45 end
@@ -731,7 +753,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		}
 		if answer.PRChecks.Run.Total.N != wantCount || answer.PRChecks.Run.Total.Failure != wantCount ||
 			len(answer.PRChecks.FailingJobs) != 3 {
-			t.Fatalf("pipeline attributed population as %s = %+v, want %d failures in three raw job groups", login, answer.PRChecks, wantCount)
+			t.Fatalf("pipeline attributed population as %s counts %d runs, want %d failures in three raw job groups: %+v", login, answer.PRChecks.Run.Total.N, wantCount, answer.PRChecks)
 		}
 		for _, job := range answer.PRChecks.FailingJobs {
 			if job.Results != wantCount || job.Failures != wantCount || job.LastRunURL != wantURL {
@@ -776,6 +798,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	seedExec(t, f.database, "retarget the newest check run's pull request through its own title", `
 		update pull_request_heads set issue_key = $3, title = $3 || ': check work' where repo = $1 and number = $2`,
 		settings.DeployRepo, 46, visible)
+	f.settleClaims(t)
 	retargetedAt := at.Add(2 * time.Second)
 	retargetedView := livePipelineView(&retargetedAt)
 	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
@@ -936,6 +959,8 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 	}
 }
 
+// A pull request whose own title names an issue of a private project is absent for a member outside it. A key that no
+// issue has claims nothing: its pull request stays, and the key leaves the title and what a search of it finds.
 func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
@@ -952,51 +977,69 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 	if _, err := delivery.PutSettings(t.Context(), f.database.Pool, settings, model.Actor{Kind: "user", ID: accessOwner}); err != nil {
 		t.Fatal(err)
 	}
+	const unissued = "QUERYHIDE-999"
+	unclaimed := "Visible " + unissued + " plain marker"
 	merged := at.Add(-time.Hour)
-	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-		Repo: settings.DeployRepo, Number: 45, HeadSHA: strings.Repeat("4", 40), HeadRef: "legion/" + visible,
-		BaseRef: "main", State: "merged", IssueKey: &visible, AttributionSource: "branch", AttributionComplete: true,
-		Title: title, URL: "https://github.com/acme/widgets/pull/45", EventAt: &merged,
-	}); err != nil {
-		t.Fatal(err)
+	for _, pull := range []struct {
+		number     int
+		title, key string
+	}{{45, title, hidden}, {46, unclaimed, unissued}} {
+		url := fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull.number)
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: fmt.Sprintf("%040d", pull.number), HeadRef: "legion/" + visible,
+			BaseRef: "main", State: "merged", IssueKey: &visible, AttributionSource: "branch", AttributionComplete: true,
+			Title: pull.title, URL: url, EventAt: &merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
+			Repo: settings.DeployRepo, Number: pull.number, Title: pull.title, URL: url,
+			Author: "octocat", CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, IssueKey: &visible,
+			Attribution: &delivery.AttributionInputs{TitleKeys: []string{pull.key}, BranchKeys: []string{visible}, HeadRepo: &settings.DeployRepo},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
-		Repo: settings.DeployRepo, Number: 45, Title: title, URL: "https://github.com/acme/widgets/pull/45",
-		Author: "octocat", CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, IssueKey: &visible,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, query := range []string{hidden, "plain", visible} {
-		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
-		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
+	for _, search := range []struct {
+		query         string
+		member, owner map[string]string
+	}{
+		{query: hidden, owner: map[string]string{"acme/widgets#45": title}},
+		{query: unissued, owner: map[string]string{"acme/widgets#46": unclaimed}},
+		{
+			query: "plain", member: map[string]string{"acme/widgets#46": "Visible plain marker"},
+			owner: map[string]string{"acme/widgets#45": title, "acme/widgets#46": unclaimed},
+		},
+		{query: visible},
+	} {
+		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+search.query)
+		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+search.query)
 		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
 			if login == accessRestricted {
 				assertRelationshipDeliveryViewRefusal(t, f.handler, timeline, login)
 				assertRelationshipDeliveryViewRefusal(t, f.handler, measures, login)
 				continue
 			}
+			want := search.member
+			if login == accessOwner {
+				want = search.owner
+			}
 			response := readRelationshipDeliveryView(t, f.handler, timeline, login)
 			body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
-			count := 1
-			if query == hidden && login != accessOwner || query == visible {
-				count = 0
-			}
-			if len(body.PRs) != count || body.FacetCounts["repo"][settings.DeployRepo] != count {
-				t.Errorf("timeline q=%s as %s selected hidden raw title: prs=%+v facets=%v, want %d", query, login, body.PRs, body.FacetCounts, count)
-			}
-			if count == 1 && len(body.PRs) == 1 {
-				want := "Visible plain marker"
-				if login == accessOwner {
-					want = title
+			titles := map[string]string{}
+			for _, pr := range body.PRs {
+				titles[pr.ID] = pr.Title
+				if pr.IssueTitle == nil || *pr.IssueTitle != title || body.IssueTitles[visible] != title {
+					t.Errorf("timeline q=%s as %s gives %s the issue title %q beside %v, want the typed %q", search.query, login, pr.ID, deref(pr.IssueTitle), body.IssueTitles, title)
 				}
-				if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != title || body.IssueTitles[visible] != title {
-					t.Errorf("selected display title = %+v map=%v, want the pull request's %q and the issue's typed %q", body.PRs[0], body.IssueTitles, want, title)
-				}
+			}
+			if !maps.Equal(titles, want) || body.FacetCounts["repo"][settings.DeployRepo] != len(want) {
+				t.Errorf("timeline q=%s as %s shows the titles %v with the facets %v, want %v", search.query, login, titles, body.FacetCounts, want)
 			}
 			measured := readRelationshipDeliveryView(t, f.handler, measures, login)
 			spread := decodeDeliveryPrivacyBody[deliveryMeasuresResponse](t, measured).Measures.LeadTime.OpenedToMerge
-			if count == 0 && spread.MedianMinutes != nil || count == 1 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
-				t.Errorf("measures q=%s as %s matched hidden raw title: %+v, want count %d", query, login, spread, count)
+			if len(want) == 0 && spread.MedianMinutes != nil || len(want) > 0 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
+				t.Errorf("measures q=%s as %s = %+v, want those of %d pull requests", search.query, login, spread, len(want))
 			}
 		}
 	}
