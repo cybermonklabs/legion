@@ -2959,21 +2959,8 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	`, []string{"P02", "P03", "P04", "P05", "P06"}); err != nil {
 		t.Fatalf("write the fixture's projects: %v", err)
 	}
-	keys, projects, statuses := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
-	numbers := make([]int32, len(rows))
-	parents, routes := make([]*string, len(rows)), make([]*string, len(rows))
-	priorities := make([]*int16, len(rows))
-	for i, row := range rows {
-		keys[i], projects[i], statuses[i], numbers[i] = row.key, row.project, row.status, int32(row.number)
-		parents[i], routes[i], priorities[i] = row.parent, row.route, row.priority
-	}
-	if err := writeChangedAfterIssues(ctx, database, keys, `
-		insert into issues (key, project_key, number, title, status, parent_key, route, priority, created_by, rank)
-		select u.key, u.project, u.number, 'Changed-after fixture issue ' || u.key, u.status, u.parent, u.route, u.priority,
-		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
-		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
-		     as u(key, project, number, status, parent, route, priority)
-	`, keys, projects, numbers, statuses, parents, routes, priorities); err != nil {
+	keys, arguments := fixtureIssueArguments(rows)
+	if err := writeChangedAfterIssues(ctx, database, keys, changedAfterIssuesInsert, arguments...); err != nil {
 		t.Fatalf("write the fixture's issues: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -3000,10 +2987,52 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with the two triggers of
-// issues off that fill issue_resolved and priority_members an issue at a time, half of the insert's
-// time, and fills both tables through the functions those triggers call, as issuelistseed's Scale
-// does. The other triggers of issues run as they do for any insert.
+// changedAfterIssuesInsert writes the fixture's issues from the arguments fixtureIssueArguments
+// gives.
+const changedAfterIssuesInsert = `
+	insert into issues (key, project_key, number, title, status, parent_key, route, priority, created_by, rank)
+	select u.key, u.project, u.number, 'Changed-after fixture issue ' || u.key, u.status, u.parent, u.route, u.priority,
+	       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
+	from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
+	     as u(key, project, number, status, parent, route, priority)
+`
+
+func fixtureIssueArguments(rows []fixtureIssue) ([]string, []any) {
+	keys, projects, statuses := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	numbers := make([]int32, len(rows))
+	parents, routes := make([]*string, len(rows)), make([]*string, len(rows))
+	priorities := make([]*int16, len(rows))
+	for i, row := range rows {
+		keys[i], projects[i], statuses[i], numbers[i] = row.key, row.project, row.status, int32(row.number)
+		parents[i], routes[i], priorities[i] = row.parent, row.route, row.priority
+	}
+	return keys, []any{keys, projects, numbers, statuses, parents, routes, priorities}
+}
+
+// changedAfterRowTriggers are the triggers of issues that writeChangedAfterIssues turns off for its
+// insert: each runs once for each issue it takes (issues_priority_members_insert only for an issue
+// with a parent), and together they took most of the fixture's time (5.2 s of its 4,611 issues'
+// insert, locally). The first two fill issue_resolved and priority_members;
+// issues_embeddings_enqueue writes one row of embeddings with its own insert, whose statement
+// trigger then refreshes search_coverage_issues for that one row; meaning_vectors_issue_insert queues
+// an owner repair where the issue's embedding is already made; search_coverage_issues_rows
+// refreshes the issue's row of search_coverage_issues.
+var changedAfterRowTriggers = []string{
+	"issues_issue_resolved_insert", "issues_priority_members_insert", "issues_embeddings_enqueue",
+	"meaning_vectors_issue_insert", "search_coverage_issues_rows",
+}
+
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with the triggers of
+// changedAfterRowTriggers off, and then writes what they write for all of the issues at once:
+// issue_resolved and priority_members through the functions their triggers call, as issuelistseed's
+// Scale does, and the issues' rows of embeddings in one insert, the row embeddings_enqueue writes
+// for each, whose statement trigger refreshes the issues' rows of search_coverage_issues, as
+// search_coverage_issues_rows does. Each key must be in neither issues nor embeddings before: an
+// issue with no embedding yet makes meaning_vectors_issue_insert queue no owner repair, and a key
+// already in either table fails the insert on that key rather than write what embeddings_enqueue's
+// update would. The other triggers of issues run as they do for any insert.
+// TestTheChangedAfterFixtureWritesWhatItsInsertWrites holds it to the rows the same insert writes
+// with every trigger on.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -3017,14 +3046,32 @@ func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []
 			}
 		}
 	}
-	exec(`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`)
+	triggers := func(state string) string {
+		var each []string
+		for _, trigger := range changedAfterRowTriggers {
+			each = append(each, state+" trigger "+trigger)
+		}
+		return "alter table issues " + strings.Join(each, ", ")
+	}
+	exec(triggers("disable"))
 	exec(insert, arguments...)
 	exec(`set constraints all immediate`)
-	exec(`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`)
+	exec(triggers("enable"))
 	for batch := range slices.Chunk(keys, 500) {
 		exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)
 		exec(`select public.priority_members_recompute($1::text[], null, false)`, batch)
 	}
+	exec(`
+		with enqueued as (
+			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+			select 'issue', i.key, t.text, encode(sha256(convert_to(t.text, 'UTF8')), 'hex'), embeddings_owner_project_key('issue', i.key)
+			from unnest($1::text[]) with ordinality as k(key, ord)
+			join issues i on i.key = k.key
+			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as text) t
+			order by k.ord
+			returning 1
+		)
+		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, keys)
 	if err != nil {
 		return err
 	}
@@ -3767,6 +3814,187 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 			}
 		}
 	})
+}
+
+// TestTheChangedAfterFixtureWritesWhatItsInsertWrites holds writeChangedAfterIssues, which writes
+// the changed_after fixture's issues with the per-issue triggers of changedAfterRowTriggers off and
+// then writes what they write for all the issues at once, to what the same insert writes with every
+// trigger on. Over a fixture of each shape the changed_after fixture holds (flat issues, a retro
+// one, a tree under an anchor, a priority's parent and child, a routed parent and its children),
+// each written both ways on a database of its own, every row of every table is the same, and every
+// trigger is on again. A value no second database repeats is read against its own database: a
+// timestamp within the write reads as its rank among the database's timestamps within the write,
+// so rows one transaction stamps read alike, and one outside it reads as itself, so a stamp moved
+// out of the write or onto another transaction's time differs; search_coverage_issues.inputs reads
+// with its epoch and embedding transaction id named only where they are its issue's created_at and
+// its embedding's xmin; a transaction id column is left out. Control: the insert with every trigger
+// on writes one row of embeddings, of search_coverage_issues and of issue_resolved for each issue, so
+// a writer that left any of them out would differ.
+func TestTheChangedAfterFixtureWritesWhatItsInsertWrites(t *testing.T) {
+	t.Parallel()
+	one := int16(1)
+	route := "role:" + changedAfterLiveRole
+	row := func(project string, number int, status, parent, route string, priority *int16) fixtureIssue {
+		issue := fixtureIssue{key: fmt.Sprintf("%s-%d", project, number), project: project, status: status, number: number, priority: priority}
+		if parent != "" {
+			issue.parent = &parent
+		}
+		if route != "" {
+			issue.route = &route
+		}
+		return issue
+	}
+	rows := []fixtureIssue{
+		row("P02", 1, "todo", "", "", nil), row("P02", 2, "retro", "", "", nil), row("P02", 3, "todo", "", "", nil),
+		row("P03", 1, "todo", "", "", nil), row("P03", 2, "todo", "P03-1", "", nil), row("P03", 3, "todo", "P03-2", "", nil),
+		row("P04", 1, "todo", "", "", &one), row("P04", 2, "todo", "P04-1", "", nil),
+		row("P06", 1, "todo", "", route, nil), row("P06", 2, "todo", "P06-1", "", nil),
+	}
+	keys, arguments := fixtureIssueArguments(rows)
+	write := func(t *testing.T, batched bool) []string {
+		ctx := t.Context()
+		database := storetest.Open(t)
+		var from time.Time
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&from); err != nil {
+			t.Fatalf("read the clock: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee, next_number)
+			select key, 'Changed-after fixture ' || key, 'person-0', 2000 from unnest($1::text[]) as p(key)
+		`, []string{"P02", "P03", "P04", "P06"}); err != nil {
+			t.Fatalf("write the projects: %v", err)
+		}
+		if batched {
+			if err := writeChangedAfterIssues(ctx, database, keys, changedAfterIssuesInsert, arguments...); err != nil {
+				t.Fatalf("write the issues through writeChangedAfterIssues: %v", err)
+			}
+		} else {
+			if _, err := database.Pool.Exec(ctx, changedAfterIssuesInsert, arguments...); err != nil {
+				t.Fatalf("write the issues with every trigger on: %v", err)
+			}
+			for _, table := range []string{"embeddings", "search_coverage_issues", "issue_resolved"} {
+				var held int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+table+` where `+map[string]string{
+					"embeddings": "kind = 'issue' and id", "search_coverage_issues": "key", "issue_resolved": "issue_key",
+				}[table]+` = any($1::text[])`, keys).Scan(&held); err != nil {
+					t.Fatalf("count %s: %v", table, err)
+				}
+				if held != len(keys) {
+					t.Fatalf("control: the insert with every trigger on wrote %d rows of %s for %d issues, want one each, so the comparison cannot tell a writer that leaves them out", held, table, len(keys))
+				}
+			}
+		}
+		var to time.Time
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&to); err != nil {
+			t.Fatalf("read the clock: %v", err)
+		}
+		return everyRowLessUnrepeatedValues(t, database, from, to)
+	}
+	batched, triggered := write(t, true), write(t, false)
+	if !slices.Equal(batched, triggered) {
+		t.Errorf("writeChangedAfterIssues and the insert with every trigger on differ: %d lines and %d, first of writeChangedAfterIssues alone %q, first of the insert alone %q",
+			len(batched), len(triggered), firstLineNotIn(batched, triggered), firstLineNotIn(triggered, batched))
+	}
+}
+
+// everyRowLessUnrepeatedValues reads every row of every table of database, and every trigger's
+// state, as sorted lines. A timestamp from from to to, the write's clock before and after, which a
+// second database cannot repeat, reads as "written" and its rank among the distinct such timestamps
+// database holds, the earliest 1, so the rows one transaction stamps read alike; one outside it reads
+// as itself. It leaves transaction ids out, and reads search_coverage_issues.inputs as an object that
+// names its epoch and embedding transaction id only where its text starts with its issue's created_at
+// and its embedding's id and xmin, and as its text otherwise.
+func everyRowLessUnrepeatedValues(t *testing.T, database *store.Store, from, to time.Time) []string {
+	t.Helper()
+	ctx := t.Context()
+	type table struct {
+		name              string
+		stamps, droppings []string
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname,
+			coalesce(array_agg(a.attname::text order by a.attnum) filter (where a.atttypid in ('timestamptz'::regtype, 'timestamp'::regtype)), '{}'),
+			coalesce(array_agg(a.attname::text order by a.attnum) filter (where a.atttypid in ('xid'::regtype, 'xid8'::regtype)), '{}')
+		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not c.relispartition
+		group by c.relname order by c.relname`)
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
+		var each table
+		return each, row.Scan(&each.name, &each.stamps, &each.droppings)
+	})
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	var stamped []string
+	for _, each := range tables {
+		for _, stamp := range each.stamps {
+			stamped = append(stamped, fmt.Sprintf(`select r.%s::timestamptz as at from public.%s r`,
+				pgx.Identifier{stamp}.Sanitize(), pgx.Identifier{each.name}.Sanitize()))
+		}
+	}
+	var written []time.Time
+	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(distinct at order by at), '{}') from (`+
+		strings.Join(stamped, " union all ")+`) s where at between $1 and $2`, from, to).Scan(&written); err != nil {
+		t.Fatalf("read the written timestamps: %v", err)
+	}
+	var lines []string
+	for _, each := range tables {
+		var readAs []string
+		for _, stamp := range each.stamps {
+			column := "r." + pgx.Identifier{stamp}.Sanitize() + "::timestamptz"
+			readAs = append(readAs, fmt.Sprintf(`'%s', case when %[2]s between $3 and $5 then 'written ' || array_position($4::timestamptz[], %[2]s) else %[2]s::text end`,
+				strings.ReplaceAll(stamp, "'", "''"), column))
+		}
+		source := "public." + pgx.Identifier{each.name}.Sanitize() + " r"
+		if each.name == "search_coverage_issues" {
+			source += ` cross join lateral (select coalesce((select extract(epoch from i.created_at)::text from public.issues i where i.key = r.key), '-') || ':'
+				|| coalesce((select e.id || ':' || e.xmin::text from public.embeddings e where e.kind = 'issue' and e.id = r.key), '-:-') || ':' as prefix) fingerprint`
+			readAs = append(readAs, `'inputs', case when starts_with(r.inputs, fingerprint.prefix) then jsonb_build_object(
+				'issue created_at', true, 'embedding id and xmin', true, 'then', substr(r.inputs, length(fingerprint.prefix) + 1)) else to_jsonb(r.inputs) end`)
+		}
+		replaced := "'{}'::jsonb"
+		if len(readAs) > 0 {
+			replaced = "jsonb_build_object(" + strings.Join(readAs, ", ") + ")"
+		}
+		left := append(slices.Clone(each.stamps), each.droppings...)
+		rows, err := database.Pool.Query(ctx, fmt.Sprintf(`
+			select $1 || ' ' || (to_jsonb(r) - $2::text[] || %s)::text
+			from %s where $3::timestamptz is not null and $4::timestamptz[] is not null and $5::timestamptz is not null order by 1`,
+			replaced, source), each.name, left, from, written, to)
+		if err != nil {
+			t.Fatalf("read %s: %v", each.name, err)
+		}
+		read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read %s: %v", each.name, err)
+		}
+		lines = append(lines, read...)
+	}
+	rows, err = database.Pool.Query(ctx, `select format('trigger %s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`)
+	if err != nil {
+		t.Fatalf("read the triggers: %v", err)
+	}
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the triggers: %v", err)
+	}
+	return append(lines, triggers...)
+}
+
+func firstLineNotIn(lines, from []string) string {
+	held := make(map[string]bool, len(from))
+	for _, line := range from {
+		held[line] = true
+	}
+	for _, line := range lines {
+		if !held[line] {
+			return line
+		}
+	}
+	return ""
 }
 
 var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tainted"}

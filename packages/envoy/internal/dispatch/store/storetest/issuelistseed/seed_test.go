@@ -605,27 +605,43 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	}
 }
 
-// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
-// (layout.fillDerived). It leaves both tables with the rows the triggers write, every trigger in
-// the state it had, and every other table with as many rows.
-func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+// The seeds of Scale and AccessTree fill issue_resolved and priority_members in batches with their
+// triggers off (layout.fillDerived). Each leaves both tables with the rows the triggers write,
+// every trigger in the state it had, and every other table with as many rows.
+func TestASeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 	t.Parallel()
-	const issues = 2*derivedBatch + derivedBatch/2
+	for _, profile := range []struct {
+		profile Profile
+		layout  func() *layout
+	}{
+		{Scale(2*derivedBatch + derivedBatch/2), func() *layout { return scaleLayout(2*derivedBatch + derivedBatch/2) }},
+		{AccessTree, accessTreeLayout},
+	} {
+		t.Run(profile.profile.String(), func(t *testing.T) {
+			t.Parallel()
+			seedInBatchesLeavesWhatItsTriggersWrite(t, profile.profile, profile.layout)
+		})
+	}
+}
+
+func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, newLayout func() *layout) {
 	type written struct {
+		issues                              int
 		resolved, members, triggers, counts []string
 	}
 	write := func(inBatches bool) written {
-		l := scaleLayout(issues)
+		l := newLayout()
 		if !l.derivedInBatches {
-			t.Fatal("Scale's layout does not fill its derived tables in batches")
+			t.Fatalf("%s's layout does not fill its derived tables in batches", profile)
 		}
 		l.derivedInBatches = inBatches
 		database := storetest.Open(t)
 		started := time.Now()
-		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+		corpus, err := seed(t.Context(), database.Pool, profile, l)
+		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
 			rows, err := database.Pool.Query(t.Context(), query)
 			if err != nil {
@@ -640,6 +656,7 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 		counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
 			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
 		return written{
+			issues:   corpus.Issues,
 			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
 			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
 			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
@@ -647,8 +664,8 @@ func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
 		}
 	}
 	batched, triggered := write(true), write(false)
-	if len(triggered.resolved) != issues || len(triggered.members) == 0 {
-		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), issues)
+	if triggered.issues == 0 || len(triggered.resolved) != triggered.issues || len(triggered.members) == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), triggered.issues)
 	}
 	for _, kept := range []struct {
 		what      string

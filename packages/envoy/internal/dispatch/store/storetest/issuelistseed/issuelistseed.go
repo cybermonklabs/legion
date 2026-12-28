@@ -14,7 +14,7 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
+// progress as the boot's reconciliation leaves it (issueColumns). Scale and AccessTree fill
 // issue_resolved and priority_members through the functions their triggers call, in batches, and
 // they hold the rows the triggers would write. The fixture freezes the SQL
 // and JSON shapes shared with the base server, without importing its domain packages, so the
@@ -117,7 +117,10 @@ var (
 	// person-2, a full member, is not, so PB is hidden from person-2 alone. An issue of PA at depth 3
 	// or 5 can hang under one of PB, which hangs under one of PA. Beside the tree, a chain of
 	// 32 links in PA, the deepest a write allows; one of the tree's leaves has no
-	// event. Its issues carry Production's per-issue fields.
+	// event. Its issues carry Production's per-issue fields. Its tests read the finished corpus, so
+	// Seed fills issue_resolved and priority_members in batches, as for Scale, where their triggers
+	// would call the same functions once for each of its 939 issues (priority_members' for each
+	// that has a parent), half the seed's time.
 	AccessTree = Profile{name: "access-tree"}
 )
 

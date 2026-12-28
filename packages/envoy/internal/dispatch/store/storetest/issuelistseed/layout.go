@@ -1003,5 +1003,6 @@ func accessTreeLayout() *layout {
 		Member:               l.access.member,
 		Outsider:             l.access.outsider,
 	}
+	l.derivedInBatches = true
 	return l
 }
