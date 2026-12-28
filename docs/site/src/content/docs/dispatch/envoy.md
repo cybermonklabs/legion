@@ -78,15 +78,16 @@ It keeps push commit entries intact because Dispatch reads them as raw JSON.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
 Other events do not carry these fields. The capped `payload` is unchanged.
 
-With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
+With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
+The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
-A body past the bus's maximum payload is stored as a marker that names the delivery and object.
+A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
-A session follows a single notification stream: its listener resolves the stored reference to the available body or marker on the existing topic, then delivers the body-free receipt.
+A session follows a single notification stream: its listener resolves the stored reference to the available copy or marker on the existing topic, then delivers the body-free receipt.
 If the body or marker has expired, the session can still receive the receipt for up to 72 hours.
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.

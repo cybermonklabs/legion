@@ -210,7 +210,7 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Installation deleted or suspended | `notifications.github.unknown.unknown.installation` |
 | Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
-| A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
+| A CI delivery's copy, holding only the body fields Dispatch's CI intake reads, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
 | A watched pull request's Event Streams event, and cipher's `read` and `unwatched` of it | `notifications.github.{owner}.{repo}.stream.{number}.{type}` |
 
 ### GitHub's body on the envelope
@@ -246,7 +246,7 @@ The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
 A session's topic reaches `ci` or `stream` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
-The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
+The Legion daemon names `stream.>` for each repository it reads and excludes CI copies.
 Dispatch's narrowed intake filters exclude both kinds.
 
 `{owner}` and `{repo}` are each one level:
