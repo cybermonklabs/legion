@@ -503,6 +503,43 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		sources[index] = shape.Target
 	}
 	quoting, quoter := quotingOf(sources)
+	var loaded []string
+	for index, comment := range quoting {
+		replyTo := ""
+		if index%2 == 1 {
+			replyTo = anchoredComment
+		}
+		loaded = append(loaded, insertScopeRow(t, tx, "quoting comment", `
+			insert into comments (id, issue_key, author, body, replies_to_block, reply_to)
+			values ($1, $2, '{"kind":"user","id":"alice"}', 'quoting', $3, nullif($4, '')::uuid) returning id::text
+		`, comment.ID, issue, *comment.RepliesToBlock, replyTo), replyToOf(t, tx, comment.ID))
+	}
+	for _, comment := range stored {
+		if comment.Anchor == nil || comment.Anchor.ArtifactID != malformed {
+			loaded = append(loaded, comment.ID)
+		}
+	}
+	loadedAsMain := func(t *testing.T) {
+		t.Helper()
+		lists := map[string][]string{"every comment": loaded}
+		for index, id := range loaded {
+			part := fmt.Sprintf("part %d of the comments", index%3)
+			lists[part] = append(lists[part], id)
+		}
+		for _, reader := range slices.Concat(loaderReaders, heldLoaderReaders("SECRET", "ACME")) {
+			for name, ids := range lists {
+				parentsOwn := 0
+				for _, node := range requireMainsNodes(t, ctx, tx, reader, false, allScopes, edgeRowsAt("comment", ids), name) {
+					if node.Parent != nil && node.Parent.NamedDocument.QuestionDocument.Document != "" && node.Parent.NamedDocument != node.NamedDocument {
+						parentsOwn++
+					}
+				}
+				if parentsOwn == 0 && (!reader.who.Viewer.AnyPrivate || len(reader.who.Viewer.Sees) > 0) {
+					t.Errorf("no parent in %s names a document of its own for %s, so the comparison decides nothing about parents", name, reader.name)
+				}
+			}
+		}
+	}
 	listedStatement := `select scoped.id::text, scoped.body_scope, scoped.block_scope from ` + CommentScopes(1, `$8`) + ` scoped`
 	listed := func(t *testing.T, what string, credential any, comments []model.Comment) (body, block map[string]string) {
 		t.Helper()
@@ -622,6 +659,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			})
 		})
 	}
+	t.Run("the comment loader", loadedAsMain)
 	if _, err := tx.Exec(ctx, `update graph_nodes set visibility = $1 where visibility <> $1`, graphstore.VisibilityProject); err != nil {
 		t.Fatalf("give every node back to its project: %v", err)
 	}
@@ -633,6 +671,8 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			agree(t, reader.who, func(scope string, _ bool) string { return scope })
 		})
 	}
+
+	t.Run("the comment loader once nothing is reserved", loadedAsMain)
 
 	t.Run("ids held as text", func(t *testing.T) {
 		spelled := []struct{ id, scope string }{
