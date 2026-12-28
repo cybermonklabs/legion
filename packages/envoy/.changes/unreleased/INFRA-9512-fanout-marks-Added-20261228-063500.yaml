@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `internal/fanout/marks` answers the mark of a suspended agent's session: "nothing waits, up to this
+  copy", or "mail waits since". An owner freezes an agent on the first and starts it on the second. It
+  serves `envoy_marks_standing`, `envoy_marks_oldest_seconds`, `envoy_marks_mail_waits_seconds` and
+  `envoy_marks_owner_incomplete`, and the alert rules `envoy_marks_copy_unhandled_hour` and
+  `envoy_marks_owner_incomplete` read them.
+time: 2026-12-28T06:35:00Z
+custom:
+  Issue: INFRA-9512
