@@ -1460,10 +1460,8 @@ func unswappedCredential(holdsPlaceholder bool, way string, github bool, header 
 	if holdsPlaceholder || !github || (way != proxyrules.WaySwap && way != proxyrules.WayMint) {
 		return ""
 	}
-	for _, value := range header.Values("Authorization") {
-		if strings.TrimSpace(value) != "" {
-			return credentialCommand
-		}
+	if strings.TrimSpace(header.Get("Authorization")) != "" {
+		return credentialCommand
 	}
 	return credentialNone
 }
