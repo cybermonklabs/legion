@@ -547,6 +547,7 @@ go_test(
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
+        "version_index_bench_test.go",
         "version_line_feeds_test.go",
         "version_schema_admission_test.go",
         "version_task_identities_test.go",
