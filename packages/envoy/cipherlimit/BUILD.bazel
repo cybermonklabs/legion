@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "cipherlimit",
+    srcs = ["cipherlimit.go"],
+    importpath = "github.com/sjawhar/envoy/cipherlimit",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/ratelimit"],
+)
