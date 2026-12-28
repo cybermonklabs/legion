@@ -11,21 +11,27 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { commentThreadPage } from "./__tests__/comment-fixture";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { pressHeld } from "./__tests__/held-press";
+import { answerIssuePageReads } from "./__tests__/issue-page-reads";
+import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { DispatchQueryClient } from "./api/query-client";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
 import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-fixup";
+import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { issue, specArtifact } from "./features/margin/margin-fixture";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
@@ -250,6 +256,42 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
   } finally {
     tab.close();
     app.teardown();
+  }
+});
+
+test("another person signed in from another tab sees nothing of the issue the person before read, also while Dispatch cannot be reached", async () => {
+  let login = "alice";
+  const reads = [
+    ...stubReads(),
+    spyOn(api, "getIssue").mockResolvedValue({ ...issue, title: "Alice's own plan" }),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
+    spyOn(api, "getArtifact").mockResolvedValue(specArtifact),
+  ];
+  answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
+  const app = renderApp({
+    at: `/issues/${issue.key}`,
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  try {
+    await screen.findByRole("heading", { level: 1, name: "Alice's own plan" });
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await screen.findByText(wholeText("Signed in as bob"));
+    await screen.findByText("Couldn't load this issue.");
+    expect(screen.queryByText("Alice's own plan")).toBeNull();
+  } finally {
+    tab.close();
+    app.teardown();
+    for (const read of reads) read.mockRestore();
   }
 });
 

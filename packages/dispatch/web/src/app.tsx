@@ -892,7 +892,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      forgetReads(queryClient);
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
@@ -1261,6 +1261,10 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
   if (who !== login) void askSignInAgain(queryClient);
 }
 
+function forgetReads(queryClient: QueryClient): void {
+  queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1268,7 +1272,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    forgetReads(queryClient);
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1286,8 +1290,11 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+  const readBy = useRef<string>(undefined);
   useEffect(() => {
     if (!known) return;
+    if (readBy.current !== undefined && readBy.current !== login) forgetReads(queryClient);
+    readBy.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
