@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
+import { transcriptReader } from "../src/codex/codex-transcript"
 import { CodexWork } from "../src/codex/codex-work"
 
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
@@ -32,11 +33,16 @@ function watching(startedAt: number) {
     publish: (plan, subagents) => void shown.push({ plan, subagents }),
     startedAt,
   })
+  const read = transcriptReader()
+  const line = (raw: string): void => {
+    for (const event of read(raw)) work.event(event)
+  }
   return {
     shown,
     work,
+    line,
     feed(fed: readonly string[]): void {
-      for (const line of fed) work.line(line)
+      for (const raw of fed) line(raw)
     },
     last(): Shown {
       const latest = shown.at(-1)
@@ -101,10 +107,10 @@ test("each update_plan call sends the whole list it sets", () => {
 test("a turn that starts after a finished plan clears it, and one after an open plan keeps it", () => {
   const view = watching(BEFORE_LINES)
   view.feed(through(multiAgent, '"plan_1"'))
-  view.work.line(edited(only(multiAgent, '"task_started"'), "21:28:18.570", () => {}))
+  view.line(edited(only(multiAgent, '"task_started"'), "21:28:18.570", () => {}))
   expect(view.last().plan).toEqual(OPENING_PLAN)
   view.feed(multiAgent)
-  view.work.line(edited(only(multiAgent, '"task_started"'), "21:30:00.000", () => {}))
+  view.line(edited(only(multiAgent, '"task_started"'), "21:30:00.000", () => {}))
   expect(view.last().plan).toEqual([])
 })
 
@@ -129,7 +135,7 @@ test("a collaboration subagent runs from its start record to its completion reco
 test("an interrupted collaboration subagent is incomplete", () => {
   const view = watching(BEFORE_LINES)
   view.feed(through(collaboration, '"kind":"started"'))
-  view.work.line(
+  view.line(
     edited(only(collaboration, '"kind":"completed"'), "21:26:29.484", (entry) => {
       collabItem(entry)["kind"] = "interrupted"
     }),
@@ -166,7 +172,7 @@ test("a multi-agent subagent takes its nickname and the states its tool calls re
 test("a subagent notification ends a multi-agent subagent", () => {
   const view = watching(BEFORE_LINES)
   view.feed(through(multiAgent, '"tool":"spawn_agent"'))
-  view.work.line(only(multiAgent, "<subagent_notification>"))
+  view.line(only(multiAgent, "<subagent_notification>"))
   expect(view.last().subagents).toEqual([
     {
       endedAt: at("21:28:18.929"),
@@ -182,7 +188,7 @@ test("an errored subagent fails, a shut-down running one is incomplete, and a re
   const close = only(multiAgent, '"tool":"close_agent"')
   const failed = watching(BEFORE_LINES)
   failed.feed(through(multiAgent, '"tool":"spawn_agent"'))
-  failed.work.line(
+  failed.line(
     edited(only(multiAgent, '"tool":"wait"'), "21:28:18.919", (entry) => {
       collabItem(entry)["agents_states"] = { [RUSSELL]: { errored: "the child stopped" } }
     }),
@@ -194,7 +200,7 @@ test("an errored subagent fails, a shut-down running one is incomplete, and a re
   const shutdown = edited(close, "21:28:18.964", (entry) => {
     collabItem(entry)["agents_states"] = { [RUSSELL]: "shutdown" }
   })
-  shut.work.line(shutdown)
+  shut.line(shutdown)
   expect(shut.last().subagents[0]).toMatchObject({
     endedAt: 1_798_493_298_964,
     state: "incomplete",
@@ -202,9 +208,9 @@ test("an errored subagent fails, a shut-down running one is incomplete, and a re
 
   const finished = watching(BEFORE_LINES)
   finished.feed(multiAgent)
-  finished.work.line(shutdown)
+  finished.line(shutdown)
   expect(finished.last().subagents[0]).toMatchObject({ state: "completed" })
-  finished.work.line(
+  finished.line(
     edited(only(multiAgent, '"tool":"wait"'), "21:29:00.000", (entry) => {
       const item = collabItem(entry)
       item["tool"] = "resume_agent"
@@ -228,7 +234,7 @@ test("a host that starts after a subagent started shows it incomplete until its 
 
   const stale = watching(AFTER_LINES)
   stale.feed(through(multiAgent, '"tool":"spawn_agent"'))
-  stale.work.line(
+  stale.line(
     edited(only(multiAgent, '"tool":"wait"'), "21:28:30.000", (entry) => {
       collabItem(entry)["agents_states"] = { [RUSSELL]: "running" }
     }),
@@ -311,24 +317,24 @@ test("a subagent that ended in an earlier turn leaves when a turn starts, and on
   const completed = only(multiAgent, '"task_complete"')
   const view = watching(BEFORE_LINES)
   view.feed(multiAgent)
-  view.work.line(edited(started, "21:29:00.000", () => {}))
+  view.line(edited(started, "21:29:00.000", () => {}))
   expect(view.last().subagents).toEqual([])
 
   const idle = watching(BEFORE_LINES)
   idle.feed(through(collaboration, '"kind":"started"'))
-  idle.work.line(edited(completed, "21:26:29.200", () => {}))
-  idle.work.line(only(collaboration, '"kind":"completed"'))
-  idle.work.line(edited(started, "21:26:30.000", () => {}))
+  idle.line(edited(completed, "21:26:29.200", () => {}))
+  idle.line(only(collaboration, '"kind":"completed"'))
+  idle.line(edited(started, "21:26:30.000", () => {}))
   expect(idle.last().subagents).toMatchObject([{ id: CHILD, state: "completed" }])
-  idle.work.line(edited(completed, "21:26:31.000", () => {}))
-  idle.work.line(edited(started, "21:26:32.000", () => {}))
+  idle.line(edited(completed, "21:26:31.000", () => {}))
+  idle.line(edited(started, "21:26:32.000", () => {}))
   expect(idle.last().subagents).toEqual([])
 })
 
 test("a subagent still running when a turn starts stays, and a stopping host ends it as incomplete", () => {
   const view = watching(BEFORE_LINES)
   view.feed(through(collaboration, '"kind":"started"'))
-  view.work.line(edited(only(collaboration, '"task_started"'), "21:26:29.300", () => {}))
+  view.line(edited(only(collaboration, '"task_started"'), "21:26:29.300", () => {}))
   expect(view.last().subagents).toMatchObject([{ id: CHILD, state: "running" }])
   const before = view.shown.length
   view.work.stop(at("21:26:40.000"))

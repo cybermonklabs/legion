@@ -1,26 +1,21 @@
 import type { AgentStreamPlanEntry, AgentStreamSubagentState } from "@legion/contracts"
 import {
-  type Fields,
   fields,
   firstLine,
   planFinished,
   Subagents,
   text,
-  timeOf,
   WORK_ROWS_MAX,
   type WorkDeps,
 } from "../agent-work"
 import { rememberBoundedEntry } from "../bounded-set"
-
-const MARKERS = [
-  '"update_plan"',
-  '"task_started"',
-  '"task_complete"',
-  '"turn_aborted"',
-  '"CollabAgentToolCall"',
-  '"SubAgentActivity"',
-  "<subagent_notification>",
-]
+import {
+  type CodexAgentStatus,
+  type CodexSubagentItem,
+  type CodexTranscriptEvent,
+  codexAgentStatus,
+  UNDATED_LINE_AT,
+} from "./codex-transcript"
 
 const PLAN_STATUSES = new Map<unknown, AgentStreamPlanEntry["status"]>([
   ["pending", "pending"],
@@ -33,6 +28,18 @@ const ACTIVITY_ENDS = new Map<unknown, AgentStreamSubagentState>([
   ["interrupted", "incomplete"],
 ])
 
+const REPORTED: Readonly<
+  Record<CodexAgentStatus, AgentStreamSubagentState | "shutdown" | undefined>
+> = {
+  completed: "completed",
+  errored: "failed",
+  interrupted: "incomplete",
+  not_found: undefined,
+  pending_init: "running",
+  running: "running",
+  shutdown: "shutdown",
+}
+
 const NOTIFICATION = /<subagent_notification>([\s\S]*?)<\/subagent_notification>/g
 
 function parsed(json: string): unknown {
@@ -43,8 +50,7 @@ function parsed(json: string): unknown {
   }
 }
 
-function planOf(argumentsText: unknown): AgentStreamPlanEntry[] | undefined {
-  if (typeof argumentsText !== "string") return undefined
+function planOf(argumentsText: string): AgentStreamPlanEntry[] | undefined {
   const plan = fields(parsed(argumentsText))?.["plan"]
   if (!Array.isArray(plan)) return undefined
   const entries: AgentStreamPlanEntry[] = []
@@ -58,23 +64,6 @@ function planOf(argumentsText: unknown): AgentStreamPlanEntry[] | undefined {
   return entries
 }
 
-function reported(status: unknown): AgentStreamSubagentState | "shutdown" | undefined {
-  switch (status) {
-    case "pending_init":
-    case "running":
-      return "running"
-    case "interrupted":
-      return "incomplete"
-    case "shutdown":
-      return "shutdown"
-  }
-  const ended = fields(status)
-  if (ended === undefined) return undefined
-  if ("completed" in ended) return "completed"
-  if ("errored" in ended) return "failed"
-  return undefined
-}
-
 function pathName(path: string | undefined): string | undefined {
   return text(
     path
@@ -82,6 +71,10 @@ function pathName(path: string | undefined): string | undefined {
       .filter((part) => part !== "")
       .at(-1),
   )
+}
+
+function dated(at: number): number | undefined {
+  return at === UNDATED_LINE_AT ? undefined : at
 }
 
 export class CodexWork {
@@ -96,14 +89,34 @@ export class CodexWork {
     this.#subagents = new Subagents(deps.startedAt)
   }
 
-  line(raw: string): void {
-    if (!MARKERS.some((marker) => raw.includes(marker))) return
-    const entry = fields(parsed(raw))
-    const payload = fields(entry?.["payload"])
-    if (entry === undefined || payload === undefined) return
-    const at = timeOf(entry["timestamp"])
-    if (entry["type"] === "event_msg") this.#event(payload, at)
-    else if (entry["type"] === "response_item") this.#item(payload, at)
+  event(event: CodexTranscriptEvent): void {
+    switch (event.kind) {
+      case "turn-started":
+        this.#turnStarted()
+        break
+      case "turn-ended":
+        this.#subagents.turnEnded()
+        break
+      case "tool-call":
+        if (event.name === "update_plan") this.#planned(event.arguments)
+        break
+      case "subagent": {
+        const started = event.startedAt ?? dated(event.at)
+        const ended = event.endedAt ?? dated(event.at)
+        this.#subagent(event.item, started, ended)
+        break
+      }
+      case "event":
+        this.#notified(event.content, dated(event.at))
+        break
+      case "attachment-notes":
+        for (const item of event.items) {
+          if (item.kind === "event") this.#notified(item.content, dated(item.at))
+        }
+        break
+      default:
+        break
+    }
     if (!this.#changed) return
     this.#changed = false
     this.publish()
@@ -129,90 +142,67 @@ export class CodexWork {
     if (changed) this.#changed = true
   }
 
-  #event(payload: Fields, at: number | undefined): void {
-    if (payload["type"] === "task_started") {
-      this.#mark(this.#subagents.turnStarted())
-      if (!planFinished(this.#plan)) return
-      this.#plan = []
-      this.#changed = true
-      return
-    }
-    if (payload["type"] === "task_complete" || payload["type"] === "turn_aborted") {
-      this.#subagents.turnEnded()
-      return
-    }
-    if (payload["type"] !== "item_completed") return
-    const item = fields(payload["item"])
-    const started = timeOf(payload["started_at_ms"]) ?? at
-    const ended = timeOf(payload["completed_at_ms"]) ?? at
-    if (item?.["type"] === "CollabAgentToolCall") this.#collab(item, started, ended)
-    else if (item?.["type"] === "SubAgentActivity") this.#activity(item, started, ended)
+  #turnStarted(): void {
+    this.#mark(this.#subagents.turnStarted())
+    if (!planFinished(this.#plan)) return
+    this.#plan = []
+    this.#changed = true
   }
 
-  #item(payload: Fields, at: number | undefined): void {
-    if (payload["type"] === "function_call" && payload["name"] === "update_plan") {
-      const plan = planOf(payload["arguments"])
-      if (plan === undefined) return
-      this.#plan = plan
-      this.#changed = true
-      return
-    }
-    if (payload["type"] !== "message" || payload["role"] !== "user") return
-    const content = payload["content"]
-    if (!Array.isArray(content)) return
-    for (const part of content) {
-      const said = fields(part)?.["text"]
-      if (typeof said === "string") this.#notified(said, at)
-    }
+  #planned(argumentsText: string): void {
+    const plan = planOf(argumentsText)
+    if (plan === undefined) return
+    this.#plan = plan
+    this.#changed = true
   }
 
-  #collab(item: Fields, started: number | undefined, ended: number | undefined): void {
-    if (item["tool"] === "spawn_agent" && item["status"] !== "failed") {
-      const receivers = item["receiver_agents"]
-      for (const receiver of Array.isArray(receivers) ? receivers : []) {
-        const agent = fields(receiver)
-        const id = text(agent?.["thread_id"])
-        if (id === undefined) continue
-        const title = text(agent?.["agent_nickname"]) ?? firstLine(item["prompt"]) ?? id
-        const role = text(agent?.["agent_role"])
-        this.#mark(this.#subagents.start(id, { agent: role, at: started, title }))
+  #subagent(item: CodexSubagentItem, started: number | undefined, ended: number | undefined): void {
+    if (item.type === "activity") {
+      this.#activity(item, started, ended)
+      return
+    }
+    if (item.tool === "spawn_agent" && !item.failed) {
+      for (const agent of item.receivers) {
+        const title = text(agent.nickname) ?? firstLine(item.prompt) ?? agent.id
+        this.#mark(this.#subagents.start(agent.id, { agent: text(agent.role), at: started, title }))
       }
     }
-    for (const [id, status] of Object.entries(fields(item["agents_states"]) ?? {})) {
-      this.#report(id, status, ended)
-    }
+    for (const { id, status } of item.states) this.#report(id, status, ended)
   }
 
-  #activity(item: Fields, started: number | undefined, ended: number | undefined): void {
-    const id = text(item["agent_thread_id"])
-    if (id === undefined) return
-    const path = text(item["agent_path"])
+  #activity(
+    item: Extract<CodexSubagentItem, { type: "activity" }>,
+    started: number | undefined,
+    ended: number | undefined,
+  ): void {
+    const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
-    if (item["kind"] === "started") {
+    if (item.activity === "started") {
       const title = pathName(path) ?? id
       this.#mark(
         this.#subagents.start(id, { at: started, title }) || this.#subagents.run(id, started),
       )
       return
     }
-    const state = ACTIVITY_ENDS.get(item["kind"])
+    const state = ACTIVITY_ENDS.get(item.activity)
     if (state !== undefined) this.#mark(this.#subagents.end(id, state, ended))
   }
 
-  #notified(said: string, at: number | undefined): void {
-    if (!said.includes("<subagent_notification>")) return
+  #notified(said: string | undefined, at: number | undefined): void {
+    if (said === undefined || !said.includes("<subagent_notification>")) return
     for (const match of said.matchAll(NOTIFICATION)) {
       const notification = fields(parsed(match[1] ?? ""))
       const path = text(notification?.["agent_path"])
-      if (path === undefined) continue
+      const status = codexAgentStatus(notification?.["status"])
+      if (path === undefined || status === undefined) continue
       const id = this.#subagents.has(path) ? path : this.#paths.get(path)
-      if (id !== undefined) this.#report(id, notification?.["status"], at)
+      if (id !== undefined) this.#report(id, status, at)
     }
   }
 
-  #report(id: string, status: unknown, at: number | undefined): void {
+  #report(id: string, status: CodexAgentStatus, at: number | undefined): void {
     if (!this.#subagents.has(id)) return
-    const state = reported(status)
+    const state = REPORTED[status]
     if (state === "running") this.#mark(this.#subagents.run(id, at))
     else if (state === "shutdown") {
       if (!this.#subagents.ended(id)) this.#mark(this.#subagents.end(id, "incomplete", at))

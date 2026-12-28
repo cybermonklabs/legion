@@ -14,7 +14,6 @@ import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  line(raw: string): void
   attachRollout(rollout: CodexRollout): void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
@@ -363,6 +362,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read) {
       if (control.stopped) return
+      try {
+        work.event(event)
+      } catch (error) {
+        warn(`the live view could not read a work event — ${messageFor(error)}`)
+      }
+      if (event.kind === "subagent") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
@@ -379,14 +384,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       }
       take(taken)
       if (event.kind === "turn-started") opening = []
-    },
-    line(raw) {
-      if (control.stopped) return
-      try {
-        work.line(raw)
-      } catch (error) {
-        warn(`the live view could not read a work line — ${messageFor(error)}`)
-      }
     },
     attachRollout(next) {
       if (control.stopped) return

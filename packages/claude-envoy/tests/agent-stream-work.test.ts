@@ -4,8 +4,10 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamPlanEntry,
   type AgentStreamPlanFrame,
+  type AgentStreamReplay,
   type AgentStreamSubagentsFrame,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -14,7 +16,15 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { followRollout } from "../src/codex/codex-history"
-import { CLEARED, replayRequest, running, SESSION, watchRequest } from "./agent-stream-harness"
+import type { TranscriptFollower } from "../src/codex/codex-transcript"
+import {
+  CLEARED,
+  historyRequest,
+  replayRequest,
+  running,
+  SESSION,
+  watchRequest,
+} from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 
 const FIXTURES = join(import.meta.dir, "fixtures")
@@ -260,7 +270,7 @@ test("a Codex session sends the work its rollout records, and both frames again 
           },
         ],
       })
-      expect(warnings.filter((warning) => warning.includes("work line"))).toEqual([])
+      expect(warnings.filter((warning) => warning.includes("work event"))).toEqual([])
     } finally {
       follower.stop()
       stream.stop()
@@ -307,4 +317,72 @@ test("a Codex session drops its work when it follows another rollout or binds an
     stream.stop()
     await nats.close()
   }
+})
+
+function rowsShown(frames: readonly AgentStreamFrame[]): unknown[] {
+  return frames.flatMap((frame): unknown[] =>
+    frame.kind === "message" ? [frame.message] : frame.kind === "tool-result" ? [frame.result] : [],
+  )
+}
+
+async function codexRows(lines: readonly string[]): Promise<{ live: unknown[]; paged: unknown[] }> {
+  const padding = Array.from({ length: 220 }, (_, index) =>
+    JSON.stringify({
+      timestamp: new Date(AFTER_ROWS + index).toISOString(),
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        id: `padding-${index}`,
+        content: [{ type: "output_text", text: `Padding ${index}` }],
+      },
+    }),
+  )
+  const rollout = await codexRollout([...lines, ...padding])
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({
+    connection: nats,
+    now: () => BEFORE_ROWS,
+    sessionId: CODEX_SESSION,
+  })
+  let follower: TranscriptFollower | undefined
+  let asked = 0
+  const ask = async <T>(body: object): Promise<T> => {
+    asked += 1
+    const reply = `_INBOX.rows-${asked}`
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(body), reply)
+    return JSON.parse(await until(`the answer on ${reply}`, () => nats.repliesOn(reply)[0]))
+  }
+  try {
+    nats.emit(agentStreamControlSubject(CODEX_SESSION), JSON.stringify(watchRequest))
+    await until("a viewer watches", () => workFrames(nats, CODEX_SESSION).length > 0)
+    follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
+    await follower.read()
+    const live = rowsShown(
+      nats.published
+        .filter((message) => message.subject === agentStreamFramesSubject(CODEX_SESSION))
+        .map((message) => JSON.parse(decoder.decode(message.data)) as AgentStreamFrame),
+    )
+    const replay = await ask<AgentStreamReplay>(replayRequest)
+    const pages: AgentStreamHistoryPage[] = []
+    for (let cursor = replay.earlier; typeof cursor === "string"; cursor = pages.at(-1)?.earlier) {
+      pages.push(await ask<AgentStreamHistoryPage>(historyRequest(cursor)))
+    }
+    const paged = [...pages.toReversed(), replay].flatMap((page) => rowsShown(page.frames))
+    return { live, paged }
+  } finally {
+    follower?.stop()
+    stream.stop()
+    await nats.close()
+  }
+}
+
+test("a Codex rollout's subagent records draw no row, live or in a page", async () => {
+  const lines = fixture("codex/work-0.174.0-collaboration.jsonl")
+  const record = /"type":"(CollabAgentToolCall|SubAgentActivity)"/
+  expect(lines.filter((line) => record.test(line))).toHaveLength(3)
+  const withRecords = await codexRows(lines)
+  const withoutRecords = await codexRows(lines.filter((line) => !record.test(line)))
+  expect(withRecords.live).toEqual(withoutRecords.live)
+  expect(withRecords.paged).toEqual(withRecords.live)
 })
