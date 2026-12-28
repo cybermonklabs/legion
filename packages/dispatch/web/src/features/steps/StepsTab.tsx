@@ -1,7 +1,6 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
-import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
@@ -26,7 +25,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useStepsCatchUp } from "./steps-catch-up";
 import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
 
 const COLUMNS = [
@@ -161,6 +159,7 @@ function Result({ row }: { row: StepRow }): ReactNode {
 }
 
 function PlannedState({ step }: { step: PlannedStep }): ReactNode {
+  if (step.state === null) return null;
   if (step.state === "not started") {
     return <span className={textMutedOnSurface}>not started</span>;
   }
@@ -190,7 +189,7 @@ export function noRunLine(task: string): string {
 
 export function TaskSection({
   standalone = false,
-  task: { needs, planned, rows, task },
+  task: { needs, planned, rows, runsElsewhere, task },
 }: {
   standalone?: boolean;
   task: StepTaskRows;
@@ -220,7 +219,9 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>
+          {runsElsewhere ? `See Other task runs for the runs of ${task}.` : noRunLine(task)}
+        </p>
       ) : (
         <RunsTable rows={rows} task={task} />
       )}
@@ -254,9 +255,12 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
         </TableHead>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id}>
+            <TableRow data-step-run={row.id} key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {row.planVersion === undefined ? null : (
+                  <span className="block text-xs">Plan v{row.planVersion}</span>
+                )}
                 {row.fixOf === null ? null : (
                   <span
                     className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
@@ -304,12 +308,6 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
       </TableShell>
     </div>
   );
-}
-
-export function useStepRecords(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
-  const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
-  useStepsCatchUp(issueKey, active, "catch-up");
-  return query;
 }
 
 export function StepReadNotice({

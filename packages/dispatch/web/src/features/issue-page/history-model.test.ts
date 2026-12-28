@@ -1572,12 +1572,9 @@ describe("the timeline holds each run and the handoff it reports", () => {
     expect(
       timeline({ addressed: { id: "in-run", kind: "handoff" }, handoffs, loadedFrom, runs })
     ).toEqual(["run:old+in-run"]);
-    expect(timeline({ addressed: { kind: "steps" }, handoffs, loadedFrom, runs })).toEqual([
-      "run:old+in-run",
-    ]);
   });
 
-  test("the place an address names is the entry that holds its handoff, or the newest run", () => {
+  test("the place an address names is the entry that holds its handoff", () => {
     seq = 0;
     const runs = stepsOf([
       runOf("older", "2026-11-14T09:00:00Z", { report: "in-run" }),
@@ -1593,8 +1590,6 @@ describe("the timeline holds each run and the handoff it reports", () => {
     expect(at({ id: "in-run", kind: "handoff" })).toBe("run:older");
     expect(at({ id: "alone", kind: "handoff" })).toBe("handoff:alone");
     expect(at({ id: "missing", kind: "handoff" })).toBeUndefined();
-    expect(at({ kind: "steps" })).toBe("run:newest");
-    expect(addressedPlace(timelineDays({ handoffs }), { kind: "steps" })).toBeUndefined();
   });
 
   test("M9: runs at one instant stand in one order, by their ids, in whatever order the server lists them", () => {

@@ -216,7 +216,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
   legion_run: "Legion's run",
   needs: "needs",
   /** A row that holds no estimate: a task with no size, in its track and its facts, and under
-   *  Steps. */
+   *  Tasks. */
   no_estimate: "No estimate",
   /** Before the instant the issue closed, in the track of a task that never ran: neither it nor
    *  the default that carries it has a record. */
@@ -238,6 +238,7 @@ export const PLAN_WORDS = joinWords("PLAN_WORDS", {
    *  started: what the arrow between them in the warning colour shows. */
   started_before_end_of: "Started before the end of",
   steps: "Steps",
+  tasks: "Tasks",
   /** Before the row a row waits on, whose end is not known, so its own end is not known either. */
   waits_on: "Waits on",
 } as const);

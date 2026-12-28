@@ -1,6 +1,6 @@
 import { answeredText, setModelText } from "@legion/contracts/step-answers";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { Artifact, IssueSteps, StepRecord } from "../../api/types";
 
 type AnsweredStep = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number];
 
@@ -37,16 +37,22 @@ export type StepRow = StepEnd & {
   started: string | null;
   ended: string | null;
   commits: StepCommits | null;
+  planVersion?: number;
   fixOf: string | null;
 };
 
-export type PlannedStep = { step: number; name: string } & ({ state: "not started" } | ShownState);
+export type PlannedStep = { step: number; name: string } & (
+  | { state: "not started" }
+  | { state: null }
+  | ShownState
+);
 
 export interface StepTaskRows {
   task: string;
   needs: string[] | null;
   planned: PlannedStep[];
   rows: StepRow[];
+  runsElsewhere?: boolean;
 }
 
 const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
@@ -115,6 +121,58 @@ export function stepTasks(steps: IssueSteps): StepTaskRows[] {
     rows: (task.steps ?? []).map(stepRow),
     task: task.task,
   }));
+}
+
+/** The workflow may reuse a task ID in another document. Its current planned roles and
+ * each recorded turn have independent bindings, even within one API task. */
+export function planRuns(
+  steps: IssueSteps | undefined,
+  artifact: Artifact | undefined,
+  cards: ReadonlySet<string>
+) {
+  const current = new Map<string, StepTaskRows>();
+  const other: StepTaskRows[] = [];
+  for (const task of steps?.tasks ?? []) {
+    const hasCard = artifact !== undefined && cards.has(task.task);
+    // A default workflow supplies planned roles without binding its runs to a document.
+    const planned = hasCard && (!task.document || task.document.artifact_id === artifact.id);
+    const version = planned ? task.document?.version : undefined;
+    const group = (includePlan: boolean): StepTaskRows => ({
+      needs: includePlan ? (task.needs ?? null) : null,
+      planned: includePlan ? (task.planned ?? []).map(plannedStep) : [],
+      rows: [],
+      task: task.task,
+    });
+    const joined = group(planned);
+    const separate = group(!planned);
+    const separateRoles = new Set<string>();
+    for (const record of task.steps ?? []) {
+      const document = record.plan_document;
+      const matches = hasCard && record.task === task.task && document?.artifact_id === artifact.id;
+      const row = stepRow(record);
+      if (document && (!matches || document.version !== version)) {
+        row.planVersion = document.version;
+      }
+      (matches ? joined : separate).rows.push(row);
+      if (!matches && record.kind === "step") separateRoles.add(`${record.step}:${record.role}`);
+    }
+    // The server's aggregate state can include turns that belong to another document.
+    joined.planned = joined.planned.map((step) => {
+      if (step.state === "not started") return step;
+      const role = step.name.split(":", 1)[0];
+      return task.document && !separateRoles.has(`${step.step}:${role}`)
+        ? step
+        : { name: step.name, state: null, step: step.step };
+    });
+    if (hasCard) {
+      if (separate.rows.length > 0) joined.runsElsewhere = true;
+      current.set(task.task, joined);
+    }
+    if (separate.rows.length > 0 || (!planned && (separate.planned.length > 0 || !hasCard))) {
+      other.push(separate);
+    }
+  }
+  return { current, other };
 }
 
 export function stepVariant(steps: IssueSteps): string | null {
