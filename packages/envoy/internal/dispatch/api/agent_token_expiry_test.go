@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -94,45 +92,6 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	return later
 }
 
-func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configure ...func(*pgxpool.Config)) *store.Store {
-	t.Helper()
-	ctx := context.Background()
-	at = at.UTC().Truncate(time.Microsecond)
-	schema := "clock_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := database.Pool.Exec(ctx, "create schema "+schema); err != nil {
-		t.Fatalf("create the clock's schema: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(
-		`create function %s.now() returns timestamptz language sql stable as $$ select '%s'::timestamptz $$`,
-		schema, at.Format(time.RFC3339Nano))); err != nil {
-		t.Fatalf("create the clock's now(): %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, "grant usage on schema "+schema+" to "+store.RequestRole); err != nil {
-		t.Fatalf("let a request read the clock: %v", err)
-	}
-	pinned := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
-		for _, change := range configure {
-			change(config)
-		}
-	})
-	if now := databaseNow(t, pinned.Pool); !now.Equal(at) {
-		t.Fatalf("the pinned clock reads %s, want %s", timestampValue(now), timestampValue(at))
-	}
-	if err := pgx.BeginFunc(ctx, pinned.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
-			return err
-		}
-		if now := databaseNow(t, tx); !now.Equal(at) {
-			t.Fatalf("the clock a request reads is %s, want the pinned %s", timestampValue(now), timestampValue(at))
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the clock as a request: %v", err)
-	}
-	return pinned
-}
-
 func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id string, expiresAt time.Time) {
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(), `update `+kind.table+` set expires_at = $2 where id = $1`, id, expiresAt)
@@ -188,7 +147,7 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	clock := databaseNow(t, database.Pool)
-	handler, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, clock)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.ClockAt(t, database, clock)})
 	longest := databaseLater(t, database, clock, "366 days")
 	rows := []struct {
 		name      string
@@ -240,7 +199,7 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	whoamiAt := func(t *testing.T, token string, at time.Time) *httptest.ResponseRecorder {
 		t.Helper()
-		reader, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(clocktest.New(at))})
+		reader, _, _ := newTestServer(t, testServerOptions{store: storetest.ClockAt(t, database, at), identityCache: identity.NewCache(clocktest.New(at))})
 		return agentRequest(t, reader, http.MethodGet, "/api/v1/whoami", nil, token)
 	}
 	for _, kind := range tokenKinds {
@@ -291,7 +250,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	_, database := newTestHandlerWithStore(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
-	handler, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(fake)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.ClockAt(t, database, at), identityCache: identity.NewCache(fake)})
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "joined past its expiry", kind.scopes, nil)
 	const left = 3 * time.Second
@@ -332,7 +291,7 @@ func requestsWaitingOnATokenFlight() int {
 
 // A token whose lookup waits for a connection across its last seconds before its expiry is
 // admitted: on a store of one connection whose now() stands at the moment the lookup's statement
-// starts (databaseClockAt), a token's expiry is a second after that moment. The row holds the
+// starts (storetest.ClockAt), a token's expiry is a second after that moment. The row holds the
 // store's one connection, so the request's lookup waits for it in the pool, and moves the identity
 // cache's clock 3 seconds, inside the time an entry stands (identity.IdentityCacheTTL), before it
 // lets the connection go: the token had 4 seconds left when its request came, and its statement
@@ -346,7 +305,7 @@ func requestsWaitingOnATokenFlight() int {
 func TestATokenWhoseLookupWaitsForAConnectionAcrossItsLastSecondsIsAdmitted(t *testing.T) {
 	database := storetest.Open(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
-	single := databaseClockAt(t, database, at, func(config *pgxpool.Config) {
+	single := storetest.ClockAt(t, database, at, func(config *pgxpool.Config) {
 		config.MaxConns = 1
 		config.MinConns = 0
 		config.MinIdleConns = 0
@@ -380,7 +339,7 @@ func lookupsWaitingForAConnection() int {
 }
 
 // A request whose token's expiry comes while both of its lookups run late is refused 401
-// TOKEN_EXPIRED, not 500: on a store whose now() stands still (databaseClockAt), a transaction
+// TOKEN_EXPIRED, not 500: on a store whose now() stands still (storetest.ClockAt), a transaction
 // holds the row of a token whose use is due, so the request's lookup reads the token live and its
 // write of the token's use waits. The identity cache's clock moves identity.IdentityCacheTTL, and
 // a second transaction asks for the whole table, which queues it behind the first and the waiting
@@ -399,7 +358,7 @@ func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T)
 	database := storetest.Open(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
-	handler, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(fake)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.ClockAt(t, database, at), identityCache: identity.NewCache(fake)})
 	kind := tokenKinds[0]
 	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
 
