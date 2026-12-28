@@ -39,6 +39,7 @@ package joblogrefusals
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +106,11 @@ var (
 	ghHTTPError      = regexp.MustCompile(`(?:^|: )HTTP \d{3}: (.*) \(https?://[^)\s]*\)$`)
 	graphQLPath      = regexp.MustCompile(` \([^()]*\)$`)
 	marksNotKept     = regexp.MustCompile(`could not keep (?:the mark|GITHUB_RATE_REFUSAL)`)
+	fullURL          = regexp.MustCompile(`https?://[^\s'"()<>]+`)
+	jsonScalarLine   = regexp.MustCompile(`^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null),?$`)
+	ghBareStatus     = regexp.MustCompile(`^gh: HTTP \d{3}$`)
+	jsonBodyStart    = regexp.MustCompile(`^\{\s*(?:"|\}|$)`)
+	jsonObject       = regexp.MustCompile(`\{\s*"`)
 
 	ghPrefix        = []byte("gh: ")
 	graphQLPrefix   = []byte("GraphQL: ")
@@ -155,6 +161,8 @@ type print struct {
 	mark       *mark
 	// file is a mark the mark step printed, not a copy.
 	file bool
+	// doc names the JSON body the print is a line of, one line or several; 0 is none.
+	doc int
 }
 
 type joined uint8
@@ -163,6 +171,7 @@ const (
 	byRequest joined = 1 << iota
 	byMark
 	byEcho
+	byBody
 )
 
 type headerLine_ struct {
@@ -182,6 +191,21 @@ type scanner struct {
 	pending  *print
 	last     int
 	response evidence
+	// doc is the JSON body the step's last line was in, while it is open; docs counts the bodies.
+	doc  *document
+	docs int
+	// fold is gh api's print of a GraphQL answer's errors ("gh: " and the first error's message,
+	// then one message a line), while its next line may follow; foldLine is its last line, and
+	// foldIn whether it is among the prints yet.
+	fold     *print
+	foldLine int
+	foldIn   bool
+}
+
+// document is a JSON body the log prints on one line or over several: id names its prints, depth
+// is how deep in it the end of its last line is.
+type document struct {
+	id, depth int
 }
 
 func (s *scanner) lose(text []byte) {
@@ -203,6 +227,7 @@ func (s *scanner) newStep() {
 	s.flush()
 	s.step++
 	s.response = 0
+	s.doc, s.fold = nil, nil
 }
 
 // line takes one line of a step's output, past its time.
@@ -230,7 +255,23 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		return
 	}
 	body := bytes.TrimPrefix(stripped, relayPrefix)
-	e := atoms(body)
+	doc, top := s.document(body)
+	if s.continues(n, body, annotated || doc != 0) {
+		return
+	}
+	// The answer's own message, where GitHub's documented messages that are no rate limit's count:
+	// a JSON body's top-level "message"; none in gh's prints of a GraphQL answer's errors (gh api's
+	// "gh: " line with no HTTP status, gh's "GraphQL: " line); else the line, with only the
+	// top-level message of a JSON object it quotes.
+	var own []byte
+	switch {
+	case doc != 0:
+		own = []byte(strings.Join(top, "\n"))
+	case bytes.HasPrefix(body, graphQLPrefix), ghEntries(body):
+	default:
+		own = ownOfLine(body)
+	}
+	e := atoms(body, own)
 	if statusLine.Match(body) || headerLine.Match(body) || jsonMember.Match(body) {
 		if statusLine.Match(body) {
 			s.flush()
@@ -252,24 +293,214 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 			if id := requestOf(body); id != "" && s.pending.request == "" {
 				s.pending.request = id
 			}
+			if s.pending.doc == 0 {
+				s.pending.doc = doc
+			}
 			s.last = n
 		}
 		return
 	}
+	p := &print{line: n, at: at, step: s.step, atoms: e, text: string(body), credential: credentialOf(body), request: requestOf(body), doc: doc}
+	p.form, p.echo = formOf(body, annotated)
+	if p.form == formJSON && len(top) > 0 {
+		p.echo = top[0]
+	}
+	if !annotated && ghEntries(body) {
+		s.fold, s.foldLine, s.foldIn = p, n, e != 0
+	}
 	if e == 0 {
 		return
 	}
-	p := &print{line: n, at: at, step: s.step, atoms: e, text: string(body), credential: credentialOf(body), request: requestOf(body)}
-	p.form, p.echo = formOf(body, annotated)
-	if q := s.pending; q != nil {
-		s.pending = nil
-		p.atoms |= q.atoms
-		p.line, p.at = q.line, q.at
-		if p.request == "" {
-			p.request = q.request
+	s.absorb(p)
+	s.prints = append(s.prints, p)
+}
+
+// absorb gives a print the evidence its step printed before it that waits for it: a status line,
+// headers and JSON members (the pending print), whose first line becomes the print's.
+func (s *scanner) absorb(p *print) {
+	q := s.pending
+	if q == nil {
+		return
+	}
+	s.pending = nil
+	p.atoms |= q.atoms
+	p.line, p.at = q.line, q.at
+	if p.request == "" {
+		p.request = q.request
+	}
+	if p.doc == 0 {
+		p.doc = q.doc
+	}
+}
+
+// ghEntries answers whether a line is gh api's print of an answer's errors, which has no message of
+// its own: "gh: " and the first error's message with no "(HTTP nnn)" (cli/cli, pkg/cmd/api,
+// parseErrorResponse); gh prints an answer's own message with its status, and an answer with
+// neither as "gh: HTTP nnn".
+func ghEntries(body []byte) bool {
+	return bytes.HasPrefix(body, ghPrefix) && !ghStatus.Match(body) && !ghBareStatus.Match(body)
+}
+
+// continues folds a line into gh api's print of a GraphQL answer's errors where it is that print's
+// next line in its step and a plain line, one more error's message: the print is one answer's, and
+// none of its messages is the answer's own. other is a line that cannot be one (an annotation, a
+// line of a JSON body). It answers whether it folded the line.
+func (s *scanner) continues(n int, body []byte, other bool) bool {
+	f := s.fold
+	if f == nil {
+		return false
+	}
+	if other || n != s.foldLine+1 || f.step != s.step || !plainLine(body) {
+		s.fold = nil
+		return false
+	}
+	s.foldLine = n
+	f.text += "\n" + string(body)
+	f.atoms |= atoms(body, nil)
+	if c := credentialOf(body); specificity(c) > specificity(f.credential) {
+		f.credential = c
+	}
+	if f.request == "" {
+		f.request = requestOf(body)
+	}
+	if !s.foldIn && f.atoms != 0 {
+		s.absorb(f)
+		s.prints = append(s.prints, f)
+		s.foldIn = true
+	}
+	return true
+}
+
+// plainLine answers whether a line has no form of its own: not empty, no print form, status line,
+// header, JSON member or JSON body.
+func plainLine(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] == '{' {
+		return false
+	}
+	if form, _ := formOf(body, false); form != formNone {
+		return false
+	}
+	return !statusLine.Match(body) && !headerLine.Match(body) && !jsonMember.Match(body)
+}
+
+// inJSON answers whether a line, past its indent, can be a line of a pretty-printed JSON body: a
+// member, a bracket, or a value of an array.
+func inJSON(trimmed []byte) bool {
+	return len(trimmed) > 0 && (strings.IndexByte(`"{}[]`, trimmed[0]) >= 0 || jsonScalarLine.Match(trimmed))
+}
+
+// document reads a line as part of a JSON body: one that starts with an object, or the next line
+// of a body still open in the step. It answers the body's id, or 0 for a line of none, and the
+// values of the body's top-level "message" members the line holds. A line that cannot be JSON
+// closes an open body.
+func (s *scanner) document(body []byte) (int, []string) {
+	trimmed := bytes.TrimLeft(body, " \t")
+	if s.doc != nil && !inJSON(trimmed) {
+		s.doc = nil
+	}
+	if s.doc == nil {
+		if !jsonBodyStart.Match(trimmed) {
+			return 0, nil
+		}
+		s.docs++
+		s.doc = &document{id: s.docs}
+	}
+	d := s.doc
+	top, end := walkJSON(trimmed, &d.depth)
+	if end >= 0 {
+		s.doc = nil
+	}
+	return d.id, top
+}
+
+// ownOfLine answers the own message of a line that is no JSON body of its own: its text outside
+// each JSON object it quotes, with each object's top-level "message"; never an object's other
+// members, such as a GraphQL answer's data or errors, nor an errors array the line quotes. An object
+// that does not close on the line runs to its end.
+func ownOfLine(text []byte) []byte {
+	var own []byte
+	for {
+		at := jsonObject.FindIndex(text)
+		if at == nil {
+			return withoutErrorEntries(append(own, text...))
+		}
+		own = append(own, text[:at[0]]...)
+		depth := 0
+		top, end := walkJSON(text[at[0]:], &depth)
+		for _, message := range top {
+			own = append(append(own, '\n'), message...)
+		}
+		own = append(own, '\n')
+		if end < 0 {
+			return withoutErrorEntries(own)
+		}
+		text = text[at[0]+end:]
+	}
+}
+
+// walkJSON reads b as JSON that starts depth brackets deep, to b's end or to the bracket that
+// closes the outermost. It answers the values of the "message" members one deep, and the index past
+// that bracket, or -1 where b ends first.
+func walkJSON(b []byte, depth *int) ([]string, int) {
+	var top []string
+	key, value := "", false // the last key one deep, and whether its ':' came
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			end := closingQuote(b, i)
+			if *depth == 1 {
+				text := jsonText(b[i:end])
+				if value {
+					if key == "message" {
+						top = append(top, text)
+					}
+					key, value = "", false
+				} else {
+					key = text
+				}
+			}
+			i = end - 1
+		case ':':
+			value = *depth == 1 && key != ""
+		case ',':
+			if *depth == 1 {
+				key, value = "", false
+			}
+		case '{', '[':
+			*depth++
+			value = false
+		case '}', ']':
+			*depth--
+			if *depth <= 0 {
+				return top, i + 1
+			}
 		}
 	}
-	s.prints = append(s.prints, p)
+	return top, -1
+}
+
+// closingQuote answers the index just past the JSON string that starts at b[i], or len(b) where it
+// does not close on the line.
+func closingQuote(b []byte, i int) int {
+	for j := i + 1; j < len(b); j++ {
+		switch b[j] {
+		case '\\':
+			j++
+		case '"':
+			return j + 1
+		}
+	}
+	return len(b)
+}
+
+// jsonText answers a JSON string's text, or its bytes between the quotes where it does not decode.
+func jsonText(quoted []byte) string {
+	var text string
+	if json.Unmarshal(quoted, &text) == nil {
+		return text
+	}
+	return strings.Trim(string(quoted), `"`)
 }
 
 // formOf answers the form of a print and the message a second print of its answer repeats.
@@ -483,6 +714,18 @@ func (s *scanner) records() []Record {
 			byID[p.request] = i
 		}
 	}
+	// The prints of one JSON body, on one line or over several: one answer's.
+	firstOfBody := map[int]int{}
+	for i, p := range s.prints {
+		if p.doc == 0 {
+			continue
+		}
+		if first, ok := firstOfBody[p.doc]; ok {
+			union(first, i, byBody)
+		} else {
+			firstOfBody[p.doc] = i
+		}
+	}
 	// A copy and the file mark of the same line, the i-th with the i-th.
 	copies := map[string][]int{}
 	for i, p := range s.prints {
@@ -554,6 +797,24 @@ func (s *scanner) records() []Record {
 		}
 		seen[key] = append(seen[key], i)
 	}
+	// A refusal a script prints twice in its step: two prints of no form and no request ID, on lines
+	// one after the other, that differ and name the same GitHub URL and refusal status. Two lines
+	// alike, or apart, may be two refusals (a loop that asks again): they stay two.
+	atLine := map[int]int{}
+	for i, p := range s.prints {
+		if p.mark == nil && p.form == formNone && p.request == "" {
+			atLine[p.line] = i
+		}
+	}
+	for i, q := range s.prints {
+		j, ok := atLine[q.line-1]
+		if !ok || q.mark != nil || q.form != formNone || q.request != "" {
+			continue
+		}
+		if p := s.prints[j]; p.step == q.step && p.text != q.text && reprints(p, q) {
+			union(j, i, byEcho)
+		}
+	}
 
 	members := map[int][]int{}
 	var roots []int
@@ -580,6 +841,25 @@ func (s *scanner) records() []Record {
 		}
 	}
 	return records
+}
+
+// reprints answers whether two prints name the same GitHub URL and the same refusal status.
+func reprints(p, q *print) bool {
+	status := p.atoms & (status403 | status429)
+	at := gitHubURL(p.text)
+	return status != 0 && status == q.atoms&(status403|status429) && at != "" && at == gitHubURL(q.text)
+}
+
+// gitHubURL answers the first URL on GitHub's hosts a text names, less the punctuation after it, or
+// "".
+func gitHubURL(text string) string {
+	for _, u := range fullURL.FindAllString(text, -1) {
+		u = strings.TrimRight(u, ".,:;")
+		if host := urlHost.FindStringSubmatch(u); host != nil && gitHubHost(host[1]) {
+			return u
+		}
+	}
+	return ""
 }
 
 func (s *scanner) groupHasCopy(find func(int) int, i int) bool {

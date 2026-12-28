@@ -193,19 +193,34 @@ func refusalCases(t *testing.T) []refusalCase {
 }
 
 // Each row of the case file scans, as the only refusal-like line of a failed job's step, to the
-// record its log_class names, or to none. The order of the one rule: a documented message that is
-// no rate limit's decides no refusal whatever else the line holds; a status other than 403 or 429
-// decides none; remaining 0 decides primary and Retry-After secondary where the log shows them;
-// then the words; a 403, a 429, "Too Many Requests" or RATE_LIMITED that names no limit is
-// unclassified, never clean. Mutants: m-R3a (no unclassified default: "gh: Forbidden (HTTP 403)"
-// scans to no record; fails); m-R3b (the permission sentence read after the words: the row that
-// quotes rate words scans primary; fails); m-PARITY (limit evidence read before the documented
-// message: the 403 whose message is a permission sentence and whose errors name a limit scans
-// primary; fails); m-TOPLEVELa (the documented message read inside a JSON errors array: the
-// GraphQL 200 whose errors hold a RATE_LIMITED entry beside a FORBIDDEN permission entry, as its
-// body alone and as gh api prints it, scans to no record; fails); m-TOPLEVELb (the documented
-// message read in gh's "GraphQL: " line of error messages: that answer's form in gh's own commands
-// scans to no record; fails).
+// record its log_class names, or to none. The order of the one rule: one of GitHub's six documented
+// messages that are no rate limit's, as the answer's own message, decides no refusal of a 403
+// whatever else the line holds (a 429 stays a refusal); a status other than 403 or 429 decides none;
+// remaining 0 decides primary and Retry-After secondary where the log shows them; then the words; a
+// 403, a 429, "Too Many Requests" or RATE_LIMITED that names no limit is unclassified, never clean.
+// The answer's own message is a REST body's top-level "message", gh's words for a 403 or a 429, or
+// the line; never an entry of a GraphQL answer's errors (a JSON errors array, gh api's lines of
+// them, gh's "GraphQL: " line), nor GraphQL data, nor a member below a JSON body's top level, of
+// one line or of several. Mutants: m-R3a (no unclassified default: "gh: Forbidden (HTTP 403)" scans
+// to no record; fails); m-R3b (the permission sentence read after the words: the row that quotes
+// rate words scans primary; fails); m-PARITY (limit evidence read before the documented message:
+// the 403 whose message is a permission sentence and whose errors name a limit scans primary;
+// fails); m-TOPJSON (a one-line JSON body's documented message read anywhere in it: the GraphQL
+// answers whose errors or data hold a permission message scan to no record; fails); m-EMBED (a JSON
+// object after a script's prefix read whole: graphql_data_quoting_a_permission_message_after_a_prefix
+// scans to no record; fails); m-TOPGRAPHQL
+// (gh's "GraphQL: " line read as the answer's own message: that form scans to no record; fails);
+// m-GHENTRIES (gh api's "gh: " line with no HTTP status read as the answer's own message: the
+// permission-first gh api print scans to no record; fails); m-FOLD (gh api's later error lines not
+// joined to its first: the permission-first gh api print with the limit's words scans to two
+// records; fails); m-FOLDPENDING (gh api's folded print not given its step's status line and
+// headers: graphql_403_rate_limited_after_a_forbidden_entry_gh_api_after_its_status scans to two
+// records; fails); m-DEPTH (a pretty-printed body's members read whatever their depth: the pretty
+// rows scan to no record or to primary; fails); m-DOCUMENT (the prints of one pretty-printed body
+// not joined: its nested limit's words scan primary; fails); m-SIX (the SAML message dropped from
+// the six: saml_enforcement scans unclassified; fails); m-429 (the documented message read on a 429
+// too: the 429 rows scan to no record; fails); m-REPRINT (a refusal a script prints twice in its
+// step read as two: one_refusal_printed_twice_in_its_step scans to two records; fails).
 func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 	for _, c := range refusalCases(t) {
 		t.Run(c.name, func(t *testing.T) {
@@ -226,6 +241,50 @@ func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 			}
 			if !slices.Equal(classes, want) {
 				t.Errorf("%q scans to the classes %q (records %q), want %q", c.line, classes, got, want)
+			}
+		})
+	}
+}
+
+// A refusal a script prints twice in its step, on two lines one after the other that differ and
+// name the same GitHub URL and status, is one record (one_refusal_printed_twice_in_its_step). Two
+// lines alike, or two lines apart, may be two refusals of the same URL (a loop that asks again), so
+// they stay two records: one record too many can be seen, one too few cannot. Mutant m-REPRINT (no
+// join of a reprint): the first case scans to two records; fails.
+func TestARefusalPrintedTwiceInItsStepIsOneRecord(t *testing.T) {
+	const url = "https://api.github.com/repos/acme/widgets/deployments?environment=production&per_page=100&page=1"
+	refused := "this run refused the move: GET " + url + ": HTTP 403 Forbidden"
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  int
+	}{
+		{"the refusal and a sentence that repeats it, one after the other", stamped("03:00:01",
+			"pin-metadata: refused release.env's release: "+refused,
+			"pin-metadata: wrote release.env: "+refused+". The move waits."), 1},
+		{"two lines alike, one after the other", stamped("03:00:01", "pin-metadata: "+refused, "pin-metadata: "+refused), 2},
+		{"the refusal and its repeat with a line between", stamped("03:00:01",
+			"pin-metadata: refused release.env's release: "+refused,
+			"pin-metadata: asking again",
+			"pin-metadata: wrote release.env: "+refused+". The move waits."), 2},
+		{"two URLs, one after the other", stamped("03:00:01",
+			"pin-metadata: "+refused,
+			"pin-metadata: this run refused the move: GET https://api.github.com/repos/acme/widgets/deployments?environment=staging: HTTP 403 Forbidden"), 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := slices.Concat(runStep("python3 legion/pin-metadata.py"), c.lines,
+				[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
+			got, err := recordsOf(t, lines...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if len(got) != c.want {
+				t.Errorf("records %q, want %d unclassified", got, c.want)
+			}
+			for _, r := range got {
+				if !strings.HasPrefix(r, Unclassified+" ") {
+					t.Errorf("record %q, want unclassified", r)
+				}
 			}
 		})
 	}
