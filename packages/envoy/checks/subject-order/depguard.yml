@@ -7,7 +7,6 @@
 # subject's rule, with its ! line in shared. A new folder of no subject gets no ! line: its import
 # moves instead. The rules of platform and search cover only such new folders so far; an older
 # folder of theirs stands under the shared rule or has a line of its own there.
-# github's rule reads its test files too. Each other rule leaves test files out with !$test.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
@@ -17,9 +16,12 @@
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
+# A rule with no !$test line reads test files too. The linter reads a file behind a build tag
+# only when build-tags names the tag.
 version: "2"
 run:
   tests: true
+  build-tags: [basebuild, e2e, failover, farm, memory, multiprocess, natslive, twobuild]
 linters:
   default: none
   enable: [depguard]
