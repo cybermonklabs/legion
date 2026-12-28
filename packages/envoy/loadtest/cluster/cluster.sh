@@ -47,8 +47,8 @@
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch 16 /
 #       --dispatch-memory, default 32Gi, which state.json keeps as dispatch_memory for every later
-#       render, listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner 8 /
-#       16Gi), checks that the
+#       render, listener 500m / 512Mi, the token issuer 50m / 64Mi, NATS 3 × 2 / 4Gi, runner
+#       --runner-cpu 8 / --runner-memory 16Gi), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
 #       typing (below) that it built before the lock into the runner, starts the heartbeat and

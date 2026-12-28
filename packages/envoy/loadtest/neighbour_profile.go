@@ -221,7 +221,8 @@ carries a trial's factors already, and where one of its minutes holds no CPU or 
 which a later neighbour-cpu may read.
 -idle and -alone give the trial's `+neighbourCPUFileName+` of its idle minute and of each large database's run
 alone, which a factor above `+fmt.Sprint(neighbourFactorMost)+` needs. Each run's CPU less the idle minute's is set beside its work
-and the calls it sent, writes included, over its minutes in memory, and the least squares of the
+and the calls it sent, writes included, over its minutes in memory (but one in which all of the server
+was slow, by -slow-minute-ruling), and the least squares of the
 `+fmt.Sprint(neighbourFitRuns)+` or more runs' relative error give the CPU of a second of work and of a call (fit). It is no fit
 where a cost is negative or a run is over `+fmt.Sprintf("%.0f%%", 100*neighbourFitTolerance)+` from its fitted cost. By it, production_cost is
 what -multiple times production's own work and calls would cost each group beside its CPU target: all
@@ -230,9 +231,13 @@ target is their share of the instance's whole CPU.
 The forecast is each group's CPU with those factors: by a fit where the runs alone give one, times
 what the trial cost beside its own fitted cost, with production's calls whatever the factors; else at
 the CPU that a second of work cost in the trial. Where it falls short of a target, each database's
-work goes to production's own, and every read then rises by one common share, at most `+fmt.Sprint(neighbourCommonShareMost)+`, that
+work goes to production's own, and the hour's reads then rise by one common share, at most `+fmt.Sprint(neighbourCommonShareMost)+`, that
 brings the groups' CPU together to `+fmt.Sprint(neighbourTrialAim)+` of their targets by the fit. The share is no part of a
-factor; raised records it and the forecast without it.
+factor; raised records it and the forecast without it. A minute's calls do not rise with its CPU, so
+its reads take what its calls leave of its target, and every minute comes to the same share of its
+target. The runs alone give one cost of a call and the trial's own minutes another: the minutes are
+set by the costs between the two that keep the forecast nearest its aim whichever is right, and
+raised records both and the forecast by each (under).
 The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWorkShare)+` or more of the neighbours' work:
   `+neighbourOutcomeBounds+`  each is from `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`; neither -idle nor -alone is needed;
   `+neighbourOutcomeStands+`          one is above that and at most `+fmt.Sprint(neighbourFactorMostFitted)+`, the runs alone give a fit, and the forecast of
@@ -245,8 +250,8 @@ The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWo
                          factor outside `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`, which stands as it is;
   `+neighbourOutcomeStop+`                   anything else, and whatever the factors: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, a
                          database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not
-                         known, one with under `+fmt.Sprintf("%.0f%%", 100*neighbourMinuteSentFloor)+` of its calls sent and answered, or a forecast below its target that no common share lifts, none of
-                         which a ruling lifts.
+                         known, one with under `+fmt.Sprintf("%.0f%%", 100*neighbourMinuteSentFloor)+` of its calls sent and answered, or a forecast below its target that no common share lifts, by the costs
+                         of the runs alone or of the trial's minutes, none of which a factor's ruling lifts.
 -out then holds the profile, whose trial records the trial's file, its sha256, the sha256 of the
 profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
 factors come from (factor_start_minute, factor_minutes), the aim, for each database its factor, its

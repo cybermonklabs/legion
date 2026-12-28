@@ -76,8 +76,8 @@ func neighbourSlowMinutes(run neighbourFile, cpu neighbourMinutes) []neighbourSl
 					}
 				}
 				slices.Sort(others)
-				if s.ServerCalls[m] > 0 && len(others) > 0 && nearestRank(others, 0.5) > 0 {
-					times[m] = append(times[m], s.ServerMeanMs[m]/nearestRank(others, 0.5))
+				if s.ServerCalls[m] > 0 && len(others) > 0 && median(others) > 0 {
+					times[m] = append(times[m], s.ServerMeanMs[m]/median(others))
 				}
 			}
 		}
@@ -85,15 +85,15 @@ func neighbourSlowMinutes(run neighbourFile, cpu neighbourMinutes) []neighbourSl
 	var out []neighbourSlowMinute
 	for m, of := range times {
 		slices.Sort(of)
-		if len(of) > 0 && nearestRank(of, 0.5) > neighbourSlowTimes {
-			out = append(out, neighbourSlowMinute{Minute: m, CPU: cpu[m], OfOthers: nearestRank(of, 0.5), Statements: len(of)})
+		if len(of) > 0 && median(of) > neighbourSlowTimes {
+			out = append(out, neighbourSlowMinute{Minute: m, CPU: cpu[m], OfOthers: median(of), Statements: len(of)})
 		}
 	}
 	return out
 }
 
-// neighbourAloneMeans is the whole instance's CPU, the database's work and the calls the run sent of
-// it, a second.
+// neighbourAloneMeans is the whole instance's CPU, the databases' work and the calls sent of them, a
+// second.
 type neighbourAloneMeans struct {
 	CPU   float64 `json:"cpu_s_per_s"`
 	Work  float64 `json:"work_s_per_s"`
@@ -118,12 +118,43 @@ type neighbourAloneRun struct {
 	Whole       *neighbourAloneMeans  `json:"with_slow_minute,omitempty"`
 }
 
-// neighbourCostFit is what a second of work and a call cost. Neither holds the instance's own CPU,
-// which the idle minute gives.
-type neighbourCostFit struct {
+// neighbourCosts is what a second of work and a call cost. Neither holds the instance's own CPU, which
+// the idle minute gives.
+type neighbourCosts struct {
 	WorkCPU float64 `json:"cpu_s_per_work_s"`
 	CallCPU float64 `json:"cpu_s_per_call"`
-	NoFit   string  `json:"no_fit,omitempty"`
+}
+
+func (c neighbourCosts) of(work, calls float64) float64 { return c.WorkCPU*work + c.CallCPU*calls }
+
+func (c neighbourCosts) String() string {
+	return fmt.Sprintf("%.3f CPU seconds a second of work and %.1f µs a call", c.WorkCPU, 1e6*c.CallCPU)
+}
+
+// toward is the costs a share of the way from c to other.
+func (c neighbourCosts) toward(other neighbourCosts, share float64) neighbourCosts {
+	return neighbourCosts{WorkCPU: c.WorkCPU + share*(other.WorkCPU-c.WorkCPU), CallCPU: c.CallCPU + share*(other.CallCPU-c.CallCPU)}
+}
+
+// neighbourCostsOf is the least squares of the relative error of each reading's CPU above the idle
+// minute's, so that a small one counts as much as a large one. It gives false where the readings do not
+// tell the two costs apart.
+func neighbourCostsOf(readings []neighbourAloneMeans, idle float64) (neighbourCosts, bool) {
+	var ww, wc, cc, w1, c1 float64
+	for _, r := range readings {
+		w, c := r.Work/(r.CPU-idle), r.Calls/(r.CPU-idle)
+		ww, wc, cc, w1, c1 = ww+w*w, wc+w*c, cc+c*c, w1+w, c1+c
+	}
+	det := ww*cc - wc*wc
+	if det <= 1e-9*ww*cc {
+		return neighbourCosts{}, false
+	}
+	return neighbourCosts{WorkCPU: (w1*cc - c1*wc) / det, CallCPU: (c1*ww - w1*wc) / det}, true
+}
+
+type neighbourCostFit struct {
+	neighbourCosts
+	NoFit string `json:"no_fit,omitempty"`
 	// Whole is the fit with the slow minute that a run leaves out.
 	Whole *neighbourCostFit `json:"with_slow_minute,omitempty"`
 }
@@ -148,11 +179,25 @@ type neighbourLowered struct {
 	MissingShare   float64                `json:"missing_work_share"`
 }
 
-// neighbourRaised is the one share that every read was raised by, beside its database's factor, and the
-// forecast without it, with each database's work and calls at production's own.
+// neighbourRaised is the one share that the hour's reads were raised by, beside each database's factor,
+// and the forecast without it, with each database's work and calls at production's own.
+// Each minute's reads were raised by what brings that minute's cost, its calls' too, to one share of its
+// target, by Costs.
 type neighbourRaised struct {
-	Share          float64             `json:"common_share"`
+	Share float64 `json:"common_share"`
+	// Needed is the share that would bring the forecast to neighbourTrialAim, where that is above
+	// neighbourCommonShareMost and Share is that limit.
+	Needed         float64             `json:"common_share_needed,omitempty"`
 	ForecastBefore []neighbourForecast `json:"forecast_before"`
+	Costs          neighbourCosts      `json:"costs"`
+	// Under is the forecast if the runs alone, or the trial's own minutes, hold the right costs.
+	Under []neighbourForecastUnder `json:"under"`
+}
+
+type neighbourForecastUnder struct {
+	What     string              `json:"what"`
+	Costs    neighbourCosts      `json:"costs"`
+	Forecast []neighbourForecast `json:"forecast"`
 }
 
 type neighbourMissingWork struct {
@@ -278,12 +323,11 @@ func (t *neighbourTrial) missingRuns(p neighbourProfile) string {
 	return strings.Join(missing, ", ")
 }
 
-// neighbourCostFitOf sets the two costs by the least squares of each run's relative error, so that a
-// small database's run counts as much as a large one's, and each run's distance from its fitted cost.
+// neighbourCostFitOf sets the two costs by the runs alone, and each run's distance from its fitted cost.
 // It gives false where the runs set no two costs.
 func neighbourCostFitOf(runs []neighbourAloneRun, idle float64) (neighbourCostFit, bool) {
 	var f neighbourCostFit
-	var ww, wc, cc, w1, c1 float64
+	var means []neighbourAloneMeans
 	for i := range runs {
 		r := &runs[i]
 		r.Fitted, r.Miss = 0, 0
@@ -296,22 +340,20 @@ func neighbourCostFitOf(runs []neighbourAloneRun, idle float64) (neighbourCostFi
 			f.NoFit = fmt.Sprintf("%s alone cost %.3f CPU s/s, no more than the idle minute's %.3f", r.Database, r.CPU, idle)
 			return f, false
 		}
-		w, c := r.Work/cost, r.Calls/cost
-		ww, wc, cc, w1, c1 = ww+w*w, wc+w*c, cc+c*c, w1+w, c1+c
+		means = append(means, r.neighbourAloneMeans)
 	}
-	det := ww*cc - wc*wc
-	if det <= 1e-9*ww*cc {
+	var ok bool
+	if f.neighbourCosts, ok = neighbourCostsOf(means, idle); !ok {
 		f.NoFit = "the databases all do the same work a call, so their runs do not tell the two costs apart"
 		return f, false
 	}
-	f.WorkCPU, f.CallCPU = (w1*cc-c1*wc)/det, (c1*ww-w1*wc)/det
 	var why []string
 	if f.WorkCPU < 0 || f.CallCPU < 0 {
-		why = append(why, fmt.Sprintf("a cost is negative (%.3f CPU seconds a second of work, %.1f µs a call)", f.WorkCPU, 1e6*f.CallCPU))
+		why = append(why, fmt.Sprintf("a cost is negative (%s)", f.neighbourCosts))
 	}
 	for i := range runs {
 		r := &runs[i]
-		r.Fitted = f.WorkCPU*r.Work + f.CallCPU*r.Calls
+		r.Fitted = f.of(r.Work, r.Calls)
 		if r.Fitted > 0 {
 			r.Miss = (r.CPU-idle)/r.Fitted - 1
 		}
@@ -480,8 +522,14 @@ func (t *neighbourTrial) lower(p neighbourProfile) bool {
 }
 
 // raise takes a load that would fall short of a group's target to neighbourTrialAim of all the targets
-// together: each database's work goes to production's own, and then every read rises by one share. That
-// share is no part of a factor. Where the load stays short, notRaised says why.
+// together: each database's work goes to production's own, and the hour's reads then rise by one share,
+// at most neighbourCommonShareMost, which is no part of a factor.
+//
+// A minute's calls do not rise with its CPU, so the reads take what the calls leave of each minute's
+// target, and what a call costs decides how much that is. The runs alone send fewer calls a second than
+// the hour and may price them wrongly, while the trial's minutes send as many but differ little, so the
+// minutes are set by the costs between the two that keep the forecast nearest its aim whichever is
+// right. Where the load stays short, or no costs keep it within its limits under both, notRaised says why.
 func (t *neighbourTrial) raise(p neighbourProfile) {
 	t.Raised, t.notRaised = nil, ""
 	if t.FactorMinutes < neighbourInMemoryMinutes || t.forecasts(func(f neighbourForecast) bool { return f.least() < 1 }) == "" {
@@ -495,6 +543,14 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 		t.notRaised = "a common share of the reads needs a fit, and the runs alone give no fit"
 		return
 	}
+	under := []neighbourForecastUnder{{What: "the runs alone", Costs: t.Fit.neighbourCosts}}
+	if costs, ok := neighbourCostsOf(t.MinuteReadings, t.Idle.CPU); ok {
+		if costs.WorkCPU <= 0 || costs.CallCPU < 0 {
+			t.notRaised = fmt.Sprintf("a common share of the reads needs what a call costs at the hour's rate, and the trial's minutes give %s", costs)
+			return
+		}
+		under = append(under, neighbourForecastUnder{What: "the trial's minutes", Costs: costs})
+	}
 	up := *t
 	up.Databases, up.Aim = slices.Clone(t.Databases), 1
 	if err := up.setFactors(p); err != nil {
@@ -502,36 +558,86 @@ func (t *neighbourTrial) raise(p neighbourProfile) {
 		return
 	}
 	whole, before := slices.Clone(up.Databases), up.Forecast
-	at := func(share float64) float64 {
-		for i, d := range whole {
-			up.Databases[i].MinuteFactors = d.MinuteFactors.scaled(share)
+	const steps = 100
+	var best neighbourTrial
+	nearest := math.Inf(1)
+	for i := range steps + 1 {
+		costs := under[0].Costs.toward(under[len(under)-1].Costs, float64(i)/steps)
+		r := neighbourRaised{ForecastBefore: before, Costs: costs}
+		r.Share, r.Needed = up.raiseMinutes(p, whole, costs)
+		off := 0.0
+		for _, u := range under {
+			up.forecastBy(p, &u.Costs)
+			u.Forecast = up.Forecast
+			r.Under = append(r.Under, u)
+			for _, f := range u.Forecast {
+				off = max(off, f.most()-neighbourTrialAim, neighbourTrialAim-f.least())
+			}
 		}
-		up.forecast(p)
-		return neighbourForecastOfAll(p, up.Forecast)
+		if off < nearest {
+			nearest, best = off, up
+			best.Databases, best.Raised = slices.Clone(up.Databases), &r
+		}
+		if len(under) == 1 {
+			break
+		}
 	}
-	none := at(0)
-	share := (neighbourTrialAim - none) / (at(1) - none)
-	if share > neighbourCommonShareMost+neighbourLimitSlack {
-		t.notRaised = fmt.Sprintf("at production's own work and calls it is %s, so all reads would have to rise by a common share of %.3f, above %g", neighbourForecastsText(before), share, neighbourCommonShareMost)
-		return
+	best.forecastBy(p, &best.Raised.Costs)
+	for _, u := range best.Raised.Under {
+		held := neighbourTrial{Forecast: u.Forecast}
+		if held.forecasts(func(f neighbourForecast) bool { return f.over() || f.least() < 1 }) != "" {
+			t.notRaised = fmt.Sprintf("at production's own work and calls it is %s, and all reads raised by %s leave a group outside its limits: %s",
+				neighbourForecastsText(before), best.Raised.share(), best.Raised.byEach())
+			return
+		}
 	}
-	at(share)
-	if bad := up.forecasts(func(f neighbourForecast) bool { return f.over() || f.least() < 1 }); bad != "" {
-		t.notRaised = fmt.Sprintf("a common share of %.3f of the reads leaves a group outside its limits: %s", share, bad)
-		return
-	}
-	up.Raised = &neighbourRaised{Share: share, ForecastBefore: before}
-	*t = up
+	*t = best
 }
 
-// neighbourForecastOfAll is the hour's CPU of every group together, of their targets.
-func neighbourForecastOfAll(p neighbourProfile, forecasts []neighbourForecast) float64 {
-	var cpu, target float64
-	for _, f := range forecasts {
-		i := slices.IndexFunc(p.Groups, func(g neighbourGroup) bool { return g.Name == f.Group })
-		cpu, target = cpu+f.Hour*p.Groups[i].CPUTarget.sum(), target+p.Groups[i].CPUTarget.sum()
+// raiseMinutes gives each minute the share of its reads in whole that brings its cost by those costs to
+// neighbourTrialAim of its target, or to the most that the hour's share of neighbourCommonShareMost
+// reaches, and answers the hour's share and, where that limit holds it, the share it would need.
+func (t *neighbourTrial) raiseMinutes(p neighbourProfile, whole []neighbourTrialDatabase, costs neighbourCosts) (share, needed float64) {
+	copy(t.Databases, whole)
+	var reads, rest, calls, target neighbourMinutes
+	for _, d := range p.Databases {
+		work, fixed := t.hourWork(d), neighbourMinutes{}
+		if t.of(d.Name) == nil {
+			fixed = work
+		} else {
+			fixed = t.writesWork(d)
+		}
+		for m := range work {
+			reads[m], rest[m], calls[m] = reads[m]+work[m]-fixed[m], rest[m]+fixed[m], calls[m]+d.Target.Calls[m]/60
+		}
 	}
-	return ratio(cpu, target)
+	for _, g := range p.Groups {
+		for m, v := range g.CPUTarget {
+			target[m] += v
+		}
+	}
+	anchor := t.trialOf(costs)
+	at := func(aim float64) (by neighbourMinutes, share float64) {
+		var raised float64
+		for m := range by {
+			by[m] = 1
+			if reads[m] > 0 {
+				by[m] = max(0, aim*target[m]/anchor-t.Idle.CPU-costs.of(rest[m], calls[m])) / (costs.WorkCPU * reads[m])
+			}
+			raised += by[m] * reads[m]
+		}
+		return by, ratio(raised, reads.sum())
+	}
+	by, share := at(neighbourTrialAim)
+	if share > neighbourCommonShareMost+neighbourLimitSlack {
+		_, reaches := at(1)
+		needed = share
+		by, share = at(neighbourTrialAim - (share-neighbourCommonShareMost)/(share-reaches)*(neighbourTrialAim-1))
+	}
+	for i := range t.Databases {
+		t.Databases[i].MinuteFactors = whole[i].MinuteFactors.times(by)
+	}
+	return share, needed
 }
 
 // commonShare is what every read is raised by beside its database's factor.
@@ -542,14 +648,33 @@ func (t *neighbourTrial) commonShare() float64 {
 	return t.Raised.Share
 }
 
-// fitted is what the whole instance would spend on that work and those calls a second, by the fit.
-func (t *neighbourTrial) fitted(work, calls float64) float64 {
-	return t.Idle.CPU + t.Fit.WorkCPU*work + t.Fit.CallCPU*calls
+// trialOf is what the trial's minutes cost beside what those costs give them.
+func (t *neighbourTrial) trialOf(costs neighbourCosts) float64 {
+	var cpu, work, calls float64
+	for _, d := range t.Databases {
+		cpu, work, calls = cpu+d.CPU, work+d.Work, calls+d.Calls
+	}
+	return ratio(cpu, t.Idle.CPU+costs.of(work, calls))
+}
+
+func (r neighbourRaised) byEach() string {
+	var under []string
+	for _, u := range r.Under {
+		under = append(under, fmt.Sprintf("%s if %s hold the right costs (%s)", neighbourForecastsText(u.Forecast), u.What, u.Costs))
+	}
+	return strings.Join(under, ", and ")
+}
+
+func (r neighbourRaised) share() string {
+	if r.Needed > 0 {
+		return fmt.Sprintf("a common share of %.3f, where %.3f would be needed for %g of the targets", r.Share, r.Needed, neighbourTrialAim)
+	}
+	return fmt.Sprintf("a common share of %.3f", r.Share)
 }
 
 func (r neighbourRaised) String() string {
-	return fmt.Sprintf("with each database's work and calls at production's own the hour's CPU would be %s, so all reads are raised by one common share of %.3f, which is no part of a factor",
-		neighbourForecastsText(r.ForecastBefore), r.Share)
+	return fmt.Sprintf("with each database's work and calls at production's, the neighbour's CPU would be %s, so all reads are raised by %s, which is no part of a factor, each minute's to one share of its target at %s; the forecast is then %s",
+		neighbourForecastsText(r.ForecastBefore), r.share(), r.Costs, r.byEach())
 }
 
 func (t neighbourTrial) fitLine() string {
@@ -604,7 +729,13 @@ func (t *neighbourTrial) fitFigures() map[string]float64 {
 		out[what+", every minute's together,"] = c.CPU.sum()
 	}
 	if r := t.Raised; r != nil {
-		out["the common share of every read"] = r.Share
+		out["the common share of every read"], out["the common share needed"] = r.Share, r.Needed
+		out["the CPU of a second of work that the minutes are set by"], out["the CPU of a call that they are set by, in µs,"] = r.Costs.WorkCPU, 1e6*r.Costs.CallCPU
+		for _, u := range r.Under {
+			for _, f := range u.Forecast {
+				shares(f.Group+"'s forecast by the costs of "+u.What, f)
+			}
+		}
 		for _, f := range r.ForecastBefore {
 			shares(f.Group+"'s forecast without the common share", f)
 		}
@@ -643,7 +774,7 @@ func renderNeighbourFit(md *markdown, run neighbourFile) {
 		return
 	}
 	md.line("\n## The cost of production's own work and calls\n")
-	md.line("After the trial, the instance ran one minute with no load, which cost %.3f CPU s/s (%s to %s), and then each large database alone, over whose minutes in memory its CPU, less that, is set beside its work and the calls it sent. "+
+	md.line("After the trial, the instance ran one minute with no load, which cost %.3f CPU s/s (%s to %s), and then each large database alone, over whose minutes in memory, but one that a ruling leaves out, its CPU, less that, is set beside its work and the calls it sent. "+
 		"The least squares of each run's relative error give %.3f CPU seconds for a second of work and %.1f µs for a call.\n",
 		t.Idle.CPU, t.Idle.WindowStart.Format(time.RFC3339), t.Idle.WindowEnd.Format(time.RFC3339), t.Fit.WorkCPU, 1e6*t.Fit.CallCPU)
 	if t.Fit.NoFit != "" {

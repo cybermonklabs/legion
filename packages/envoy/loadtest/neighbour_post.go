@@ -96,8 +96,24 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 		}
 		md.line("\n## The common share of the reads\n")
 		md.line("With each database's work and calls at %g times production's, the hour's CPU was forecast below its target: %s. "+
-			"So every read runs %.3f times as often again, one common share, at most %g, that brings the forecast to %g of the targets together. "+
+			"So the hour's reads run %.3f times as often again, one common share, at most %g, that is to bring the forecast to %g of the targets together. "+
 			"That share is no part of a database's factor.\n", run.Multiple, strings.Join(costs, "; "), r.Share, neighbourCommonShareMost, neighbourTrialAim)
+		if r.Needed > 0 {
+			md.line("%g of the targets would need a share of %.3f.\n", neighbourTrialAim, r.Needed)
+		}
+		down, up := 1.0, 1.0
+		for _, d := range t.Databases {
+			for _, k := range d.MinuteFactors {
+				if d.Factor > 0 {
+					down, up = min(down, k/(d.Factor*r.Share)), max(up, k/(d.Factor*r.Share))
+				}
+			}
+		}
+		md.line("Before the hour, each minute's reads were set so that the minute costs one share of its target, its calls included, at %s; that keeps the hour's CPU and moves a minute's reads by %+.1f%% to %+.1f%%.\n", r.Costs, 100*(down-1), 100*(up-1))
+		md.header("Costs by", "A second of work, CPU seconds", "A call, µs", "The forecast")
+		for _, u := range r.Under {
+			md.row(u.What, fmt.Sprintf("%.3f", u.Costs.WorkCPU), fmt.Sprintf("%.1f", 1e6*u.Costs.CallCPU), mdCell(neighbourForecastsText(u.Forecast)))
+		}
 	}
 	renderNeighbourFit(md, run)
 }
@@ -138,7 +154,7 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 		for _, m := range f.SlowMinutes {
 			slow = append(slow, m.String())
 		}
-		md.line("All of the server was slow in %d of the minutes, each kept: %s.\n", len(slow), strings.Join(slow, "; "))
+		md.line("All of the server was slow in %d of the minutes, each kept here: %s.\n", len(slow), strings.Join(slow, "; "))
 	}
 	held := func(of float64, within bool) string {
 		switch {

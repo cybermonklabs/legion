@@ -103,8 +103,13 @@ A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is the w
 Within the hour, that factor moves from minute to minute (`minute_factors`), so that each minute's reads make up what its writes and unnamed calls leave of 1.05 times its own target, and at least 0: the writes keep production's calls in a minute whose CPU is high, so reads that alone followed the CPU would leave that minute short.
 With the factors, the profile records the CPU that a second of work cost in the trial and what the hour's CPU would then be of each group's target (`cpu_s_per_work_s`, `forecast`).
 Where the runs alone give a fit, the forecast costs the work and production's calls by it, times what the trial cost beside its own fitted cost, since a factor changes the work and not the number of calls.
-A forecast that falls short of its target in the hour, its p95 minute or its highest minute has every read raised by one common share: the work of each database goes to production's own, and the share, at most 1.3, brings the CPU of all the groups together to 1.05 of their targets.
+A forecast that falls short of its target in the hour, its p95 minute or its highest minute has the hour's reads raised by one common share: the work of each database goes to production's own, and the share brings the CPU of all the groups together to 1.05 of their targets.
+The share is at most 1.3: where 1.05 needs more, 1.3 stands if its forecast is within every CPU limit.
 The share is no part of a factor, and the profile records it with the forecast without it (`raised`).
+A minute's calls do not rise with its CPU, so its reads take what its calls leave of the minute's target, and every minute comes to the same share of its target; the hour's CPU stays what the common share gives.
+That needs what a call costs: the runs alone give one cost, at fewer calls a second than the hour's, and the least squares over the trial's own minutes another.
+The minutes are set by the costs between the two that keep the forecast nearest 1.05 whichever is right (`costs`), and the profile records both with the forecast by each (`under`).
+Where no costs between them keep both forecasts within every CPU limit, the calibration stops.
 Where that takes more than 1.3, leaves a group outside its limits or has no fit to go by, the calibration stops before its hour.
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
@@ -118,9 +123,9 @@ A group's total of blocks is posted beside production's and not judged, since a 
 For a database with a tenth or more of the neighbours' work, a factor from 0.65 to 1.6 stands by itself.
 One above 1.6 and up to 2.5 stands where the forecast is within every CPU limit and the runs alone give a fit, each read by `neighbour-cpu` and given to `neighbour-profile` as `-idle` and `-alone`.
 The fit is the CPU of a second of work and of a call: the least squares of the relative error of each run's CPU less the idle minute's, and no fit where a cost is negative or a run is over 10% from its fitted cost.
-`neighbour-cpu` names each minute in which all of the server was slow (`slow_minutes`): the median statement took it over twice that statement's own median time of the window's other minutes.
+`neighbour-cpu` names each minute in which all of the server was slow (`slow_minutes`): the median statement took over twice its own median time of the window's other minutes.
 With `-slow-minute-ruling REFERENCE`, the fit leaves out the one such minute of the four runs, where its run keeps at least three others; the profile records the ruling and the fit with that minute (`with_slow_minute`).
-With two such minutes in the four runs, no ruling applies; the trial and the hour keep every minute.
+With two such minutes in the four runs' minutes in memory, no ruling applies; the trial and the hour keep every minute.
 By it the profile records what ten times production's own work and calls would cost each group beside its CPU target (`production_cost`): all of them, those of statements that the load does not drive too, since the target is their share of the whole instance's CPU.
 Where the forecast is above a limit and that cost over the hour is from the group's target to 10% above it, only the added calls are too much: every factor above 1.6 is lowered by the largest one share that brings the forecast within the limits, and the profile records the share and the work then missing (`lowered`).
 Any other case stops the calibration before its hour with its numbers, unless `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling on each factor outside 0.65 to 1.6, which the profile records.
