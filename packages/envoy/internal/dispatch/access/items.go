@@ -40,6 +40,16 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
+// ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,
+// with no read of the issue it belongs to. The two differ over an issue_key no issue holds, which
+// ItemOwnerClause passes for no one and ItemClause answers by its prefix (KeyProjectSQL): the
+// foreign key on issue_key lets no such row stand.
+func ItemClause(alias, viewerParam string) string {
+	return clause("ItemClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else exists (select 1 from artifacts owner_document where owner_document.id = `+alias+`.artifact_id
+			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
+}
+
 func MessagePartiesSQL(idExpr string) string {
 	return `(select message_node.parties from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
