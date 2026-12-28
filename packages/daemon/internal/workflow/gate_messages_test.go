@@ -149,9 +149,9 @@ func TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt(
 			seedTold(t, pool, root, record.AudienceHolder, took3)
 			seedTold(t, pool, child, record.AudienceHolder, took3)
 			seedTold(t, pool, root, record.AudienceArchitect, took3)
-			seedArchitectClaimIn(t, pool, root, root, 4, supervise.StateWorking, "")
+			seedArchitectClaimIn(t, pool, root, root, 4, supervise.StateWorking)
 			if tc.own {
-				seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateWorking, "")
+				seedArchitectClaimIn(t, pool, root, child, 4, supervise.StateWorking)
 			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 

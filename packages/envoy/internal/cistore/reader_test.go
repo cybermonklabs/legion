@@ -11,6 +11,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +33,7 @@ func newReaderRig(t *testing.T) *readerRig {
 	conn := testnats.Connect(t, uri)
 	store := openListener(t, conn)
 	t.Cleanup(store.StopWatch)
-	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	writer, err := cistore.OpenWriter(conn, writerJS(t, conn), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
@@ -40,7 +42,7 @@ func newReaderRig(t *testing.T) *readerRig {
 
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), opts...)
+	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -152,6 +154,7 @@ var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 
 // If this test fails because it is brittle, delete it.
 func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler, window := r.reader(cistore.WithSettlerLookup()), r.reader()
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -212,6 +215,13 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 				t.Fatalf("%s: asked under %s/%s, the record holds %s, webhook %t, %d statuses, several keys %t; want %s, webhook %t, %d statuses, several keys %t",
 					row.name, asked[0], asked[1], got, st.Webhook, len(st.Statuses), st.MultiKey, row.want, row.webhook, row.statuses, row.multiKey)
 			}
+			wantKeys := 1
+			if row.multiKey {
+				wantKeys++
+			}
+			if len(st.HeadRecords) != wantKeys {
+				t.Errorf("%s: pre-fold listener records = %d, want %d", row.name, len(st.HeadRecords), wantKeys)
+			}
 		}
 	}
 	for _, asked := range []readerHead{{"acme", "widgets", "71"}, {"acme", "example.repo", "77"}, {"acme", ".github", "78"}} {
@@ -225,6 +235,7 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 }
 
 func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -278,6 +289,7 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -349,6 +361,7 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -395,6 +408,7 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 }
 
 func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	unnamed := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
 		Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
@@ -418,6 +432,7 @@ func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
 // The fold of two records of one head keeps the newest 100 attempts of a suite that their attempts
 // together outnumber.
 func TestTheFoldKeepsTheNewestHundredAttemptsOfTwoRecords(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	attempts := func(from, to int) []cistore.Attempt {
 		var out []cistore.Attempt
@@ -438,6 +453,7 @@ func TestTheFoldKeepsTheNewestHundredAttemptsOfTwoRecords(t *testing.T) {
 }
 
 func TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	r10 := cistore.Check{Name: "unit", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
 	r20, r30 := r10, r10

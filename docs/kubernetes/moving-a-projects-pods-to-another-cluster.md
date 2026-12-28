@@ -35,8 +35,6 @@ Before the release, the other cluster and the daemon need these:
 - **Every address a pod needs, reachable from the other cluster.**
   The pods reach the daemon's worker stream (`advertise_host`, or `bind` with none set, at `worker_stream_port`) and its API (`daemon_url`), the project's services (`envoy_url`, `dispatch_url`, each `nats_urls` entry and `runtime.kubernetes.agent_secrets.url`), and the outside services the roles use, such as GitHub and the model route.
   A Service name of the daemon's cluster (`<service>.<namespace>.svc`) resolves in no other cluster, so `advertise_host` and `daemon_url` name an address the other cluster's pods reach, such as an internal load balancer's.
-  Put the daemon's API on a load balancer that keeps the caller's address: a caller that states no `Legion-Plugin-Contract` header (such as a pod on an older plugin) is placed by the request's source address alone, so the daemon knows which pod asks and serves it the answer its plugin's contract reads (`contractsFor` and `stateFor` in `packages/daemon/internal/api/shaping.go`, and `Options.CallerPod` in `packages/daemon/internal/api/server.go`).
-  Such a caller whose address the load balancer replaced is served the answer as the daemon's own contract writes it.
 
 - **A daemon that reaches the other cluster's pod addresses.**
   The daemon reads each Ready repository cache's `/healthz` every minute at the cache pod's address, `http://<pod IP>:8418`, with no cluster name (`readCacheHealth`, `packages/daemon/internal/runtime/sandbox/repocache.go`), and it asks a running cache pod's `/healthz` before it replaces that pod.
@@ -59,7 +57,7 @@ Then move the pods in this order:
 1. Release the project: `legion project release --operator-token-file <file>`.
    The release must end with no pod of the project left: the command exits 0, or `GET /legion/v1/operator/project/release` answers a `finishedAt`, no `endedAt`, no `result.failure`, and every line of `result.sandboxes` deleted.
    Recover a pod it left first ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)).
-   A daemon process that has run no release refuses the release `409 PROJECT_PAUSED` while the project is paused or its pause still holds a pod, and moves nothing: resume it and end each pod's hold first, as that section says.
+   A daemon process that has run no release refuses the release `409 PROJECT_PAUSED` while the project is paused, and moves nothing: resume the project first, as that section says.
 
 2. Run `legion probe-boot --config <the configuration that names the other cluster>` as the daemon's identity ([Probing a configuration before the daemon boots on it](probing-a-configuration-before-the-daemon-boots-on-it.md#probing-a-configuration-before-the-daemon-boots-on-it)).
    It refuses, as the boot would, a pod the other cluster would not admit, mount or start.

@@ -177,7 +177,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	githubSent := publish(t, admin, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	wakeSent := publish(t, admin, legionWakeSubject, envelopeJSON(t, "listener-wake-grant", "envoy",
-		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli())))
+		fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
 	for _, name := range names {
 		awaitWaiting(t, stream, name, 1)
 	}
@@ -186,8 +186,13 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("Lag read %v, want %v", got, names)
 	}
 	for _, lag := range lags {
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting with its time and nothing unavailable\n%s", lag.Name, lag, refusals())
+		first, unavailable := lag.Name == names[0], OldestNotHeld
+		if first {
+			unavailable = ""
+		}
+		if lag.Waiting != 1 || lag.OldestAt.IsZero() == first || lag.Unavailable != unavailable {
+			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting, with its time for %s, whose event is the stream's first, and %q for the others\n%s",
+				lag.Name, lag, names[0], OldestNotHeld, refusals())
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)

@@ -7,6 +7,7 @@ var (
 	MigratedStore       = migratedStore
 	InTx                = inTx
 	Must                = must
+	ClaimWritten        = claimWritten
 	IssueFixture        = issueFixture
 	ReadIssue           = readIssue
 	Written             = written

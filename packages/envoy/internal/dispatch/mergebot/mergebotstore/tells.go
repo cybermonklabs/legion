@@ -26,6 +26,20 @@ func StagingModeTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (s
 	return mode, err
 }
 
+// ForkToldTx reports whether the issue of left's pull request already holds a comment on a fork
+// decision at left's head: the from_fork departure of a group, or the not_ready departure of a
+// staging that names from_fork. Each such head gets one comment.
+func ForkToldTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (bool, error) {
+	var told bool
+	err := tx.QueryRow(ctx, `
+		select exists (select from merge_bot_tells t
+			join merge_bot_staging_left l on l.repo=t.repo and l.staging=t.staging and l.number=t.number and l.head=t.head
+			where t.repo=$1 and t.number=$2 and t.head=$3 and t.comment_id is not null
+				and (l.reason=$4 or l.reason=$5 and l.test=$4))`,
+		left.Repo, left.Number, left.Head, mergebot.LeftFromFork, mergebot.LeftNotReady).Scan(&told)
+	return told, err
+}
+
 const untoldLeftQuery = `with departures as materialized(
  select * from merge_bot_staging_left where repo=$1 and told_at is null order by staging,number limit $2
 ), units as materialized(
