@@ -111,8 +111,8 @@ func asksTourSteps() []tourStep {
 		state("resolved", map[string]any{"state": "resolved", "reason": "Settled on the issue."}),
 		state("retracted", map[string]any{"state": "retracted", "reason": "Asked in the wrong place."}),
 		state("declined", map[string]any{"state": "declined", "reason": "Decide it yourself."}),
-		decision("an approval request approved", map[string]any{"state": "answered", "selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}),
-		decision("an approval request sent back", map[string]any{
+		decision("the approval of a request", map[string]any{"state": "answered", "selected": []string{docs.ApprovalOptionApprove}, "expected_edited_at": nil}),
+		decision("the return of a request", map[string]any{
 			"state": "answered", "selected": []string{docs.ApprovalOptionRequestChanges}, "text": "Say which way.", "expected_edited_at": nil,
 		}),
 		{
