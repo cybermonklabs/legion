@@ -1488,9 +1488,14 @@ function paragraphEdit(state: Uint8Array, text: string): Uint8Array {
   }
 }
 
-async function sendUpdate(probe: RoomProbe, artifactId: string, update: Uint8Array): Promise<void> {
+async function sendUpdate(
+  probe: RoomProbe,
+  artifactId: string,
+  update: Uint8Array,
+  step: "update" | "step2" = "update"
+): Promise<void> {
   const frame = frameOf(artifactId, MessageType.Sync, (encoder) => {
-    writeVarUint(encoder, 2);
+    writeVarUint(encoder, step === "update" ? 2 : 1);
     writeVarUint8Array(encoder, update);
   });
   const [page] = probe.context.pages();
@@ -1569,17 +1574,63 @@ function heldBeforeStored(
 async function expectReadOnlyUpdateRefused(
   id: string,
   update: Uint8Array,
+  gate: StoreGate,
   sender: RoomProbe,
-  witnesses: readonly RoomProbe[]
+  witnesses: Readonly<Record<string, RoomProbe>>
 ): Promise<void> {
   await expect
-    .poll(() => receiptsOf(sender), { message: "the read-only socket refused the update" })
+    .poll(() => receiptsOf(sender), {
+      message: "the read-only socket refuses the update while the document lock is held",
+    })
     .toEqual([false]);
-  expect(await storedHolds(id, update), "doc_updates excludes the read-only update").toBe(false);
-  for (const probe of [sender, ...witnesses]) {
-    expect(probe.holds(update), `the raw socket on ${probe.process} has no read-only update`).toBe(
-      false
-    );
+  await gate.commit();
+  const empty = new Y.Doc();
+  try {
+    await sendUpdate(sender, id, Y.encodeStateAsUpdate(empty), "step2");
+  } finally {
+    empty.destroy();
+  }
+  await expect
+    .poll(() => receiptsOf(sender), {
+      message: "the negative update receipt is followed by the empty SyncStep2 receipt",
+    })
+    .toEqual([false, true]);
+
+  const sockets = { sender, ...witnesses };
+  const take = () => crossProcessSample(id, update, sockets, { sender });
+  const samples = await sampleUntil(Date.now() + crossProcessHeldMs, take);
+  expect(samples.length, "samples after the refusal and the empty SyncStep2").toBeGreaterThan(5);
+  expect(
+    samples.filter(
+      ({ stored, holds, receipts }) =>
+        stored ||
+        Object.values(holds).some(Boolean) ||
+        receipts.sender?.length !== 2 ||
+        receipts.sender[0] !== false ||
+        receipts.sender[1] !== true
+    ),
+    "the rejected update stays out of the store and every socket after the lock is released"
+  ).toEqual([]);
+  for (const [name, socket] of Object.entries(sockets)) {
+    expect(socket.closes, `${name} stays connected during the observation`).toEqual([]);
+    expect(socket.failure(), `${name} has no socket error during the observation`).toBeUndefined();
+  }
+  console.log(
+    `safe delete: read-only update: ${JSON.stringify({
+      process: sender.process,
+      receipts: receiptsOf(sender),
+      samples: samples.length,
+    })}`
+  );
+}
+
+async function closeStoreProbes(gate: StoreGate | undefined, opened: readonly RoomProbe[]) {
+  try {
+    await gate?.close();
+  } finally {
+    const closes = await Promise.allSettled(opened.map((probe) => probe.close()));
+    const failures = closes.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+    if (failures.length > 0) throw new AggregateError(failures, "closing the raw store probes");
   }
 }
 
@@ -1606,12 +1657,15 @@ test("safe delete: store across processes: held append: no socket on B receives 
     await sendUpdate(writer, id, edit);
     const freshOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
     opened.push(freshOnB);
-    const roomOfBHeldE = freshOnB.holds(edit);
     if (writer.expectedScope === "readonly") {
-      await gate.commit();
-      await expectReadOnlyUpdateRefused(id, edit, writer, [capableOnB, earlierOnB, freshOnB]);
+      await expectReadOnlyUpdateRefused(id, edit, gate, writer, {
+        capableOnB,
+        earlierOnB,
+        freshOnB,
+      });
       return;
     }
+    const roomOfBHeldE = freshOnB.holds(edit);
     const onB = { capableOnB, earlierOnB, freshOnB };
     const names = Object.keys(onB);
     const take = () => crossProcessSample(id, edit, onB, { writer });
@@ -1635,9 +1689,6 @@ test("safe delete: store across processes: held append: no socket on B receives 
       .toBe(true);
     const firstOnB = Object.fromEntries(
       Object.entries(onB).map(([name, probe]) => [name, firstReceiptHolding(probe, edit)])
-    );
-    console.log(
-      `safe delete: held append: ${JSON.stringify({ firstOnB, held, letGo, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
     );
     expect(held.length, "samples while the store was held").toBeGreaterThan(5);
     expect(
@@ -1669,9 +1720,11 @@ test("safe delete: store across processes: held append: no socket on B receives 
     await expect
       .poll(() => receiptsOf(writer), { message: "the writer on A's answer to E, once stored" })
       .toEqual([true]);
+    console.log(
+      `safe delete: held append: ${JSON.stringify({ firstOnB, held, letGo, released, releasedAt, roomOfBHeldE, sentAt, writer: receiptsOf(writer) })}`
+    );
   } finally {
-    await gate?.close();
-    for (const probe of opened) await probe.close();
+    await closeStoreProbes(gate, opened);
   }
 });
 
@@ -1684,6 +1737,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
   const installed = await readStoreProbeSchemas();
   const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
+  let resetFailureHook = false;
   try {
     const replayer = await syncedProbe(browser, "b", id, installed, capableSocket);
     opened.push(replayer);
@@ -1698,8 +1752,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     const sentAt = Date.now();
     await sendUpdate(replayer, id, edit);
     if (replayer.expectedScope === "readonly") {
-      await gate.commit();
-      await expectReadOnlyUpdateRefused(id, edit, replayer, [capableOnB, earlierOnB]);
+      await expectReadOnlyUpdateRefused(id, edit, gate, replayer, others);
       return;
     }
     const take = () => crossProcessSample(id, edit, others, { replayer });
@@ -1737,6 +1790,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     expect(last?.stored, "doc_updates holds G once the store is let go").toBe(true);
     expect(last?.receipts.replayer, "the socket's answer to G, once stored").toEqual([true]);
 
+    resetFailureHook = true;
     await setSafeDeleteSwitches("b", { fail_next_append: id });
     const failed = paragraphEdit(replayer.state(), `Edit H ${randomUUID()}`);
     const answeredBefore = receiptsOf(replayer).length;
@@ -1758,10 +1812,23 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
     expect(await storedHolds(id, failed), "doc_updates holds H after the failed append").toBe(
       false
     );
+    console.log(
+      `safe delete: append failed on B: ${JSON.stringify({
+        closes: Object.fromEntries(
+          Object.entries({ replayer, ...others }).map(([name, probe]) => [
+            name,
+            probe.closes.map(({ code }) => code),
+          ])
+        ),
+        receipts: receiptsOf(replayer).slice(answeredBefore),
+      })}`
+    );
   } finally {
-    await setSafeDeleteSwitches("b", {});
-    await gate?.close();
-    for (const probe of opened) await probe.close();
+    try {
+      await closeStoreProbes(gate, opened);
+    } finally {
+      if (resetFailureHook) await setSafeDeleteSwitches("b", {});
+    }
   }
 });
 
