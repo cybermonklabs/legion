@@ -755,6 +755,7 @@ function HistoryPageButton({
   const page = useReadButton({
     held,
     reads: [ownRead(loading, failed ? NO_ANSWER : undefined)],
+    ref,
     start: () => void load?.(),
     words: { busy: busyLabel, idle: label },
   });
@@ -763,7 +764,6 @@ function HistoryPageButton({
       className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
       disabled={disabled && !held}
       {...page.props}
-      ref={ref}
       type="button"
     >
       {page.label}

@@ -275,10 +275,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const retrying =
     (!targetsAnswered && targets.fetchStatus !== "idle") ||
     (!moreAnswered && more.fetchStatus !== "idle");
-  const error = errorOf([
-    ...(targetsAnswered ? [] : [targets]),
-    ...(moreAnswered ? [] : [more]),
-  ]);
+  const error = errorOf([...(targetsAnswered ? [] : [targets]), ...(moreAnswered ? [] : [more])]);
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
@@ -295,7 +292,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
             speaks,
           }
         : undefined,
-    [error, failure, moreAnswered, refetchMore, refetchTargets, retrying, speaks, stands, targetsAnswered]
+    [
+      error,
+      failure,
+      moreAnswered,
+      refetchMore,
+      refetchTargets,
+      retrying,
+      speaks,
+      stands,
+      targetsAnswered,
+    ]
   );
   const naming = useMemo(
     () =>

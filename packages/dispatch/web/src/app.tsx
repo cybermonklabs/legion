@@ -204,10 +204,14 @@ const CloseFormerPush = lazy(() =>
   )
 );
 
-async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
+async function signOutWithDeviceCleanup(
+  login: string,
+  takenOver: () => boolean
+): Promise<{ ok: true }> {
   if (!navigator.serviceWorker) return api.logout();
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout());
+  const revoke = () =>
+    (revocation ??= takenOver() ? Promise.reject(new SendStoppedError()) : api.logout());
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -323,6 +327,7 @@ function IssueFrameFallback(): ReactNode {
 }
 
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
+  useDocumentTitle("Dispatch");
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -932,8 +937,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     },
     method: "POST",
     write: (signingOut) =>
-      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
-        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      signOutWithDeviceCleanup(signingOut, () => writesOf(queryClient).takenOver()).catch(
+        (error) => (isNoIdentity(error) ? { ok: true as const } : Promise.reject(error))
       ),
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
@@ -971,9 +976,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         setAskingTabs(true);
         void signIns.unsentElsewhere(login).then((elsewhere) => {
           setAskingTabs(false);
+          const writes = writesOf(queryClient);
+          if (writes.takenOver()) return;
           const unsent = new Map<string, string>();
           for (const { key, label } of [
-            ...unsentChanges(writesOf(queryClient).rows(), login),
+            ...unsentChanges(writes.rows(), login),
             ...elsewhere.unsent,
           ]) {
             if (!unsent.has(key)) unsent.set(key, label);
@@ -1326,7 +1333,16 @@ function ReloadForAnotherPerson(): ReactNode {
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
-  const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const [lastEnd, setLastEnd] = useState<Error | null>(null);
+  // A check that gets no answer says nothing about a session that ended, and the query still holds
+  // the person of before.
+  const sessionEnd = isUnauthorized(whoAmI.error)
+    ? whoAmI.error
+    : whoAmI.isSuccess
+      ? null
+      : lastEnd;
+  if (sessionEnd !== lastEnd) setLastEnd(sessionEnd);
+  const signedOut = sessionEnd !== null;
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
@@ -1346,21 +1362,16 @@ export function AuthGate(): ReactNode {
   useLayoutEffect(() => {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
-  const [lastFailure, setLastFailure] = useState<unknown>(null);
-  if (whoAmI.isError && whoAmI.error !== lastFailure) setLastFailure(whoAmI.error);
-  const unreachable = readFailed(whoAmI) && !isUnauthorized(whoAmI.error ?? lastFailure);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
-  const lastPerson = useRef<string>(undefined);
   const [reloading, setReloading] = useState(false);
   useEffect(() => {
     if (!known || reloading) return;
-    const before = lastPerson.current;
-    if (login !== undefined) lastPerson.current = login;
-    writesOf(queryClient).signedIn(login);
+    const writes = writesOf(queryClient);
+    writes.signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
-    if (login !== undefined && before !== undefined && login !== before) {
+    if (writes.takenOver()) {
       setReloading(true);
       void reloadAfterSave();
       return;
@@ -1384,10 +1395,10 @@ export function AuthGate(): ReactNode {
   }, [queryClient]);
 
   if (reloading) return <ReloadForAnotherPerson />;
-  if (whoAmI.isPending && !unreachable) {
+  if (!known && !readFailed(whoAmI)) {
     return <ShellSkeleton />;
   }
-  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const identity = sessionEnd instanceof ApiError ? sessionEnd.body : whoAmI.data;
   const canonical =
     identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
   if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {

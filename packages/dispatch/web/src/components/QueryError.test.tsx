@@ -130,9 +130,7 @@ test.each([
       if (!readFailed(query)) return <p>{query.data}</p>;
       const { error, refetch } = query;
       const again = Line === QueryError ? { reads: [query] } : { retrying: query.isFetching };
-      return (
-        <Line {...again} error={error} message="Unreachable" onRetry={() => void refetch()} />
-      );
+      return <Line {...again} error={error} message="Unreachable" onRetry={() => void refetch()} />;
     }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const view = render(

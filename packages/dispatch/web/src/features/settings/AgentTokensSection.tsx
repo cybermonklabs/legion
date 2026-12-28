@@ -11,6 +11,7 @@ import { useRelativeTimeTick } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { readOut } from "../../components/read-button";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -275,7 +276,8 @@ export function AgentTokensSection(): ReactNode {
     }
     const names = token.projects ?? [];
     if (names.length > 0) {
-      if (queryClient.getQueryState(projectsQuery().queryKey)?.fetchStatus === "fetching") return;
+      const projectsRead = queryClient.getQueryState(projectsQuery().queryKey);
+      if (projectsRead !== undefined && readOut(projectsRead)) return;
       try {
         const current = await queryClient.fetchQuery({ ...projectsQuery(), staleTime: 0 });
         if (!names.every((name) => current.some(({ key }) => key === name))) return;
@@ -306,7 +308,7 @@ export function AgentTokensSection(): ReactNode {
     revokeToken.isPending ||
     createToken.isPending ||
     !me.isSuccess ||
-    (needsProjectRead && projects.isFetching);
+    (needsProjectRead && readOut(projects));
   const copyToken = () => {
     if (shownToken === undefined) {
       return;

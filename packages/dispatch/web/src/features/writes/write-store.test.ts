@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
@@ -1146,6 +1146,14 @@ test("a lapsed session keeps its writes, and the same login's sign-in resumes th
   });
 });
 
+function signedInStore() {
+  const tab = keptTab();
+  const client = signedIn("alice");
+  const writes = new Writes(client, tab.page(), memoryFiles());
+  writes.signedIn("alice");
+  return { client, tab, writes };
+}
+
 test("a lapsed session's writes go once another login signs in", async () => {
   await onFakeClock(async () => {
     const lapsed = await lapsedWrites();
@@ -1158,6 +1166,86 @@ test("a lapsed session's writes go once another login signs in", async () => {
       expect(tab.kept(lapsed.uploadKey)).toBeUndefined();
       expect(tab.kept(lapsed.draftKey)).toBeUndefined();
       expect(files.rows.has(lapsed.uploadKey)).toBe(false);
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+const TO_ANOTHER_PERSON: Record<string, (writes: Writes, check: (login: string) => void) => void> =
+  {
+    "a sign-in check names another person": (_writes, check) => check("bob"),
+    "another person signs in": (writes, check) => {
+      check("bob");
+      writes.signedIn("bob");
+    },
+    "the session ends and a sign-in check names another person": (writes, check) => {
+      writes.signedIn(undefined);
+      check("bob");
+    },
+    "the session ends and another person signs in": (writes, check) => {
+      writes.signedIn(undefined);
+      check("bob");
+      writes.signedIn("bob");
+    },
+  };
+
+for (const [order, change] of Object.entries(TO_ANOTHER_PERSON)) {
+  test(`a page starts and keeps no write once ${order}`, async () => {
+    await onFakeClock(async () => {
+      const { client, tab, writes } = signedInStore();
+      const answer = mock(async () => ({ ok: true }));
+      try {
+        change(writes, (login) =>
+          client.setQueryData(["whoami"], { event_head: "0", kind: "user", login })
+        );
+        const refused = statusWrite(writes, answer).catch((error: unknown) => error);
+        writes.unclaim(
+          writes.claimUnsent({
+            detail: { text: "Mine" },
+            kind: claimedWrite,
+            label: "Rename the priority",
+            refusal: changed,
+            request: patch,
+          })
+        );
+        await tick(60_000);
+        expect(await refused).toBeInstanceOf(SendStoppedError);
+        expect(answer).not.toHaveBeenCalled();
+        expect(writes.rows()).toEqual([]);
+        expect(tab.storage.length).toBe(0);
+      } finally {
+        tab.close();
+      }
+    });
+  });
+}
+
+test("a write made while the session is over is sent once its person signs in again", async () => {
+  await onFakeClock(async () => {
+    const { tab, writes } = signedInStore();
+    const logins: (string | undefined)[] = [];
+    try {
+      writes.signedIn(undefined);
+      const saved = writes.run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 set to done",
+        method: "PATCH",
+        presentation: "indicator",
+        write: async (bounds) => {
+          logins.push(bounds.login);
+          return { ok: true };
+        },
+      });
+      await tick(1_000);
+      expect(row(writes)).toMatchObject({ login: "alice", status: "queued" });
+      expect(logins).toEqual([]);
+
+      writes.signedIn("alice");
+      await settle();
+      expect(await saved).toEqual({ ok: true });
+      expect(logins).toEqual(["alice"]);
     } finally {
       tab.close();
     }

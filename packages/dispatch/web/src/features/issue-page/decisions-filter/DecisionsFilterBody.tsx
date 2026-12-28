@@ -102,9 +102,8 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps } = useDecisionsEntries(
-    { issue, reader, root, view }
-  );
+  const { errors, failures, parts, readsHeld, retry, retrying, unreadable, writeUps } =
+    useDecisionsEntries({ issue, reader, root, view });
   const agentText = useCachedAgentText();
   const threads = useMemo(() => threadMarks(root), [root]);
   const { lines } = useKnownReferences();

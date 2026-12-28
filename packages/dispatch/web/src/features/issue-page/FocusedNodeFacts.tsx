@@ -10,6 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
+import { useStateNow } from "../../api/page-error";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
@@ -193,6 +194,7 @@ function AskThreadFacts({
   });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
+  const ownNow = useStateNow(askThreadQuery(askId).queryKey);
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;
   const retry = useRetryHandOff(firstControl);
@@ -207,6 +209,7 @@ function AskThreadFacts({
             onRetry={retryRead(own)}
             {...retry}
             retrying={own.fetchStatus !== "idle"}
+            stateNow={ownNow}
           />
         </div>
       ) : null}

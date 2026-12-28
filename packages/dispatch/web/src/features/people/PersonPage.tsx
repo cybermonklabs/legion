@@ -53,7 +53,9 @@ export function PersonPage(): ReactNode {
   });
   if (read.replaced) {
     return (
-      <p className={dangerText}>Could not load this page: {apiErrorMessage(read.error, "network error")}</p>
+      <p className={dangerText}>
+        Could not load this page: {apiErrorMessage(read.error, "network error")}
+      </p>
     );
   }
   if (nodes.data === undefined) return <LoadingSkeleton label="Loading this person's nodes" />;

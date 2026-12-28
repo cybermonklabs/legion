@@ -888,14 +888,46 @@ interface FocusOfWrite {
   readonly until: number;
 }
 
-interface FocusOfError {
+/**
+ * The app put the focus on `control`, which can go by its own answer. The reader's own move of the
+ * focus drops the record, also where they come back; a switch to another window does not.
+ */
+interface FocusGiven {
   readonly back: () => void;
   readonly control: HTMLElement;
   readonly path: string;
   readonly until: () => number;
+  readonly watching: AbortController;
 }
 
-let focusOfError: FocusOfError | null = null;
+let focusGiven: FocusGiven | null = null;
+
+function dropFocusGiven(): void {
+  focusGiven?.watching.abort();
+  focusGiven = null;
+}
+
+function noteFocusGiven(control: HTMLElement, until: () => number): void {
+  dropFocusGiven();
+  const watching = new AbortController();
+  const moved = ({ target }: Event) => {
+    if (!(target instanceof Node && control.contains(target))) dropFocusGiven();
+  };
+  for (const move of ["pointerdown", "focusin"]) {
+    document.addEventListener(move, moved, { capture: true, signal: watching.signal });
+  }
+  focusGiven = {
+    back: returnFromPlaceOf(control),
+    control,
+    path: window.location.pathname,
+    until,
+    watching,
+  };
+}
+
+function boundAfter(press: ArmedPress): () => number {
+  return () => (press.endedAt() ?? Date.now()) + ACTION_BOUND_MS;
+}
 
 let focusOfWrite: FocusOfWrite | null = null;
 
@@ -1511,6 +1543,7 @@ function armPress(
       if (over) return;
       followed = landing;
       held.follow(landing);
+      if (landing instanceof HTMLElement) noteFocusGiven(landing, boundAfter(press));
     },
     get followed() {
       return followed;
@@ -1664,15 +1697,14 @@ export function takeFocusOfReplaced(control: HTMLElement): void {
   if (press !== null) {
     if (!landWhole(control)) return;
     press.follow(control);
-    const until = () => (press.endedAt() ?? Date.now()) + ACTION_BOUND_MS;
-    focusOfError = { back: returnFromPlaceOf(control), control, path, until };
+    noteFocusGiven(control, boundAfter(press));
     return;
   }
   const kept = focusOfWrite;
   if (kept === null || kept.element.isConnected || !focusLost()) return;
   kept.drop();
   if (kept.path !== path || !landWhole(control)) return;
-  focusOfError = { back: returnFromPlaceOf(control), control, path, until: () => kept.until };
+  noteFocusGiven(control, () => kept.until);
 }
 
 /** Hands the focus of `control`, which leaves by its own live `press`, to the element that `to` names. */
@@ -1689,16 +1721,25 @@ export function handFocusOn(
   });
 }
 
+/**
+ * Hands on the focus that the app gave to `control`, which leaves, where its reads have `answered`.
+ * A control that gets it so hands it on in turn, by the same limit of time.
+ */
 export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
-  const from = focusOfError;
+  const from = focusGiven;
   if (from?.control !== control) return;
-  focusOfError = null;
+  dropFocusGiven();
   if (document.activeElement !== control) return;
   if (Date.now() > from.until() || !answered()) return;
   queueMicrotask(() => {
     if (control.isConnected || !focusLost()) return;
     if (resolveHeldControlLoss(control) !== "unhandled") return;
-    if (from.path === window.location.pathname) from.back();
+    if (from.path !== window.location.pathname) return;
+    from.back();
+    const { activeElement } = document;
+    if (activeElement instanceof HTMLElement && !focusLost()) {
+      noteFocusGiven(activeElement, from.until);
+    }
   });
 }
 

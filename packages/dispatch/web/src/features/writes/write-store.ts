@@ -407,6 +407,7 @@ export class Writes {
   #resumed = false;
   #lapsed = false;
   #login: string | undefined;
+  #firstLogin: string | undefined;
   readonly #signingOut = new Set<string>();
   readonly #signingOutElsewhere = new Map<string, number>();
   #heldMark = 0;
@@ -480,6 +481,7 @@ export class Writes {
         )
       );
     }
+    if (this.takenOver()) return Promise.reject(new SendStoppedError());
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
@@ -666,6 +668,7 @@ export class Writes {
         `${spec.label}: an unsent claim stands for a conflict (UnsentClaimSpec.refusal)`
       );
     }
+    if (this.takenOver()) return this.#nextId();
     const login = signedInLogin(this.#client);
     const key = newSendKey();
     const entry: Entry = {
@@ -754,11 +757,25 @@ export class Writes {
     this.#update(entry, { ...write, detail: change(write.detail) });
   }
 
+  /**
+   * Whether another person has signed in than the first one of this page, which then loads again.
+   * The sign-in check can name them before `signedIn` does, and still names the first person while
+   * no one is signed in, so each is held against the first person and not against the other.
+   */
+  takenOver(): boolean {
+    const first = this.#firstLogin;
+    if (first === undefined) return false;
+    return [this.#login, signedInLogin(this.#client)].some(
+      (login) => login !== undefined && login !== first
+    );
+  }
+
   signedIn(login: string | undefined): void {
     const before = this.#login;
     const changed = login !== before;
     if (changed) this.#signingOut.clear();
     this.#login = login;
+    this.#firstLogin ??= login;
     if (login === undefined) {
       this.#lapsed = true;
       const unsettledUntil = before === undefined ? undefined : this.#unsettledSignOuts.get(before);

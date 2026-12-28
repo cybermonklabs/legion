@@ -12,6 +12,9 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { DispatchQueryClient } from "./api/query-client";
 import { AuthGate } from "./app";
+import { loadDocumentTransport } from "./features/doc/connection";
+import { createEditor } from "./features/doc/editor";
+import { DocumentRuntime, type DocumentRuntimeValue } from "./features/doc/runtime";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
 import { resetWriteStorage } from "./features/writes/write-storage";
 import { plainWrite, writesOf } from "./features/writes/write-store";
@@ -19,6 +22,7 @@ import { plainWrite, writesOf } from "./features/writes/write-store";
 export function renderApp({
   at = "/",
   confirm = () => true,
+  documents = { createEditor, loadTransport: loadDocumentTransport },
   logout = async () => ({ ok: true as const }),
   queryClient: firstClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -28,6 +32,7 @@ export function renderApp({
 }: {
   at?: string;
   confirm?: () => boolean;
+  documents?: DocumentRuntimeValue;
   logout?: () => Promise<{ ok: true }>;
   queryClient?: QueryClient;
   /** False: the page asks for its reload, and the browser leaves it as it stands. */
@@ -69,7 +74,9 @@ export function renderApp({
     render(
       <MemoryRouter initialEntries={[at]}>
         <QueryClientProvider client={queryClient}>
-          <AuthGate />
+          <DocumentRuntime.Provider value={documents}>
+            <AuthGate />
+          </DocumentRuntime.Provider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -106,6 +113,7 @@ export function renderApp({
       return queryClient;
     },
     reload,
+    sockets: sockets.sockets,
     teardown: () => {
       end();
       sockets.restore();

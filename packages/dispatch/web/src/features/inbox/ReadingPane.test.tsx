@@ -1448,6 +1448,65 @@ test.each([
   }
 );
 
+test("an approval whose request names a newer version than the pane draws sends nothing until the pane draws that version", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const text = Promise.withResolvers<ArtifactVersionText>();
+  defaultGetArtifactVersion.mockReturnValue(text.promise);
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const { rerender, view } = renderPane({
+    ask: twoDocumentApproval(),
+    client,
+    seed: seedTwoDocuments,
+  });
+  const loading = /^This request is for a newer version than the text shown here\. That version/;
+  const failed = /^This request is for a newer version than the text shown here, which could not/;
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    const document = Promise.withResolvers<Artifact>();
+    getArtifact.mockReturnValue(document.promise);
+    act(() => void client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+    rerender(twoDocumentApproval(undefined, 5));
+    const approve = screen.getByRole("button", { name: "Approve" });
+    const expectHeld = async (reason: RegExp) => {
+      await user.click(approve);
+      act(() => approve.focus());
+      await user.keyboard("{Enter}");
+      expect(answerAsk).not.toHaveBeenCalled();
+      expect(approve).toHaveFocus();
+      expect(approve).toHaveAccessibleDescription(reason);
+      expect(screen.getByText(reason).closest(".sr-only")).toBeNull();
+    };
+    screen.getByRole("region", { name: "Document version 4" });
+    await expectHeld(loading);
+
+    await act(async () =>
+      document.resolve({ ...phoneSpec("awaiting"), versions: [version(4), version(5)] })
+    );
+    await screen.findByText("Loading version…");
+    await expectHeld(loading);
+
+    await act(async () => text.reject(noAnswer()));
+    await screen.findByText("Could not load this document version.");
+    await expectHeld(failed);
+
+    defaultGetArtifactVersion.mockResolvedValue(versionText(5, "# Spec\n"));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("region", { name: "Document version 5" });
+    expect(approve).not.toHaveAccessibleDescription();
+    await user.click(approve);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
 test("an approval whose compared older version Dispatch then refuses draws the text with no change marked", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";

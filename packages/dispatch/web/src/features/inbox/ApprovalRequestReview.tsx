@@ -1,6 +1,7 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
+import { useVersionText } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { type PageRead, usePageReads } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -55,6 +56,8 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   made: "recorded",
   newer:
     "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
+  newer_loading:
+    "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
   unreadable: "This document can no longer be read. You can approve it once it can be read again.",
   unreadable_other:
     "A document of this request can no longer be read. You can approve the request once it can be read again.",
@@ -264,15 +267,26 @@ export function ApprovalRequestReview({
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
   const lead = documents.find(({ document }) => document.artifact_id === artifact.id);
-  const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
+  const latestVersion = versionsNewestFirst(artifact.versions)[0]?.number;
+  const text = useVersionText(artifact.id, latestVersion, { enabled: false });
+  const lastDrawn = useRef(latestVersion);
+  if (text.data !== undefined) lastDrawn.current = latestVersion;
+  const drawnVersion = lastDrawn.current;
+  const old = lead?.read.kind === "old";
+  const undrawn =
+    lead !== undefined &&
+    ((drawnVersion !== undefined && lead.document.version > drawnVersion) ||
+      (old && lead.document.version !== drawnVersion));
   const readRefusal =
     lead?.read.kind === "refused"
       ? APPROVAL_REQUEST_WORDS.unreadable
       : documents.some(({ read }) => read.kind === "refused")
         ? APPROVAL_REQUEST_WORDS.unreadable_other
-        : lead?.read.kind === "old" && lead.document.version !== drawnVersion
-          ? APPROVAL_REQUEST_WORDS.newer
-          : null;
+        : !undrawn
+          ? null
+          : old || text.error !== undefined
+            ? APPROVAL_REQUEST_WORDS.newer
+            : APPROVAL_REQUEST_WORDS.newer_loading;
   const refusalId = useId();
   return (
     <>

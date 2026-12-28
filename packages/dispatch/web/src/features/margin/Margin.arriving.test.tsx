@@ -277,26 +277,6 @@ test("the margin is never aria-busy when the issue read fails, since it has no d
   }
 });
 
-test("the margin's error for its issue stays while its Retry reads, and refuses a second press", async () => {
-  const queryClient = threadsUnread();
-  queryClient.removeQueries({ queryKey: ["issue", issue.key] });
-  const second = Promise.withResolvers<IssueDetails>();
-  const page = drawPage(queryClient, undefined, [
-    () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" })),
-    () => second.promise,
-  ]);
-  try {
-    await screen.findByText("Could not load this issue's margin.");
-    const retry = screen.getByRole("button", { name: "Retry" });
-    await pressHeld(page.user, retry, { name: "Retrying…", sent: () => page.issueReads() - 1 });
-    expect(screen.getByText("Could not load this issue's margin.")).toBeInTheDocument();
-    await act(async () => second.resolve(issue));
-    await waitFor(() => expect(screen.queryByText("Could not load this issue's margin.")).toBeNull());
-  } finally {
-    page.restore();
-  }
-});
-
 test("a document left before its arrival leaves no aria-busy on the next, once that one arrives", async () => {
   const page = drawPage(threadsUnread());
   try {
@@ -403,7 +383,7 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
   }
 });
 
-test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
+test("the margin's Retry of a first issue read that failed keeps the error and the focus while it reads, and hands the focus on once the answer takes the error away", async () => {
   const queryClient = threadsUnread();
   queryClient.removeQueries({ queryKey: ["issue", issue.key] });
   const retried = Promise.withResolvers<IssueDetails>();
@@ -417,14 +397,13 @@ test("the margin's Retry of a first issue read that failed hands the focus on wh
     const sheet = await screen.findByTestId("margin-sheet");
     await within(sheet).findByText("Could not load this issue's margin.");
     const retry = within(sheet).getByRole("button", { name: "Retry" });
-    act(() => retry.focus());
-    await page.user.keyboard("{Enter}");
+    await pressHeld(page.user, retry, { name: "Retrying…", sent: () => page.issueReads() - 1 });
+    expect(within(sheet).getByText("Could not load this issue's margin.")).toBeInTheDocument();
+    await act(async () => retried.resolve(noDocument));
     await waitFor(() => expect(retry).not.toBeInTheDocument());
-    expect(page.issueReads()).toBe(2);
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement?.isConnected).toBe(true);
   } finally {
-    await act(async () => retried.resolve(noDocument));
     page.restore();
   }
 });

@@ -44,12 +44,20 @@ export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }
 
+/** Asks for the state of a read at the moment of the call, for a control that leaves with its error. */
+export function useStateNow(queryKey: QueryKey): () => ReadState {
+  const client = useQueryClient();
+  return () => readState(client, queryKey);
+}
+
 export function useReadState(queryKey: QueryKey | undefined): ReadState {
   const [state] = useStates([queryKey]);
   return state as ReadState;
 }
 
-type PageQuery = Pick<UseQueryResult, "data" | "error" | "fetchStatus" | "refetch">;
+type PageQuery = Pick<UseQueryResult, "data" | "fetchStatus" | "refetch"> & {
+  readonly error: unknown;
+};
 
 export type PageRead = ReadState &
   Pick<UseQueryResult, "fetchStatus" | "refetch"> & {

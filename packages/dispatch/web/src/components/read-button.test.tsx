@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import {
   defaultScheduler,
   notifyManager,
@@ -16,7 +16,8 @@ import { oneTaskNotifications } from "../api/notify-scheduler";
 import { type PageRead, usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { ACTION_BOUND_MS } from "./focus-place";
+import { ACTION_BOUND_MS, pressOfWrite, pressSaved, pressWriteOut } from "./focus-place";
+import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
 import { type ButtonRead, useReadButton } from "./read-button";
 
@@ -274,12 +275,271 @@ test("the time after no answer counts once: a later read of the page neither ren
   const failsAgain = [{ after: 25_000 }, "another read of the page", "no answer"] as const;
   const answers = ["another read of the page", "the answer"] as const;
   expect(
-    await focusOfRetry(503, true, ["press", "no answer", ...failsAgain, ...failsAgain, { after: 15_000 }, ...answers])
+    await focusOfRetry(503, true, [
+      "press",
+      "no answer",
+      ...failsAgain,
+      ...failsAgain,
+      { after: 15_000 },
+      ...answers,
+    ])
   ).toBe("the body");
   expect(
-    await focusOfRetry(503, true, ["press", "no answer", "offline", "another read of the page", { after: 65_000 }, "online", "the answer"])
+    await focusOfRetry(503, true, [
+      "press",
+      "no answer",
+      "offline",
+      "another read of the page",
+      { after: 65_000 },
+      "online",
+      "the answer",
+    ])
   ).toBe("the body");
   expect(
-    await focusOfRetry(503, true, ["press", "no answer", { after: 50_000 }, "press", "no answer", { after: 50_000 }, ...answers])
+    await focusOfRetry(503, true, [
+      "press",
+      "no answer",
+      { after: 50_000 },
+      "press",
+      "no answer",
+      { after: 50_000 },
+      ...answers,
+    ])
   ).toBe("Named");
+});
+
+interface Errors {
+  readonly answer: (at: number) => Promise<void>;
+  readonly noAnswer: (at: number) => Promise<void>;
+  readonly readAgain: (at: number) => Promise<void>;
+  readonly remove: (at: number) => void;
+  readonly retries: readonly HTMLElement[];
+  readonly user: ReturnType<typeof userOnFakeClock>;
+}
+
+/** Draws `count` errors under each other, presses the Retry of `pressed` while the network is away and
+ *  every read waits for it, brings the network back, and names what has the focus after `then`. */
+async function focusAmongErrors(
+  count: number,
+  pressed: number,
+  then: (errors: Errors) => Promise<void>
+): Promise<string> {
+  jest.useFakeTimers();
+  const stop = emulateChromiumFocusFixup();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const places = Array.from({ length: count }, (_, at) => at);
+  const answers = places.map(() => Promise.withResolvers<string>());
+  const waits = (at: number) => answers[at] as PromiseWithResolvers<string>;
+  let down = true;
+  let removePart: (at: number) => void = () => undefined;
+  function Part({ at }: { readonly at: number }): ReactNode {
+    const query = useQuery({
+      queryFn: () => {
+        if (down) return Promise.reject(new ApiError(503, { error: "busy" }));
+        answers[at] = Promise.withResolvers<string>();
+        return waits(at).promise;
+      },
+      queryKey: ["part", at],
+    });
+    const page = usePageRead(["part", at], query);
+    return page.replaced ? (
+      <PageError message={`Could not load part ${at}.`} reads={[page]} />
+    ) : (
+      <p>{query.data}</p>
+    );
+  }
+  function Parts(): ReactNode {
+    const [gone, setGone] = useState<readonly number[]>([]);
+    removePart = (at) => setGone((before) => [...before, at]);
+    return places.map((at) => (gone.includes(at) ? null : <Part at={at} key={at} />));
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main tabIndex={-1}>
+        <button type="button">Row</button>
+        <Parts />
+      </main>
+    </QueryClientProvider>
+  );
+  const user = userOnFakeClock();
+  const readAgain = (at: number) =>
+    act(async () => void client.refetchQueries({ queryKey: ["part", at] }));
+  try {
+    await tick(200, 50);
+    const retries = screen.getAllByRole("button", { name: "Retry" });
+    down = false;
+    onlineManager.setOnline(false);
+    act(() => retries[pressed]?.focus());
+    for (const at of places) if (at !== pressed) await readAgain(at);
+    await user.keyboard("{Enter}");
+    await tick(3_000, 1_000);
+    await act(async () => onlineManager.setOnline(true));
+    await then({
+      answer: (at) => act(async () => waits(at).resolve("Loaded")),
+      noAnswer: (at) =>
+        act(async () => waits(at).reject(new ApiError(503, { error: "still busy" }))),
+      readAgain,
+      remove: (at) => act(() => removePart(at)),
+      retries,
+      user,
+    });
+    await tick(500, 100);
+    const { activeElement } = document;
+    const at = retries.findIndex((retry) => retry === activeElement);
+    if (at >= 0) return `Retry ${at}`;
+    return activeElement === document.body ? "the body" : (activeElement?.textContent ?? "nothing");
+  } finally {
+    onlineManager.setOnline(true);
+    view.unmount();
+    client.clear();
+    stop();
+    realClock();
+  }
+}
+
+describe.each([0, 4, 20, 300, 10_000])("errors whose reads answer %i ms apart", (apart) => {
+  test.each([
+    ["two, the last pressed", [1, 0]],
+    ["three, the last pressed", [2, 1, 0]],
+    ["four, the last pressed", [3, 2, 1, 0]],
+    ["four, the first pressed", [0, 1, 2, 3]],
+    ["four, the third pressed", [2, 3, 0, 1]],
+  ])("hand the focus from one Retry to the next, to a control that stays: %s", async (_, order) => {
+    const end = await focusAmongErrors(order.length, order[0] ?? 0, async ({ answer }) => {
+      for (const at of order) {
+        await answer(at);
+        if (apart > 0) await tick(apart, Math.min(apart, 1_000));
+      }
+    });
+    expect(end).toBe("Row");
+  });
+});
+
+test("a Retry that has the focus from the Retry beside it keeps it when its read gets no answer, and hands it on once a later read of the page answers", async () => {
+  const fails = async ({ answer, noAnswer }: Errors) => {
+    await answer(1);
+    await tick(300, 100);
+    await noAnswer(0);
+  };
+  expect(await focusAmongErrors(2, 1, fails)).toBe("Retry 0");
+  const answersLater = async (errors: Errors) => {
+    await fails(errors);
+    await tick(20_000, 1_000);
+    await errors.readAgain(0);
+    await errors.answer(0);
+  };
+  expect(await focusAmongErrors(2, 1, answersLater)).toBe("Row");
+});
+
+test("Enter on the busy Retry between two hops does not stop the chain", async () => {
+  const presses = async ({ answer, user }: Errors) => {
+    await answer(2);
+    await tick(300, 100);
+    await user.keyboard("{Enter}");
+    await answer(1);
+    await tick(300, 100);
+    await answer(0);
+  };
+  expect(await focusAmongErrors(3, 2, presses)).toBe("Row");
+});
+
+test("a chain that begins with a save, whose reads two sections are refused, ends on a control that stays", async () => {
+  jest.useFakeTimers();
+  const stop = emulateChromiumFocusFixup();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const sections = ["one", "two"] as const;
+  const answers = sections.map(() => Promise.withResolvers<string>());
+  let mode: "answers" | "refuses" | "waits" = "answers";
+  let saveAnswered: () => void = () => undefined;
+  const read = (at: number) => {
+    if (mode === "answers") return Promise.resolve("Loaded");
+    if (mode === "refuses") return Promise.reject(new ApiError(403, { error: "no" }));
+    return (answers[at] as PromiseWithResolvers<string>).promise;
+  };
+  function Section({ at }: { readonly at: number }): ReactNode {
+    const query = useQuery({ queryFn: () => read(at), queryKey: ["section", at] });
+    const page = usePageRead(["section", at], query);
+    if (page.replaced) return <PageError message={`Could not load ${at}.`} reads={[page]} />;
+    if (at > 0) return <p>{query.data}</p>;
+    const save = () => {
+      const press = pressOfWrite();
+      const end = pressWriteOut(press);
+      saveAnswered = () => {
+        pressSaved(press);
+        end();
+      };
+    };
+    return (
+      <button type="button" {...heldPress(false, save)}>
+        Save
+      </button>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main tabIndex={-1}>
+        <button type="button">Row</button>
+        <Section at={0} />
+        <Section at={1} />
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    await tick(200, 50);
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await userOnFakeClock().keyboard("{Enter}");
+    mode = "refuses";
+    act(() => saveAnswered());
+    await act(async () => void client.invalidateQueries());
+    await tick(200, 50);
+    const [first, second] = screen.getAllByRole("button", { name: "Retry" });
+    expect(document.activeElement).toBe(first as HTMLElement);
+    mode = "waits";
+    await act(async () => void client.invalidateQueries());
+    await tick(50, 10);
+    await act(async () => answers[0]?.resolve("Loaded"));
+    await tick(300, 50);
+    expect(first?.isConnected).toBe(false);
+    await act(async () => answers[1]?.resolve("Loaded"));
+    await tick(500, 50);
+    expect(second?.isConnected).toBe(false);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
+  } finally {
+    view.unmount();
+    client.clear();
+    stop();
+    realClock();
+  }
+});
+
+test("a Retry that has the focus from the Retry beside it hands nothing on when its place is removed, when the reader has moved, also where they came back, or once the time after the press is over", async () => {
+  const removed = async ({ answer, remove }: Errors) => {
+    await answer(1);
+    await tick(300, 100);
+    remove(0);
+  };
+  expect(await focusAmongErrors(2, 1, removed)).toBe("the body");
+  const moved = async ({ answer, user }: Errors) => {
+    await answer(2);
+    await tick(300, 100);
+    await user.tab({ shift: true });
+    await answer(1);
+  };
+  expect(await focusAmongErrors(3, 2, moved)).toBe("Retry 0");
+  const back = async ({ answer, user }: Errors) => {
+    await answer(1);
+    await tick(300, 100);
+    await user.tab({ shift: true });
+    await user.tab();
+    await answer(0);
+  };
+  expect(await focusAmongErrors(2, 1, back)).toBe("the body");
+  const late = async ({ answer }: Errors) => {
+    await answer(2);
+    await tick(ACTION_BOUND_MS / 2, 1_000);
+    await answer(1);
+    await tick(ACTION_BOUND_MS / 2 + 1_000, 1_000);
+    await answer(0);
+  };
+  expect(await focusAmongErrors(3, 2, late)).toBe("the body");
 });

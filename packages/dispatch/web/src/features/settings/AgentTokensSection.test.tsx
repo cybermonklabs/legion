@@ -10,7 +10,7 @@ import {
   test,
 } from "bun:test";
 import type { CredentialCapabilities } from "@legion/contracts";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -2258,6 +2258,35 @@ test("recovery does not revoke a token when the fresh project list no longer nam
     await screen.findByText(/select a project and make a new token/i);
     expect(page.revokeAgentToken).not.toHaveBeenCalled();
   } finally {
+    page.restore();
+  }
+});
+
+test("Revoke it and mint another, pressed twice with no network, revokes the token once and mints one more", async () => {
+  const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
+  answerRequests(http.get("/api/v1/projects", () => Response.json([coreProject])));
+  const user = userEvent.setup();
+  const page = await mintLostWith(user, [original, token], [true, true]);
+  try {
+    const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+    await waitFor(() => expect(replace).not.toHaveAttribute("aria-disabled"));
+    act(() => onlineManager.setOnline(false));
+    act(() => replace.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    await user.keyboard("{Enter}");
+    const held = replace.getAttribute("aria-disabled");
+    const focused = focusedName(replace, "the button");
+
+    act(() => onlineManager.setOnline(true));
+    await screen.findByText("dsp_replacement");
+    await afterFrameAndTasks();
+    expect(page.revokeAgentToken.mock.calls.map(([id]) => id)).toEqual(["lost"]);
+    expect(page.createAgentToken).toHaveBeenCalledTimes(2);
+    expect(page.asked).toHaveLength(1);
+    expect({ focused, held }).toEqual({ focused: "the button", held: "true" });
+  } finally {
+    act(() => onlineManager.setOnline(true));
     page.restore();
   }
 });

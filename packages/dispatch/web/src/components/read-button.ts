@@ -1,10 +1,20 @@
 import type { FetchStatus, UseInfiniteQueryResult } from "@tanstack/react-query";
-import { type MouseEvent, type RefCallback, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type Ref,
+  type RefCallback,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { isReadRefusal } from "../api/client";
+import type { ReadState } from "../api/page-error";
 import { FRAME_WAIT_MS } from "./after-components";
 import {
   ACTION_BOUND_MS,
+  giveFocusBack,
   handFocusOn,
   pressOfWrite,
   pressWriteOut,
@@ -18,6 +28,8 @@ export interface ButtonRead {
   /** How the read itself ended last, where `error` is an older refusal that still stands. */
   readonly ended?: { readonly error: unknown };
   readonly fetchStatus: FetchStatus;
+  /** The state of a page's read at the moment of the call. */
+  readonly stateNow?: (() => Pick<ReadState, "kind">) | undefined;
 }
 
 export interface ReadButton {
@@ -30,9 +42,16 @@ export interface ReadButton {
   };
 }
 
-/** The state of a read that a place keeps by itself. `error`: how it ended last. */
-export function ownRead(out: boolean, error?: unknown): ButtonRead {
-  return { error, fetchStatus: out ? "fetching" : "idle" };
+/**
+ * The state of a read that a place keeps by itself. `error`: how it ended last. `stateNow`: needed
+ * where the error belongs to an item that another person can take away.
+ */
+export function ownRead(
+  out: boolean,
+  error?: unknown,
+  stateNow?: ButtonRead["stateNow"]
+): ButtonRead {
+  return { error, fetchStatus: out ? "fetching" : "idle", stateNow };
 }
 
 /** The read of a list's next page. A refresh of the pages that are drawn holds no button. */
@@ -63,6 +82,23 @@ function unanswered({ ended, error }: ButtonRead): boolean {
   return last != null && !isReadRefusal(last);
 }
 
+function attach(ref: Ref<HTMLButtonElement> | undefined, control: HTMLElement): () => void {
+  if (ref == null) return () => undefined;
+  if (typeof ref === "function") {
+    const detach = ref(control as HTMLButtonElement);
+    return typeof detach === "function" ? detach : () => void ref(null);
+  }
+  ref.current = control as HTMLButtonElement;
+  return () => {
+    ref.current = null;
+  };
+}
+
+/** Whether the read has answered as its button leaves. A read that cannot say was out until then. */
+function answered(read: ButtonRead): boolean {
+  return read.stateNow === undefined ? readOut(read) : read.stateNow().kind === "current";
+}
+
 /** The error of the one of `reads` that got no answer, else of the first that failed. */
 export function errorOf(reads: readonly ButtonRead[]): unknown {
   return (reads.find(unanswered) ?? reads.find(({ error }) => error != null))?.error;
@@ -85,6 +121,7 @@ export function useReadButton({
   held = false,
   landing,
   reads,
+  ref: outer,
   start,
   words,
 }: {
@@ -93,6 +130,8 @@ export function useReadButton({
   /** Where the focus goes when the press takes the button away, where only the place knows it. */
   readonly landing?: () => HTMLElement | null | undefined;
   readonly reads: readonly ButtonRead[];
+  /** A ref of the place's own, which lets go of the button before this one does. */
+  readonly ref?: Ref<HTMLButtonElement> | undefined;
   readonly start: () => void;
   readonly words: { readonly busy: string; readonly idle: string };
 }): ReadButton {
@@ -128,12 +167,19 @@ export function useReadButton({
   useEffect(() => end, [end]);
   const latest = useRef(landing);
   latest.current = landing;
+  const latestReads = useRef(reads);
+  latestReads.current = reads;
+  const latestOuter = useRef(outer);
+  latestOuter.current = outer;
   const ref = useCallback(
     (control: HTMLElement | null) => {
       if (control === null) return undefined;
+      const detach = attach(latestOuter.current, control);
       return () => {
+        detach();
         const to = latest.current;
         if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
+        giveFocusBack(control, () => latestReads.current.every(answered));
         end();
       };
     },

@@ -331,7 +331,12 @@ test("Retry after a failed Show more reads the page that failed, and a page that
     asked.push(offset);
     if (asked.length === 1) throw new TypeError("Failed to fetch");
     if (asked.length === 3) throw noAnswer();
-    const row = { ...node, href: `/issues/CORE-1/comments/c${offset}`, id: `c${offset}`, title: "Ask." };
+    const row = {
+      ...node,
+      href: `/issues/CORE-1/comments/c${offset}`,
+      id: `c${offset}`,
+      title: "Ask.",
+    };
     return { limit: 1, offset, person: "alice", rows: [row], total: 2 };
   });
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });

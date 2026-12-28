@@ -1,4 +1,8 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
+import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
+import { Y } from "@legion/proof-editor/testing";
+import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -15,17 +19,23 @@ import type { ReactNode } from "react";
 
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import { planner } from "./__tests__/draft-matrix-fixture";
-import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { onFakeClock, onRealTurns, realClock, settle, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { pressHeld } from "./__tests__/held-press";
 import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
-import { answerAgentStates, answerIssuePatches } from "./__tests__/send-answers";
+import { recordedEditors, writeAtEnd } from "./__tests__/recorded-editors";
+import {
+  answerAgentStates,
+  answerIssuePatches,
+  answerPriorityPatches,
+  PRIORITY_TITLE_CHANGED,
+} from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type { HandoffBodies } from "./api/types";
+import type { ArtifactText, HandoffBodies, Priority } from "./api/types";
 import {
   aliceWrite,
   type OtherTab,
@@ -34,7 +44,11 @@ import {
   renderApp,
 } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
+import { useDraftUpload } from "./features/artifacts/ArtifactUpload";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
+import { loadDocumentTransport } from "./features/doc/connection";
+import { createEditor } from "./features/doc/editor";
+import type { DocumentRuntimeValue } from "./features/doc/runtime";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
 import { DRAFT_KEPT_UNITS } from "./features/inbox/draft-store";
 import { setReplyDraft, useReplyDraft } from "./features/inbox/reply-drafts";
@@ -43,13 +57,16 @@ import { emulateChromiumFocusFixup } from "./features/issue-page/chromium-focus-
 import { HandoffBodyLoader, handoffBodyKey } from "./features/issue-page/handoff-body-loader";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { issue, specArtifact } from "./features/margin/margin-fixture";
+import { priorityPath } from "./features/priorities/priority-routes";
+import { issuePageOf } from "./features/project/issue-page-fixture";
 import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
-import { SEND_DEADLINE_MS } from "./features/writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
+import "./features/priorities/PriorityPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
 beforeAll(async () => {
@@ -279,8 +296,33 @@ test("a sign-out refused for one person is gone, its Retry with it, once another
 
 const ALICES_TITLE = "Alice's own plan";
 
-async function issueReadByAlice() {
-  let login: string | undefined = "alice";
+function renderAppForAlice(options: Omit<Parameters<typeof renderApp>[0], "whoAmI"> = {}) {
+  let answer: string | Error | undefined = "alice";
+  const app = renderApp({
+    ...options,
+    whoAmI: async () => {
+      if (answer === undefined) throw new ApiError(401, { error: "unauthorized" });
+      if (typeof answer !== "string") throw answer;
+      return { event_head: "0", kind: "user", login: answer };
+    },
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  return {
+    app,
+    end: () => {
+      tab.close();
+      app.teardown();
+    },
+    signIn: (next: string | Error | undefined) => {
+      answer = next;
+      act(() => tab.postMessage(typeof next === "string" ? next : null));
+    },
+  };
+}
+
+async function issueReadByAlice(
+  options: Pick<Parameters<typeof renderApp>[0], "documents" | "reloads"> = {}
+) {
   const reads = [
     ...stubReads(),
     spyOn(api, "getIssue").mockResolvedValue({ ...issue, title: ALICES_TITLE }),
@@ -293,27 +335,16 @@ async function issueReadByAlice() {
     spyOn(api, "getArtifact").mockResolvedValue(specArtifact),
   ];
   answerIssuePageReads((id) => (id === specArtifact.id ? specArtifact : undefined));
-  const app = renderApp({
-    at: `/issues/${issue.key}`,
-    whoAmI: async () => {
-      if (login === undefined) throw new ApiError(401, { error: "unauthorized" });
-      return { event_head: "0", kind: "user", login };
-    },
-  });
-  const tab = new BroadcastChannel("dispatch-sign-in");
+  const { app, end, signIn } = renderAppForAlice({ ...options, at: `/issues/${issue.key}` });
   const heading = await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
   return {
     app,
     end: () => {
-      tab.close();
-      app.teardown();
+      end();
       for (const read of reads) read.mockRestore();
     },
     heading,
-    signIn: (next: string | undefined) => {
-      login = next;
-      act(() => tab.postMessage(next ?? null));
-    },
+    signIn,
   };
 }
 
@@ -429,6 +460,114 @@ test("the same person who signs in again keeps the page and the unsent words, al
   }
 });
 
+async function checkEnds(client: QueryClient, ask: () => void): Promise<void> {
+  const whoAmI = spyOn(api, "whoAmI");
+  const asked = whoAmI.mock.calls.length;
+  ask();
+  await waitFor(() => expect(whoAmI.mock.calls.length).toBeGreaterThan(asked));
+  await waitFor(() => expect(client.isFetching({ queryKey: ["whoami"] })).toBe(0));
+  await afterFrameAndTasks();
+}
+
+const ended = () => new ApiError(401, { error: "unauthorized" });
+const forbidden = () => new ApiError(403, { error: "not now" });
+const offline = () => new NetworkError("/auth/whoami", new TypeError("Failed to fetch"));
+
+for (const [what, checks] of [
+  ["a 503", [ended, noAnswer]],
+  ["no network", [ended, offline]],
+  ["a 503, where a 403 came before the 401", [forbidden, ended, noAnswer]],
+] as const) {
+  test(`a session that ended stays ended through a sign-in check with ${what}, until its person signs in again`, async () => {
+    const { app, end, signIn } = await issueReadByAlice();
+    const page = app.queryClient;
+    const words = "Alice's unsent answer";
+    const attempts: string[] = [];
+    try {
+      await waitFor(() => expect(document.title).toContain(ALICES_TITLE));
+      act(() => setAnswerDraft("ask-1", words));
+      void aliceWrite(page, attempts, "CORE-1 set to done");
+      await waitFor(() => expect(attempts).toHaveLength(1));
+      for (const check of checks) await checkEnds(page, () => signIn(check()));
+
+      expect(screen.getByRole("link", { name: "Sign in with Google" })).toBeInTheDocument();
+      expect(screen.queryByText(ALICES_TITLE)).toBeNull();
+      expect(document.title).toBe("Dispatch");
+      expect(
+        writesOf(page)
+          .rows()
+          .map((row) => row.status)
+      ).toEqual(["queued"]);
+      expect(attempts).toHaveLength(1);
+
+      signIn("alice");
+      await screen.findByRole("heading", { level: 1, name: ALICES_TITLE });
+      expect(answerDraft("ask-1")).toBe(words);
+      await waitFor(() => expect(attempts).toHaveLength(2));
+      expect(app.reload).not.toHaveBeenCalled();
+    } finally {
+      end();
+    }
+  });
+}
+
+test("another person who signs in after an ended session and a check with no answer gets a page of their own, by one reload", async () => {
+  const { app, end, signIn } = await issueReadByAlice();
+  const page = app.queryClient;
+  const attempts: string[] = [];
+  try {
+    void aliceWrite(page, attempts, "CORE-1 set to done");
+    await waitFor(() => expect(attempts).toHaveLength(1));
+    await checkEnds(page, () => signIn(undefined));
+    await checkEnds(page, () => signIn(noAnswer()));
+    expect(app.reload).not.toHaveBeenCalled();
+
+    spyOn(api, "getIssue").mockRejectedValue(noAnswer());
+    signIn("bob");
+    await expectBobSeesNothingOfAlices();
+    expect(attempts).toHaveLength(1);
+    expect(keptWrites()).toEqual([]);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+test("a sign-in page stays as it is while the check is asked again and gets no answer", async () => {
+  let check = (): Promise<never> => Promise.reject(ended());
+  const app = renderApp({ whoAmI: () => check() });
+  try {
+    const link = await screen.findByRole("link", { name: "Sign in with Google" });
+    const answer = Promise.withResolvers<never>();
+    check = () => answer.promise;
+    act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    await waitFor(() => expect(app.queryClient.isFetching({ queryKey: ["whoami"] })).toBe(1));
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBe(link);
+
+    await act(async () => answer.reject(noAnswer()));
+    await waitFor(() => expect(app.queryClient.isFetching({ queryKey: ["whoami"] })).toBe(0));
+    expect(screen.getByRole("link", { name: "Sign in with Google" })).toBe(link);
+  } finally {
+    app.teardown();
+  }
+});
+
+test("the moved page keeps the address that the 401 named, through a check with no answer", async () => {
+  const canonical = "https://new.example.test";
+  let refusal = new ApiError(401, { error: "sign in", former: true, origins: [canonical] });
+  const app = renderApp({ whoAmI: () => Promise.reject(refusal) });
+  try {
+    await screen.findByRole("link", { name: canonical });
+    refusal = noAnswer();
+    await checkEnds(app.queryClient, () =>
+      act(() => void app.queryClient.invalidateQueries({ queryKey: ["whoami"] }))
+    );
+    expect(screen.getByRole("link", { name: canonical })).toHaveAttribute("href", canonical);
+  } finally {
+    app.teardown();
+  }
+});
+
 test("another person is asked nothing about the words and the writes of the person before, and sends none of them", async () => {
   jest.useFakeTimers();
   let login = "alice";
@@ -514,6 +653,312 @@ test("a page that waits for its reload draws nobody's page, asks for no second o
     realClock();
     tab.close();
     app.teardown();
+  }
+});
+
+const FAST: Priority = {
+  description: "Builds end before the coffee does.",
+  id: "fast",
+  made_at: "2026-11-10T09:00:00Z",
+  made_by: { id: "alice", kind: "user" },
+  owner: "Build team",
+  rank: "n",
+  state: "live",
+  title: "Fast builds",
+};
+
+async function priorityReadByAlice() {
+  const editors = recordedEditors();
+  const work = {
+    by_status: null,
+    claimed: 0,
+    closed_last_7_days: 0,
+    newest_event_at: null,
+    open_asks: 0,
+  };
+  const list = spyOn(api, "listPriorities").mockResolvedValue({
+    priorities: [{ ...FAST, work }],
+    priority_work_parked: { by_priority: null, count: 0, issues: null },
+    work_under_no_priority: { by_project: null, count: 0, issues: null },
+  });
+  const reads = [
+    list,
+    spyOn(api, "listIssuePage").mockImplementation(async (options) => issuePageOf([], options)),
+    spyOn(api, "getPriorityHistory").mockResolvedValue([]),
+  ];
+  const patches = answerPriorityPatches().mockResolvedValue(FAST);
+  const { app, end, signIn } = renderAppForAlice({
+    at: priorityPath(FAST.id),
+    documents: editors.runtime,
+  });
+  const { handle: description } = await editors.named("Description");
+  const user = userEvent.setup({ delay: null });
+  return {
+    app,
+    end: () => {
+      end();
+      for (const read of reads) read.mockRestore();
+    },
+    list,
+    patches,
+    signIn,
+    typeIn: {
+      description: async () => act(() => writeAtEnd(description, " Alice's words.")),
+      owner: async () => {
+        await user.click(screen.getByRole("button", { name: `Owner ${FAST.owner}` }));
+        await user.type(screen.getByRole("combobox", { name: "Owner" }), " and Alice");
+      },
+      title: async () => {
+        await user.click(screen.getByRole("heading", { level: 1 }));
+        await user.type(screen.getByRole("textbox", { name: "Title" }), ", Alice's words");
+      },
+    },
+    user,
+  };
+}
+
+for (const box of ["title", "owner", "description"] as const) {
+  test(`another person's sign-in neither sends nor keeps the unsaved words in a priority's ${box}`, async () => {
+    const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+    const alices = writesOf(app.queryClient);
+    try {
+      await onFakeClock(typeIn[box]);
+      signIn("bob");
+      await screen.findByText(wholeText("Signed in as bob"));
+      expect(patches).not.toHaveBeenCalled();
+      expect(alices.rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      end();
+    }
+  });
+}
+
+test("another person's sign-in keeps nothing of the words typed over a title that was refused", async () => {
+  const { app, end, list, patches, signIn, typeIn, user } = await priorityReadByAlice();
+  const alices = writesOf(app.queryClient);
+  try {
+    list.mockReturnValue(Promise.withResolvers<never>().promise);
+    patches.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
+    await onFakeClock(async () => {
+      await typeIn.title();
+      await user.tab();
+      await act(settle);
+      expect(alices.rows()).toMatchObject([{ claimed: true, status: "refused" }]);
+      await typeIn.title();
+    });
+    signIn("bob");
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(alices.rows()).toEqual([]);
+    expect(keptWrites()).toEqual([]);
+    expect(patches).toHaveBeenCalledTimes(1);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+test("the unsaved words in a box when the session ends are sent as their writer's once they sign in again", async () => {
+  const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+  try {
+    await onFakeClock(typeIn.owner);
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(patches).not.toHaveBeenCalled();
+
+    signIn("alice");
+    await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
+    expect(patches.mock.calls[0]).toEqual([
+      FAST.id,
+      { owner: `${FAST.owner} and Alice` },
+      expect.objectContaining({ login: "alice" }),
+    ]);
+    await waitFor(() => expect(keptWrites()).toEqual([]));
+    expect(app.reload).not.toHaveBeenCalled();
+  } finally {
+    end();
+  }
+});
+
+test("the unsaved words in a box when the session ends go once another person signs in", async () => {
+  const { app, end, patches, signIn, typeIn } = await priorityReadByAlice();
+  try {
+    await onFakeClock(typeIn.owner);
+    signIn(undefined);
+    await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(keptWrites()).toHaveLength(1);
+
+    signIn("bob");
+    await screen.findByText(wholeText("Signed in as bob"));
+    expect(patches).not.toHaveBeenCalled();
+    expect(keptWrites()).toEqual([]);
+    expect(app.reload).toHaveBeenCalledTimes(1);
+  } finally {
+    end();
+  }
+});
+
+for (const [when, sessionEnds] of [
+  ["another person signs in", false],
+  ["the session ends and another person signs in", true],
+] as const) {
+  test(`an upload that still reads what it replaces is neither sent nor kept once ${when}`, async () => {
+    const { app, end, signIn } = renderAppForAlice();
+    const alices = app.queryClient;
+    const replaced = Promise.withResolvers<ArtifactText>();
+    const base = spyOn(api, "ownerArtifactText").mockReturnValue(replaced.promise);
+    const uploads = spyOn(api, "uploadArtifact").mockReturnValue(
+      Promise.withResolvers<never>().promise
+    );
+    const { result, unmount } = renderHook(() => useDraftUpload(() => {}), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={alices}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const plan = new File(["Alice's plan"], "plan.md", { type: "text/markdown" });
+      act(() => result.current.take([plan], { issue: issue.key }));
+      expect(base).toHaveBeenCalledTimes(1);
+      if (sessionEnds) {
+        signIn(undefined);
+        await screen.findByRole("link", { name: "Sign in with Google" });
+      }
+      signIn("bob");
+      await screen.findByText(wholeText("Signed in as bob"));
+
+      await act(async () =>
+        replaced.resolve({ markdown: "", token: "sha256:plan", unsettled: false, version: 1 })
+      );
+      await waitFor(() =>
+        expect(uploads.mock.calls.length > 0 || result.current.error !== null).toBe(true)
+      );
+      expect(uploads).not.toHaveBeenCalled();
+      expect(result.current.error).toBeInstanceOf(SendStoppedError);
+      expect(writesOf(alices).rows()).toEqual([]);
+      expect(keptWrites()).toEqual([]);
+      expect(app.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      end();
+      base.mockRestore();
+      uploads.mockRestore();
+    }
+  });
+}
+
+test("a sign-out that still waits for another tab asks the next person nothing, and does not sign them out", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { app, end, signIn } = renderAppForAlice({ reloads: false });
+  const silent = otherTab("tab-2", "silent");
+  const told = (field: string, value: unknown) =>
+    silent.told.some((message) => Reflect.get(Object(message), field) === value);
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await onRealTurns(() => told("here", true), "the page to know of the other tab");
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await onRealTurns(() => told("unsentOf", "alice"), "the page to ask what the other tab holds");
+    signIn("bob");
+    await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+
+    await tick(OTHER_TABS_ANSWER_MS);
+    for (let turn = 0; turn < 5; turn += 1) await act(realTurn);
+    expect(app.asked).toEqual([]);
+    expect(app.logout).not.toHaveBeenCalled();
+    expect(told("signingOut", "alice")).toBe(false);
+  } finally {
+    realClock();
+    silent.close();
+    end();
+  }
+});
+
+function stubNavigator(name: "locks" | "serviceWorker", value: unknown): () => void {
+  const own = Object.getOwnPropertyDescriptor(navigator, name);
+  Object.defineProperty(navigator, name, { configurable: true, value });
+  return () => {
+    if (own === undefined) Reflect.deleteProperty(navigator, name);
+    else Object.defineProperty(navigator, name, own);
+  };
+}
+
+test("a sign-out that still cleans up this browser's notifications does not sign the next person out", async () => {
+  const cleaned = Promise.withResolvers<void>();
+  const restores = [
+    stubNavigator("serviceWorker", {}),
+    stubNavigator("locks", {
+      request: async (_name: string, run: () => Promise<unknown>) => {
+        await cleaned.promise;
+        return run();
+      },
+    }),
+  ];
+  const { app, end, signIn } = renderAppForAlice({ reloads: false });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByRole("button", { name: "Signing out…" });
+    signIn("bob");
+    await waitFor(() => expect(app.reload).toHaveBeenCalledTimes(1));
+    await act(async () => cleaned.resolve());
+    for (let turn = 0; turn < 5; turn += 1) await act(realTurn);
+    expect(app.logout).not.toHaveBeenCalled();
+  } finally {
+    cleaned.resolve();
+    for (const restore of restores) restore();
+    end();
+  }
+});
+
+test("a page that waits for its reload opens no document again, and the unconfirmed edit stays its writer's", async () => {
+  const connections: DocumentConnection[] = [];
+  const documents: DocumentRuntimeValue = {
+    createEditor,
+    loadTransport: async () => {
+      const connect = await loadDocumentTransport();
+      return (artifactId, callbacks) => {
+        const connection = connect(artifactId, callbacks);
+        connections.push(connection);
+        return connection;
+      };
+    },
+  };
+  const { app, end, signIn } = await issueReadByAlice({ documents, reloads: false });
+  const opened = () => app.sockets.filter((socket) => socket.url.includes("/ws/doc/"));
+  const lose = () => act(() => opened().at(-1)?.drop());
+  const keptFor = async (login: string) => (await readKeptRows(specArtifact.id, login)).length;
+  try {
+    await waitFor(() => expect(opened()).toHaveLength(1));
+    act(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("Alice's edit")]);
+      connections[0]?.doc.getXmlFragment(FRAGMENT_NAME).insert(0, [paragraph]);
+    });
+    await waitFor(async () => expect(await keptFor("alice")).toBe(1));
+
+    jest.useFakeTimers();
+    lose();
+    await tick(5_000);
+    expect(opened()).toHaveLength(2);
+
+    lose();
+    signIn("bob");
+    await onRealTurns(() => app.reload.mock.calls.length > 0, "the page to ask for its reload");
+    await tick(60_000);
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(opened()).toHaveLength(2);
+    expect(connections).toHaveLength(1);
+    realClock();
+    expect(await keptFor("alice")).toBe(1);
+    expect(await keptFor("bob")).toBe(0);
+  } finally {
+    jest.useRealTimers();
+    end();
+    await discardPendingEdits(
+      (await readKeptRows(specArtifact.id, "alice")).map((kept) => kept.key)
+    );
   }
 });
 

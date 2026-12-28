@@ -1,7 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
 import { RETRYING } from "../../../components/QueryError";
-import { ownRead, useReadButton } from "../../../components/read-button";
+import { type ButtonRead, ownRead, useReadButton } from "../../../components/read-button";
 import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
@@ -17,6 +17,8 @@ export interface FailedReadLineProps {
   retryLabel?: string;
   retrying: boolean;
   speaks?: boolean;
+  /** The state of that read at the moment of the call (`ownRead`). */
+  stateNow?: ButtonRead["stateNow"];
 }
 
 export function FailedReadLine({
@@ -27,10 +29,11 @@ export function FailedReadLine({
   retryLabel = CONTROL_LABELS.retry,
   retrying,
   speaks = true,
+  stateNow,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
   const retry = useReadButton({
-    reads: [ownRead(retrying, error)],
+    reads: [ownRead(retrying, error, stateNow)],
     start: onRetry,
     words: { busy: RETRYING, idle: retryLabel },
   });

@@ -46,6 +46,7 @@ export function QueryError({
   const retry = useReadButton({
     held: refusal !== null,
     reads: reads ?? [ownRead(retrying)],
+    ref: retryRef,
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });
@@ -62,7 +63,6 @@ export function QueryError({
             className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
             {...retry.props}
             {...reason}
-            ref={retryRef}
             type="button"
           >
             {retry.label}

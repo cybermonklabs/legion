@@ -18,6 +18,7 @@ import {
 } from "react";
 
 import { isNotOfferedYet } from "../../../api/client";
+import { readState } from "../../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
@@ -31,7 +32,7 @@ import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { errorOf, ownRead } from "../../../components/read-button";
+import { type ButtonRead, errorOf, ownRead } from "../../../components/read-button";
 import { ShowNext } from "./ShowNext";
 import { FIRST_CHOICE, type ThreadChoice, ThreadChoices } from "./ThreadChoices";
 import { ThreadRow } from "./ThreadRow";
@@ -91,6 +92,7 @@ interface FailedLine {
   readonly failure: number;
   readonly retry: () => void;
   readonly retrying: boolean;
+  readonly stateNow?: ButtonRead["stateNow"];
 }
 
 export interface ChoiceView {
@@ -235,6 +237,7 @@ function useWaitingChoice({
   readonly rows: readonly MyReplyRow[] | undefined;
   readonly shown: number;
 }): ChoiceView & { readonly read: readonly ThreadRecord[] } {
+  const client = useQueryClient();
   const asked = (rows ?? []).slice(0, shown);
   const unheld = on ? asked.filter((row) => !held.has(row.thread_id)) : [];
   const reads = useQueries({
@@ -259,6 +262,7 @@ function useWaitingChoice({
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
         retrying: read.fetchStatus !== "idle",
+        stateNow: () => readState(client, threadQuery(issueKey, row).queryKey),
       });
     }
   }
@@ -482,6 +486,7 @@ export function ThreadList({
           message={ANSWER_LINES.threads_unreadable}
           onRetry={read.retry}
           retrying={read.retrying}
+          stateNow={read.stateNow}
         />
       ))}
       {view.olderBuild ? (

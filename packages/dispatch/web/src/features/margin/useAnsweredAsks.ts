@@ -90,9 +90,9 @@ export function useAnsweredAsks(
     asks,
     error:
       query.isError || scopedState.replaced
-        ? query
+        ? scopedState
         : every.isError || everyState.replaced
-          ? every
+          ? everyState
           : undefined,
     pending: query.isPending,
     updatedAt: query.dataUpdatedAt,

@@ -263,6 +263,7 @@ function detailsModel(): MarginSheetModel {
     filter: { blockId: undefined, clear: () => {} },
     items: {
       actionFailure: undefined,
+      answeredAsksFailure: undefined,
       answeredAsksPending: false,
       arriving: false,
       commentsFailure: undefined,
@@ -271,8 +272,7 @@ function detailsModel(): MarginSheetModel {
       foldedAskCount: 0,
       historicalAsks: [],
       isClosed: false,
-      issueError: false,
-      issueFetching: false,
+      issueFailure: undefined,
       issuePending: false,
       keptDrafts: [],
       marginRef: { current: null },

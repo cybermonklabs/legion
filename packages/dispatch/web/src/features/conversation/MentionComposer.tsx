@@ -809,8 +809,7 @@ export function MentionComposer({
     editRead.failed === undefined
       ? undefined
       : {
-          error: editRead.failed.error,
-          retrying: editRead.failed.retrying,
+          ...editRead.failed,
           words: changedSave === undefined ? EDIT_READ_FAILED : CONFLICT_READ_FAILED,
         };
   useComposerFocus(
@@ -1447,7 +1446,7 @@ function ComposerSendStateSection({
   readonly canSubmit: boolean;
   readonly changedSave: number | undefined;
   readonly readFailure:
-    | { readonly error: unknown; readonly retrying: boolean; readonly words: string }
+    | (FailedEditRead & { readonly words: string })
     | undefined;
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
@@ -1482,13 +1481,13 @@ function ComposerSendStateSection({
       <QueryError
         message={readFailureText}
         onRetry={rereadComment}
-        reads={[ownRead(readFailure?.retrying === true, readFailure?.error)]}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
       />
     ) : (
       <OutlineRefusal
         message={readFailureText}
         onRetry={rereadComment}
-        reads={[ownRead(readFailure?.retrying === true, readFailure?.error)]}
+        reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
         retryLabel={outline.retry}
       />
     );

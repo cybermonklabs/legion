@@ -8,7 +8,7 @@ import {
   removedEvenIfGone,
   type WriteBounds,
 } from "../../api/client";
-import { readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
@@ -183,6 +183,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
+  const subscribersRead = usePageRead(["subscribers", subscription?.id], subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
@@ -368,7 +369,7 @@ export function AskRecipients({
             error={subscribersQuery.error}
             message="Subscribers unavailable — Envoy listener unreachable."
             onRetry={() => subscribersQuery.refetch()}
-            reads={[subscribersQuery]}
+            reads={[subscribersRead]}
           />
         </div>
       ) : null}

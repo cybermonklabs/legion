@@ -285,7 +285,9 @@ const record = () => document.querySelector("[data-thread-record]");
 const entry = (id: string) => document.querySelector(`[data-thread-entry="${id}"]`) ?? undefined;
 const choice = (name: string) => screen.getByRole("button", { name });
 const showNext = () =>
-  screen.getByRole("button", { name: new RegExp(`^(${DASHBOARD_WORDS.next_twenty}|${DASHBOARD_WORDS.next_twenty_busy})`) });
+  screen.getByRole("button", {
+    name: new RegExp(`^(${DASHBOARD_WORDS.next_twenty}|${DASHBOARD_WORDS.next_twenty_busy})`),
+  });
 const left = () => Number(/· (\d+) /.exec(showNext().textContent ?? "")?.[1]);
 const foot = () => document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body;
 

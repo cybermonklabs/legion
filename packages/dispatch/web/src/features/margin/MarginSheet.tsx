@@ -393,7 +393,9 @@ export function MarginSheet({
               {owner?.kind === "issue" && visibleArtifact === undefined && issuePending ? (
                 <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading margin…</p>
               ) : null}
-              {owner?.kind === "issue" && visibleArtifact === undefined && issueFailure !== undefined ? (
+              {owner?.kind === "issue" &&
+              visibleArtifact === undefined &&
+              issueFailure !== undefined ? (
                 <div className="pt-3">
                   <QueryError
                     message="Could not load this issue's margin."

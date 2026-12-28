@@ -12,7 +12,7 @@ import {
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
 import { useLastError } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
-import { ownRead, useReadButton } from "../../components/read-button";
+import { type ButtonRead, ownRead, useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
@@ -30,6 +30,8 @@ export interface DetailsErrorLineProps {
   readonly retried?: RefObject<boolean>;
   /** Whether the read that Retry repeats is out. Left out where Retry repeats a write. */
   readonly retrying?: boolean;
+  /** The state of that read at the moment of the call (`ownRead`). */
+  readonly stateNow?: ButtonRead["stateNow"];
 }
 
 export function DetailsErrorLine({
@@ -42,11 +44,13 @@ export function DetailsErrorLine({
   retryRef,
   retried,
   retrying,
+  stateNow,
 }: DetailsErrorLineProps): ReactNode {
   const retry = useReadButton({
     held: refused,
     landing,
-    reads: retrying === undefined ? [] : [ownRead(retrying, error)],
+    ref: retryRef,
+    reads: retrying === undefined ? [] : [ownRead(retrying, error, stateNow)],
     start: () => {
       if (retried !== undefined) retried.current = true;
       onRetry?.();
@@ -73,7 +77,6 @@ export function DetailsErrorLine({
           aria-busy={retrying || undefined}
           className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
           {...retry.props}
-          ref={retryRef ?? retry.props.ref}
           type="button"
           {...pageChrome}
         >
