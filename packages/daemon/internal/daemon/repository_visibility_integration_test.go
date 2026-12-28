@@ -46,7 +46,7 @@ func newVisibilitySupervisor(t *testing.T) visibilitySupervisor {
 		PluginContract: api.DaemonAPIVersion()}
 	s := visibilitySupervisor{machines: map[claim.Token]*supervise.Machine{}}
 	for _, token := range []claim.Token{"pod-one", "pod-two"} {
-		m, err := supervise.NewMachine(context.Background(), deps, supervise.Claim{Token: token, Generation: 1, State: supervise.StateQueued})
+		m, err := supervise.NewMachine(context.Background(), deps, supervise.Claim{Token: token, Generation: 1, State: supervise.StateWorking})
 		if err != nil {
 			t.Fatalf("build the machine of %s: %v", token, err)
 		}

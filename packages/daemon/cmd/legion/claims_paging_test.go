@@ -17,9 +17,9 @@ import (
 )
 
 var pagedClaims = []api.OperatorClaim{
-	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: "ready", Generation: 1},
-	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: "failed", Generation: 1},
-	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: "failed", Generation: 1},
+	{Token: "legion-legion-legion-208-architect", Tree: "LEGION-208", Issue: "LEGION-208", Role: "architect", State: string(api.ClaimRunning), Generation: 1},
+	{Token: "legion-legion-legion-209-implementer", Tree: "LEGION-208", Issue: "LEGION-209", Role: "implementer", State: string(api.ClaimFailedToStart), Generation: 1},
+	{Token: "legion-legion-legion-210-tester", Tree: "LEGION-208", Issue: "LEGION-210", Role: "tester", State: string(api.ClaimFailedToStart), Generation: 1},
 }
 
 func listDaemon(t *testing.T, paged bool, claims []api.OperatorClaim) (port string, requests func() []string) {
@@ -202,51 +202,60 @@ func TestClaimsRetryFailedPagesToTheEnd(t *testing.T) {
 	}
 }
 
-func TestPlainStatePagesTheSuspendersToTheEnd(t *testing.T) {
-	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[],` +
-		`"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-208",` +
-		`"architect":{"session":"ses_legion-208_architect","state":"ready","pluginContract":48},` +
-		`"workers":{"implementer":{"claim":{"session":"ses_legion-208_implementer","state":"suspended","pluginContract":48}}}}},` +
-		`"strandedClaims":[{"issue":"LEGION-208","role":"implementer","state":"suspended"}]}`
-	claims := []api.OperatorClaim{
-		{Token: "legion-legion-legion-208-architect", Issue: "LEGION-208", Role: "architect", State: "ready", PluginContract: 48},
-		{Token: "legion-legion-legion-208-implementer", Issue: "LEGION-208", Role: "implementer", State: "suspended", SuspendedBy: "released", PluginContract: 48},
-	}
-	var mu sync.Mutex
-	pages := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path != claimsRoute {
-			_, _ = w.Write([]byte(served))
-			return
-		}
-		if r.Header.Get("Authorization") != "Bearer operator-token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		mu.Lock()
-		pages++
-		mu.Unlock()
-		answer := api.OperatorClaims{Claims: claims[:1], Next: string(claims[0].Token)}
-		if r.URL.Query().Get("after") == string(claims[0].Token) {
-			answer = api.OperatorClaims{Claims: claims[1:]}
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	}))
-	defer server.Close()
-	t.Chdir(t.TempDir())
-	t.Setenv("LEGION_ISSUE", "")
-	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	var out, errb bytes.Buffer
-	args := []string{"legion", "state", "--operator-token-file", writeFile(t, "operator-token", "operator-token\n")}
-	if code := run(context.Background(), args, &out, &errb); code != 0 {
-		t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-	}
-	if want := "released, woken over ten minutes ago and the pod never came back LEGION-208 implementer"; !strings.Contains(out.String(), want) {
-		t.Fatalf("legion state printed %q, want the released claim named from the list's second page: %q", out.String(), want)
-	}
-	if pages != 2 {
-		t.Errorf("legion state read %d pages of the list, want both", pages)
+func TestClaimsRetryFailedReadsLegacyState(t *testing.T) {
+	t.Parallel()
+	const failed = "legion-legion-legion-209-implementer"
+	const retryPath = "/legion/v1/operator/claims/" + failed + "/retry"
+	for _, tc := range []struct {
+		name, extra, wantError string
+	}{
+		{name: "legacy suspension"},
+		{name: "unknown claim field", extra: `,"unrecognized":true`, wantError: `unknown field "unrecognized"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var seen []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Method+" "+r.URL.RequestURI())
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == claimsRoute:
+					_, _ = w.Write([]byte(`{"claims":[` +
+						`{"token":"legion-legion-legion-208-architect","state":"working"` + tc.extra + `,"suspensionHeld":true,"suspensionHeldBy":"operator"},` +
+						`{"token":"` + failed + `","state":"failed"},` +
+						`{"token":"legion-legion-legion-210-tester","state":"queued"},` +
+						`{"token":"legion-legion-legion-211-architect","state":"suspended","suspendedBy":"released"}]}`))
+				case r.Method == http.MethodPost && r.URL.Path == retryPath:
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"token":"` + failed + `","state":"launching"}`))
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			parsed, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, out, errb := claimsAgainst(t, parsed.Port(), "retry", "--failed")
+			mu.Lock()
+			got := slices.Clone(seen)
+			mu.Unlock()
+			want := []string{"GET /legion/v1/operator/claims?limit=1000"}
+			if tc.wantError == "" {
+				want = append(want, "POST "+retryPath)
+				if code != 0 || errb != "" || !strings.HasPrefix(out, failed+" ") {
+					t.Errorf("retry --failed exited %d; stdout %q, stderr %q; want success for %s", code, out, errb, failed)
+				}
+			} else if code != 1 || out != "" || !strings.Contains(errb, tc.wantError) {
+				t.Errorf("retry --failed exited %d; stdout %q, stderr %q; want refusal naming %s", code, out, errb, tc.wantError)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("retry --failed sent %q, want %q", got, want)
+			}
+		})
 	}
 }

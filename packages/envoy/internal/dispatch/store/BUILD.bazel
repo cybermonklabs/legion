@@ -7,6 +7,27 @@ ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
 
+# keep
+RANKERS = {
+    "postgres": (
+        "store_bm25_ranker_test",
+        [
+            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
+            "TestAMoveIsReadFromItsRecordAlone",
+        ],
+    ),
+    "postgres17": (
+        "store_builtin_ranker_test",
+        [
+            "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
+            "TestTheRepackLineNamesOnlyVersionsBelow170",
+        ],
+    ),
+}
+
+# keep
+_READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -20,7 +41,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
@@ -28,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
@@ -50,7 +71,11 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values()),
+        anchored(ISOLATED.values() + _READS_REST_ON + [
+            test
+            for _, tests in RANKERS.values()
+            for test in tests
+        ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -67,7 +92,6 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql",
@@ -76,6 +100,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
@@ -110,6 +135,7 @@ go_test(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
@@ -121,6 +147,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
@@ -165,6 +192,41 @@ go_test(
         tools = ["postgresql"],
     )
     for name, test in ISOLATED.items()
+]
+
+# keep
+go_test_part(
+    name = "store_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        services = [service],
+        shared = service == "postgres",
+        tags = ["cpu:3"],
+    )
+    for service, (name, tests) in RANKERS.items()
 ]
 
 # keep
