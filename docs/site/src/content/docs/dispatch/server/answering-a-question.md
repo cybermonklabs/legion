@@ -7,7 +7,9 @@ The model the server answers with is the command bar's model group, the `DISPATC
 `GET /api/v1/going/capability` answers `{"model_configured": <bool>, "answer": {"configured": <bool>, "model": <id>}}`, naming the group's model so an operator compares deployments, and `GET /api/v2/settings/text-model` answers `{"model_configured": <bool>}` alone; neither names an endpoint or a credential.
 
 `POST /api/v2/going-requests` takes a question and the project to ask it of, records the run and answers `201` with it.
-The answer arrives on `GET /api/v2/going-requests/{id}/stream` as server-sent events. Each frame carries `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`), and `data:` that frame's own JSON. The server and the web app share the vocabulary in `packages/contracts/src/going.ts`.
+The answer arrives on `GET /api/v2/going-requests/{id}/stream` as server-sent events.
+Each frame carries `id:` its sequence, `event:` its name (`text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, `error`), and `data:` that frame's own JSON.
+The server and the web app share the vocabulary in `packages/contracts/src/going.ts`.
 The two are separate requests because the server wraps this keyed `POST` in its [idempotency layer](/legion/dispatch/server/keyed-writes/) and that layer holds a whole answer rather than streaming it, and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.
@@ -33,12 +35,20 @@ A time link inside another link's words is reduced to its words and counted in `
 When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
-A run has at most 20 minutes from its `POST`. Each server runs at most 32 short answers at once. A new question supersedes the same person's earlier answer across servers. The next model call waits until the earlier call releases its database lease.
-`PUT /api/v2/going-requests/{id}/cancellation` stops the caller's answer, even if another server runs it. Repeating it returns the first cancellation time and does not replace the ending.
-On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`. If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
-Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`. Before sending frames, the stream checks the caller's current access to each of those items, cited or not. If the caller can no longer read one, the stream withdraws the answer, including its prose and links.
+A run has at most 20 minutes from its `POST`.
+Each server runs at most 32 short answers at once.
+A new question supersedes the same person's earlier answer across servers.
+The next model call waits until the earlier call releases its database lease.
+`PUT /api/v2/going-requests/{id}/cancellation` stops the caller's answer, even if another server runs it.
+Repeating it returns the first cancellation time and does not replace the ending.
+On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`.
+If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
+Before the model's first call, Dispatch records each item it gives the model in `going_request_sources`.
+Before sending frames, the stream checks the caller's current access to each of those items, cited or not.
+If the caller can no longer read one, the stream withdraws the answer, including its prose and links.
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
-then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
+then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody:
+its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
 The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;
 a run with no node yet gets its node from its row first and is stated `gone` with it, and the sweep states `gone` too the node of a run whose rows a process of the release before deleted an hour old during a roll or after a rollback, as `envoy-dispatch backfill-graph-store` does.
 A frame of a run the sweep removed finds no run and stores nothing.

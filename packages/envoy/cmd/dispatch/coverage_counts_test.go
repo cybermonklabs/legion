@@ -14,19 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	coverageFilledLine     = `msg="dispatch embedqueue: coverage counts filled"`
-	coverageRecountedLine  = `msg="dispatch embedqueue: coverage counts recounted"`
-	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
-)
+const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
 
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
@@ -93,9 +87,9 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-func requireHeld(t *testing.T, hold pgx.Tx, what string) {
+func requireRecountHeld(t *testing.T, hold pgx.Tx) {
 	t.Helper()
-	t.Logf("waiting for the server's %s to wait on the hold", what)
+	t.Log("waiting for the server's recount to wait on the hold")
 	storetest.WaitForLockWaiters(t, hold, 1)
 }
 
@@ -136,12 +130,8 @@ func requireCoverageRefused(t *testing.T, server coverageServer, code, mention s
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusServiceUnavailable ||
-		refusal.Code != code || refusal.Error == "" || !strings.Contains(refusal.Error, mention) {
-		want := "a non-empty error"
-		if mention != "" {
-			want = fmt.Sprintf("an error naming %q", mention)
-		}
-		t.Fatalf("the coverage route answers %s, want 503 %s with %s", answer, code, want)
+		refusal.Code != code || !strings.Contains(refusal.Error, mention) {
+		t.Fatalf("the coverage route answers %s, want 503 %s with an error naming %q", answer, code, mention)
 	}
 }
 
@@ -243,15 +233,6 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 	})
 }
 
-func filled(t *testing.T, database *store.Store) bool {
-	t.Helper()
-	var done bool
-	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from search_coverage_filled)`).Scan(&done); err != nil {
-		t.Fatalf("read search_coverage_filled: %v", err)
-	}
-	return done
-}
-
 var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_DEV_SIGNIN":              "1",
 	"DISPATCH_DEV_EMBEDDER":            "1",
@@ -261,7 +242,7 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
 }}
 
-func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
+func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
 		name, host string
@@ -273,126 +254,47 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			hold := coverageHold(t, database, "components")
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
 			server := coverageServer{process, run.host}
-			requireHeld(t, hold, "fill")
+			requireRecountHeld(t, hold)
 			requireHealthy(t, process)
-			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
-			if filled(t, database) {
-				t.Fatal("the fill ended while it was held")
+			answer := server.coverage(t)
+			var kept model.SearchCoverage
+			if err := json.Unmarshal(answer.body, &kept); err != nil || answer.status != http.StatusOK ||
+				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
+				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
+			}
+			if process.logged(coverageRecountedLine) {
+				t.Fatal("the recount ended while it was held")
 			}
 
 			endHold(t, hold)
-			testwait.Eventually(t, "the released fill to commit its completion marker", func() bool {
-				return filled(t, database)
-			})
+			process.awaitLog(t, coverageRecountedLine)
 			requireCoverageIsMains(t, server, database)
 		})
 	}
 }
 
-func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
+func TestARecountCutOffByAStopRunsAgainAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
+	// With no count kept, only a recount can make the route's counts main's again.
+	if _, err := database.Pool.Exec(context.Background(), `truncate search_coverage_counts, search_coverage_deltas`); err != nil {
+		t.Fatalf("empty the kept counts: %v", err)
+	}
 	hold := coverageHold(t, database, "components")
 	first := startDispatchProcess(t, database.Pool.Config().ConnString())
 	first.waitHealthy(t)
-	requireHeld(t, hold, "fill")
+	requireRecountHeld(t, hold)
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
-	if first.logged(coverageFilledLine) || filled(t, database) {
-		t.Fatalf("a fill cut off by a stop recorded its end:\n%s", first.Output.String())
+	if first.logged(coverageRecountedLine) {
+		t.Fatalf("a recount cut off by a stop logged its end:\n%s", first.Output.String())
 	}
 	endHold(t, hold)
 
 	second := startDispatchProcess(t, database.Pool.Config().ConnString())
 	second.waitHealthy(t)
-	second.awaitLog(t, coverageFilledLine)
-	if !filled(t, database) {
-		t.Fatal("the next start's fill ended and left done_at unset")
-	}
+	second.awaitLog(t, coverageRecountedLine)
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
-}
-
-func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
-	t.Parallel()
-	database := coverageDatabase(t)
-	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
-		t.Fatalf("fill the counts before the start: %v", err)
-	}
-	hold := coverageHold(t, database, "components")
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	server := coverageServer{dispatchProcess: process}
-	process.waitHealthy(t)
-	requireHeld(t, hold, "recount")
-	requireHealthy(t, process)
-	if answer := server.coverage(t); answer.status != http.StatusOK {
-		t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the kept counts", answer)
-	}
-	if process.logged(coverageRecountedLine) {
-		t.Fatal("the recount ended while it was held")
-	}
-
-	endHold(t, hold)
-	process.awaitLog(t, coverageRecountedLine)
-	if process.logged(coverageFilledLine) {
-		t.Errorf("a start on filled counts filled them:\n%s", process.Output.String())
-	}
-	requireCoverageIsMains(t, server, database)
-}
-
-const coverageFillTestBackoff = 100 * time.Millisecond
-
-func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	line := process.logLines(coverageFillFailedLine)[0]
-	retryIn, found := horizontest.Field(line, "retryIn")
-	if !found {
-		t.Fatalf("the first failed fill logged no retryIn: %s", line)
-	}
-	retry, err := time.ParseDuration(retryIn)
-	if err != nil {
-		t.Fatalf("read retryIn from the first failed fill: %v\n%s", err, line)
-	}
-	if retry > coverageFillTestBackoff {
-		t.Fatalf("the first failed fill logged retryIn=%s, want at most %s:\n%s", retry, coverageFillTestBackoff, line)
-	}
-}
-
-func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
-	t.Parallel()
-	database := coverageDatabase(t)
-	hold := coverageHold(t, database, "components")
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1",
-		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":  coverageFillTestBackoff.String(),
-	}})
-	process.waitHealthy(t)
-	process.awaitLog(t, coverageFillFailedLine, "fill was made to fail")
-	requireFirstCoverageFillRetry(t, process)
-	requireHealthy(t, process)
-	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
-
-	endHold(t, hold)
-	process.awaitLog(t, coverageFilledLine)
-	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
-}
-
-func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
-	t.Parallel()
-	database := coverageDatabase(t)
-	hold := coverageHold(t, database, "components")
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s",
-		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": coverageFillTestBackoff.String(),
-	}})
-	process.waitHealthy(t)
-	process.awaitLog(t, coverageFillFailedLine, "timed_out=true")
-	requireFirstCoverageFillRetry(t, process)
-	requireHealthy(t, process)
-	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
-
-	endHold(t, hold)
-	process.awaitLog(t, coverageFilledLine)
-	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
@@ -401,7 +303,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageFilledLine)
+	process.awaitLog(t, coverageRecountedLine)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection that holds the counts lock: %v", err)
@@ -427,7 +329,7 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageFilledLine)
+	process.awaitLog(t, coverageRecountedLine)
 	coverageHold(t, database, "search_coverage_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }

@@ -1,0 +1,13 @@
+# nats-layout-fanout-wake-dropped: the first hold crosses no public Legion wake from the fan-out account, whose fixture writer the family table names for it.
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -335,7 +335,6 @@
+ 	b.service(holder(liveness), FanoutAccount, jsAPI+"STREAM.MSG.GET."+liveness, Response{})
+ 	b.service(holder(fanoutStream), FanoutAccount, jsAPI+"DIRECT.GET."+fanoutStream, streamedResponse)
+ 	b.service(holder(native.MailboxStream), FanoutAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+-	b.service(holder(bus.Stream), FanoutAccount, contracts.LegionWakeSubject("*"), Response{})
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 
+ 	// ROLE: the readiness get of fan-out's state, and nothing else of it, and the mailbox stream's

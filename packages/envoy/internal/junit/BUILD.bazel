@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "junit",
+    srcs = [
+        "junit.go",
+        "namespaces.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/junit",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "junit_test",
+    size = "small",
+    srcs = ["elements_test.go"],
+    embed = [":junit"],
+)

@@ -48,6 +48,8 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func claimWritten(_ bool, err error) error { return err }
+
 func issueFixture(key string) Issue {
 	parent := "LEGION-200"
 	return Issue{

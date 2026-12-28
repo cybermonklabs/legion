@@ -52,22 +52,16 @@ type recordedAddress struct {
 func (r *Runtime) environmentAddresses(role claim.Role, enrolled bool) []handedAddress {
 	addresses := slices.DeleteFunc(r.handedAddresses(enrolled), func(a handedAddress) bool { return a.name == connectFlag })
 	if role == claim.RoleController {
-		addresses = append(addresses,
-			handedAddress{slackChannelsVariable, r.slackChannelsValue()},
-			handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
+		addresses = append(addresses, handedAddress{runtime.RoleProfileVariable, runtime.RebuiltRoleProfile})
 	}
 	return addresses
-}
-
-func (r *Runtime) slackChannelsValue() string {
-	return strings.Join(r.controllerSlackChannels, ",")
 }
 
 func (r *Runtime) addressName(a handedAddress) string {
 	switch a.name {
 	case "ENVOY_NATS_URL":
 		return namedNATSURLs(r.natsURLs)
-	case slackChannelsVariable, runtime.RoleProfileVariable:
+	case runtime.RoleProfileVariable:
 		if a.value == "" {
 			return "(none)"
 		}

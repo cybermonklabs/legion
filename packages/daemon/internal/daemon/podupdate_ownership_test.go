@@ -10,7 +10,6 @@ import (
 type ownershipRow struct {
 	name  string
 	group []supervise.Claim
-	held  bool
 	want  podOwnership
 	pod   string
 }
@@ -23,18 +22,16 @@ func TestEachWayTheWalkOwnsAPodIsWalkOwnsPodsAnswer(t *testing.T) {
 	inPod := func(pod string) supervise.Claim { return supervise.Claim{Locator: locator(pod)} }
 	rows := []ownershipRow{
 		{name: "no claim records a pod", group: []supervise.Claim{{}}, want: walkOwnsNoPod},
-		{name: "the claims record two pods", group: []supervise.Claim{inPod("pod-a"), inPod("pod-b")}, held: true, want: walkOwnsSplitPods},
-		{name: "a claim records a process in the pod", group: []supervise.Claim{{}, inPod("pod-a")}, held: true,
+		{name: "the claims record two pods", group: []supervise.Claim{inPod("pod-a"), inPod("pod-b")}, want: walkOwnsSplitPods},
+		{name: "a claim records a process in the pod", group: []supervise.Claim{{}, inPod("pod-a")},
 			want: walkOwnsRecordedPod, pod: "pod-a"},
 		{name: "a claim's launch waits on the pod", group: []supervise.Claim{{AwaitsPod: locator("pod-a")}},
 			want: walkOwnsRecordedPod, pod: "pod-a"},
 		{name: "a round is open over a pod no claim records", group: []supervise.Claim{{UpdateRound: supervise.PodRound("pod-gone")}},
-			held: true, want: walkOwnsPodlessRound},
-		{name: "a pause's hold keeps a pod no claim records", group: []supervise.Claim{{}}, held: true, want: walkOwnsHeldPod},
-		{name: "a pause's hold keeps a pod with no live claim", held: true, want: walkOwnsHeldPod},
+			want: walkOwnsPodlessRound},
 	}
 	for _, row := range rows {
-		if got, pod := walkOwnsPod(row.group, row.held); got != row.want || pod != row.pod {
+		if got, pod := walkOwnsPod(row.group); got != row.want || pod != row.pod {
 			t.Errorf("%s: walkOwnsPod answers %d with the pod %q, want %d with the pod %q", row.name, got, pod, row.want, row.pod)
 		}
 	}

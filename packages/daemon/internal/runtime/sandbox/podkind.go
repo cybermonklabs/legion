@@ -125,7 +125,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		err = r.takeAgentSlots(reading, l, planned)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once they read again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and the start of such an agent waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	if err := r.takeClaimSlots(ctx, l); err != nil {
@@ -153,7 +153,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || c.State == supervise.StateRetired {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -259,7 +259,11 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 			ClaimName: IssueClaimName(l.spec.Claim),
 		}}
 	}
-	return nil, ephemeralDisk(r.diskSpec(l))
+	disk := r.diskSpec(l)
+	if l.blockWork() != nil {
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+	}
+	return nil, ephemeralDisk(disk)
 }
 
 func ephemeralDisk(spec corev1.PersistentVolumeClaimSpec) corev1.VolumeSource {

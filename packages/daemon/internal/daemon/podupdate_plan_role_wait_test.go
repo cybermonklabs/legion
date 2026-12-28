@@ -52,7 +52,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 				t.Fatalf("create the claim of %s: %v", implementer, err)
 			}
 			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
 				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
 				t.Fatal(err)
@@ -174,12 +174,17 @@ func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
 				}
 				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
 			}
+			rig.s.reviewRolePods = newSupervision(rig.s.cfg, quietLogger(), rig.s.plan, rig.s.runtime, rig.sup, nil, nil).reviewRolePods
+			rig.s.holdReviewDeliveries(rig.sup)
 			if tc.launched != "" {
 				rig.sweepsSettled(2)
 				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
 				typ.Store(stepplan.TypeReview)
 				rig.clock.advance(time.Minute)
 			}
+			rig.sweepsSettled(1)
+			rig.wantNoRound("a sweep while no delivery to the critic is held")
+			heldDelivery(t, rig, rig.claimOf("critic"), outboxHoldSource(1), "a delivery")
 			rig.sweepsSettled(1)
 			reason, lacks := sandboxContracts().ReviewRolesGap(made, "critic")
 			if !lacks {
@@ -207,7 +212,7 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 		drift  func(*podUpdateRig)
 	}{
 		{"by claim", readyWorker(claim.RoleImplementer), func(r *podUpdateRig) { r.driftsBy(image) }},
-		{"by issue", suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator), func(r *podUpdateRig) {
+		{"by issue", queuedRole(claim.RoleImplementer), func(r *podUpdateRig) {
 			r.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			r.rt.ScriptIssuePodDrift(podUpdateIssue, image)
 		}},
@@ -270,7 +275,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	if row.ID != keyed {
 		t.Fatalf("the start of the checker queued on the issue is row %d, want the keyed agent's start, row %d", row.ID, keyed)
 	}
-	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
+	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 		t.Fatalf("the try of the keyed agent's start answered %v, want a wait for the pod that tells nobody", err)
 	}

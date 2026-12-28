@@ -170,7 +170,10 @@ _lean_object_aspect = aspect(
 
 def _lean_archive_impl(ctx):
     archive = ctx.actions.declare_file(ctx.label.name + ".a")
-    llvm_ar = _toolchain_file(ctx.attr.toolchain[DefaultInfo].files.to_list(), "/bin/llvm-ar")
+    toolchain = ctx.attr.toolchain[DefaultInfo].files.to_list()
+    llvm_ar = _toolchain_file(toolchain, "/bin/llvm-ar")
+    lib_dir = llvm_ar.dirname[:-len("/bin")] + "/lib"
+    shared_libraries = [f for f in toolchain if f.dirname == lib_dir and ".so" in f.basename]
     objects = ctx.attr.module[LeanObjectsInfo].objects
     args = ctx.actions.args()
     args.add("rcs", archive)
@@ -179,7 +182,7 @@ def _lean_archive_impl(ctx):
     ctx.actions.run(
         executable = llvm_ar,
         arguments = [args],
-        inputs = objects,
+        inputs = depset(shared_libraries, transitive = [objects]),
         outputs = [archive],
         mnemonic = "LeanArchive",
         progress_message = "Archiving %{label}",
@@ -202,8 +205,8 @@ def _lean_link_impl(ctx):
     include = _toolchain_file(files, "/include/lean/lean.h").dirname[:-len("/lean")]
     headers = [f for f in files if f.path.startswith(include + "/lean/")]
     group = [ctx.file.archive] + [_toolchain_file(files, "/lib/lean/" + name) for name in ["libInit.a", "libleanrt.a"]]
-    runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libgmp.a", "libuv.a"]]
-    glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "librt.so"]]
+    runtime = [_toolchain_file(files, "/lib/" + name) for name in ["libc++.a", "libc++abi.a", "libunwind.a", "libgmp.a", "libuv.a"]]
+    glibc = [_toolchain_file(files, "/lib/glibc/" + name) for name in ["libpthread.so", "libdl.so", "librt.so"]]
     autolink = []
     for source in glibc:
         lib = ctx.actions.declare_file(ctx.label.name + "_autolink/" + source.basename)

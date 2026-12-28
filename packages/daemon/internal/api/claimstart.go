@@ -21,16 +21,20 @@ import (
 )
 
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
-	if supervise.FailedOrRetired(c.State) {
-		if isPhaseWorker(c.Role) {
+	forgot := ""
+	if supervise.RunsNothingState(c.State) {
+		if isPhaseWorker(c.Role) || fresh {
 			ctx, decided := s.decision(r, token)
-			err := m.ForgetLaunchFailures(ctx, string(by))
+			left, err := m.PrepareAskedRetry(ctx, by, fresh)
 			decided()
 			if err != nil {
-				s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
+				s.operationFailure(w, r, by, "retry", token, err)
 				return 0, "", false, false
+			}
+			if forgot = left; forgot != "" {
+				s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", forgot)
 			}
 		}
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
@@ -200,12 +204,12 @@ func (w slotWait) runs(token claim.Token) string {
 }
 
 func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
 	switch {
 	case stopping != "":
 		return s.refusedAfterTheForget(w, r, m, token, forgot, stopping, func() { s.refuse(w, r, http.StatusServiceUnavailable, stopping) })
-	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
+	case underWay:
 		return http.StatusAccepted, "", true, true
 	case err != nil && !refusedByTheMachine(err):
 		s.operationFailure(w, r, by, "retry", token, failedAfterTheForget(err, token, forgot))
@@ -218,7 +222,7 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError
-	return errors.As(err, &refused) || holdRefusal(err) || errors.Is(err, wait.ErrWaiting)
+	return errors.As(err, &refused) || errors.Is(err, wait.ErrWaiting)
 }
 
 func failedAfterTheForget(err error, token claim.Token, forgot string) error {
@@ -251,18 +255,4 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 		"claim", token, "session", forgot, "state", state, "refusal", refusal)
 	return http.StatusOK, fmt.Sprintf("%s left its recorded session %s behind for a fresh session, and its start was refused: %s. It is %s now, with no session recorded; %s",
 		token, forgot, refusal, state, showsItsState), false, true
-}
-
-func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
-	by supervise.SuspendSource) error {
-	if s.beforeForgetSessionHandle != nil {
-		s.beforeForgetSessionHandle()
-	}
-	ctx, decided := s.decision(r, token)
-	defer decided()
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {
-		return err
-	}
-	s.log.Info("api: a fresh session left the claim's recorded session behind", "claim", token, "session", session)
-	return nil
 }

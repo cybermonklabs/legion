@@ -8,16 +8,17 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
+func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, reason string, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
 	for _, target := range targets {
 		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason}); err != nil {
+			Generation: issue.Generation, Reason: reason, CutsTurn: cutsTurn}); err != nil {
 			return err
 		}
 	}
@@ -194,6 +195,15 @@ func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow
 func StepWorker(project, issue string, step record.RunningStep, runs []record.Run) (claim.Token, error) {
 	run, open := record.RunOfStep(runs, issue, step)
 	return record.RunWorker(project, issue, step.Role, run, open)
+}
+
+func WorksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
+	run, ran := record.RunOfStep(runs, issue.Key, step)
+	if ran && run.Ref.Generation() != issue.Generation {
+		ran = false
+	}
+	worker, err := record.RunWorker(c.Project, c.Issue, step.Role, run, ran)
+	return err == nil && worker == c.Token
 }
 
 func roleWorkers(project, issue string, role claim.Role, runs []record.Run) ([]claim.Token, error) {
