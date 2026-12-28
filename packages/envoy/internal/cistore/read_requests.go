@@ -554,13 +554,16 @@ func (a readAsk) dueBetween(from, to int64) bool {
 	return ok && due.at <= to
 }
 
-// owedRead is one ask a pass owes Dispatch (askOwedReads): its head, the ask's count and rule, the
-// due a read must start at or after to serve it (readAsk.owedAt), 0 on today's schedule, and the
-// count and time of the asks before it, which a failed write of its request puts back.
+// owedRead is one ask a pass owes Dispatch (askOwedReads): its head, the ask's count, time and
+// rule, the due a read must start at or after to serve it (readAsk.owedAt), 0 on today's schedule,
+// and the count and time of the asks before it, which a failed write of its request puts back. The
+// ask's count and time (asks, lastAt) name it in the loop's asks: askOwedReads changes an ask only
+// while it is still the one the pass owed.
 type owedRead struct {
 	key       string
 	head      contracts.CIHead
 	asks      int
+	lastAt    int64
 	why       readReason
 	owed      int64
 	priorAsks int
@@ -618,7 +621,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) (int64
 			asIfServed.served(now)
 			ask.nextAt = asIfServed.next()
 		}
-		read.asks = ask.asks
+		read.asks, read.lastAt = ask.asks, ask.lastAt
 		z.owedReads = append(z.owedReads, read)
 	}
 	z.reads[key] = ask
@@ -646,7 +649,7 @@ func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, n
 			z.store.readAsks.Inc(read.why.String(), readAskFailed)
 			logger.Warn("checks read request not written", append(fields, slog.String("error", err.Error()))...)
 			z.mu.Lock()
-			if ask, held := z.reads[read.key]; held && ask.asks == read.asks && ask.lastAt == now {
+			if ask, held := z.reads[read.key]; held && ask.asks == read.asks && ask.lastAt == read.lastAt {
 				// No request of this ask is known in the bucket, so it served no due: the ask is
 				// undone, and asked again a minute later.
 				ask.asks, ask.lastAt = read.priorAsks, read.priorAt
@@ -658,7 +661,7 @@ func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, n
 			continue
 		}
 		z.mu.Lock()
-		if ask, held := z.reads[read.key]; held && ask.dues != nil && ask.asks == read.asks && ask.lastAt == now {
+		if ask, held := z.reads[read.key]; held && ask.dues != nil && ask.asks == read.asks && ask.lastAt == read.lastAt {
 			ask.served(askedAt)
 			ask.nextAt = ask.next()
 			z.reads[read.key] = ask
