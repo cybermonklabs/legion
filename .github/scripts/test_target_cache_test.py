@@ -166,6 +166,89 @@ class TestTargetSharedCache(unittest.TestCase):
         (self.tested / "input").write_text("modified source")
         self.command("check", "--tested-checkout", self.tested, "--output", self.output, succeeds=False)
 
+    def write_test_result(self, *, xml, exit_code=0, cached=False, include_result=True):
+        logs = self.root / "testlogs"
+        report_dir = logs / "example" / "proof_test"
+        report_dir.mkdir(parents=True)
+        test_log = report_dir / "test.log"
+        test_log.write_text("test runner output\n")
+        outputs = [{"name": test_log.name, "uri": test_log.as_uri()}]
+        if xml is not None:
+            report = report_dir / "test.xml"
+            report.write_text(xml)
+            outputs.append({"name": report.name, "uri": report.as_uri()})
+        status = "PASSED" if exit_code in (None, 0) else "FAILED"
+        target = {"label": LABEL, "configuration": {"id": "fixture"}}
+        attempt = {**target, "run": 1, "shard": 1, "attempt": 1}
+        events = [
+            {"id": {"started": {}}, "started": {"command": "test"}},
+            {"id": {"buildMetadata": {}}, "buildMetadata": {"metadata": {
+                "COMMIT_SHA": self.tested_sha, "WORKFLOW_COMMIT_SHA": self.workflow_sha,
+            }}},
+            {"id": {"targetCompleted": target}, "completed": {"success": True},
+             "children": [{"testResult": attempt}]},
+            {"id": {"testSummary": target}, "testSummary": {
+                "overallStatus": status, "totalRunCount": 1, "totalNumCached": int(cached),
+            }},
+        ]
+        if include_result:
+            events.append({"id": {"testResult": attempt}, "testResult": {
+                "status": status, "executionInfo": {"strategy": "linux-sandbox"},
+                "cachedLocally": cached, "testActionOutput": outputs,
+            }})
+        events.append({"id": {"buildFinished": {}}, "finished": {
+            "exitCode": {"code": exit_code or 0},
+        }, "lastMessage": True})
+        (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+        (self.output / "testlogs-path").write_text(str(logs) + "\n")
+        (self.output / "bazel.log").write_text("bazel test output\n")
+        if exit_code is not None:
+            (self.output / "bazel-exit-code").write_text(f"{exit_code}\n")
+
+    def test_collector_distinguishes_execution_from_required_report(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        skipped = (
+            '<testsuite tests="2" skipped="1"><testcase name="TestAssertion"/>'
+            '<testcase classname="suite" name="TestNeedsFixture"><skipped message="missing fixture"/>'
+            '</testcase></testsuite>'
+        )
+        wrapper = (
+            '<testsuites><testsuite name="wrapper"><testcase name="wrapper"/>'
+            '<system-out>Generated test.log (if the file is not UTF-8, then this may be unreadable):'
+            '</system-out></testsuite></testsuites>'
+        )
+        for case, xml, command_status, cached, has_result, execution, accepted, count, failure in (
+            ("real report", native, 0, False, True, "passed", True, 1, None),
+            ("required skipped case", skipped, 0, False, True, "passed", False, None, "reports skipped"),
+            ("missing report", None, 0, False, True, "passed", False, None, "missing or nonlocal test.xml"),
+            ("failed command", native, 3, False, True, "failed", False, None, "did not exit successfully"),
+            ("cached result", native, 0, True, True, "unverified", False, None, "reused, not executed"),
+            ("wrapper with execution", wrapper, 0, False, True, "passed", True, None, None),
+            ("wrapper without result", wrapper, 0, False, False, "unverified", False, None, "missing announced"),
+            ("missing command receipt", native, None, False, True, "unverified", False, None, "missing Bazel command result"),
+        ):
+            with self.subTest(case):
+                self.root = fixtures / case
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
+                result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                           succeeds=accepted)
+                proof = json.loads((self.output / "proof.json").read_text())
+                self.assertEqual(proof.get("execution_status"), execution)
+                self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
+                self.assertEqual(proof["cases"], {LABEL: count} if count is not None else {})
+                if failure:
+                    self.assertIn(failure, result.stderr)
+                if xml == skipped:
+                    row, = proof["xml_skips"]
+                    self.assertEqual(row["label"], LABEL)
+                    self.assertEqual(row["cases"], [{"name": "TestNeedsFixture", "classname": "suite"}])
+                    self.assertEqual((self.output / row["report"]).read_text(), skipped)
+                else:
+                    self.assertEqual(proof["xml_skips"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
