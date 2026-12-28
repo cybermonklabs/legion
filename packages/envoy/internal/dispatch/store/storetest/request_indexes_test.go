@@ -253,6 +253,8 @@ func TestTheIndexCheckGivesAReasonForEachTextThatItSkips(t *testing.T) {
 		{"-- a comment; of its own line\nSET LOCAL lock_timeout = '1;s' -- and one at the end", []string{"set"}},
 		{"savepoint kept; set local statement_timeout = 5;", []string{"savepoint", "set"}},
 		{"/* only */ -- comments", []string{"no command"}},
+		{"fetch forward 500 from listed", []string{"fetch"}},
+		{"declare listed no scroll cursor for select 1", nil},
 		{"-- a comment\nselect 1 -- and one at the end", nil},
 		{"set local statement_timeout = 5; select 1", nil},
 		{"vacuum", nil},

@@ -2010,7 +2010,7 @@ func (p *Pool) beginAttempt(ctx context.Context, settings *viewerSettings, optio
 		request.viewerContext, request.viewer = viewerContext, viewer
 	}
 	if settings != nil {
-		if err := observeRequestViewer(ctx, tx, beginSQL(options)); err != nil {
+		if err := observeRequestViewer(ctx, tx, settings.form, beginSQL(options)); err != nil {
 			rollbackBounded(ctx, tx)
 			return nil, err
 		}

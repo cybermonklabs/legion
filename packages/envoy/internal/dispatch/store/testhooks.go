@@ -105,10 +105,12 @@ func WithoutInsertStepForTest(table string) string {
 		execute function public.` + table + `_row_security_propagate()`
 }
 
-// RequestViewerStateForTest is the database role and viewer for one request operation.
+// RequestViewerStateForTest is the database role and viewer for one request operation. Owner is whether the store sent it
+// as the tables' owner, under an owner rule that its route declares.
 type RequestViewerStateForTest struct {
 	SQL     string
 	Role    string
+	Owner   bool
 	Viewer  Viewer
 	Queryer Queryer
 }
@@ -140,7 +142,7 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	return state, nil
 }
 
-func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
+func observeRequestViewer(ctx context.Context, q Queryer, form settingsForm, sql string) error {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
 		return nil
@@ -149,7 +151,7 @@ func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
 	if err != nil {
 		return err
 	}
-	state.Queryer = q
+	state.Owner, state.Queryer = form == asOwner, q
 	observe(ctx, state)
 	return nil
 }

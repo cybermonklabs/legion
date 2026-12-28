@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,56 +335,83 @@ func relationshipServiceOnly(route apiRoute) bool {
 func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 	t.Parallel()
 	t.Run("comparison-controls", relationshipWriteComparisonControls)
+	t.Run("role-controls", requestRoleControls)
+	t.Run("silent-route-controls", silentRouteControls)
+	t.Run("write-parts", relationshipWritePartsControl)
 	t.Run("every-mounted-read", func(t *testing.T) {
 		world := newDriveWorld(t)
-		pair := newAllPublicPairOn(t, world.rig.deps, world.raw)
-		drives := maps.Clone(readRowDrives)
-		maps.Copy(drives, getWriteDrives)
-		var names []string
-		for _, route := range relationshipDomainRoutes(t, pair.request.served) {
-			if route.Method != http.MethodGet {
-				continue
-			}
-			name := relationshipRouteName(route)
-			if _, found := drives[name]; !found {
-				t.Errorf("domain GET %s has no canonical read drive", name)
-				continue
-			}
-			names = append(names, name)
-		}
 		writer := world.brokerSend("the relationship writing credential", world.writer)
-		for _, name := range names {
-			t.Run(name, func(t *testing.T) {
-				drive := drives[name]
-				target := world.fill(t, drive.target)
-				baseline := pair.owner.serve(t, writer.request(t, target))
-				pair.owner.awaitWork(t)
-				request := pair.request.serve(t, writer.request(t, target))
-				pair.request.awaitWork(t)
-				if baseline.Code != max(http.StatusOK, drive.status) {
-					t.Fatalf("owner control %s answered %d %s, want %d", name, baseline.Code, baseline.Body.String(), max(http.StatusOK, drive.status))
-				}
-				if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
-					t.Error(difference)
-				}
+		for _, state := range []publicState{policiesOff, policiesOn} {
+			t.Run(state.name, func(t *testing.T) {
+				state.enter(t, world.raw)
+				pair := newPairWithBackends(t, world)
+				compareAllPublicReads(t, world, pair, writer, state, relationshipDomainRoutes(t, pair.request.served))
 			})
 		}
-		if len(names) == 0 {
-			t.Fatal("compared no mounted relationship GET")
-		}
 	})
-	t.Run("every-mounted-write", func(t *testing.T) {
-		for _, test := range relationshipSurfaceCases(t, &server{}) {
-			if test.route.Method == http.MethodGet {
-				continue
-			}
-			name := relationshipRouteName(test.route)
-			if test.step.Name != "" {
-				name += ": " + test.step.Name
-			}
-			t.Run(name, func(t *testing.T) { relationshipCompareWrite(t, test) })
+}
+
+// relationshipWriteParts keeps each part inside the time that CI gives a shard: the writes take about 800 seconds together.
+const relationshipWriteParts = 16
+
+func TestRelationshipWritesKeepEveryPublicCaller1(t *testing.T)  { relationshipCompareWrites(t, 1) }
+func TestRelationshipWritesKeepEveryPublicCaller2(t *testing.T)  { relationshipCompareWrites(t, 2) }
+func TestRelationshipWritesKeepEveryPublicCaller3(t *testing.T)  { relationshipCompareWrites(t, 3) }
+func TestRelationshipWritesKeepEveryPublicCaller4(t *testing.T)  { relationshipCompareWrites(t, 4) }
+func TestRelationshipWritesKeepEveryPublicCaller5(t *testing.T)  { relationshipCompareWrites(t, 5) }
+func TestRelationshipWritesKeepEveryPublicCaller6(t *testing.T)  { relationshipCompareWrites(t, 6) }
+func TestRelationshipWritesKeepEveryPublicCaller7(t *testing.T)  { relationshipCompareWrites(t, 7) }
+func TestRelationshipWritesKeepEveryPublicCaller8(t *testing.T)  { relationshipCompareWrites(t, 8) }
+func TestRelationshipWritesKeepEveryPublicCaller9(t *testing.T)  { relationshipCompareWrites(t, 9) }
+func TestRelationshipWritesKeepEveryPublicCaller10(t *testing.T) { relationshipCompareWrites(t, 10) }
+func TestRelationshipWritesKeepEveryPublicCaller11(t *testing.T) { relationshipCompareWrites(t, 11) }
+func TestRelationshipWritesKeepEveryPublicCaller12(t *testing.T) { relationshipCompareWrites(t, 12) }
+func TestRelationshipWritesKeepEveryPublicCaller13(t *testing.T) { relationshipCompareWrites(t, 13) }
+func TestRelationshipWritesKeepEveryPublicCaller14(t *testing.T) { relationshipCompareWrites(t, 14) }
+func TestRelationshipWritesKeepEveryPublicCaller15(t *testing.T) { relationshipCompareWrites(t, 15) }
+func TestRelationshipWritesKeepEveryPublicCaller16(t *testing.T) { relationshipCompareWrites(t, 16) }
+
+func relationshipCompareWrites(t *testing.T, part int) {
+	t.Parallel()
+	writes := 0
+	for _, test := range relationshipSurfaceCases(t, &server{}) {
+		if test.route.Method == http.MethodGet {
+			continue
 		}
-	})
+		writes++
+		if writes%relationshipWriteParts != part%relationshipWriteParts {
+			continue
+		}
+		name := relationshipRouteName(test.route)
+		if test.step.Name != "" {
+			name += ": " + test.step.Name
+		}
+		t.Run(name, func(t *testing.T) { relationshipCompareWrite(t, test) })
+	}
+	if writes < relationshipWriteParts {
+		t.Fatalf("the server mounts %d writes for %d parts", writes, relationshipWriteParts)
+	}
+}
+
+var relationshipWritePart = regexp.MustCompile(`(?m)^func TestRelationshipWritesKeepEveryPublicCaller(\d+)\(t \*testing\.T\) +\{ relationshipCompareWrites\(t, (\d+)\) \}$`)
+
+// relationshipWritePartsControl fails when a part has no test, since the writes of that part would go unsent.
+func relationshipWritePartsControl(t *testing.T) {
+	source, err := os.ReadFile("relationship_surface_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := map[string]bool{}
+	for _, entry := range relationshipWritePart.FindAllStringSubmatch(string(source), -1) {
+		if entry[1] == entry[2] {
+			declared[entry[2]] = true
+		}
+	}
+	for part := 1; part <= relationshipWriteParts; part++ {
+		if !declared[strconv.Itoa(part)] {
+			t.Errorf("no test sends the writes of part %d", part)
+		}
+	}
 }
 
 func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
@@ -412,9 +442,18 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 	public := map[string]*httptest.ResponseRecorder{}
 	writeKey := "relationship-write-" + uuid.NewString()
 	publicRows := map[string]map[string][]string{}
-	for _, unrelatedPrivate := range []bool{false, true} {
-		for _, caller := range []string{"full", "limited", "body-session"} {
-			t.Run(fmt.Sprintf("private=%t/%s", unrelatedPrivate, caller), func(t *testing.T) {
+	for _, world := range []struct {
+		name             string
+		state            publicState
+		unrelatedPrivate bool
+		callers          []string
+	}{
+		{policiesOff.name, policiesOff, false, []string{"full", "body-session"}},
+		{"private=false", policiesOn, false, []string{"full", "limited", "body-session"}},
+		{"private=true", policiesOn, true, []string{"full", "limited", "body-session"}},
+	} {
+		for _, caller := range world.callers {
+			t.Run(world.name+"/"+caller, func(t *testing.T) {
 				seedURL := url
 				if caller == "limited" {
 					seedURL = completedURL
@@ -422,16 +461,18 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 				baselineURL := storetest.CopyOf(t, seedURL)
 				requestURL := storetest.CopyOf(t, seedURL)
 				changes := map[bool]map[string][]string{}
+				roles := &requestRoles{}
 				serve := func(databaseURL string, asOwner bool) *httptest.ResponseRecorder {
 					database, err := store.Open(t.Context(), databaseURL)
 					if err != nil {
 						t.Fatal(err)
 					}
 					t.Cleanup(database.Pool.Close)
+					world.state.enter(t, database)
 					tour := newRouteTourOn(t, testServerOptions{store: database})
 					relationshipBindTour(seeded, tour)
 					request := relationshipCloneRequest(sending)
-					if unrelatedPrivate {
+					if world.unrelatedPrivate {
 						seedExec(t, database, "an unrelated private project", `update projects set owner = 'bob', visibility = 'private' where key = 'UNRELATED'`)
 					}
 					if caller == "limited" {
@@ -452,7 +493,11 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 						server = pair.owner
 					}
 					before := relationshipStoredRows(t, database)
-					answer := server.serve(t, tour.request(t, test.route, request, writeKey))
+					sent := tour.request(t, test.route, request, writeKey)
+					if !asOwner {
+						sent = roles.of(sent)
+					}
+					answer := server.serve(t, sent)
 					server.awaitWork(t)
 					answer, changes[asOwner] = relationshipNormalizeWrite(t, before, relationshipStoredChanges(t, before, relationshipStoredRows(t, database)), answer, test, request)
 					return answer
@@ -462,13 +507,16 @@ func relationshipCompareWrite(t *testing.T, test relationshipSurfaceCase) {
 				if caller == "full" && baseline.Code != test.step.Status {
 					t.Fatalf("authorized owner write answered %d %s, want %d", baseline.Code, baseline.Body.String(), test.step.Status)
 				}
+				if fault := roles.fault(test.route, request.Code, world.state.role); fault != "" {
+					t.Error(fault)
+				}
 				if difference := allPublicDifference(request, baseline, nil); difference != "" {
 					t.Error(difference)
 				}
 				relationshipSameStoredChanges(t, changes[false], changes[true])
 				for role, response := range map[string]*httptest.ResponseRecorder{"owner": baseline, "request": request} {
 					key := caller + "/" + role
-					if !unrelatedPrivate {
+					if !world.unrelatedPrivate {
 						public[key] = response
 						publicRows[key] = changes[role == "owner"]
 					} else {

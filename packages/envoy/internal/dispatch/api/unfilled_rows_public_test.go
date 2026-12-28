@@ -377,6 +377,7 @@ func eventDifferences(t *testing.T, unfilled, keyed *httptest.ResponseRecorder) 
 func TestEveryReadAnswersRowsWithoutKeysAsWithThem(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
+	policiesOn.enter(t, world.raw)
 	onIssue := world.values["ask"]
 	onDocument := idOf(t, "question on the project's document", world.as(t, "alice", http.MethodPost,
 		"/api/v1/artifacts/"+world.values["guide"]+"/asks", map[string]any{

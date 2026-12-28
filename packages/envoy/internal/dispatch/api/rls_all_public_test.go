@@ -51,11 +51,23 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
 	writer := world.brokerSend("the drive's writing token", world.writer)
-	pair := newAllPublicPair(t, world)
+	for _, state := range []publicState{policiesOff, policiesOn} {
+		t.Run(state.name, func(t *testing.T) {
+			state.enter(t, world.raw)
+			pair := newPairWithBackends(t, world)
+			compareAllPublicReads(t, world, pair, writer, state, pair.request.served.routes())
+		})
+	}
+}
+
+// compareAllPublicReads sends each GET row of routes to both servers of pair as writer. It wants one answer from the two,
+// and the state's role behind each statement of the request store.
+func compareAllPublicReads(t *testing.T, world *driveWorld, pair allPublicPair, writer driveSend, state publicState, routes []apiRoute) {
+	t.Helper()
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
-	var names []string
-	for _, route := range pair.request.served.routes() {
+	var compared []apiRoute
+	for _, route := range routes {
 		if route.Method != http.MethodGet {
 			continue
 		}
@@ -64,18 +76,20 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			t.Errorf("%s has no drive in readRowDrives or getWriteDrives, so nothing compares its answers", name)
 			continue
 		}
-		names = append(names, name)
+		compared = append(compared, route)
 	}
-	if len(names) == 0 {
+	if len(compared) == 0 {
 		t.Fatal("the server mounts no GET row with a drive, so the walk compared nothing")
 	}
-	for _, name := range names {
+	for _, route := range compared {
+		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
 			baseline := pair.owner.serve(t, writer.request(t, target))
 			pair.owner.awaitWork(t)
-			request := pair.request.serve(t, writer.request(t, target))
+			roles := &requestRoles{}
+			request := pair.request.serve(t, roles.of(writer.request(t, target)))
 			pair.request.awaitWork(t)
 			if want := max(drive.status, http.StatusOK); baseline.Code != want {
 				t.Fatalf("%s at %s: the current-source owner arm answered %d %s, and the drive's state answers %d, so the comparison proves nothing",
@@ -84,9 +98,12 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 				t.Errorf("%s at %s: %s", name, target, difference)
 			}
+			if fault := roles.fault(route, request.Code, state.role); fault != "" {
+				t.Error(fault)
+			}
 		})
 	}
-	t.Logf("compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", len(names))
+	t.Logf("compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", len(compared))
 }
 
 // allPublicDifference says how got, the request store's answer, differs from want, the baseline's,

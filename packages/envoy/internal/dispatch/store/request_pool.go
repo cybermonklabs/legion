@@ -258,6 +258,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 			_ = results.Close()
 			return nil, err
 		}
+		state.Owner = settings.form == asOwner
 		observe(ctx, state)
 	}
 	return results, nil
@@ -307,7 +308,7 @@ func (p *Pool) beginStatement(ctx context.Context, options pgx.TxOptions, settin
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	if err := observeRequestViewer(ctx, tx, sql); err != nil {
+	if err := observeRequestViewer(ctx, tx, settings.form, sql); err != nil {
 		rollbackBounded(ctx, tx)
 		return nil, err
 	}

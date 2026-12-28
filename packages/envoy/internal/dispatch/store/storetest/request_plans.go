@@ -170,8 +170,9 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 	return planned, nil
 }
 
+// sessionCommands have no plan of their own. That of a fetch is its cursor's, which the check reads from the declare.
 var sessionCommands = []string{
-	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback",
+	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch",
 }
 
 var quotedOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/`)

@@ -484,4 +484,29 @@ func TestRequestViewerObserverReadsActualDatabaseState(t *testing.T) {
 	if observed[0].SQL != "select 7" || observed[1].SQL != "select 8" || observed[2].SQL != "begin isolation level repeatable read read only" {
 		t.Fatalf("observed caller statements=%q, %q, %q", observed[0].SQL, observed[1].SQL, observed[2].SQL)
 	}
+	observed = nil
+	const batched, alone = "select $1::int", "select 10"
+	if err := AsOwnerIn(ctx, request, OwnerReadsAccess, func(q Queryer) error {
+		if err := q.QueryRow(ctx, batched, 9).Scan(&answer); err != nil {
+			return err
+		}
+		return q.QueryRow(ctx, alone, pgx.QueryExecModeSimpleProtocol).Scan(&answer)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := request.QueryRow(ctx, batched, 11).Scan(&answer); err != nil {
+		t.Fatal(err)
+	}
+	var owners []string
+	for _, state := range observed {
+		if state.Owner == (state.Role == RequestRole) {
+			t.Errorf("%s ran as %s, and its state says of a step as the owner: %t", state.SQL, state.Role, state.Owner)
+		}
+		if state.Owner {
+			owners = append(owners, state.SQL)
+		}
+	}
+	if len(observed) != 3 || !slices.Equal(owners, []string{batched, alone}) {
+		t.Errorf("%d operations were observed, and %q ran as the owner, want 3 and %q", len(observed), owners, []string{batched, alone})
+	}
 }
