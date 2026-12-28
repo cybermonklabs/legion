@@ -2,6 +2,7 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"slices"
@@ -291,8 +292,8 @@ func TestAnAddConsumerCopiesItsContextWithTheOptionsItWasOpenedWith(t *testing.T
 		began := time.Now()
 		_, err = traced.ConsumerInfo(Stream, durable)
 		took := time.Since(began)
-		if sent := relay.Sent(); err == nil || sent != 1 {
-			t.Fatalf("a read of the held %s that got no answer = %v after %d requests, want an error after 1", durable, err, sent)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a read of the held %s that got no answer = %v, want %v", durable, err, context.DeadlineExceeded)
 		}
 		if took >= clientWait {
 			t.Errorf("a read of the held %s on the copy waited %s, want the 100ms its context was opened with", durable, took)

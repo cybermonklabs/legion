@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -388,13 +389,13 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 	accumulator.Record(call)
 	pass.Once(t.Context(), at.Add(2*time.Minute))
-	info, err := legacy.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.NumPending != 3 {
-		t.Fatalf("ClickHouse's durable holds %d messages, want both held minutes and the current minute", info.NumPending)
-	}
+	testwait.Until(t, "ClickHouse's durable to hold both held minutes and the current minute", func() (uint64, bool) {
+		info, err := legacy.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumPending, info.NumPending == 3
+	})
 	sub, err := legacy.PullSubscribe("", bus.ClickHouseDurable, natsgo.Bind(bus.Stream, bus.ClickHouseDurable))
 	if err != nil {
 		t.Fatal(err)
