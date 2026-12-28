@@ -2546,7 +2546,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
       await step("the Dispatch stack's stop", () => dispatch?.stop())
       await step("the Envoy stack's stop", () => envoy?.stop())
       if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
-    }, teardownBound)
+    }, 60_000)
   }
   for (const { name, run } of scenarios) {
     // If this test fails because it is brittle, delete it.
