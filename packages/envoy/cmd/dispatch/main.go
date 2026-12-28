@@ -35,12 +35,12 @@ func runDispatch(startup *startupState) {
 		stopGitHubLoops()
 		startup.stopGitHubRate()
 	}()
-	intakes := startup.startDelivery()
+	startup.startDelivery()
 	if startup.startsIntakes() {
-		defer stopIntakesOnExit(startup.cancel, intakes)
+		defer stopIntakesOnExit(startup.cancel, startup.intakes)
 	}
 	startup.prepareServer()
 	startup.startOutbox(outboxPool)
 	startup.startLateBackgroundLoops()
-	startup.serve(intakes)
+	startup.serve()
 }

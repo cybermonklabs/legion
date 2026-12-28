@@ -114,7 +114,7 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
+	answersLatency, intakes, waitCancel := state.answersLatency, state.intakes, state.waitCancel
 	leases, runner, shares := state.leases, &state.runner, state.shares
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	var announcements startup.Publisher
@@ -134,7 +134,7 @@ func (state *startupState) prepareServer() {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()
-			waitIntakes()
+			intakes.wait()
 			state.stopGitHubRate()
 			state.exitBoot()
 		}
@@ -181,7 +181,7 @@ func (state *startupState) prepareServer() {
 	waitShares := func() { waitForJob(sharesStopped) }
 	exitAfterIntakes := func() {
 		cancel()
-		waitIntakes()
+		intakes.wait()
 		waitFill()
 		waitCounts()
 		waitShares()
@@ -200,7 +200,7 @@ func (state *startupState) prepareServer() {
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
-func (state *startupState) serve(intakes *intakeJoin) {
+func (state *startupState) serve() {
 	ctx, cancel, database := state.ctx, state.cancel, state.database
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
@@ -209,7 +209,7 @@ func (state *startupState) serve(intakes *intakeJoin) {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	intakes, waitFill, waitCounts := state.intakes, state.waitFill, state.waitCounts
 	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	sweeper := state.sweeper
@@ -240,7 +240,7 @@ func (state *startupState) serve(intakes *intakeJoin) {
 		}
 		if state.registration, err = state.joinProcessRegistry(); err != nil {
 			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
-				waitIntakes()
+				intakes.wait()
 				waitFill()
 				waitCounts()
 				waitShares()
@@ -307,8 +307,8 @@ func (state *startupState) serve(intakes *intakeJoin) {
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, shutdownPlan{
-		server: state.server, documents: documentService, pool: database.Pool, armExit: background.ArmExit, lost: registration.Lost(),
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, registration.Lost(), background.ArmExit, shutdownPlan{
+		server: state.server, documents: documentService, pool: database.Pool,
 		background: backgroundSteps, intakes: intakes, closeAfterDrain: background.CloseAfterDrain, running: background.Running,
 		deregister: deregisterAfterDrain(registration), outboxStopped: outboxStopped, httpDrain: httpDrain,
 		probes: shutdownProbes(boot.ShutdownProbe),

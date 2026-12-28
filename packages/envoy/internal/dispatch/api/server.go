@@ -1175,10 +1175,12 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// CloseAfterDrain refuses detached work, GitHub snippet fetches, read workers and agent interrupts
-	// from then on and waits for those still running, the agent interrupts only until the exit
-	// deadline (ArmExit), past which it logs a WARN that counts them. Shutdown calls it once HTTP
-	// has drained, so no request is left to start any of them, and before the database pool closes.
+	// CloseAfterDrain refuses detached work, socket handlers, GitHub snippet fetches, read workers
+	// and agent interrupts from then on and waits for those still running, the agent interrupts
+	// only until the exit deadline (ArmExit), past which it logs a WARN that counts them. A socket's
+	// handler, which net/http stops tracking at its upgrade, is waited for with the credential
+	// checks it runs. Shutdown calls it once HTTP has drained, so no request is left to start any
+	// of them, and before the database pool closes.
 	CloseAfterDrain func()
 	// Running counts the work still running of each kind that Wait and CloseAfterDrain join, leaving
 	// out a kind with none, so shutdown can name what it stopped waiting for.
@@ -1272,6 +1274,7 @@ func (s *server) waitBackground() {
 
 func (s *server) closeAfterDrain() {
 	s.detached.Close()
+	s.socketHandlers.Close()
 	s.githubSnippets.running.Close()
 	s.readWork.Close()
 	s.agentInterrupts.Stop()
@@ -1294,6 +1297,7 @@ func (s *server) running() map[string]int {
 		{"listeners", &s.agentListeners},
 		{"detached", &s.detached},
 		{"sockets", &s.liveSockets.serving},
+		{"socket_handlers", &s.socketHandlers},
 		{"subscriptions", &s.subscriptions},
 		{"interrupts", &s.agentInterrupts},
 		{"hub", &s.deliveryHub.running},
@@ -2090,6 +2094,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // life, since its first check waits for that signal.
 func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.socketHandlers.Begin(1) {
+			s.writeHandlerError(w, r, errShuttingDown)
+			return
+		}
+		defer s.socketHandlers.Done()
 		var checking duty.Work
 		defer checking.Wait()
 		ctx, closeConnection := context.WithCancelCause(r.Context())

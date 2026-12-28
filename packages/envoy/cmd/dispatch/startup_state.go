@@ -125,7 +125,7 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
+	intakes          *intakeJoin
 	waitFill         func()
 	waitCounts       func()
 	waitPush         func()

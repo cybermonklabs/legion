@@ -12,6 +12,7 @@ import (
 
 type serverLiveState struct {
 	liveSockets            liveSocketSet
+	socketHandlers         duty.Work
 	agentListeners         duty.Work
 	subscriptions          duty.Work
 	agentInterrupts        duty.Work
