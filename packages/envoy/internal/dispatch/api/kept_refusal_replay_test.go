@@ -33,7 +33,7 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	row, found := servedRouteOf(served, method, pattern)
-	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	route := v1Route(served, routeDecl{Method: method, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}})
 	route.BrokerRelay = found && row.BrokerRelay
 	mux := http.NewServeMux()
 	name := method + " " + pattern

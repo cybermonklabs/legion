@@ -22,7 +22,7 @@ import (
 )
 
 var v2RichRows = map[string]any{
-	"v2/query-key-unknown":      queryKeyUnknownBody{},
+	"v2/query-key-unknown":      QueryKeyUnknownBody{},
 	"v2/mark-stale":             markStaleV2{},
 	"v2/broker-declared":        brokerRefusalV2{},
 	"v2/broker-undeclared":      brokerRefusalV2{},
@@ -74,7 +74,7 @@ func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 			written[reflect.TypeOf(body)] = true
 		}
 	}
-	declared := map[reflect.Type]string{reflect.TypeFor[queryKeyUnknownBody](): "the decoder"}
+	declared := map[reflect.Type]string{reflect.TypeFor[QueryKeyUnknownBody](): "the decoder"}
 	for _, route := range servedAt(apiV2, served.routes()) {
 		if !route.v2Bound() {
 			continue
@@ -193,7 +193,7 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	rows.record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, agentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token), nil)
 
 	large := http.NewServeMux()
-	keyed := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create, Caller: callerRule{Kind: callerSignedIn}}, nil)
+	keyed := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create, Caller: callerRule{Kind: callerSignedIn}})
 	large.HandleFunc(http.MethodPost+" "+create, routeContext(withMountedRoute(createRoute, loneCRWarner{},
 		served.gateCallerScopes(keyed, served.keyedWrites(keyed, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusCreated)

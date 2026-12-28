@@ -6,55 +6,50 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (route apiRoute) handlerRefusalCodes() []apicode.Code {
+func handlerRefusalCodes(p Policy, facts RouteFacts) []apicode.Code {
 	codes := []apicode.Code{apicode.InternalError}
-	for _, refusal := range route.Refusals {
+	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
 	}
-	if !route.Caller.Kind.facts().noCredential || len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0 {
-		codes = append(codes, callerCodes...)
+	if !p.Caller.Kind.facts().noCredential || len(p.Caller.scopes()) > 0 || len(p.Authorities) > 0 {
+		codes = append(codes, CallerCodes()...)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
-	if namesWriter || actsAsPerson {
+	if facts.BodyNamesWriter || facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
-	if namesWriter && !actsAsPerson {
+	if facts.BodyNamesWriter && !facts.ActsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
-	if route.ApproveApprovalAsks {
+	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
-	if keyedMethod(route) {
+	if facts.Keyed {
 		codes = append(codes, apicode.KeyInFlight)
 	}
-	if namesControllerRule(route) {
+	if namesControllerRule(p) {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
 	return codes
-}
-
-func (route apiRoute) layerRefusalCodes() []apicode.Code {
-	return slices.Concat(route.operationCodes(), []apicode.Code{
-		apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
-		apicode.DatabaseUnavailable,
-	})
 }
 
 func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 	if route.Version != apiV2 || !route.columns {
 		return nil
 	}
+	p, facts := mountedPolicy(route), routeFactsOf(route, false)
 	policy := &apirefusal.RoutePolicy{
 		Route:        route.Method + " " + route.Pattern,
-		HandlerCodes: apicode.NewSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)...),
+		HandlerCodes: apicode.NewSet(append(handlerRefusalCodes(p, facts), apicode.DatabaseUnavailable)...),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,
 	}
 	if policy.CheckLayer {
-		policy.LayerCodes = apicode.NewSet(route.layerRefusalCodes()...)
+		policy.LayerCodes = apicode.NewSet(slices.Concat(operationCodes(p, facts), []apicode.Code{
+			apicode.OriginRefused, apicode.HostMismatch, apicode.ForwardedForInvalid, apicode.SlowWriteCutOff,
+			apicode.DatabaseUnavailable,
+		})...)
 	}
 	return policy
 }

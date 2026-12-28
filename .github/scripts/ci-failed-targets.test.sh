@@ -3,8 +3,11 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 python3 - "$script_dir/ci-failed-targets.py" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -224,6 +227,92 @@ class FailedTargets(unittest.TestCase):
                          ['cfg', 2, 1, 3, True])
         self.assertEqual(attempt['xml_path'], 'saved-retry.xml')
         self.assertEqual(attempt['outputs']['test.xml'], 'file:///renamed.xml')
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')
+class BazelBudget(unittest.TestCase):
+    PULL_REQUEST = ('test-build', 'test', 'build')
+    EVENTS = {'test-build': 'test-build', 'test': 'bep', 'build': 'build'}
+    RECORDS = {'test-build': 'ci-failed-targets-test-build', 'test': 'ci-failed-targets', 'build': 'ci-failed-targets-build'}
+
+    def run_phases(self, phases, stopped, behavior, seconds=5):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            records = root / 'bazel-bep'
+            bazel = root / 'bazel'
+            bazel.write_text('#!/usr/bin/env bash\n'
+                             '[[ $ci_bazel_phase == "$BAZEL_PROBE_STOPPED" ]] || exit 0\n'
+                             'echo "Bazel locale=$LC_ALL"; echo "Bazel stderr" >&2\n'
+                             'case $BAZEL_PROBE_BEHAVIOR in\n'
+                             '  term) trap "exit 8" TERM; sleep infinity & wait ;;\n'
+                             '  kill) trap "" TERM; exec sleep infinity ;;\n'
+                             '  terminated) trap "" TERM; sleep 1; kill -TERM $PPID; exec sleep infinity ;;\n'
+                             '  unrelated) echo "timeout: sending signal KILL to command" >&2; kill -KILL $$ ;;\n'
+                             'esac\n')
+            bazel.chmod(0o755)
+            wrapper = Path(writer).with_name('ci-build-and-test.sh')
+            env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', RUNNER_TEMP=str(root), BEP_DIR=str(records),
+                       TESTED_SHA='a' * 40, BAZEL_PROBE_STOPPED=stopped, BAZEL_PROBE_BEHAVIOR=behavior, LC_ALL='POSIX')
+            run = subprocess.run(['bash', '-c', 'source "$1"; ci_bazel_prepare "$2"; shift 2\n'
+                                  'for phase; do ci_bazel_phase=$phase ci_bazel_run "${phase#test-}" || exit; done',
+                                  'step', str(wrapper), str(seconds), *phases], env=env, text=True, capture_output=True, timeout=30)
+            command = 'test' if stopped == 'test' else 'build'
+            broken = event('completed', {}, '//demo:broken')
+            events = [json.dumps(e) + '\n' for e in (start(command), broken, event('completed', {}, '//demo:clean-up'))]
+            (records / f'{self.EVENTS[stopped]}.json').write_text(''.join(events))
+            (root / f'ci-build-and-test/{self.EVENTS[stopped]}.size').write_text(str(len(''.join(events[:2]))))
+            subprocess.run(['bash', str(wrapper), 'record', 'fixture', behavior], env=env, check=True)
+            name = 'ci-failed-targets' if stopped == phases[0] == 'build' else self.RECORDS[stopped]
+            written = {path.stem: json.loads(path.read_text()) for path in records.glob('ci-failed-targets*.json')}
+            result = written.pop(name)
+            self.assertLessEqual({other['termination'] for other in written.values()}, {'exited', 'not_started'})
+            return run, result
+
+    def assert_stopped(self, stopped, run, result, termination, exit_code):
+        self.assertIn('Bazel locale=POSIX', run.stdout)
+        self.assertIn('Bazel stderr', run.stderr)
+        self.assertEqual((run.returncode, result['command'], result['termination'], result['exit_code']),
+                         (exit_code, 'test' if stopped == 'test' else 'build', termination, exit_code))
+        self.assertEqual([row['label'] for row in result['failed_targets']], ['//demo:broken'])
+
+    def test_the_deadline_in_any_command_records_timeout_even_if_the_client_needs_kill(self):
+        stops = [(phases, stopped, expected, *behavior)
+                 for phases, stopped, expected in (
+                     (('build', 'test'), 'build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
+                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'build', 'after the tests had ended'))
+                 for behavior in (('term', 124, 5), ('kill', 137, 10))]
+        with ThreadPoolExecutor(len(stops)) as pool:
+            runs = [pool.submit(self.run_phases, phases, stopped, behavior) for phases, stopped, _, behavior, *_ in stops]
+        for (phases, stopped, expected, behavior, exit_code, minimum_elapsed), done in zip(stops, runs):
+            with self.subTest(phases=phases, stopped=stopped, behavior=behavior):
+                run, result = done.result()
+                self.assert_stopped(stopped, run, result, 'timed_out', exit_code)
+                message = re.search(r'::error::Bazel build budget expired (.+) \(budget: 5 s, elapsed: (\d+) s\)', run.stderr)
+                self.assertEqual(message and message[1], expected, run.stderr)
+                if message:
+                    self.assertGreaterEqual(int(message[2]), minimum_elapsed)
+
+    def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
+        for stopped in self.PULL_REQUEST:
+            with self.subTest(stopped=stopped):
+                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated')
+                self.assert_stopped(stopped, run, result, 'interrupted', 137)
+                self.assertIn('timeout: sending signal KILL to command', run.stderr)
+                self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_timeout_that_something_else_stops_keeps_interrupted_though_it_kills_the_client(self):
+        run, result = self.run_phases(self.PULL_REQUEST, 'build', 'terminated', seconds=30)
+        self.assert_stopped('build', run, result, 'interrupted', 137)
+        self.assertIn('timeout: sending signal KILL to command', run.stderr)
+        self.assertNotIn('budget expired', run.stderr)
+
+    def test_a_command_with_no_time_left_does_not_start(self):
+        run, result = self.run_phases(('build', 'test'), 'build', 'term', seconds=0)
+        self.assertEqual((run.returncode, run.stdout), (124, ''))
+        self.assertIn('budget expired with no tests judged (budget: 0 s', run.stderr)
+        self.assertEqual((result['command'], result['termination'], result['exit_code']), (None, 'not_started', None))
 
 
 unittest.main()

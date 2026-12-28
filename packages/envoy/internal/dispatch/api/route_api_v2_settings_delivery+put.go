@@ -17,9 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: slices.Concat(handlerJSONBodyRefusals, []apicode.Refusal{
 			sourceInputRefusal, deliverySettingsInvalidRefusal, deliveryRepositoryUnreadableRefusal, gitHubReadFailedRefusal,
 		}),
-		Body:       requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},
-		Shape:      routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
-		Scope:      scopeDeployment,
-		OfINFRA979: true,
+		GoingExempt: goingWriteNoToolYet,
+		Body:        requestBody{Kind: bodyJSON, Type: deliverySettingsInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: delivery.DeliverySettings{}},
+		Scope:       scopeDeployment,
+		OfINFRA979:  true,
 	}
 })

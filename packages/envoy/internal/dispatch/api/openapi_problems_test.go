@@ -29,7 +29,7 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 	components = func(schema any) []map[string]any {
 		node, _ := schema.(map[string]any)
 		if reference, named := node["$ref"].(string); named {
-			component, _ := schemas[strings.TrimPrefix(reference, openAPISchemaPrefix)].(map[string]any)
+			component, _ := schemas[strings.TrimPrefix(reference, SchemaPrefix)].(map[string]any)
 			return []map[string]any{component}
 		}
 		var named []map[string]any
@@ -43,7 +43,7 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 	}
 	referenceOf := func(content map[string]any, mediaType string) string {
 		reference, _ := openAPIAt(content, mediaType, "schema")["$ref"].(string)
-		return strings.TrimPrefix(reference, openAPISchemaPrefix)
+		return strings.TrimPrefix(reference, SchemaPrefix)
 	}
 	problemMembers := []string{"type", "title", "status", "detail", "code", "error"}
 	holdProblems := func(name, status string, named []map[string]any) {
@@ -101,7 +101,7 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 				holdProblems(name, status, named)
 			case numeric && code/100 == 2 && code != http.StatusNoContent && keyedMethod(route):
 				schema := openAPIAt(content, apirefusal.ProblemContentType, "schema")
-				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), openAPISchemaPrefix+"Problem") {
+				if referenceOf(content, apirefusal.ProblemContentType) != "Problem" && !slices.Contains(openAPIAnyOfRefs(schema), SchemaPrefix+"Problem") {
 					t.Errorf("%s is keyed, and its %s lists %v, want Problem under %s for ANSWER_NOT_KEPT, alone or beside the problem of the write's own refusal",
 						name, status, slices.Sorted(maps.Keys(content)), apirefusal.ProblemContentType)
 				}

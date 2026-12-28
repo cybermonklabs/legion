@@ -650,7 +650,7 @@ func TestAFailedReadOfASpilledKeyedBodyAnswersAFixedMessage(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/TEST-1/handoffs/implement", replay)
 	request.Header.Set("Content-Type", "application/json")
 	var input createHandoffInput
-	err = decodeJSONWithin(request, &input, handoffBodyLimit.Bytes, handoffBodyLimit.TooLarge)
+	err = decodeJSONWithin(request, &input, handoffBodyLimit.Bytes, bodyLimitRefusal(handoffBodyLimit))
 	var refusal *apiError
 	if !errors.As(err, &refusal) || refusal.code.Name() != "INVALID_JSON" {
 		t.Fatalf("a failed read of the spilled body answered %v, want INVALID_JSON", err)

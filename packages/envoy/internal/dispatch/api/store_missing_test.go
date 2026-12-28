@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 	t.Run("the index answers 200 with its printed routes", func(t *testing.T) {
 		t.Parallel()
 		var printed strings.Builder
-		if err := WriteRouteIndex(&printed, int(apiV2)); err != nil {
+		if err := WriteRouteIndexOf(&printed, int(apiV2), slices.Concat(Bindings(Deps{}), V1LegacyBindings(Deps{}))); err != nil {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()

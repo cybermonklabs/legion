@@ -251,7 +251,7 @@ func devSignInRouterOn(t *testing.T, people auth.PeopleStore, sessions auth.Sess
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -281,7 +281,7 @@ func routerSignInRefusalRows(t *testing.T, rows routerRefusalRows) {
 	} {
 		copy := *ctx
 		copy.eventHead = func(context.Context) (int64, error) { return 0, row.err }
-		whoami, background := New(&copy, roles.All)
+		whoami, background := New(&copy, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 		request := httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/whoami", nil)
 		request.Header.Set("X-Dispatch-User", "alice@d.example")

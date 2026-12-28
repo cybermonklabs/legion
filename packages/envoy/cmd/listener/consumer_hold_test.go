@@ -653,8 +653,8 @@ func TestTheConsumerReadComparesTheSessionsCurrentFloor(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pull the consumer of %s: %v", target, err)
 		}
+		defer pull.Stop()
 		msg, err := pull.Next(ctx)
-		pull.Stop()
 		if err != nil || msg.StreamSeq != later {
 			t.Fatalf("the consumer of %s delivered %v, %v; want the later message at %d", target, msg, err, later)
 		}

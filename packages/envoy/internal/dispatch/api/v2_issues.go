@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -237,7 +238,7 @@ var (
 type issueFiltersV2 struct {
 	pageQuery
 	issuelist.BoardFilters
-	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
 	Label        []string   `query:"label"`
@@ -314,11 +315,14 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
+	statusChange := s.statusChangeKeyedRoute()
+	return func(r *http.Request) (keyedRoute, bool) {
+		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+			return keyedRoute{}, false
+		}
+		return statusChange, true
 	}
-	return s.statusChangeKeyedRoute(), true
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
@@ -506,7 +510,7 @@ type retractResultStateInput struct {
 }
 
 func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -524,22 +528,12 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		}
 		refKeys = named
 	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	s.answerIssueListV2(w, r, viewer, projects, refKeys, query.issueFiltersV2)
 }
 
 func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.admittedCaller(w, r)
+	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
-		return
-	}
-	viewer, err := s.viewerAt(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -1043,11 +1037,16 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 }
 
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueReferencesV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)},
+		readShapeMember{"relation", query.Relation})
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueReferencesV2Query](r)
 	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
