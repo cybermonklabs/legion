@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -141,7 +142,6 @@ func laterThenSent(take laterRace) laterRace {
 			`update comment_deliveries set state = 'sent' where comment_id = $1 and attempt = 2`, run.post)
 		execOne(t, run.rig, "send the taken attempt on the message side",
 			`update message_deliveries set state = 'sent' where message_id = $1 and attempt = 2`, run.post)
-		run.before = run.rows(t)
 		return verdict
 	}
 }
@@ -299,7 +299,8 @@ const laterAdoptionRead = "order by 11"
 // mirror of attempt 2, its claim lapsed on both sides, and commits a comment intent over it under the
 // message's own key, between the relay pass's due read and the message relay's locked read, the
 // relay reaches the message intent once and neither claims nor sends it: the intent keeps its claim,
-// with no try, no back-off and no error, and the post's rows read as they did. With no comment Retry
+// with no try, no back-off and no error, and the post's rows read as they did. So does it where that
+// release has settled the attempt sent on both sides by then. With no comment Retry
 // the message intent is sent once, under its own key.
 func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *testing.T) {
 	t.Parallel()
@@ -308,6 +309,7 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 		race laterRace
 	}{
 		{"a comment Retry of the later release commits its comment intent between the due read and the relay", laterCommentRetryCommits},
+		{"a comment Retry of the later release commits its comment intent and settles the attempt before the relay", laterCommentRetrySettles},
 		{"no comment intent names the attempt", laterNoRace},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -390,6 +392,40 @@ func TestTheCommentRelayLeavesACopiedMessageWithNoCreatedEvent(t *testing.T) {
 	}
 	if after := storetest.LaterReleaseRows(t, rig.database, []string{post}, reads...); !maps.Equal(after, before) {
 		t.Errorf("the relay of the copy's comment intent changed the post's rows:\n%s", storetest.LaterReleaseDiff(before, after))
+	}
+}
+
+// TestARetryOfACopiedMessagesMentionHoldsUpNoMessage: the later release copied a message, which this
+// build still has to send, into comments, and a person retries the mention on that copy. The Retry
+// opens an attempt of its own, which waits for the later release, as every comment intent of such a
+// copy does. The message's own attempt goes out at once, under the message's key.
+func TestARetryOfACopiedMessagesMentionHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	const target = "session:" + laterMoved
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterMoved: answersStored}, nil))
+	post := seedLaterCarriedMessageOwed(t, rig.database)
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target})
+	if attempt := createdAttempt(t, "the Retry of the copy's mention", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside the message's attempt 1", attempt)
+	}
+
+	_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
+	waitFor(t, "the message's attempt 1 to be sent", func() bool {
+		return messageAttempt(t, rig.database, post, 1).state == model.DeliveryStateSent
+	})
+	atRest("the holder resting once the message went out")
+
+	if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].key != model.MessageIdempotencyKey(post, "steer") {
+		t.Errorf("the stand-in took %v, want the message's attempt alone, under the message's key", sends)
+	}
+	if attempt := commentAttempt(t, rig.database, post, target, 2); attempt.state != model.DeliveryStatePending {
+		t.Errorf("the Retry's attempt reads %+v, want it pending for the later release", attempt)
+	}
+	for _, intent := range intentsOfPost(t, rig.database, post) {
+		if intent.PostKind == model.IntentPostComment && (intent.Attempt != 2 || intent.State != model.IntentPending) {
+			t.Errorf("the comment intent of the copy reads %+v, want attempt 2's alone, pending", intent)
+		}
 	}
 }
 
@@ -551,6 +587,19 @@ func laterCommentRetryCommits(_ context.Context, t *testing.T, run *laterRaceRun
 	requireLaterInStep(t, db, "the attempt 2 the comment Retry took", run.post, target, 2, intent)
 	run.before = run.rows(t)
 	return func() { laterNeitherClaimedNorSent(t, run) }
+}
+
+func laterCommentRetrySettles(ctx context.Context, t *testing.T, run *laterRaceRun) func() {
+	verdict := laterCommentRetryCommits(ctx, t, run)
+	db := run.rig.database
+	laterExec(t, db, "the later release's settle of attempt 2 on the message side", `
+		update message_deliveries set state = 'sent', envelope_id = 'later-envelope' where message_id = $1 and attempt = 2
+	`, run.post)
+	laterExec(t, db, "the later release's settle of attempt 2 on the comment side", `
+		update comment_deliveries set state = 'sent', envelope_id = 'later-envelope' where comment_id = $1 and attempt = 2
+	`, run.post)
+	run.before = run.rows(t)
+	return verdict
 }
 
 func laterCommentIntentOfTheOwedCopy(t *testing.T, rig *relayRig, post string) {
