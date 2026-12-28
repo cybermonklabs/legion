@@ -328,18 +328,40 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
-func (h *edgeTopicHold) keepsRole(role string) bool {
-	if h != nil && h.private != nil {
-		return h.private.keepsRole(role)
+func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
+	switch {
+	case edge:
+		return func(role string) (bool, error) { return roleOfProjects(role, projects), nil }
+	case private != nil:
+		return private.holds
 	}
-	return h == nil || roleOfProjects(role, h.projects)
+	return nil
 }
 
-func (h *edgeTopicHold) renewsRole(role string) bool {
-	if h != nil && h.private != nil {
-		return h.private.renewsRole(role)
+func (h *edgeTopicHold) roleRule() store.RoleRule {
+	if h == nil {
+		return nil
 	}
-	return h == nil || roleOfProjects(role, h.projects)
+	return requestRoleRule(h.projects, h.private == nil, h.private)
+}
+
+// renewalRule is h's rule as a registration's renewal of role claims asks it (RenewRoleClaims). A
+// role the rule cannot judge, for a private hold one of a project the token does not name while the
+// listener holds no list of private projects, is not renewed, so no claim of such a project is kept
+// live without a list; it is not freed either (releaseRefusedRoles). A role stated names an epoch
+// for keeps the rule's error, which the renewal answers as unjudged.
+func (h *edgeTopicHold) renewalRule(stated store.HolderStatement) store.RoleRule {
+	rule := h.roleRule()
+	if rule == nil {
+		return nil
+	}
+	return func(role string) (bool, error) {
+		holds, err := rule(role)
+		if err != nil && stated.Epoch(role) == 0 {
+			return false, nil
+		}
+		return holds, err
+	}
 }
 
 func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store.Registry) ([]string, error) {
@@ -351,7 +373,7 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 			return nil, nil
 		}
 	}
-	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.keepsRole)
+	release, err := registry.ReleaseRefusedRoleClaims(ctx, h.sessionID, h.roleRule())
 	released := release.Released
 	h.scanCause = release.ScanCause
 	line := "edge listener released a role claim of a project the session's token does not list"
@@ -523,15 +545,14 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, sessions *session.SessionRegistry, machineID string, err error) {
 	if h.private != nil {
-		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
+		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	} else {
 		h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	}
-	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
 		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)

@@ -212,11 +212,11 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
 	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
 		return nil
 	}
-	private := newPrivateProjects(conn, logger)
+	private := newPrivateProjects(client.Connection, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
 	return private
 }
@@ -464,21 +464,10 @@ func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.A
 	return shown, nil
 }
 
-// keepsRole answers whether a registration leaves the session's claim of role standing: it frees
-// only a claim the list shows refused, so a public project's claim outlives a read that failed.
-func (h *privateHold) keepsRole(key string) bool {
+func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
-	return err != nil || !refused
-}
-
-// renewsRole answers whether a registration renews the session's claim of role: only where the
-// list shows its project is not refused, so without a list no claim of a project the token does
-// not name is kept live.
-func (h *privateHold) renewsRole(key string) bool {
-	project, _ := contracts.ParseRoleClaimKey(key)
-	refused, err := h.refuses(project)
-	return err == nil && !refused
+	return !refused, err
 }
 
 func (h *privateHold) roleRefusal(role string) *edgeRefusal {
@@ -542,7 +531,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 		out, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("judge topic %s: %w", store.DiagnosticName(topic), err)
 		}
 		if out {
 			refused = append(refused, topic)

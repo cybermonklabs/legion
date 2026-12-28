@@ -7,8 +7,9 @@ import (
 )
 
 type serverEventState struct {
-	horizonOnce  sync.Once
-	eventHorizon *events.Horizon
-	bootMark     chan struct{}
-	eventMarks   eventMarks
+	horizonOnce     sync.Once
+	eventHorizon    *events.Horizon
+	horizonObserver sync.WaitGroup
+	bootMark        chan struct{}
+	eventMarks      eventMarks
 }

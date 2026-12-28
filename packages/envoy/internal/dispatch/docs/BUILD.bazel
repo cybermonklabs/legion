@@ -95,6 +95,7 @@ go_library(
         "room_appends.go",
         "room_catch_up.go",
         "room_door.go",
+        "room_metrics.go",
         "room_query.go",
         "room_server.go",
         "room_socket_close.go",
@@ -161,6 +162,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -470,6 +472,7 @@ go_test(
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_memory_test.go",
+        "room_metrics_test.go",
         "room_peers_race_test.go",
         "room_query_test.go",
         "room_recovery_test.go",
@@ -561,7 +564,12 @@ go_test(
         anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
-    data = [
+    data = glob([
+        "testdata/asked_text/*.json",
+        "testdata/editor-frames/*.trace",
+    ]) + [
+        "testdata/socket-end-gorilla-first.bin",  # keep
+        "testdata/socket-end-gorilla-rest.bin",  # keep
         # edits_test.go's R19 rows read these two made-up documents.
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
@@ -569,16 +577,16 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-    ],
+    ],  # keep
     deadline = 300,  # keep
     embed = [":docs"],
     env = {
-        "DISPATCH_TEST_POSTGRES_LOG": "postgres-$${@@//bazel/postgres:server}.log",
+        "DISPATCH_TEST_POSTGRES_LOG": "postgres-$${@@//bazel/postgres:server_dispatch}.log",
         "GODEBUG": "checkfinalizers=1",
     },  # keep
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shard_check_tags = [
         "cpu:6",
         "resources:memory:384",
@@ -628,6 +636,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testcleanup",

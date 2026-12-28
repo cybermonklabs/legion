@@ -412,8 +412,8 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
-		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 {
-			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing", got, err)
+		if err != nil || !got.Read || len(got.Failing) != 0 || len(got.RecordUndecided) != 0 || !got.DependsOnCI {
+			t.Fatalf("verified absence at the gate: %+v (%v); want read and passing, resting on CI", got, err)
 		}
 		failed, _, _ := r.counted(errors.New("the database did not answer"))
 		if got, err := failed.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || got.Read ||
