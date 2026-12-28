@@ -95,7 +95,7 @@ func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, 
 	historyCalls := 0
 	defer func() { logHistoryRead(logger, owner+"/"+repo, number, list.Pages, historyCalls, err) }()
 	pull := pullHistory{commits: at.commits, base: at.baseSHA, baseRef: at.base, head: at.sha}
-	if pull.commits == nil || pull.base == "" {
+	if pull.commits == nil {
 		current, err := token()
 		if err != nil {
 			return nil, fmt.Errorf("mint installation token for %s/%s PR #%d: %w", owner, repo, number, err)
