@@ -24,8 +24,9 @@ gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo
 An image that `main` tagged since this list was added also carries a list of the NATS operations that
 `envoy-dispatch` and the `envoy-listener` beside it perform, attested to the same digest by the same
 workflow. The list is declared from the calls in their code, and a live test checks the part of it that
-the test reaches. Read it before you take a NATS permission away from Dispatch while an image still
-serves:
+the test reaches. The attestation proves which build a list describes. It does not prove that the list is
+complete: a list that verifies can still miss an operation that nobody declared and that the test does not
+reach. Read it before you take a NATS permission away from Dispatch while an image still serves:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -45,6 +46,10 @@ A permission is in use while any listed operation can use it. To compare the lis
 - `act` is `publish` or `subscribe`. A JetStream or key-value call publishes on its API subject.
 - `subject` is a NATS pattern. A permission is in use if its own pattern and an operation's pattern can
   match one subject. The two texts need not be equal.
+- A deny takes away a part of a permission. Where a deny and an operation's pattern can match one subject,
+  the list does not say whether the program uses that subject. The listener's `notifications.>` is such a
+  pattern, since a caller of its publish route names the topic. `dispatch-grant.json` does not hold the
+  denies that the auth service or a hub adds to the user.
 - An operation with a `queue` matches the permission written as the subject, a space and the queue.
 - `{machine}` stands for the listener's machine id, `ENVOY_MACHINE_ID`. Put the id in before you compare,
   with each space as `-`, and each tab, line break, form feed, `.`, `*`, `>`, `\` and `/` as `%` and its two hex
@@ -78,7 +83,8 @@ One image's list is never enough to take a permission away. Check the verified l
 still serves, those that are stopping included, and of every image that a pending change, a rollback or a
 recovery could start. Check too that no stored data still needs the operation, such as a bucket that an
 earlier image wrote. If any part of this is missing or incomplete, what Dispatch needs is unknown: keep
-the permission.
+the permission. If no list uses it, also read the code of those builds for a call that needs it before you
+take it away, since a list can miss one.
 
 `latest` moves with each release. To start from it, read the commit it names and pin that commit's
 image instead:

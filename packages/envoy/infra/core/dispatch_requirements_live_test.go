@@ -41,11 +41,7 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 		t.Parallel()
 		binary := buildEnvoyCommand(t, "dispatch")
 		live := startRequirementsServer(t, needs[dispatchneeds.Dispatch])
-		bustest.ProvisionStream(t, []string{live.uri}, testnatsstream.Settings{Environment: testnats.SeedOnly(live.operatorSeed)})
-		_, err := live.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.MergeStateBucket})
-		require.NoError(t, err, "create the bucket that only a listener with the GitHub webhook route creates")
-		github := newDispatchGitHub(t)
-		process, port := startDispatch(t, binary, dispatchDatabase(t), live.uri, "", github.server.URL)
+		process, port, github := startDispatchOn(t, binary, live)
 		requireHealthy(t, process, port, dispatchHealthy)
 
 		for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
@@ -110,6 +106,33 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 			return log, refusal.MatchString(log)
 		})
 	})
+	// Each program runs here with the other's needs as its whole grant, so this fails if one list would serve both.
+	t.Run("each program is refused an operation of its own list under the other's", func(t *testing.T) {
+		t.Parallel()
+		requireOwnNeedRefused := func(t *testing.T, live requirementsServer, own []dispatchneeds.Need) {
+			t.Helper()
+			testwait.Until(t, "the server to refuse an operation of the program's own list", func() (string, bool) {
+				log := live.server.Output.String()
+				return log, slices.ContainsFunc(tracedRefusal.FindAllStringSubmatch(log, -1), func(match []string) bool {
+					return slices.ContainsFunc(own, func(need dispatchneeds.Need) bool { return meets(refusedOperation(match), need) })
+				})
+			})
+		}
+		t.Run(dispatchneeds.Dispatch, func(t *testing.T) {
+			t.Parallel()
+			binary := buildEnvoyCommand(t, "dispatch")
+			live := startRequirementsServer(t, needs[dispatchneeds.Listener])
+			startDispatchOn(t, binary, live)
+			requireOwnNeedRefused(t, live, needs[dispatchneeds.Dispatch])
+		})
+		t.Run(dispatchneeds.Listener, func(t *testing.T) {
+			t.Parallel()
+			binary := buildEnvoyCommand(t, "listener")
+			live := startRequirementsServer(t, needs[dispatchneeds.Dispatch])
+			startListenerConfig(t, binary, live.uri, "", cmdtest.HoldPort(t), core.ListenerConfig{MachineID: dispatchMachineID})
+			requireOwnNeedRefused(t, live, needs[dispatchneeds.Listener])
+		})
+	})
 }
 
 type requirementsServer struct {
@@ -143,6 +166,21 @@ func startRequirementsServer(t *testing.T, needs []dispatchneeds.Need) requireme
 	return requirementsServer{server: started, uri: uri, operator: conn, operatorSeed: operatorSeed, js: js}
 }
 
+func startDispatchOn(t *testing.T, binary string, live requirementsServer) (*cmdtest.Process, int, *dispatchGitHub) {
+	t.Helper()
+	bustest.ProvisionStream(t, []string{live.uri}, testnatsstream.Settings{Environment: testnats.SeedOnly(live.operatorSeed)})
+	_, err := live.js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.MergeStateBucket})
+	require.NoError(t, err, "create the bucket that only a listener with the GitHub webhook route creates")
+	github := newDispatchGitHub(t)
+	process, port := startDispatch(t, binary, dispatchDatabase(t), live.uri, "", github.server.URL)
+	return process, port, github
+}
+
+func meets(made operation, need dispatchneeds.Need) bool {
+	on := onMachine(need, dispatchMachineID)
+	return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
+}
+
 func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtest.Process, needs []dispatchneeds.Need, notPerformed map[string][]string, refused []operation) {
 	t.Helper()
 	require.NotEmpty(t, needs)
@@ -159,10 +197,6 @@ func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtes
 				return strings.TrimSpace(need.Subject+" "+need.Queue) == subject
 			}), "%s is no need, so nothing excuses it", subject)
 		}
-	}
-	meets := func(made operation, need dispatchneeds.Need) bool {
-		on := onMachine(need, dispatchMachineID)
-		return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
 	}
 	read := func() needsSeen {
 		seen := tracedOperations(t, started.Output.String())
@@ -236,6 +270,12 @@ var (
 	tracedRefusal   = regexp.MustCompile(tracedClient + `(Publish|Subscription) Violation - Subject "([^"]*)"(?:, Queue: "([^"]*)")?`)
 )
 
+// refusedOperation is the operation in a match of tracedRefusal.
+func refusedOperation(match []string) operation {
+	act := map[string]string{"Publish": dispatchneeds.Publish, "Subscription": dispatchneeds.Subscribe}[match[2]]
+	return operation{act: act, subject: match[3], queue: match[4]}
+}
+
 func tracedOperations(t *testing.T, log string) observed {
 	t.Helper()
 	program := map[string]bool{}
@@ -251,8 +291,7 @@ func tracedOperations(t *testing.T, log string) observed {
 	var seen observed
 	for _, match := range tracedRefusal.FindAllStringSubmatch(log, -1) {
 		if program[match[1]] {
-			act := map[string]string{"Publish": dispatchneeds.Publish, "Subscription": dispatchneeds.Subscribe}[match[2]]
-			seen.refused = append(seen.refused, operation{act: act, subject: match[3], queue: match[4]})
+			seen.refused = append(seen.refused, refusedOperation(match))
 		}
 	}
 	for _, match := range tracedOperation.FindAllStringSubmatch(log, -1) {
