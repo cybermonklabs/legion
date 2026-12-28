@@ -68,16 +68,42 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 		}
 	}
 	if verdictApp != contracts.GithubActionsAppID && !knownFailure(st, current) {
-		for id, facts := range st.SuiteFacts {
-			_, held := st.Suites[id]
-			_, ended := readTime(attemptOf(facts, newestAttemptOf(st, id, nil)).EndedAt)
-			if !held && !ended && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
-				gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
-			}
+		for _, id := range joblessWorkflows(st, runs) {
+			gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
 		}
 	}
 	slices.SortFunc(gaps, func(a, b suiteGap) int { return strings.Compare(a.suite, b.suite) })
 	return gaps
+}
+
+func joblessWorkflows(st State, runs map[string][]Check) []string {
+	var suites []string
+	for id, facts := range st.SuiteFacts {
+		_, held := st.Suites[id]
+		_, ended := readTime(attemptOf(facts, newestAttemptOf(st, id, nil)).EndedAt)
+		if !held && !ended && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
+			suites = append(suites, id)
+		}
+	}
+	return suites
+}
+
+func lacksAttempt(st State, suite Suite, runs []Check) bool {
+	n := newestAttemptOf(st, suite.ID, runs)
+	completed, _ := readTime(suite.ObservedAt)
+	ended, told := readTime(attemptOf(st.SuiteFacts[suite.ID], n).EndedAt)
+	counted := make([]Check, 0, len(runs))
+	for _, run := range runs {
+		started, _ := startOf(run)
+		if !postedRun(run) && told && started.After(ended) {
+			return true
+		}
+		if postedRun(run) && started.After(completed) {
+			continue
+		}
+		counted = append(counted, run)
+	}
+	return suite.LatestRuns > 0 && heldInAttempt(st, suite.ID, n, counted) > suite.LatestRuns
 }
 
 func knownFailure(st State, runs []projectedRun) bool {

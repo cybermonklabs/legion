@@ -48,6 +48,7 @@ type actionsSuite struct {
 	whole       bool
 	empty       bool
 	doubted     bool
+	lacks       bool
 }
 
 func (s actionsSuite) sourced() bool {
@@ -349,6 +350,7 @@ func reportingSuites(st State, all []Check) map[string]actionsSuite {
 			whole:   known && state == completionOwn && !suiteHolds(suite) && suite.LatestRuns > 0 && heldInAttempt(st, id, n, members) >= suite.LatestRuns,
 			empty:   empty && state != completionUnknown,
 			doubted: state == completionLater,
+			lacks:   held && lacksAttempt(st, suite, members),
 		}
 	}
 	return suites
@@ -405,7 +407,7 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 }
 
 func replaces(next, old actionsSuite) bool {
-	return next.whole && (old.whole || old.empty) && next.sourced() && next.path == old.path && next.event == old.event &&
+	return next.whole && (old.whole || old.empty) && !next.lacks && !old.lacks && next.sourced() && next.path == old.path && next.event == old.event &&
 		!old.began.IsZero() && next.began.After(old.began)
 }
 

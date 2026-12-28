@@ -158,10 +158,10 @@ type Suite struct {
 
 // Status is the newest terminal commit status of one context on a commit (applyStatus). A status
 // is an entry of its own kind: a check run of its name is another entry, it never stands for a
-// check run nor for the tester or architect check run that carries a verdict, and it takes no
-// part in whether the head is ready to settle (SettlementReady). Dispatch's CI reconcile records
-// it from GitHub's read of the head (recordStatus), and the listener from a `status` delivery of
-// its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
+// check run nor for the tester or architect check run that carries a verdict. It holds no head
+// back, and a failed one ends the wait for a workflow with no job (knownFailure). Dispatch's CI
+// reconcile records it from GitHub's read of the head (recordStatus), and the listener from a
+// `status` delivery of its App's webhook, onto every record of the commit (Store.RecordStatusHeld).
 type Status struct {
 	ID          string `json:"id,omitempty"`
 	Context     string `json:"context"`
@@ -1147,18 +1147,20 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
 
-// LacksAttemptEnd reports whether the record holds a finished suite whose completion it cannot tie to
-// the suite's newest attempt (completionOf), so a listing of the head's workflow runs can bring that
-// attempt or its end, by the rule of a listener whose verdict App is verdictApp.
-func (r HeadRecord) LacksAttemptEnd(verdictApp string) bool {
+// LacksAnAttempt reports whether a listing of the head's workflow runs can bring an attempt, or its
+// end, that the record lacks, by the rule of a listener whose verdict App is verdictApp. It does where
+// the record cannot tie a finished suite's completion to the suite's newest attempt (completionOf),
+// where a finished suite's runs show an attempt that nothing told of (lacksAttempt), and where a
+// workflow has started and has no job, no suite and no end (joblessWorkflows).
+func (r HeadRecord) LacksAnAttempt(verdictApp string) bool {
 	runs := suiteRuns(r.state, verdictApp)
 	for id, suite := range r.state.Suites {
 		if suite.Status == "completed" && contracts.GithubSuiteCanHold(suite.AppID) && (verdictApp == "" || suite.AppID != verdictApp) &&
-			completionOf(r.state, suite, runs[id]) != completionOwn {
+			(completionOf(r.state, suite, runs[id]) != completionOwn || lacksAttempt(r.state, suite, runs[id])) {
 			return true
 		}
 	}
-	return false
+	return verdictApp != contracts.GithubActionsAppID && len(joblessWorkflows(r.state, runs)) > 0
 }
 
 // HoldsEverySuite is State.HoldsEverySuite of the record: true for a head with no record, which

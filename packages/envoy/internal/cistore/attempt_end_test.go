@@ -22,7 +22,7 @@ func (r *missedRig) attemptEnds(h head, suite string, n int, ended string) {
 func (r *missedRig) readAttemptEnd(h head, suite, ended string) {
 	r.t.Helper()
 	st := getState(r.t, r.store, h.owner, h.repo, h.number, h.sha)
-	if !(HeadRecord{state: st}).LacksAttemptEnd("") {
+	if !(HeadRecord{state: st}).LacksAnAttempt("") {
 		return
 	}
 	run := contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: suite, Event: "pull_request",
@@ -374,7 +374,7 @@ func TestARunThatAWorkflowPostedBelongsToNoAttempt(t *testing.T) {
 	t.Run("a later workflow run replaces the job of its name and not the posted run", func(t *testing.T) {
 		r, h := newMissedRig(t), missedHead(4640)
 		firstAttempt(r, h)
-		r.record(postedReport(h, "test", 150, suite, "failure", "02:30"))
+		r.record(postedReport(h, "test", 150, suite, "failure", "04:00"))
 		r.attempt(h, "502", 1, "2026-11-19T15:10:00Z")
 		r.record(concludedRun(h, "test", 201, "502", "success", "10:10", "11:00"), completedSuite(h, "502", 1, "2026-11-19T15:12:00Z"))
 		sum := r.wantSettled(h, 1, RunCounts{Passed: 1, Failed: 1}, "a posted run and a job of one name, and a later run of the workflow")
@@ -580,6 +580,50 @@ func TestAnUnfinishedJobOfAnEarlierAttemptIsOver(t *testing.T) {
 				t.Fatalf("the settlement links %+v with %+v running and %+v queued; want run 702 failing and none unfinished",
 					sum.FailingChecks, sum.Running, sum.Queued)
 			}
+		})
+	}
+}
+
+func TestAPassOfANewerRunReplacesNothingWhereTheOlderRunLacksAnAttempt(t *testing.T) {
+	t.Parallel()
+	const older, newer, first, second = "501", "502", "2026-11-19T15:03:00Z", "2026-11-19T15:13:00Z"
+	zero := func(h head) contracts.CIObservation {
+		return suiteObservation(h, older, contracts.GithubActionsAppID, "completed", "cancelled", first)
+	}
+	for i, tc := range []struct {
+		name  string
+		ended bool
+		told  func(h head) []contracts.CIObservation
+		want  RunCounts
+	}{
+		{"it holds a job more than GitHub counts, and no end is on record", false, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), completedSuite(h, older, 1, first),
+				concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 1, second)}
+		}, RunCounts{Passed: 1, Failed: 2}},
+		{"a run posted before the completion is counted, and no end is on record", false, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "failure", "01:00", "03:00"), postedReport(h, "report", 150, older, "success", "02:30"),
+				completedSuite(h, older, 2, first), concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 2, second)}
+		}, RunCounts{Passed: 2, Failed: 2}},
+		{"its first attempt had no job, so the count fits", true, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{zero(h), concludedRun(h, "test", 102, older, "failure", "11:00", "13:00"), completedSuite(h, older, 1, second)}
+		}, RunCounts{Passed: 1, Failed: 1}},
+		{"GitHub counted its first attempt at zero beside a job", true, func(h head) []contracts.CIObservation {
+			return []contracts.CIObservation{concludedRun(h, "test", 101, older, "cancelled", "01:00", "02:00"), zero(h),
+				concludedRun(h, "test", 102, older, "failure", "11:00", "13:00")}
+		}, RunCounts{Passed: 1, Failed: 1, Cancelled: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4740+i)
+			r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
+			r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+			if tc.ended {
+				r.attemptEnds(h, older, 1, first)
+			}
+			r.record(tc.told(h)...)
+			r.record(concludedRun(h, "test", 201, newer, "success", "20:00", "22:00"), completedSuite(h, newer, 1, "2026-11-19T15:22:00Z"))
+			r.attemptEnds(h, newer, 1, "2026-11-19T15:22:00Z")
+			r.wantSettled(h, 1, tc.want, "after a rerun of the older run that nothing told of")
 		})
 	}
 }

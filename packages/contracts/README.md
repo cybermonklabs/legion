@@ -353,6 +353,7 @@ Where the recorded facts of a suite show only attempt 1, neither of two runs of 
 Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when its workflow run's newest attempt started later than the other's, every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
 A group in a suite that GitHub counts at zero can be replaced in the same way, where that count is the end of its own attempt.
 A job that waited for a runner can start after the jobs of a newer workflow run, and replaces nothing of it.
+A suite had a rerun that the record does not know where it holds more runs than GitHub counts, those posted after its completion apart, or a job that started after the end of its newest known attempt; until a read brings that rerun, none of the suite's groups replaces a group of another workflow run or is replaced by one.
 Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.

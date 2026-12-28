@@ -3,6 +3,7 @@ package cireconcile
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -13,6 +14,7 @@ type listedWorkflow struct {
 	path       string
 	attempt    rerunAttempt
 	unended    int64
+	untold     bool
 }
 
 func jobAt(id int64, name, conclusion, started, ended string, copied bool) rerunJob {
@@ -64,12 +66,16 @@ func (h *harness) workflowDelivered(w listedWorkflow) {
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite),
 		Event: "pull_request", Path: w.path, RunID: fmt.Sprint(w.run), Attempt: w.attempt.number, RunStartedAt: w.attempt.started,
 	}
-	require("the start", h.listener.RecordSuiteEvent(h.ctx, run))
+	if !w.untold {
+		require("the start", h.listener.RecordSuiteEvent(h.ctx, run))
+	}
 	for _, job := range w.attempt.jobs {
 		if job.copied {
 			continue
 		}
-		require(job.name, h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: w.attempt.number}))
+		if !w.untold {
+			require(job.name, h.listener.NoteJobAttempt(h.ctx, contracts.JobAttempt{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA, JobID: uint64(job.id), Attempt: w.attempt.number}))
+		}
 		run := contracts.CIObservation{
 			Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: contracts.GithubActionsAppID,
 			CheckName: job.name, CheckRunID: uint64(job.id), SuiteID: fmt.Sprint(w.suite), Status: "in_progress",
@@ -85,8 +91,10 @@ func (h *harness) workflowDelivered(w listedWorkflow) {
 		Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(w.suite), AppID: contracts.GithubActionsAppID,
 		Status: "completed", Conclusion: w.attempt.conclusion(), ObservedAt: w.attempt.ended, SuiteLatestRuns: len(w.attempt.jobs),
 	}))
-	run.RunEndedAt = w.attempt.ended
-	require("the end of the run", h.listener.RecordSuiteEvent(h.ctx, run))
+	if !w.untold {
+		run.RunEndedAt = w.attempt.ended
+		require("the end of the run", h.listener.RecordSuiteEvent(h.ctx, run))
+	}
 }
 
 func TestTheEventOfARerunKeepsAFailureBesideAnotherWorkflowsJobOfItsName(t *testing.T) {
@@ -153,6 +161,75 @@ func TestTwoWorkflowsRerunInPartSettleWhereAnEarlierJobsEndWasLost(t *testing.T)
 			sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
 			if want := (cistore.RunCounts{Passed: 3, Failed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
 				t.Fatalf("published %t, counting %+v; want %+v once the read placed the jobs that both re-runs kept", published, sum.RunCounts, want)
+			}
+		})
+	}
+}
+
+func TestAPassOfAnotherWorkflowRunHidesNoFailureOfARerunThatNothingTold(t *testing.T) {
+	t.Parallel()
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+			t.Parallel()
+			older := listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: attemptAt(1, "10", "13", jobAt(101, "test", "failure", "11", "13", false))}
+			newer := listedWorkflow{run: rerunRun + 1, suite: rerunSuite + 1, path: rerunWorkflow, attempt: attemptAt(1, "15", "42", jobAt(201, "test", "success", "40", "42", false))}
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			h.verify = verify
+			h.startListener()
+			h.pass()
+			h.listHead()
+			settlements := h.subscribe()
+			h.workflowDelivered(older)
+			older.attempt, older.untold = attemptAt(2, "20", "23", jobAt(102, "test", "failure", "21", "23", false)), true
+			h.workflowDelivered(older)
+			h.workflowDelivered(newer)
+			h.workflowsListed(older, newer)
+			told := cistore.RunCounts{Passed: 1, Failed: 1}
+			if !verify {
+				sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
+				if want := (cistore.RunCounts{Passed: 1, Failed: 2}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+					t.Fatalf("published %t, counting %+v with %v replaced; want %+v while nothing told of the older run's second attempt", published, sum.RunCounts, sum.SupersededRunIDs, want)
+				}
+				h.askWholeRead(fakePull{number: 7, sha: headSHA})
+				h.pass()
+			}
+			sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
+			if !published || sum.RunCounts == nil || *sum.RunCounts != told {
+				t.Fatalf("published %t, counting %+v with %v replaced; want %+v once a read brought the second attempt", published, sum.RunCounts, sum.SupersededRunIDs, told)
+			}
+		})
+	}
+}
+
+func TestAReadEndsTheWaitForAWorkflowWithNoJobWhoseEndWasLost(t *testing.T) {
+	t.Parallel()
+	for _, verify := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+			t.Parallel()
+			ci := listedWorkflow{run: rerunRun, suite: rerunSuite, path: rerunWorkflow, attempt: attemptAt(1, "30", "36", jobAt(101, "test", "success", "31", "33", false))}
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			h.verify = verify
+			h.startListener()
+			h.pass()
+			h.listHead()
+			settlements := h.subscribe()
+			h.workflowsListed(ci)
+			ended := workflowRun(rerunRun, rerunSuite, "pull_request", rerunWorkflow, 1, "2026-11-05T02:30:00Z")
+			ended["updated_at"] = "2026-11-05T02:36:00Z"
+			cancelled := workflowRun(rerunRun+1, rerunSuite+1, "pull_request", ".github/workflows/lint.yaml", 1, "2026-11-05T02:30:00Z")
+			cancelled["conclusion"], cancelled["updated_at"] = "cancelled", "2026-11-05T02:32:00Z"
+			h.github.setWorkflowRuns(gitHubRepository, headSHA, ended, cancelled)
+			if err := h.listener.RecordSuiteEvent(h.ctx, contracts.SuiteEventObservation{
+				Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: fmt.Sprint(rerunSuite + 1),
+				Event: "pull_request", Path: ".github/workflows/lint.yaml", RunID: fmt.Sprint(rerunRun + 1), Attempt: 1, RunStartedAt: "2026-11-05T02:30:00Z",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			h.workflowDelivered(ci)
+			h.wantRerunHeld(settlements, 9*time.Minute)
+			sum, _, published := h.rerunSettlement(settlements, 6*time.Minute)
+			if want := (cistore.RunCounts{Passed: 1}); !published || sum.RunCounts == nil || *sum.RunCounts != want {
+				t.Fatalf("published %t, counting %+v; want %+v once the read brought the end of the workflow with no job", published, sum.RunCounts, want)
 			}
 		})
 	}
