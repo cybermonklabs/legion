@@ -202,8 +202,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // the route indexes name, a code for a kind that refuses a caller, a part of the gate that gives a
 // code the kind states, the message it is written with, the service list of a kind that refuses an
 // account outside its list, and the part of the gate that holds a caller to a list the kind names.
-// It holds lacks to refuse a kind that names both an own session and a service list too, since each
-// part of the gate that asks for one leaves out the other.
+// It holds lacks to refuse a kind that states two facts of which a part of the gate reads one alone
+// too: an own session beside a service list, and a late refusal beside a late gate.
 func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	t.Parallel()
 	names := map[string]CallerKind{}
@@ -250,6 +250,8 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 		{"a service list and no refusal of an account outside it", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", refuses: refuses, services: serviceListPrivacyStores}},
 		{"an own session, whose early gate asks no service list", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, refusesUnlisted: true}},
 		{"a late service list, whose gate asks no upload for its own session", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, lateRefusesUnlisted: true}},
+		{"a late refusal, beside which the late gate never runs", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", lateRefuses: refuses, lateGate: (*server).gateDaemonWriter}},
+		{"a late service list, beside which the late gate never runs", callerKindFacts{auth: "any", code: apicode.ProjectScope, message: "refused", services: serviceListPrivacyStores, lateRefusesUnlisted: true, lateGate: (*server).gateDaemonWriter}},
 	} {
 		if lack := partial.facts.lacks(); lack == "" {
 			t.Errorf("facts with %s lack nothing, want the fact they leave out named", partial.why)

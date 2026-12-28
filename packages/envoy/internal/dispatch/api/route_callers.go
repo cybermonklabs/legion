@@ -247,6 +247,8 @@ func (facts callerKindFacts) lacks() string {
 		return "marks browserLate and states no late part to refuse a browser in"
 	case facts.ownSession && refusesUnlisted:
 		return "holds its caller to one session (ownSession) and to a service list, and each part of the caller gate that asks for one leaves out the other"
+	case facts.lateGate != nil && (facts.lateRefuses != nil || facts.lateRefusesUnlisted):
+		return "states a late refusal (lateRefuses, lateRefusesUnlisted) beside a lateGate, which then never runs"
 	case refusesUnlisted && facts.services == serviceListNone:
 		return "refuses every account its service list does not name and names no list (services), so it refuses the accounts it is for too"
 	case facts.services != serviceListNone && !refusesUnlisted:
