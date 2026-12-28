@@ -1,0 +1,105 @@
+name: INFRA-6331 role profile kind proof
+run-name: INFRA-6331 kind proof b488cdad034a238292cd5cf1ae45baab52a8789a
+
+on:
+  push:
+    branches: [scratch/infra-6331-hosted-kind-b488cdad034a]
+
+permissions:
+  contents: read
+
+jobs:
+  role-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      TESTED_SHA: 'b488cdad034a238292cd5cf1ae45baab52a8789a'
+      TESTED_TREE: '70d087a1702280087406cecf0ded0277dc0f1798'
+      LEGION_E2E_IMAGE: 'ghcr.io/cybermonklabs/legion-worker@sha256:e80605b658b64264f512ff43b6c26040f1da108b667abaa67069d1def8b9d3ba'
+      IMAGE_BUILD_RUN: '52233063555'
+      IMAGE_PUBLISH_RUN: '52235178794'
+    steps:
+      - name: Record the hosted runner
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/role-profile-evidence"
+          printf 'ROLE_PROFILE_KIND_EVIDENCE_DIR=%s/original\n' "$evidence" >> "$GITHUB_ENV"
+          mkdir -p "$evidence/original"
+          printf 'UNRUN\n' > "$evidence/native-exit.txt"
+          test "$GITHUB_REF" = refs/heads/scratch/infra-6331-hosted-kind-b488cdad034a
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          {
+            printf 'workflow_sha=%s\nworkflow_ref=%s\nrunner=%s %s %s\n' \
+              "$GITHUB_WORKFLOW_SHA" "$GITHUB_WORKFLOW_REF" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH"
+            printf 'image_build_run=%s\nimage_publish_run=%s\n' "$IMAGE_BUILD_RUN" "$IMAGE_PUBLISH_RUN"
+            free -b
+            df -h /
+            docker version
+          } | tee "$evidence/host.txt"
+      - name: Free the runner's disk
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - name: Bind the source, image, and Kubernetes client
+        run: |
+          set -euo pipefail
+          evidence=${ROLE_PROFILE_KIND_EVIDENCE_DIR%/original}
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TESTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          printf 'commit=%s\ntree=%s\nimage=%s\n' "$TESTED_SHA" "$TESTED_TREE" "$LEGION_E2E_IMAGE" | tee "$evidence/inputs.txt"
+          docker pull "$LEGION_E2E_IMAGE"
+          docker image inspect "$LEGION_E2E_IMAGE" > "$evidence/worker-image-inspect.json"
+          jq -e --arg head "$TESTED_SHA" --arg image "$LEGION_E2E_IMAGE" '
+            length == 1 and .[0].Os == "linux" and .[0].Architecture == "amd64" and
+            .[0].Config.Labels["org.opencontainers.image.revision"] == $head and
+            (.[0].RepoDigests | index($image) != null)
+          ' "$evidence/worker-image-inspect.json"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+          kubectl_version=$(awk -F= '$1 == "ARG KUBECTL_VERSION" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+          kubectl_sha256=$(awk -F= '$1 == "ARG KUBECTL_SHA256" {print $2; exit}' packages/daemon/docker/worker.Dockerfile)
+          [[ $kubectl_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $kubectl_sha256 =~ ^[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/role-profile-tools"
+          kubectl="$RUNNER_TEMP/role-profile-tools/kubectl"
+          curl --retry 1 --retry-all-errors -fsSLo "$kubectl" "https://dl.k8s.io/release/v${kubectl_version}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$kubectl_sha256" "$kubectl" | sha256sum --check --strict
+          chmod 0755 "$kubectl"
+          printf '%s\n' "$RUNNER_TEMP/role-profile-tools" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the original role profile proof
+        run: |
+          set -uo pipefail
+          evidence=${ROLE_PROFILE_KIND_EVIDENCE_DIR%/original}
+          printf 'command=bash scripts/e2e/role-profile-kind.sh\n' | tee "$evidence/command.txt"
+          bash scripts/e2e/role-profile-kind.sh 2>&1 | tee "$evidence/output.log"
+          statuses=("${PIPESTATUS[@]}")
+          printf '%s\n' "${statuses[0]}" > "$evidence/native-exit.txt"
+          printf '%s\n' "${statuses[1]}" > "$evidence/transcript-exit.txt"
+          if [ "${statuses[0]}" -ne 0 ]; then exit "${statuses[0]}"; fi
+          exit "${statuses[1]}"
+      - name: Record Docker state after the script's teardown
+        if: always()
+        run: |
+          evidence=${ROLE_PROFILE_KIND_EVIDENCE_DIR%/original}
+          docker ps -a --no-trunc > "$evidence/docker-after.txt"
+          docker network ls >> "$evidence/docker-after.txt"
+      - name: Upload the proof evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: infra-6331-role-profile-kind-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/role-profile-evidence/
+          if-no-files-found: error
