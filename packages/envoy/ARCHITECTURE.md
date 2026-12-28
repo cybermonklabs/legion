@@ -64,12 +64,17 @@ The three share one module, which pins their dependency versions, and one image;
   A file of an agent's conversation takes no comment and no ask.
   A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
-- An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
+- An index no statement reads any longer is dropped by the store, in a release after the one that stopped reading it, while a process of the release before may still serve (`internal/dispatch/store/README.md`, "Retired indexes"; `api.RunIndexRetirement`).
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- Readiness waits for every migration of the build, including optional index builds.
-  With the migrate step off, deferred index builds run after the server starts serving, in a process whose roles include `worker`, without holding the advisory lock another server needs to prepare its schema.
+- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except the two builds whose indexes `20261124011837` and `20261124011838` drop, which the step builds: the store's migration runner records such a build as owed, and a leased background job of the processes whose roles include `worker` builds it (`internal/dispatch/store/background-index-builds.md`).
+  The runner cancels that job's build or drop only where it blocks a relation lock that a migration waits for, so a long build goes on across a release that does not need its table.
+  The runner cancels a session as the job's only where it carries the job's `application_name` and holds the job's advisory key, because a role or database default can give any session that name; it tries an attempt that deadlocked with a session of that name again by the name alone, since a retry cancels nothing.
+  The job, the search and meaning-vector index builds and the index retirement each take their own advisory key before they read the keys of those whose last wait they could hold, or that could hold theirs, so of two such that overlap one always defers, and none waits in its last phase for the snapshot of another's build or drop.
+  The search index build takes the meaning-vector build's key and the retirement's key rather than reading them, and holds them while it builds, because a process of the release before reads no key before its own meaning-vector build or drop.
+  Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
+  Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
 
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.

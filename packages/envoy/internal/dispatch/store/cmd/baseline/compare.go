@@ -181,8 +181,8 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and not c.relispartition
 			and n.nspname <> 'information_schema' and n.nspname !~ '^pg_'
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-		order by 1, 2`)
+			and not (n.nspname = 'public' and c.relname = any($1))
+		order by 1, 2`, runnerTables)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
@@ -668,12 +668,16 @@ const restrictKey = "baseline"
 
 // dumpFlags are the flags of every pg_dump this command takes, so its bytes depend on no default of
 // pg_dump's: no owner, privileges, comments or statistics, which the cut refuses a set to need
-// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and no version table, which each
-// runner creates itself.
+// (refuseWhatTheDumpDrops), rows as INSERTs with their columns, and neither the version table nor
+// the index build declarations table, which each runner creates itself.
 var dumpFlags = []string{
 	"--no-owner", "--no-privileges", "--no-comments", "--no-statistics", "--column-inserts",
-	"--restrict-key=" + restrictKey, "--exclude-table=public.schema_migrations",
+	"--restrict-key=" + restrictKey, "--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
 }
+
+const declarationsTable = "index_build_declarations"
+
+var runnerTables = []string{"schema_migrations", declarationsTable}
 
 func pgDump(ctx context.Context, databaseURL string, args ...string) (string, error) {
 	return postgresClient(ctx, "pg_dump", strings.Join(args, " ")+" of the database", append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
@@ -826,8 +830,8 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	rows, err = conn.Query(ctx, `select i.indrelid::regclass::text, i.indexrelid::regclass::text
 		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and i.indrelid <> 'public.schema_migrations'::regclass
-		order by i.indrelid, i.indexrelid`)
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and not (n.nspname = 'public' and c.relname = any($1))
+		order by i.indrelid, i.indexrelid`, runnerTables)
 	if err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}

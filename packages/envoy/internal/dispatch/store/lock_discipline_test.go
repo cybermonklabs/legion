@@ -126,17 +126,17 @@ func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.F
 		}
 		now := fake.Now()
 		armed := fake.Armed()
-		if !slices.ContainsFunc(armed, now.Add(KeyPollFirstPause).Equal) {
+		if !slices.ContainsFunc(armed, now.Add(keyPollFirstPause).Equal) {
 			return fmt.Sprintf("the fake at %s, no pause of lockMigrations armed; armed: %v", now, armed), false
 		}
 		if migrationKeyHeld(t, store) {
 			return fmt.Sprintf("the fake at %s, lockMigrations' pause armed, and a session holds the key; armed: %v", now, armed), false
 		}
 		fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
-			pause := now.Add(KeyPollFirstPause)
+			pause := now.Add(keyPollFirstPause)
 			return pause, slices.ContainsFunc(pending, pause.Equal)
 		})
-		return fmt.Sprintf("moved the fake past lockMigrations' pause at %s", now.Add(KeyPollFirstPause)), false
+		return fmt.Sprintf("moved the fake past lockMigrations' pause at %s", now.Add(keyPollFirstPause)), false
 	})
 	return answer
 }
@@ -175,7 +175,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 			if len(pending) == 0 {
 				return now, false
 			}
-			return pending[0], pending[0].Sub(now) <= KeyPollMaxPause
+			return pending[0], pending[0].Sub(now) <= keyPollMaxPause
 		})
 		return fmt.Sprintf("not returned: %s; no session holds the key; armed on the store's clock: %v", strings.Join(left, ", "), armed), false
 	})

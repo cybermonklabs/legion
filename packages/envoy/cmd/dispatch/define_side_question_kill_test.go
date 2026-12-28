@@ -165,11 +165,12 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 			t.Fatalf("the first Dispatch exited before the definition's send was held:\n%s", killed.Output.String())
 		default:
 		}
+		sendHeld := len(held) > 0
 		row, err := readRow()
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the committed definition: %v", err)
 		}
-		read := beforeKill{row: row, held: len(held) > 0}
+		read := beforeKill{row: row, held: sendHeld}
 		return readWith(read, killed.Output), err == nil && read.held
 	}).read.row
 	if committed.writer != writer || committed.question == "" || committed.claimedAt == nil {
