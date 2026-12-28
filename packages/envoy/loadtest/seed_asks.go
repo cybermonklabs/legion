@@ -23,7 +23,7 @@ func runSeedAsks(args []string) error {
 	censusPath := fs.String("census", "", "counts-only ask census JSON")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	preview := fs.Bool("plan-only", false, "print the plan without contacting Dispatch")
-	requireReferences := fs.Bool("require-references", false, "refuse an unmeasured references census in plan-only mode")
+	requireReferences := fs.Bool("require-references", false, "refuse in plan-only mode a census that a seed cannot store: unmeasured references, or a question over the create's cap")
 	verify := fs.Bool("verify", false, "verify the existing seed through Dispatch's read routes")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -93,7 +93,7 @@ func runSeedAsks(args []string) error {
 	if err := plan.print(os.Stdout); err != nil {
 		return err
 	}
-	if *preview {
+	if *preview && !*requireReferences {
 		return nil
 	}
 	var overCap int
@@ -104,6 +104,9 @@ func runSeedAsks(args []string) error {
 	}
 	if overCap > 0 {
 		return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which seed-asks cannot store; nothing was written", overCap, askQuestionUnits)
+	}
+	if *preview {
+		return nil
 	}
 	a, err := openAPI()
 	if err != nil {

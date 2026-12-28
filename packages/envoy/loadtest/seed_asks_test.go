@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +30,87 @@ func readCommittedAsksCensus(t *testing.T) (asksCensus, []byte) {
 		t.Fatal(err)
 	}
 	return c, body
+}
+
+const stackSeedWithStubbedServices = `
+set -euo pipefail
+source "$1/stack.sh"
+running() { [ "$1" = postgres ]; }
+stop_one() { :; }
+start_dispatch() { :; }
+sql() {
+  case "$2" in
+    "select count(*) from pg_database where datname = 'dispatch_seed'") grep -cx dispatch_seed "$ROOT/databases" || true ;;
+    'drop database if exists '*) sed -i "/^${2##* }\$/d" "$ROOT/databases" ;;
+    'create database '*) printf '%s\n' "${2##* }" >>"$ROOT/databases" ;;
+    *) printf 'unexpected SQL: %s\n' "$*" >&2; return 1 ;;
+  esac
+}
+cmd_seed --force --asks-census "$1/asks-census-2026-12-03.json"
+`
+
+func TestAStackKeepsItsSeedWhenItCannotStoreTheCensus(t *testing.T) {
+	const asLoadgen = "STACK_SEED_TEST_AS_LOADGEN"
+	if os.Getenv(asLoadgen) != "" {
+		if err := runSeedAsks(flag.Args()[1:]); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Parallel()
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runSeedAsks([]string{"--census", filepath.Join(here, "asks-census-2026-12-03.json"), "--plan-only"}); err != nil {
+		t.Errorf("a plain --plan-only refused the committed census: %v", err)
+	}
+	record, err := os.ReadFile("testdata/build-record-migrate-step.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var build map[string]any
+	if err := json.Unmarshal(record, &build); err != nil {
+		t.Fatal(err)
+	}
+	build["dispatch_binary_sha256"] = fmt.Sprintf("%x", sha256.Sum256(nil))
+	if record, err = json.Marshal(build); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	seed := map[string]string{
+		"databases": "dispatch\ndispatch_seed\n", "seed.meta.json": "{}\n", "seed.json": "{}\n",
+		"seed-ask-ids.json": "{}\n", "seed-readers.txt": "reader\n",
+	}
+	files := maps.Clone(seed)
+	files["stack.json"], files["bin/envoy-dispatch.json"], files["bin/envoy-dispatch"] = "{}\n", string(record), ""
+	files["bin/loadgen"] = "#!/usr/bin/env bash\nif [ \"$1\" = seed-asks ]; then " + asLoadgen + "=1 exec '" + self +
+		"' -test.run='^" + t.Name() + "$' -- \"$@\"; fi\n"
+	for _, dir := range []string{"bin", "logs", "tmp"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", stackSeedWithStubbedServices, "stack.sh", here)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root, "LOADTEST_ROOT=" + root, "LOADTEST_PG_BINDIR=" + root}
+	said, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(said), "nothing was written") {
+		t.Errorf("stack.sh seed on the committed census: %v, want the refusal that nothing was written:\n%.2000s", err, said)
+	}
+	for name, want := range seed {
+		if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(got) != want {
+			t.Errorf("%s after the refusal = %q, %v, want the old seed's %q", name, got, err, want)
+		}
+	}
 }
 
 func TestTheAsksCensusReadsItsOneShape(t *testing.T) {

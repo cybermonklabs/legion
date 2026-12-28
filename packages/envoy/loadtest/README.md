@@ -1464,7 +1464,8 @@ The seed dismisses zero-reply threads after creating their roots, in batches of 
 per reader.
 A create takes a question of at most 1,000 UTF-16 units, and production still serves longer ones that were
 written before that cap. `seed-asks` cannot store those yet: it refuses a census whose plan holds one before it
-writes anything, and the committed census is such a census. The plan
+writes anything, and the committed census is such a census. `stack.sh seed` asks
+`--plan-only --require-references` first, which refuses it too, so the old seed stays. The plan
 refuses a census whose longest question and its option exceed the 32,000 units Dispatch ever took
 for an ask's wording.
 

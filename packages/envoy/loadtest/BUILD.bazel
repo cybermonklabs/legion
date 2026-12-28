@@ -327,7 +327,6 @@ go_test(
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
         "cluster/manifests/oidc-issuer.yaml",  # keep
-        "common.sh",  # keep
         "job/issue-list-job.yaml",  # keep
         "job/issue-list-run.sh",  # keep
         "listener-census-2026-12-03.json",  # keep
@@ -344,6 +343,7 @@ go_test(
         "routes-read-limits.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         "routes-spec-loop-sensitivity-2026-11-07.txt",  # keep
+        ":common_scripts",  # keep
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
