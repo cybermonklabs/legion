@@ -1,0 +1,67 @@
+{
+ "head": "5678348a5594c3b27c68196e1fad98afa444402e",
+ "tree": "4a707241b2b237ebbb093df785ffae631400872a",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c21",
+   "mutant": "c21",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c22",
+   "mutant": "c22",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x10",
+   "mutant": "x10",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x01",
+   "mutant": "x01",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "mutant": "j01"
+  }
+ ]
+}

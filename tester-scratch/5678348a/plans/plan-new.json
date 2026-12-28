@@ -1,0 +1,97 @@
+{
+ "head": "5678348a5594c3b27c68196e1fad98afa444402e",
+ "tree": "4a707241b2b237ebbb093df785ffae631400872a",
+ "positive": [
+  {
+   "label": "new-bus",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestACIPublishNoStreamTakesEndsWithinItsBound"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "new-listener",
+   "pkg": "cmd/listener",
+   "roots": [
+    "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+    "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-bus",
+   "pkg": "internal/bus",
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestAFlapRunsTheSecondDisconnectHookAtOnce",
+    "TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement",
+    "TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend",
+    "TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream",
+    "TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack",
+    "TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds",
+    "TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder"
+   ]
+  },
+  {
+   "label": "edited-natsgrant",
+   "pkg": "natsgrant",
+   "args": [
+    "-race",
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestEveryReplyPrefixIsUnderTheReplyRoot"
+   ]
+  },
+  {
+   "label": "edited-api",
+   "pkg": "internal/dispatch/api",
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"
+   ]
+  },
+  {
+   "label": "edited-cmd",
+   "pkg": "cmd/dispatch",
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+    "TestHealthzReportsAnUnstampedCommitAsNull"
+   ]
+  },
+  {
+   "label": "edited-gcp",
+   "pkg": "gcp",
+   "sub": "infra",
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "roots": [
+    "TestDispatchAppAndListenerAgreeOnNats"
+   ]
+  }
+ ],
+ "controls": []
+}

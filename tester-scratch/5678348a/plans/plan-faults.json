@@ -1,0 +1,178 @@
+{
+ "head": "5678348a5594c3b27c68196e1fad98afa444402e",
+ "tree": "4a707241b2b237ebbb093df785ffae631400872a",
+ "positive": [
+  {
+   "label": "z0",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-race",
+    "-count=5",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "z0"
+  }
+ ],
+ "controls": [
+  {
+   "label": "c21",
+   "mutant": "c21",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestATakeThatWaitedCountsWhatItsHolderSentMeanwhile"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c22",
+   "mutant": "c22",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseRecordFailedGoesAloneAtTheNextScan"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x10",
+   "mutant": "x10",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x01",
+   "mutant": "x01",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEventWhoseSinglePublishWentUnansweredGoesAlone"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "mutant": "j01"
+  },
+  {
+   "label": "z1",
+   "mutant": "z1",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k1",
+   "mutant": "k1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k2",
+   "mutant": "k2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k3",
+   "mutant": "k3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "k4",
+   "mutant": "k4",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "r1",
+   "mutant": "r1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  },
+  {
+   "label": "r2",
+   "mutant": "r2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAScanAnotherBatchsFailureEndsStillNamesNATSLost"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  },
+  {
+   "label": "w1",
+   "mutant": "w1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "180s"
+   ]
+  }
+ ]
+}

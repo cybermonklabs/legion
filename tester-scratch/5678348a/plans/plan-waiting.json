@@ -1,0 +1,46 @@
+{
+ "head": "5678348a5594c3b27c68196e1fad98afa444402e",
+ "tree": "4a707241b2b237ebbb093df785ffae631400872a",
+ "positive": [
+  {
+   "label": "waiting10",
+   "laid": "n1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "900s",
+    "-count=10",
+    "-race"
+   ]
+  }
+ ],
+ "controls": [
+  {
+   "label": "g1",
+   "mutant": "g1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "g2",
+   "mutant": "g2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZACopyThatWaitsOnItsMentionBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}
