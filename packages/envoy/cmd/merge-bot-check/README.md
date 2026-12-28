@@ -524,7 +524,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   judge. That wait gives the source queries time to settle.
 
   Run the label-only measurement from `packages/envoy` with
-  `go test -v -run '^TestVerdictTimeLabelMeasurements$' ./cmd/merge-bot-check`.
+  `go test -tags testhooks -v -run '^TestVerdictTimeLabelMeasurements$' ./cmd/merge-bot-check`.
   Set `VERDICT_TIME_RECORDINGS` to also measure each JSON recording in a local directory.
   Run `python3 cmd/merge-bot-check/testdata/verdict-time/review/plants.py` to exercise the
   historical inference mutations with Go overlays. Set `VERDICT_TIME_SIMULATIONS=10000000`

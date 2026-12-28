@@ -4699,7 +4699,7 @@ gained for the issue list (a stream with `first_byte_ms`, an early end of each c
 client closed, a line with `query_keys`), as `TestTheRequestLineShapesForTheJudge` prints them:
 
 ```bash
-cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+cd packages/envoy && go test -tags testhooks -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
 ```
 
 `issue-list-advances-forms.txt` holds the lines of `advances=<id>`, `advances=any`,
@@ -5124,8 +5124,8 @@ mode, which the script's header describes in full:
   bash packages/envoy/loadtest/job/v1-evidence-build.sh "$h" "$head" "$now" "$e/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns"
   export DISPATCH_HEAD_SERVER="$h/envoy-dispatch" DISPATCH_BASE_SERVER="$b/envoy-dispatch"
   export DISPATCH_LATER_SERVER="$h/envoy-dispatch-plus-1ns"
-  GOWORK=off go -C packages/envoy test -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
-    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -count=1 -v -timeout 3h20m \
+  GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
+    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -tags testhooks -count=1 -v -timeout 3h20m \
       -run '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$' ./cmd/dispatch/
   ```
 

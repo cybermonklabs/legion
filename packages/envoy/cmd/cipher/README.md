@@ -913,5 +913,5 @@ clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL
 PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
-go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
+go test -tags testhooks ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
 ```

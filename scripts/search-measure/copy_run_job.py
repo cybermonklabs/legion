@@ -1080,7 +1080,10 @@ class CopyJob:
 
 
                 stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
-                self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+                hooked = program == "dispatch" and any(
+                    row.startswith("DISPATCH_TEST_") for build in self.plan["builds"] if build["commit"] == commit for row in build["rows"])
+                tags = ["-tags", "testhooks"] if hooked else []
+                self.command(["go", "build", *tags, *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
         return self.binaries[key]
 
