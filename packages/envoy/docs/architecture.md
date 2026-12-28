@@ -153,12 +153,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
+  A shared listener with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, raises and reconciles none of them and runs no keeper.
   The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
-  At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
+  At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
   Edge listeners and Dispatch do not create or reconcile the notification stream.

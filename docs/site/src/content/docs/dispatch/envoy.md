@@ -1327,11 +1327,12 @@ naming the bucket and the variable:
 ### Keeping the stream
 
 Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deployment.
+One with `ENVOY_STREAMS_OPERATOR_MADE=1` does neither and runs no keeper.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
 But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
 
-A shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
+Any other shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
 missing `envoy_stream_id`, and the 72-hour age and duplicate window and the discard policy (the
 same in every release), and adds back each subject its own build carries that the stream lacks,
