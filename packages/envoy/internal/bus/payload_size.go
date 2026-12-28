@@ -12,12 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func (c *Client) checkSend(msg *nats.Msg) error {
-	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit())
+func (c *Client) checkSend(ctx context.Context, msg *nats.Msg) error {
+	return payloadTooLarge(int64(MessageBytes(msg)), c.payloadLimit(ctx))
 }
 
-func (c *Client) payloadLimit() int64 {
-	limit, answered := readPayloadLimit(context.Background(), c.Connection())
+func (c *Client) payloadLimit(ctx context.Context) int64 {
+	limit, answered := readPayloadLimit(retainedBackground(ctx), c.Connection())
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
@@ -27,7 +27,7 @@ func (c *Client) payloadLimit() int64 {
 	return limit
 }
 
-func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
+func (c *Client) PayloadLimit() int64 { return c.payloadLimit(context.Background()) }
 
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.maxPayloadCap = n })
@@ -37,9 +37,10 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
 		return 0, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, ConnLockWait)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnLockWait)
 	defer cancel()
-	return readWithin(ctx, conn.MaxPayload)
+	limit, err := conn.MaxPayloadWithContext(ctx)
+	return limit, err == nil
 }
 
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
@@ -82,7 +83,7 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {
-	maxPayload = c.payloadLimit()
+	maxPayload = c.payloadLimit(context.Background())
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}

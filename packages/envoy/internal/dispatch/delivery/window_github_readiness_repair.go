@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,9 @@ type windowReadinessRepair struct {
 	trunk   string
 }
 
-func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
+func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}, readinessWorkers *sync.WaitGroup) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
-	go func() {
+	readinessWorkers.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -47,22 +48,24 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				}
 			}
 		}
-	}()
-	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
-		Pass: func(ctx context.Context) time.Time {
-			var more bool
-			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
-				var err error
-				more, err = r.refreshGitHubReadiness(ctx)
-				if err != nil && ctx.Err() == nil {
-					r.logger.Error("dispatch: merge window readiness repair", "error", err)
+	})
+	readinessWorkers.Go(func() {
+		duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
+			Pass: func(ctx context.Context) time.Time {
+				var more bool
+				served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
+					var err error
+					more, err = r.refreshGitHubReadiness(ctx)
+					if err != nil && ctx.Err() == nil {
+						r.logger.Error("dispatch: merge window readiness repair", "error", err)
+					}
+				})
+				if more || !served {
+					return r.clock.Now().Add(windowWakeGap)
 				}
-			})
-			if more || !served {
-				return r.clock.Now().Add(windowWakeGap)
-			}
-			return time.Time{}
-		},
+				return time.Time{}
+			},
+		})
 	})
 	return ordinary
 }

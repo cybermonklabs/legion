@@ -346,6 +346,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}()
 	}
 	var lastErr error
+	admission, _ := ctx.Value(clientDialAdmissionKey{}).(*clientDialAdmission)
 	for range tries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -373,14 +374,23 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if attemptDialer != nil {
 			dial = attemptDialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		transport := newSeverableDialer(dial)
+		if admission != nil && !admission.admit(transport) {
+			return nil, errStopped
+		}
+		next.CustomDialer = transport
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn
 			err  error
 		}
 		result := make(chan connectionResult, 1)
+		dialling := retainRequest(ctx, nil)
+		if dialling.refused {
+			return nil, errStopped
+		}
 		go func() {
+			defer dialling.returned()
 			conn, err := next.Connect()
 			result <- connectionResult{conn: conn, err: err}
 		}()
@@ -391,13 +401,18 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 			lastErr = connected.err
 		case <-ctx.Done():
+			retiring := retainRequest(ctx, nil)
 			go func() {
+				defer retiring.returned()
 				connected := <-result
 				if connected.conn != nil {
 					connected.conn.Close()
 				}
 			}()
 			return nil, ctx.Err()
+		}
+		if admission != nil && admission.closed() {
+			return nil, errStopped
 		}
 		if wait > 0 {
 			if err := dialClock.Sleep(ctx, wait); err != nil {

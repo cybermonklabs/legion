@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"reflect"
-	"sync"
 	"syscall"
 	"unsafe"
 
@@ -30,7 +29,7 @@ func setSmallBuffer(conn syscall.Conn, option int) error {
 	return set
 }
 
-func setSmallSendBuffer(lock *sync.RWMutex, conn *natsgo.Conn) error {
+func setSmallSendBuffer(lock ConnectionLock, conn *natsgo.Conn) error {
 	lock.RLock()
 	field := reflect.ValueOf(conn).Elem().FieldByName("conn")
 	if !field.IsValid() || field.Type() != reflect.TypeFor[net.Conn]() {

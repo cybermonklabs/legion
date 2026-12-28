@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -82,7 +83,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 		life := lifeOf(conn)
 		life.check()
 		life.check()
-		if err := w.pinToSend(); err != nil {
+		if err := w.pinToSend(context.Background()); err != nil {
 			t.Errorf("the window pinned after the reconnect answered %v after the checks, want nil", err)
 		}
 	})
@@ -103,7 +104,7 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 		w := pinAfterReconnect(t, client, conn, before)
 		life.check()
 		life.check()
-		if err := w.pinToSend(); err != nil {
+		if err := w.pinToSend(context.Background()); err != nil {
 			t.Errorf("a window pinned after a clean reconnect answered %v after the checks, want nil", err)
 		}
 		requireStale(t, old, "the old window after the reported drop")
@@ -155,7 +156,7 @@ func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	if fresh == nil {
 		t.Fatal("control: the check never reached its read hook")
 	}
-	if err := fresh.pinToSend(); err != nil {
+	if err := fresh.pinToSend(context.Background()); err != nil {
 		t.Errorf("a window pinned after the check read the count, and before it acted, answered %v, want nil", err)
 	}
 	requireStale(t, old, "the old window after the check")
@@ -189,7 +190,7 @@ func dropAndPin(t *testing.T, client *Client, conn *nats.Conn, hold *testnats.Ha
 
 func requireStale(t *testing.T, w *window, what string) {
 	t.Helper()
-	if err := w.pinToSend(); !errors.Is(err, ErrUnavailable) {
+	if err := w.pinToSend(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("%s answered %v, want ErrUnavailable", what, err)
 	}
 }

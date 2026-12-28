@@ -34,7 +34,7 @@ type writeKV struct {
 	inFlight sync.WaitGroup
 
 	mu      sync.Mutex
-	act     func(call int) error
+	act     func(ctx context.Context, call int) error
 	calls   int
 	getErr  error
 	getHold func()
@@ -78,14 +78,14 @@ func (k *writeKV) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (k *writeKV) Create(key string, value []byte) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Create(key, value) })
+	return k.write(context.Background(), key, value, func() (uint64, error) { return k.KeyValue.Create(key, value) })
 }
 
 func (k *writeKV) Update(key string, value []byte, last uint64) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Update(key, value, last) })
+	return k.write(context.Background(), key, value, func() (uint64, error) { return k.KeyValue.Update(key, value, last) })
 }
 
-func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (uint64, error) {
+func (k *writeKV) write(ctx context.Context, key string, value []byte, do func() (uint64, error)) (uint64, error) {
 	k.inFlight.Add(1)
 	defer k.inFlight.Done()
 	time.Sleep(k.delay)
@@ -95,7 +95,7 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	call := k.calls
 	k.mu.Unlock()
 	if act != nil {
-		if err := act(call); err != nil {
+		if err := act(ctx, call); err != nil {
 			return 0, err
 		}
 	}
@@ -111,7 +111,7 @@ func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (ui
 	return revision, err
 }
 
-func (k *writeKV) onWrite(act func(call int) error) {
+func (k *writeKV) onWrite(act func(ctx context.Context, call int) error) {
 	k.mu.Lock()
 	k.act = act
 	k.calls = 0
@@ -127,10 +127,14 @@ func (k *writeKV) writeCalls() int {
 func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
 	reached := make(chan struct{})
 	gate := make(chan struct{})
-	k.onWrite(func(call int) error {
+	k.onWrite(func(ctx context.Context, call int) error {
 		if call == 1 {
 			close(reached)
-			<-gate
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		return nil
 	})
@@ -613,7 +617,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		injected := natsgo.ErrMaxPayload
 		enteredFirst, enteredSecond := make(chan struct{}), make(chan struct{})
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
-		kv.onWrite(func(call int) error {
+		kv.onWrite(func(_ context.Context, call int) error {
 			switch call {
 			case 1:
 				close(enteredFirst)
@@ -662,7 +666,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		s, kv := wrapStore(t, conn, 0)
 		onStandingFake(s)
 		entered, release := make(chan struct{}), make(chan struct{})
-		kv.onWrite(func(call int) error {
+		kv.onWrite(func(_ context.Context, call int) error {
 			if call == 1 {
 				close(entered)
 				<-release
@@ -701,7 +705,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 		t.Fatalf("seed the record: %v", err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
-	kv.onWrite(func(call int) error {
+	kv.onWrite(func(_ context.Context, call int) error {
 		switch call {
 		case 1:
 			close(entered)
@@ -752,7 +756,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
 	entered, release := make(chan struct{}), make(chan struct{})
-	kv.onWrite(func(call int) error {
+	kv.onWrite(func(_ context.Context, call int) error {
 		if call == 1 {
 			close(entered)
 			<-release

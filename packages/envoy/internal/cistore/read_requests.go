@@ -60,7 +60,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	}
 	kv := s.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
+	_, err = kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
 	if bus.IsCASConflict(err) {
 		return false, nil
 	}
@@ -100,7 +100,7 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 	defer cancel()
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+	_, err := kvCall(ctx, w.store.nextRewatch(), func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {

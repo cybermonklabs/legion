@@ -102,11 +102,11 @@ func (startup *startupState) startSearchIndexBuild() {
 	if !startup.searchIndexesInBackground {
 		return
 	}
-	startup.runner.startJob(jobSearchIndexBuild, startup.buildSearchIndexesInBackground)
+	startup.runner.startJobOn(&startup.nonGitHubBodies, jobSearchIndexBuild, startup.buildSearchIndexesInBackground)
 }
 
 func (startup *startupState) startSearchIndexBuildOnceReady() {
-	startup.runner.startJob(jobSearchIndexBuild, func() {
+	startup.runner.startJobOn(&startup.nonGitHubBodies, jobSearchIndexBuild, func() {
 		ready, err := startup.database.SearchIndexesReady(startup.ctx)
 		switch {
 		case startup.ctx.Err() != nil:
