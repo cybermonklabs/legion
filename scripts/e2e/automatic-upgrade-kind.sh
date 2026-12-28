@@ -117,7 +117,7 @@ else
   pinned_bun=$(mise where "bun@$bun_pin" 2>/dev/null)/bin/bun
   [ -x "$pinned_bun" ] || fail "bun on PATH is $(bun --version) and mise has no bun@$bun_pin, the pin of .bun-version that the Claude Envoy plugin's build requires"
 fi
-note "checkout $head; the run starts from $base_image with this checkout's pi-legion and claude-envoy in it; runs: ${runs[*]}"
+note "checkout $head; the run starts from $base_image with this checkout's legion, pi-envoy, pi-legion, claude-envoy and codex-envoy in it; runs: ${runs[*]}"
 [[ -z $(git -C "$root" status --porcelain --untracked-files=no) ]] ||
   fail "the tracked source differs from the recorded head $head"
 pass
@@ -173,16 +173,23 @@ docker pull --quiet "$base_image" >/dev/null || fail "docker could not pull $bas
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$work/first-image-bun-install.log" 2>&1 ||
   fail "bun install failed; see $work/first-image-bun-install.log"
 plugins=$work/first-image
-mkdir -p "$plugins/pi-legion"
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-legion "$plugins/pack") || fail "pi-legion did not pack"
-tar xzf "$tarball" -C "$plugins/pi-legion" --strip-components=1 || fail "could not unpack $tarball"
+for package in pi-envoy pi-legion; do
+  mkdir -p "$plugins/$package"
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$plugins/pack/$package") || fail "$package did not pack"
+  tar xzf "$tarball" -C "$plugins/$package" --strip-components=1 || fail "could not unpack $tarball"
+done
 (cd "$root/packages/claude-envoy" && "$pinned_bun" scripts/build.ts --out "$plugins/claude-envoy") >"$plugins/claude-envoy-build.log" 2>&1 ||
   fail "the Claude Envoy plugin did not build; see $plugins/claude-envoy-build.log"
-chmod -R go-w "$plugins/pi-legion" "$plugins/claude-envoy"
-docker create --name "$first_ctr" --user 0 --entrypoint rm "$base_image" -rf /opt/legion/pi-legion /opt/legion/claude-envoy >/dev/null ||
+(cd "$root/packages/claude-envoy" && "$pinned_bun" scripts/build.ts --codex-out "$plugins/codex-envoy" --dist "$plugins/claude-envoy/dist") >"$plugins/codex-envoy-build.log" 2>&1 ||
+  fail "the Codex Envoy plugin did not build; see $plugins/codex-envoy-build.log"
+chmod -R go-w,a+rX "$plugins/pi-envoy" "$plugins/pi-legion" "$plugins/claude-envoy" "$plugins/codex-envoy"
+mkdir -p "$plugins/bin"
+CGO_ENABLED=0 go -C "$root/packages/daemon" build -o "$plugins/bin/legion" ./cmd/legion || fail "the first image's legion did not build from $root"
+chmod 0755 "$plugins/bin/legion"
+docker create --name "$first_ctr" --user 0 --entrypoint rm "$base_image" -rf /opt/legion/pi-envoy /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/codex-envoy >/dev/null ||
   fail "could not create $first_ctr from $base_image"
 docker start -a "$first_ctr" >/dev/null || fail "could not clear the plugins of $base_image"
-tar -C "$plugins" --owner=0 --group=0 -c pi-legion claude-envoy | docker cp -a - "$first_ctr:/opt/legion/" >/dev/null ||
+tar -C "$plugins" --owner=0 --group=0 -c pi-envoy pi-legion claude-envoy codex-envoy bin/legion | docker cp -a - "$first_ctr:/opt/legion/" >/dev/null ||
   fail "could not copy this checkout's plugins into $first_ctr"
 docker commit \
   --change "USER $(docker image inspect -f '{{.Config.User}}' "$base_image")" \
@@ -190,7 +197,7 @@ docker commit \
   --change "CMD []" "$first_ctr" "$first_tag" >/dev/null || fail "could not commit $first_tag"
 kind_load_local "$first_tag" legion-e2e-first
 image=$loaded
-note "the image the run starts from is $image: $base_image with pi-legion $(jq -r .version "$plugins/pi-legion/package.json") of contract $(jq -r .legion.daemonApiVersion "$plugins/pi-legion/package.json") and claude-envoy of contract $(jq -r .legion.daemonApiVersion "$plugins/claude-envoy/package.json"), both built from this checkout"
+note "the image the run starts from is $image: $base_image with this checkout's legion ($("$plugins/bin/legion" version 2>/dev/null || echo 'version unread')), pi-envoy $(jq -r .version "$plugins/pi-envoy/package.json"), pi-legion $(jq -r .version "$plugins/pi-legion/package.json") of contract $(jq -r .legion.daemonApiVersion "$plugins/pi-legion/package.json"), claude-envoy of contract $(jq -r .legion.daemonApiVersion "$plugins/claude-envoy/package.json") and codex-envoy"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 

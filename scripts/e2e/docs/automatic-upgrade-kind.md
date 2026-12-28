@@ -50,8 +50,10 @@ The driver starts private PostgreSQL and NATS services, a model stand-in, a repo
 It requires no production credentials.
 
 The script builds the daemon and command from the recorded checkout.
-It starts from a pinned published worker image that still answers the retired launcher read, so the helper control can run a real read.
-It replaces that image's `/opt/legion/pi-legion` and `/opt/legion/claude-envoy` with the plugins packed from the checkout, so they speak the daemon's contract, and loads the result into the cluster without a registry.
+It starts from a pinned published worker image.
+It replaces that image's `/opt/legion/bin/legion` with the checkout's build, and its `/opt/legion/pi-envoy`, `/opt/legion/pi-legion`, `/opt/legion/claude-envoy` and `/opt/legion/codex-envoy` with the plugins packed and built from the checkout, as `packages/daemon/docker/worker.Dockerfile` builds them, and loads the result into the cluster without a registry.
+A pod's launcher must match the pod layout the daemon writes, the daemon's image probe refuses a pi-envoy whose plugin interface differs from pi-legion's (`packages/pi-shared/src/interface.ts`), and the Codex plugin carries its own copy of Claude Envoy's channel server (`scripts/build.ts --codex-out … --dist`), so none of the five may stay the pinned image's.
+`replacement-helper-read-logs-only` has no subject on this engine: it needs the old launcher's helper read, which the checkout's daemon and launcher no longer have (`packages/daemon/internal/api/contract_20261224003906_no-sandbox-check.go`).
 The replacement image adds only a label to that first image.
 `LEGION_E2E_IMAGE` overrides the pinned worker digest.
 The Claude Envoy build needs the Bun of `.bun-version`: the script runs `bun` from `PATH` when it is that version, and otherwise mise's `bun@<pin>`.
