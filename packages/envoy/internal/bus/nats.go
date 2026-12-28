@@ -2176,6 +2176,7 @@ var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, 
 func sendUnanswered(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
+		errors.Is(err, nats.ErrInvalidJSAck) ||
 		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
 }
 
@@ -2267,7 +2268,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	mayHold := live && sendUnanswered(err)
 	var lost *connectionLost
 	replaced := errors.As(err, &lost) && lost.cause == errHandleReplaced
-	resend := false
+	resend, firstMayHold := false, false
 	switch {
 	case err == nil:
 	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
@@ -2283,17 +2284,17 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 	}
 	if resend {
 		if !nearEnd(ctx) {
-			resent = true
+			resent, firstMayHold = true, mayHold
 			sentAt, ack, err = sentAgain()
 			if errors.Is(err, ErrPublishDenied) {
-				return StoredAck{}, err
+				return StoredAck{}, unacknowledged(err, firstMayHold)
 			}
 			mayHold = mayHold || live && sendUnanswered(err)
 		}
 	}
 	if err != nil {
 		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-			return StoredAck{}, denied
+			return StoredAck{}, unacknowledged(denied, firstMayHold)
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
