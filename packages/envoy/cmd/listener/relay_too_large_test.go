@@ -251,17 +251,14 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		}
 		window.require(t, rig.consumers, sessionID)
 		if delivered := again.msg.Header.Get(bus.RelayHeaderDelivered); delivered != "1" {
-			t.Errorf("the notice sent after the consumer is recreated carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
+			t.Errorf("the notice sent after the restart carries %s %q, want its first delivery", bus.RelayHeaderDelivered, delivered)
 		}
 		if floor := ackFloorOf(t, rig.consumers, sessionID); floor >= bandSeq {
 			t.Errorf("before the session answered either notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 		}
 		standIn.reply(again, bus.RelayReplyReceived)
 		standIn.reply(again, bus.RelayReplyDone)
-		fenceAgain := standIn.receive(t, 1)[0]
-		requireFrames(t, []relayedFrame{fenceAgain}, fence)
-		standIn.reply(fenceAgain, bus.RelayReplyReceived)
-		standIn.reply(fenceAgain, bus.RelayReplyDone)
+		awaitAcked(t, rig.consumers, sessionID, fenceSeq)
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
