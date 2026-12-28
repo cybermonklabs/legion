@@ -113,6 +113,7 @@ func TestReadinessReadsAMiddleMigrationNotTheHighest(t *testing.T) {
 	requireMissing(t, database, build, middleMissing)
 }
 
+// readyBuild starts with all the records and links the checker needs.
 func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
