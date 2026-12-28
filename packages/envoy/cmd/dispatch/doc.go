@@ -723,19 +723,20 @@
 // Review holds a new statement whose only work is to take a lock that waits to one of the helpers.
 // These kinds of lock statement keep the bound they run under. A statement that takes a row lock and
 // also does other work stays under the default: a for update read whose answer its caller reads, one
-// whose caller reads only whether a row answered, and a lock inside a larger statement, such as a
-// with … for no key update ahead of the update or the delete it guards. A lock that a trigger takes,
-// as priority_members_lock_shared() does, waits under the bound of the statement that fires the
-// trigger. A try (pg_try_advisory_lock, for update skip locked) waits for nothing. The shutdown
-// settlement's room lock keeps its own 100 ms lock_timeout, the meaning vectors partition attach its
-// own 500 ms lock_timeout (attachMeaningVectorPartitionInTx), the text trees' partition key its own
-// 500 ms lock_timeout (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
-// lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A transactional migration's lock waits
-// run under pgmigrate.LockTimeout, or the lock_timeout that the migration sets for itself, and its
-// first locks under pgmigrate.FirstLockTimeout; a concurrent index build's or drop's under
-// pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own statements, whoever applies
-// them, with none. The write phase's owner lock (store.QueueLockOwner)
+// whose caller reads only whether a row answered and that does not go through store.ExecLockWaitTag,
+// and a lock inside a larger statement, such as a with … for no key update ahead of the update or the
+// delete it guards. A lock that a trigger takes waits under the bound of the statement that fires the
+// trigger. A deferred trigger's lock, as priority_members_lock_shared() takes, waits at the commit,
+// where Postgres applies no statement_timeout. A try (pg_try_advisory_lock, for update skip locked)
+// waits for nothing. The shutdown settlement's room lock keeps its own 100 ms lock_timeout, the
+// meaning vectors partition attach its own 500 ms lock_timeout (attachMeaningVectorPartitionInTx),
+// the text trees' partition key its own 500 ms lock_timeout (withTextTreePartitionKey), their
+// guarded drop its own 1 s lock_timeout (guardedDropTextTreePartition) and the write counts'
+// triggers install its own 500 ms lock_timeout (store.InstallEmbeddingsWriteCountsTriggers). A
+// transactional migration's lock waits run under pgmigrate.LockTimeout, or the lock_timeout that
+// the migration sets for itself, and its first locks under pgmigrate.FirstLockTimeout; a concurrent
+// index build's or drop's under pgmigrate.IndexBuildLockTimeout, and the deferred index builds' own
+// statements, whoever applies them, with none. The write phase's owner lock (store.QueueLockOwner)
 // waits past the default like every lock-only statement, and returns at once where the read phase
 // holds it.
 //
