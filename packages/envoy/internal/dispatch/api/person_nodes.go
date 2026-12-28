@@ -104,7 +104,8 @@ var personPageShownQuery = personNodeTies + `
 	)`
 
 var personNodesQuery = personNodesHeld + `, items as (
-		select h.from_kind as kind, c.id::text as id, h.relations, c.body as text, c.created_at, h.stored_state, h.stored_visibility,
+		select h.from_kind as kind, c.id::text as id, h.relations, ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` as text,
+		       c.created_at, h.stored_state, h.stored_visibility,
 		       case
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
 		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text

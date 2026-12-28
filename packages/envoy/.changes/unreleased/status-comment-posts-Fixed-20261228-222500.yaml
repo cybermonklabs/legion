@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The other reads of a comment that Dispatch writes for a status change follow the reader's
+  projects too: the comments of `GET /api/v2/issues/{key}/tree`, the answer of
+  `PUT /api/v2/comments/{id}/state` when nothing changes, the subject of a thread in
+  `GET /api/v1/me/replies`, `GET /api/v2/me/threads` and `GET /api/v2/me/inbox`, the first line
+  of each comment that an ambiguous short id names, and the titles of
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes`.
+time: 2026-12-28T22:25:00Z
+custom:
+  Issue: status-comment-posts

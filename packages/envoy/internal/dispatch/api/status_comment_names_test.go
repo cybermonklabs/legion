@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -154,6 +155,105 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of the change", nil)
+	visible := rig.issue(t, brokerTestProject, "Visible issue of the change", nil)
+	hidden := rig.issue(t, privateTestProject, "Other issue of the change", nil)
+	const owner, colleague = brokerTestPerson, "bob"
+	as := func(login, method, path string, body any) *httptest.ResponseRecorder {
+		request := withPerson(brokerRequest(t, method, path, body, "", ""), login)
+		request.Header.Set("Dispatch-Trees", "1")
+		return rig.serve(request)
+	}
+	var ids, bodies []string
+	for _, cut := range []int{100, 160, personNodeTitleRunes} {
+		prefix, suffix := "Dispatch reopened "+visible+" because ", " with "
+		body := prefix + strings.Repeat("r", cut-len(prefix)-len(suffix)-2) + suffix + hidden + " still open.\n\n- " +
+			hidden + " moved from `icebox` to `done` (`include_children`)"
+		id := storeLegacyStatusComment(t, rig, parent, body)
+		ids, bodies = append(ids, id), append(bodies, body)
+		for _, login := range []string{owner, colleague, "carol"} {
+			replied := as(login, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Seen.", "reply_to": id})
+			requireTaken(t, "reply to the comment", replied, http.StatusCreated)
+		}
+	}
+	slices.Sort(ids)
+	prefix := ids[1][:8]
+	if ids[0][:8] != prefix && ids[2][:8] != prefix {
+		t.Fatalf("no two of %v share a short id", ids)
+	}
+	tie := func(fromKind, fromID, kind, toKind, toID string) {
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ($1, $2, $3, $4, $5, now(), '{"kind":"system","id":"test"}', 0, true)`, fromKind, fromID, kind, toKind, toID); err != nil {
+			t.Fatalf("tie %s to %s: %v", fromID, toID, err)
+		}
+	}
+	for _, login := range []string{owner, colleague} {
+		tie(graphstore.KindSession, "ses_of_"+login, graphstore.TupleAliasOf, graphstore.KindPerson, login)
+		for _, id := range ids {
+			tie(graphstore.KindComment, id, graphstore.TupleDeliveredTo, graphstore.KindSession, "ses_of_"+login)
+		}
+	}
+	rig.makePrivate(t)
+	origins := rig.served.deps.Origins
+	whole := func(body string) string { return body }
+	firstLine := func(body string) string { line, _ := refs.FirstLine(body, origins); return line }
+	title := func(body string) string {
+		line, _ := refs.FirstLineWithin(body, origins, personNodeTitleRunes)
+		return line
+	}
+
+	for _, reader := range []string{owner, colleague} {
+		shown := make([]string, len(bodies))
+		for i, body := range bodies {
+			shown[i], _ = contracts.RedactDispatchStatusComment(body, func(project string) bool {
+				return reader == owner || project == brokerTestProject
+			})
+		}
+		for _, read := range []struct {
+			name, method, path string
+			body               any
+			status             int
+			cut                func(string) string
+			named              int
+		}{
+			{"tree", http.MethodGet, "/api/v2/issues/" + parent + "/tree", nil, http.StatusOK, whole, 3},
+			{"unchanged state", http.MethodPut, "/api/v2/comments/" + ids[0] + "/state", map[string]any{"state": "open"}, http.StatusOK, whole, 1},
+			{"changed state", http.MethodPut, "/api/v2/comments/" + ids[0] + "/state", map[string]any{"state": "resolved"}, http.StatusOK, whole, 1},
+			{"changed state back", http.MethodPut, "/api/v2/comments/" + ids[0] + "/state", map[string]any{"state": "open"}, http.StatusOK, whole, 1},
+			{"replies", http.MethodGet, "/api/v1/me/replies", nil, http.StatusOK, firstLine, 3},
+			{"threads", http.MethodGet, "/api/v2/me/threads?state=inbox", nil, http.StatusOK, firstLine, 3},
+			{"Inbox", http.MethodGet, "/api/v2/me/inbox", nil, http.StatusOK, firstLine, 3},
+			{"person", http.MethodGet, "/api/v1/people/" + reader + "/nodes", nil, http.StatusOK, title, 3},
+			{"person nodes", http.MethodGet, "/api/v2/nodes?person=" + reader, nil, http.StatusOK, title, 3},
+			{"short id", http.MethodGet, "/api/v1/comments/" + prefix, nil, http.StatusConflict, firstLine, 2},
+		} {
+			t.Run(reader+"/"+read.name, func(t *testing.T) {
+				response := as(reader, read.method, read.path, read.body)
+				requireTaken(t, read.name, response, read.status)
+				answer := jsonStrings(decodeBody[any](t, response))
+				named := 0
+				for _, body := range shown {
+					if slices.Contains(answer, read.cut(body)) {
+						named++
+					}
+				}
+				if named < read.named {
+					t.Errorf("the answer holds %d of the comments' texts, want %d: %s", named, read.named, response.Body)
+				}
+				for _, said := range answer {
+					if reader == colleague && (strings.Contains(said, hidden) || strings.Contains(said, "icebox")) {
+						t.Errorf("the answer holds %q", said)
+					}
+				}
+			})
+		}
 	}
 }
 
