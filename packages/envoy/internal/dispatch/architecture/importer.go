@@ -112,6 +112,16 @@ func (i *Importer) Close() {
 	i.running.Close()
 }
 
+// Wait returns once no import runs: none an event started (a save, a push, a grant or an end of
+// access), its retries and their waits included, and no sync a caller waits on. Work that begins
+// while it waits is waited for too.
+func (i *Importer) Wait() {
+	if i == nil {
+		return
+	}
+	i.running.Wait()
+}
+
 // ServesBuild names the commit this process serves. A failure of the notes that a process of
 // another build recorded is not this build's to repeat, since its parser or limits can differ, so
 // the next sync of the source, at a push or a person's sync, reads that tree again. An unstamped

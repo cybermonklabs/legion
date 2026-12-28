@@ -166,10 +166,21 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(
 func (i *Importer) markAgain(source EnabledSource, branch, event string) {
 	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
 	defer cancel()
-	if _, err := i.store.Pool.Exec(ctx, `
-		update architecture_sources set succeeded_at = null
-		where enabled and project_key = $1 and repo = $2
-	`, source.Project, source.Repo); err != nil {
+	err := func() error {
+		tx, err := i.store.Pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `
+			update architecture_sources set succeeded_at = null
+			where enabled and project_key = $1 and repo = $2
+		`, source.Project, source.Repo); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}()
+	if err != nil {
 		eventLogger(source, branch, event).Warn(markAgainFailedMessage, "error", err)
 	}
 }
