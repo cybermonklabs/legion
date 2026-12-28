@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A launch that a controller stopped while it waited for its wake-pacing turn keeps that place across
+  a daemon restart, and the restart alone does not start it: the restarted daemon launches nothing of
+  the stopped claim, and the issue holds no admission slot while it is stopped. A later controller
+  retry of the claim takes the kept place ahead of launches that joined after it. The test of this
+  case asked the restarted daemon to start the stopped launch with no retry, which the stop rules
+  refuse; it now asks for the retry.
+time: 2026-12-28T15:11:13Z
+custom:
+  Issue: INFRA-3570
