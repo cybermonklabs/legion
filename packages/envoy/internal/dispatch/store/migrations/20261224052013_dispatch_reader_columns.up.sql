@@ -898,3 +898,46 @@ begin
   end if;
 end
 $$;
+
+-- These columns can be absent too: a deployed database can run this migration before the ones with
+-- lower numbers that make them. The role reads them there only after a later grant.
+do $$
+declare
+  present record;
+begin
+  for present in
+    select a.attrelid::regclass as relation,
+           string_agg(quote_ident(a.attname), ', ' order by a.attnum) as columns
+      from (values
+      ('ci_reconcile_passes', '{oldest_owed_event_at, owed_read_at, owed_undated}'::text[]),
+      ('doc_room_state', '{artifact_id, generation, head, removed, removed_at}'::text[]),
+      ('embedding_queue', '{attempt_count, confirmed_failures, content_hash, covers, dead,
+        dead_model, id, kind, next_attempt_at, pending_since, project_key, text_snapshot}'::text[]),
+      ('event_recipients', '{addressee, addressee_kind, at_commit, event_at, event_id,
+        follows_thread, person_words, place, reason}'::text[]),
+      ('event_recipients_catch_up', '{event_id, one, published_at}'::text[]),
+      ('event_recipients_written', '{event_id}'::text[]),
+      ('search_upkeep_counts', '{dead, items, kind, matched, model}'::text[]),
+      ('search_upkeep_enqueues', '{content_hash, id, kind, outcome, write_xid,
+        written_at}'::text[]),
+      ('search_upkeep_issues', '{dead, has_text, key, matched, model, waited_since}'::text[]),
+      ('search_upkeep_mark_texts', '{mark_id, markdown}'::text[]),
+      ('search_upkeep_marks', '{id, items, key, kind, source, spec_version, title, version_id,
+        written_at, xid}'::text[]),
+      ('search_upkeep_state', '{activated_at, ages_cursor, ages_filled_at, holder, id, marking,
+        older_seen_at}'::text[]),
+      ('search_upkeep_window_ages', '{id, kind, model, written_at}'::text[]),
+      ('search_upkeep_window_slots', '{slot, touched}'::text[]),
+      ('search_word_counts', '{items, project_key, word}'::text[]),
+      ('search_word_projects', '{cursor_id, cursor_kind, items, listed, project_key,
+        relisted_word, relists}'::text[]),
+      ('server_process_search_upkeep', '{instance}'::text[])
+      ) as readable (relation, columns)
+      join pg_catalog.pg_attribute a on a.attrelid = to_regclass(readable.relation)
+       and a.attname = any (readable.columns) and a.attnum > 0 and not a.attisdropped
+     group by a.attrelid
+  loop
+    execute format('grant select (%s) on %s to dispatch_reader', present.columns, present.relation);
+  end loop;
+end
+$$;

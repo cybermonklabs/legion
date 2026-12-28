@@ -21,6 +21,9 @@ begin
         failed_tasks, rating, rating_reason, handoff_id, state, reason)
       on public.workflow_run_reports to dispatch_reader;
   end if;
+  if to_regclass('public.duty_lease_generations') is not null then
+    grant select (name, generation) on public.duty_lease_generations to dispatch_reader;
+  end if;
   if to_regclass('public.search_builtin_ranking') is not null then
     grant select (singleton, since) on public.search_builtin_ranking to dispatch_reader;
   end if;
