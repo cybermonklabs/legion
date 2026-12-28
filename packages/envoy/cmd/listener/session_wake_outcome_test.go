@@ -343,6 +343,11 @@ func serveWakeOutcomeProof(t *testing.T, project string) {
 		case err != nil:
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		default:
+			duplicate, err := js.Publish(r.Context(), subject, msg.Data)
+			if err != nil || duplicate.Sequence <= msg.Sequence {
+				http.Error(w, fmt.Sprintf("duplicate control could not store a second copy: %+v %v", duplicate, err), http.StatusServiceUnavailable)
+				return
+			}
 			_, nextErr := rig.harness.client.NextStoredMessage(r.Context(), subject, msg.Sequence+1)
 			if nextErr == nil {
 				http.Error(w, "a second original inbox message was stored", http.StatusConflict)
