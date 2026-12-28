@@ -244,7 +244,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 }
 
 type bootClock interface {
-	Now() time.Time
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -30,6 +32,7 @@ type bootRepairDeps struct {
 	retry                time.Duration
 	leaseInterval        time.Duration
 	repairParentStatuses bool
+	taskRunStarts        store.TaskRunStartsFiller
 }
 
 type bootRepairJob struct {
@@ -63,6 +66,7 @@ var bootRepairJobs = [...]bootRepairJob{
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
+	{name: "fill-task-run-starts", run: runTaskRunStartsFill},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
@@ -77,6 +81,18 @@ func oneShotBootRepairLeases() []string {
 		}
 	}
 	return leases
+}
+
+func runTaskRunStartsFill(ctx context.Context, deps *bootRepairDeps) bool {
+	deadline, _ := ctx.Deadline()
+	fill, err := deps.taskRunStarts.Fill(poolguard.WithTransactionTracking(ctx), deps.Store.Pool, time.Now, deadline)
+	counts := []any{"batches", fill.Batches, "filled", fill.Filled, "unreadable", fill.Unreadable}
+	if err == nil && !fill.Ended || err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		slog.Info("dispatch: the task run starts fill stopped for this pass; the next pass selects the versions still owed", counts...)
+		return false
+	}
+	return logBootRepair(ctx, "dispatch: fill task run starts for stored document versions",
+		"dispatch: no stored document version owes its task run starts", err, counts...)
 }
 
 func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {

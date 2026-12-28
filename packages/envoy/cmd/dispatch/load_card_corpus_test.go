@@ -213,7 +213,7 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 	}
 }
 
-func TestALoadedPlanLeavesAnUnreadableMarkerlessVersionWithNoStarts(t *testing.T) {
+func TestALoadedPlanGivesAMarkerlessVersionThatDoesNotParseTheSavesEmptyValue(t *testing.T) {
 	t.Parallel()
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
@@ -227,13 +227,13 @@ func TestALoadedPlanLeavesAnUnreadableMarkerlessVersionWithNoStarts(t *testing.T
 		{
 			name:    "one import with a malformed middle version",
 			initial: []string{task, malformed, task},
-			want:    `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`,
+			want:    `{"1": {"review": 1}, "2": {}, "3": {"review": 3}}`,
 		},
 		{
 			name:       "a later import turns a taskless history into a plan",
 			initial:    []string{"A draft.\n", malformed},
 			additional: []string{task},
-			want:       `{"1": {}, "2": null, "3": {"review": 3}}`,
+			want:       `{"1": {}, "2": {}, "3": {"review": 3}}`,
 		},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {

@@ -1607,18 +1607,19 @@ that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts five background repairs, and a step-on one a sixth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool connection, each under a lease of its
-own: `retire-plain-refresh-tokens`, `restore-decided-wordings` and `fill-review-content-hashes`.
+server is registered. Four run in order on one lease-pool connection, each under a lease of its
+own: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and
+`fill-task-run-starts`.
 On a step-on server, the parent status repair runs first on the same connection, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
-stays written (tokens, ask wordings, review hashes in batches of 500), so a
-server that takes over after another dies starts from what is left.
+stays written (tokens, ask wordings, review hashes in batches of 500, task run starts in batches
+of 128 versions), so a server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with
@@ -1640,10 +1641,47 @@ server that takes over after another dies starts from what is left.
   settlement of the ask's document and documents holding copies.
   A failed attempt leaves committed asks repaired and retries the rest.
 - The review hash fill ends even when some reviews have no stored version text to hash.
-- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The task run starts fill stores, for each stored document version that owes it, where each plan
+  task's run began (`artifact_version_forms.task_run_starts`); neither `migrate` nor `/readyz`
+  waits for it. A version owes it while it has a text, an empty one included, and no stored value,
+  is not recorded as unreadable, and is in a schema version that this build reads: a version in a
+  newer schema is left, uncounted, to a build that reads it. The fill stores the value that a save
+  of the version stores, and never writes over a stored value: the runs of a version continue from
+  the stored value of the version before it, whether or not that version's text reads, and start
+  again where the version before it holds no stored value because it is unreadable or has no text.
+  After an unreadable version that holds no value, a save of a version with a plan task stores no
+  value, and the fill stores one. The fill keeps no position: each attempt selects the owed
+  versions in the order of their document and number. The first read of an attempt takes one
+  version and is stored before the second read starts. Each later read takes twice as many
+  versions, up to 16, while twice the attempt's longest read is less than 5 seconds. A batch
+  covers at most 128 versions and stores its values and records in one transaction before a read
+  that would leave less than 5 seconds and the attempt's longest read; from then on the attempt
+  reads and stores one version at a time until its 30 seconds end. So a server killed in a batch
+  loses that batch alone, and the next attempt reads no version that holds its value.
+  A version whose text the build cannot get, or whose text holds `plan_task` and does not parse, is
+  recorded in `task_run_starts_fill_unreadable` with the class of its error rather than its text;
+  the log names the first such version of each document that an attempt records
+  (`dispatch: record a version whose task run starts cannot be read`). A text without `plan_task`
+  reads, and its version stores an empty value. A version that an attempt ends in while it reads it
+  alone stays owed: the log names it with the time spent (`dispatch: a task run starts pass ended
+  while it read one version alone`), and that server passes over its document from then on, so that
+  the other documents are filled. An attempt that finds only versions it cannot fill stores
+  nothing, and the repair waits before its next attempt. An attempt that has read the last owed
+  version reads `store.TaskRunStartsOwed`, whether any version is still owed, such as one that an
+  earlier build wrote during a roll or after a rollback, or one written behind the attempt. That
+  read is the fill's end. The repair logs `dispatch: no stored document version owes its task run
+  starts` once none is owed, and a process that has logged it does not run the repair again: a
+  version that an older build writes after that is filled at the next start of a server whose
+  roles include `worker`.
+  Once an unreadable version's text reads, from a corrected text or delta or from a build that
+  reads it, an operator repairs it by deleting its row in `task_run_starts_fill_unreadable` and
+  setting `task_run_starts` back to null for the later versions of that document, in one
+  transaction; `fill-task-run-starts` fills them at the next start of a server. Deleting the row of
+  a version that still cannot be read gets it recorded and logged again.
+- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

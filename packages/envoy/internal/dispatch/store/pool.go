@@ -598,9 +598,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     include api.
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), on a
 //     caller of its own in a process whose roles include worker.
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
-//     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings,
+//     fill-review-content-hashes and fill-task-run-starts: the five sequential boot repairs
+//     (bootRepairJobs in cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -655,7 +655,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill one more, the search word counts' walk one more, the meaning vector fill
 // one more, the check states settler one more, the HNSW freeze one more, the delivery resume one more,
-// the four sequential boot repairs one more, the three CI intake holds and renewals six more, and
+// the five sequential boot repairs one more, the three CI intake holds and renewals six more, and
 // the push sender's hold and renewal two more.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).

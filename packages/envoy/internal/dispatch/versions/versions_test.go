@@ -7,13 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -632,8 +630,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("a plan write after a corrupt older version, with no version holding its value: %v", err)
 		}
-		if want := map[string]int{"review": 5}; !maps.Equal(starts, want) {
-			t.Errorf("a plan write after the corrupt version 4 computed %v, want %v: the run restarts after the version that cannot be read", starts, want)
+		if starts != nil {
+			t.Errorf("a plan write after version 5, which has a text and no stored value, computed %v, want none: the save leaves the value to the fill", starts)
 		}
 		stmt, args, err := versions.Insert(versions.InsertParams{
 			Columns: "artifact_id, number, authors", Values: "$1::uuid, $2, '[]'", Args: []any{earlier, 6},
@@ -648,8 +646,8 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if written, err := fillTaskRunStarts(ctx, db.Pool); written != 5 || err != nil {
-			t.Fatalf("the fill wrote %d versions and returned %v, want five readable versions", written, err)
+		if written, err := fillTaskRunStarts(ctx, db.Pool); written != 6 || err != nil {
+			t.Fatalf("the fill wrote %d versions and returned %v, want the five readable versions and version 6", written, err)
 		}
 		for _, document := range []struct {
 			id, want string
@@ -672,61 +670,6 @@ func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 			t.Fatalf("fill without the column wrote %d versions and returned %v, want undefined column", written, err)
 		}
 	})
-}
-
-type extendTaskRunsPages struct {
-	mu    sync.Mutex
-	spans []int
-}
-
-func (p *extendTaskRunsPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "v.number between $2 and $3") {
-		p.mu.Lock()
-		p.spans = append(p.spans, data.Args[2].(int)-data.Args[1].(int)+1)
-		p.mu.Unlock()
-	}
-	return ctx
-}
-
-func (p *extendTaskRunsPages) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func TestAPlanWriteReadsEarlierVersionsWithNoValueAtMost128AtATime(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := storetest.Open(t)
-	document := seedDocument(t, db, "EXT", "EXT-1", 1, "plan")
-	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-	if _, err := db.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown)
-		select $1, n, $2 from generate_series(1, 600) n`, document, task); err != nil {
-		t.Fatal(err)
-	}
-	pages := &extendTaskRunsPages{}
-	tx, err := storetest.TracedStore(t, db, pages).Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	starts, err := versions.TaskRunStartsForWrite(ctx, tx, document, 601, task, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := map[string]int{"review": 1}; !maps.Equal(starts, want) {
-		t.Errorf("a plan write after 600 versions that hold no value computed %v, want %v", starts, want)
-	}
-	pages.mu.Lock()
-	spans := slices.Clone(pages.spans)
-	pages.mu.Unlock()
-	read := 0
-	for _, span := range spans {
-		if span > 128 {
-			t.Errorf("the plan write read a page of %d earlier versions, want at most 128: pages %v", span, spans)
-		}
-		read += span
-	}
-	if read < 600 {
-		t.Errorf("the plan write read %d earlier versions in pages %v, want all 600", read, spans)
-	}
 }
 
 func TestVersionAnswersTheVersionBesideItsStoredRow(t *testing.T) {
@@ -1139,7 +1082,7 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 
 	if _, err := db.Pool.Exec(ctx, `
 		with damaged as (
-			update artifact_versions set markdown = ':::unknown'
+			update artifact_versions set markdown = ':::unknown\nThe plan_task history cannot be parsed.\n:::\n'
 			where artifact_id = $1 and number = 1024
 		)
 		update artifact_version_forms f set task_run_starts = null
@@ -1147,7 +1090,7 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 1 {
-		t.Fatalf("refill after unreadable history wrote %d versions, want one: %v", filled, err)
+		t.Fatalf("refill after a stored version whose text does not parse wrote %d versions, want one: %v", filled, err)
 	}
 	if err := db.Pool.QueryRow(ctx, `
 		select jsonb_agg(f.task_run_starts order by v.number)::text
@@ -1155,12 +1098,12 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 		where v.artifact_id = $1 and v.number in (1024, 1025)`, document).Scan(&tail); err != nil {
 		t.Fatal(err)
 	}
-	if want := `[{"review": 1}, {"review": 1025}]`; tail != want {
-		t.Errorf("prefilled unreadable version and its refilled successor = %s, want %s", tail, want)
+	if want := `[{"review": 1}, {"review": 1}]`; tail != want {
+		t.Errorf("a stored version whose text does not parse and its refilled successor = %s, want %s: the successor continues from the stored value, as a save does", tail, want)
 	}
 }
 
-func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t *testing.T) {
+func TestTaskRunStartsFillContinuesFromTheStoredValueOfAVersionWhoseTextDoesNotParse(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := storetest.Open(t)
@@ -1168,7 +1111,7 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
 	if _, err := db.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown)
-		select $1, n, case when n = 128 then ':::unknown' else $2 end
+		select $1, n, case when n = 128 then ':::unknown\nThe plan_task history cannot be parsed.\n:::\n' else $2 end
 		from generate_series(1, 257) n`, document, task); err != nil {
 		t.Fatal(err)
 	}
@@ -1179,7 +1122,7 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 		t.Fatal(err)
 	}
 	if filled, err := fillTaskRunStarts(ctx, db.Pool); err != nil || filled != 2 {
-		t.Fatalf("refill after unreadable history wrote %d versions, want two: %v", filled, err)
+		t.Fatalf("refill after a stored version whose text does not parse wrote %d versions, want two: %v", filled, err)
 	}
 	var starts string
 	if err := db.Pool.QueryRow(ctx, `
@@ -1188,9 +1131,9 @@ func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t 
 		where v.artifact_id = $1 and v.number in (128, 129, 130, 256, 257)`, document).Scan(&starts); err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"128": 1, "129": 1, "130": 129, "256": 1, "257": 129}`
+	const want = `{"128": 1, "129": 1, "130": 1, "256": 1, "257": 1}`
 	if starts != want {
-		t.Errorf("starts after a prefilled unreadable version = %s, want %s", starts, want)
+		t.Errorf("starts after a stored version whose text does not parse = %s, want %s: each owed version continues from the stored value before it, as a save does", starts, want)
 	}
 }
 
@@ -1217,8 +1160,8 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 			return strings.Contains(sql, "artifact_version_text(")
 		})
 	}
-	if filled, err := fillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 2 {
-		t.Fatalf("first fill wrote %d versions, want two nonempty text versions: %v", filled, err)
+	if filled, err := fillTaskRunStarts(ctx, traced.Pool); err != nil || filled != 3 {
+		t.Fatalf("first fill wrote %d versions, want the three text versions, the empty one among them: %v", filled, err)
 	}
 	first := trace.Statements()
 	if !readsBodies(first) {
@@ -1236,12 +1179,12 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 		t.Fatal("trace did not observe the repeat fill checking the database")
 	}
 	if readsBodies(repeat) {
-		t.Error("repeat fill queried stored text with every nonempty text version already filled")
+		t.Error("repeat fill queried stored text with every text version already filled")
 	}
 }
 
 func fillTaskRunStarts(ctx context.Context, pool *store.Pool) (int64, error) {
-	fill, err := store.FillTaskRunStartsBatches(ctx, pool, time.Now, time.Time{})
+	fill, err := (&store.TaskRunStartsFiller{}).Fill(ctx, pool, time.Now, time.Time{})
 	return fill.Filled, err
 }
 

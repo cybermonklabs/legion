@@ -12,53 +12,38 @@ import (
 
 func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, job  string
-		progressed []bool
-		waits      []time.Duration
-	}{
-		{"a repair that fails doubles its wait up to 64 times", "retire-plain-refresh-tokens", nil, []time.Duration{1, 2, 4, 8, 16, 32, 64, 64, 64}},
-		{"a repair that progressed waits the first wait again", "fill-task-run-starts", []bool{false, false, true, false, false}, []time.Duration{1, 2, 1, 2, 4}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			const retry = time.Millisecond
-			clk := clocktest.New(time.Time{})
-			ctx, cancel := context.WithCancel(t.Context())
-			attempted := make(chan struct{})
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				var pass int
-				runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bootRepairOutcome {
-					if job.name != row.job {
-						return bootRepairOutcome{finished: true}
-					}
-					select {
-					case attempted <- struct{}{}:
-					case <-ctx.Done():
-					}
-					outcome := bootRepairOutcome{progressed: pass < len(row.progressed) && row.progressed[pass]}
-					pass++
-					return outcome
-				})
-			}()
-			t.Cleanup(func() {
-				cancel()
-				testwait.Receive(t, "boot repairs to stop", done)
-			})
-
-			testwait.Receive(t, "the repair's first attempt", attempted)
-			for i, multiplier := range row.waits {
-				deadline := clk.AwaitArmed(t, "the wait before the repair's next attempt", 1)[0]
-				base := multiplier * retry
-				if got := deadline.Sub(clk.Now()); got < base || got > base+base/10 {
-					t.Fatalf("wait after attempt %d = %v, want between %v and %v", i+1, got, base, base+base/10)
-				}
-				clk.Set(deadline)
-				testwait.Receive(t, "the repair's next attempt", attempted)
+	const retry = time.Millisecond
+	clk := clocktest.New(time.Time{})
+	ctx, cancel := context.WithCancel(t.Context())
+	attempted := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bool {
+			if job.name != "retire-plain-refresh-tokens" {
+				return true
 			}
+			select {
+			case attempted <- struct{}{}:
+			case <-ctx.Done():
+			}
+			return false
 		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "boot repairs to stop", done)
+	})
+
+	testwait.Receive(t, "the first failed repair attempt", attempted)
+	for i, multiplier := range []time.Duration{1, 2, 4, 8, 16, 32, 64, 64, 64} {
+		deadline := clk.AwaitArmed(t, "the next boot repair retry", 1)[0]
+		base := multiplier * retry
+		if got := deadline.Sub(clk.Now()); got < base || got > base+base/10 {
+			t.Fatalf("retry %d wait = %v, want between %v and %v", i+1, got, base, base+base/10)
+		}
+		clk.Set(deadline)
+		testwait.Receive(t, "the next failed repair attempt", attempted)
 	}
 }
 
