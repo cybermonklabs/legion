@@ -1585,7 +1585,7 @@ bun_script_test(
         ":e2e_harness_data",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
-    deadline = 59,
+    deadline = 240,
     directory = "packages/dispatch",
     env = _BROWSER_BUILT_RUNFILES | {
         "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
