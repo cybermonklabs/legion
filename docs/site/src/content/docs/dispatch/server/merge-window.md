@@ -486,11 +486,6 @@ The next readiness read verifies the target ref and the test merge's two parents
 Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
 The independent observations do not change admission in this release.
 
-To roll back the readiness reader, redeploy the previous image.
-Keep the tables and their migration record.
-For a database rollback in a maintenance window, stop all processes that use the reader before running the readiness down migration.
-It discards the observations and deletes the migration record in the same transaction so a later release can create the storage again.
-
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.

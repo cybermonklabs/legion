@@ -12,7 +12,7 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
+- again in full after an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies;
 
 - with `--statuses-only` after a recorded lane gap, as the gap's alert says:
   it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.

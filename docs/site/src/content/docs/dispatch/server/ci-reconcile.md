@@ -434,7 +434,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run; the newest run of the name keeps its stored mark and an older run takes the mark from any copy, as for the window's.
   Dispatch's writer keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of the record's runs by App, as it keeps the window's.
   A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary while it is the newest run of its name: it re-arms a settled head, which is published again naming the run.
-  So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
+  So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling the listener below this release.
   A Verification check cannot take a run named `merge-bot` or `merge-window` as its CI proof: Dispatch refuses such a `ci_check` with `400 INVALID_CI_CHECK` on every API write, and settlement removes it from a browser's write and from a stored document with a `block.invalid` event (`docs.CICheckRule`, `contracts.SelfDependentCheck`); until then the check is an ordinary one, never proved by that run.
 
 - The listener writes one request for each verify claim's ID and generation and never writes it again, so Dispatch's answer counts however long it takes without the listener adding GitHub reads by rewriting a waiting request.
@@ -483,9 +483,6 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A writer that drops the three stop fields only makes a head ask again sooner.
   Rolling Dispatch back leaves existing stops in place:
   a stop with a retry time waits for it, and a stop with no retry time stays until a new observation changes the snapshot, a guarded clear succeeds, or the record expires.
-  A binary rollback can leave `ci_head_version`, `ci_read_version`, and the trigger installed.
-  Run the down SQL only after every Dispatch instance runs a build that does not use the columns.
-  The version remains recorded; reapply the up SQL before upgrading again.
   The record-field rollout gates above (Deploy Dispatch before this listener release) still apply to the listener's claim-ID and verified-snapshot behavior.
 
 - A read takes the commit statuses of a head only where the App's token for that repository holds Commit statuses at read (`githubapp.Client.RepositoryTokenWithStatuses`).
