@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The project artifacts endpoint accepts an exact name and a continuation cursor. Its response includes `after` only when another row follows. Issue and agent lists still return their existing page shape.
+time: 2026-12-27T08:34:33Z
+custom:
+  Issue: INFRA-9221
