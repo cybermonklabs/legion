@@ -201,6 +201,10 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			tie(graphstore.KindComment, id, graphstore.TupleDeliveredTo, graphstore.KindSession, "ses_of_"+login)
 		}
 	}
+	if held, err := rig.database.Pool.Exec(t.Context(), `
+		update graph_nodes set made_by = '{"kind":"user","id":"alice"}' where kind = 'comment' and id = $1`, ids[1]); err != nil || held.RowsAffected() != 1 {
+		t.Fatalf("name another maker on the node of comment %s: %v, %v", ids[1], held, err)
+	}
 	rig.makePrivate(t)
 	origins := rig.served.deps.Origins
 	whole := func(body string) string { return body }
