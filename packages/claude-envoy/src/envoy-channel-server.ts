@@ -246,6 +246,7 @@ import {
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { shorterInterval } from "./shorter-interval"
+import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
@@ -2312,6 +2313,10 @@ function installRelay(
           frame.nak("other")
           return
         }
+        if (error instanceof StartupDeferral) {
+          frame.nak("startup_deferral")
+          return
+        }
         throw error
       } finally {
         owner.handoffs.delete(handoff)
@@ -2356,6 +2361,10 @@ function installRelay(
         return
       }
       claim.release()
+      if (error instanceof StartupDeferral) {
+        frame.nak("startup_deferral")
+        return
+      }
       throw error
     } finally {
       owner.handoffs.delete(handoff)
