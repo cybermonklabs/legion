@@ -73,6 +73,12 @@ func (op Operation[I, O]) Facts() OperationFacts {
 	}
 }
 
+// Decoded reports whether the server's decoder reads the operation's request; where it does not
+// (Policy.Undecoded), a typed binding reads it with its module's input reader.
+func (facts OperationFacts) Decoded() bool {
+	return !facts.Policy.Undecoded
+}
+
 // Registration is the Huma operation to register at version's path, with today's operation ID for
 // that path and its own copy of each map and slice, and false where the operation is not served
 // at that version.
