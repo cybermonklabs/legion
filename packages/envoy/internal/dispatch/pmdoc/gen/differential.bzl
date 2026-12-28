@@ -15,12 +15,11 @@ package the test imports.
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
 at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
-base's and no judgment (differential_gate_test.go). It reads the base's Go module proxy, which
-aliases the head's proxy when both pin files match byte for byte.
-Its output is a directory: `state`, pmdoc_base's state (base, none or unset), and under base
-`pmdoc.test`. Under none or unset the repositories hold no files, so nothing is built and the proxy
-is not read. The key of each holds the bytes it builds from and no commit id, so a base whose files
-are the same reuses the build.
+base's and no judgment (differential_gate_test.go).
+It reads the head's proxy when both pin files match byte for byte.
+When either file differs, it reads the proxy acquired from pmdoc_base_modules.
+The output directory holds the comparison state and, under base, `pmdoc.test`.
+Under none or unset, the action writes only `state`.
 """
 
 _MODULE = "packages/envoy/"
@@ -33,7 +32,6 @@ def _pmdoc_comparison_proxy_impl(rctx):
         if all([rctx.read(base_module.get_child(pin.name)) == rctx.read(pin) for pin in rctx.attr.head_pins]):
             proxy = "@pmdoc_head_proxy//:proxy"
 
-    # Only the chosen repository should be loaded, since loading it acquires the proxy archive.
     rctx.file("BUILD.bazel", """\
 alias(
     name = "proxy",
