@@ -54,7 +54,8 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		return SendAnswer{}, err
 	}
 	defer end()
-	m, err := e.message(by, role, ask)
+	public := e.public(ctx)
+	m, err := e.message(by, role, public, ask)
 	if err != nil {
 		return SendAnswer{}, err
 	}
@@ -65,7 +66,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: e.public(ctx)}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return SendAnswer{}, err
 	}

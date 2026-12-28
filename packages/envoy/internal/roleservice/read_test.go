@@ -224,7 +224,7 @@ func TestTheRecordOfACopyStandsInBase64(t *testing.T) {
 	if got := s.refuse(a); got.Result != native.RoleEndResultDone {
 		t.Fatalf("a refusal hears %+v", got)
 	}
-	if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice.ACME.ses-with-dashes" {
+	if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice._.ses-with-dashes" {
 		t.Errorf("the notice goes to %+v", told)
 	}
 }

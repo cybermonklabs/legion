@@ -67,8 +67,10 @@ func TestACopyIDNamesOneMessageOfOneCaller(t *testing.T) {
 func TestWhatACopyKeeps(t *testing.T) {
 	outside := message(fromSession)
 	outside.To = rolelease.Role{Project: "_", Name: "reviewer"}
-	stranger := message(fromSession)
-	stranger.Outside = true
+	open, openOperator := message(fromSession), message(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"})
+	open.Public, openOperator.Public = rolelease.Yes, rolelease.Yes
+	private := message(fromSession)
+	private.Public = rolelease.No
 	operatorFor := fromOperator
 	operatorFor.Session = "s7"
 	for _, row := range []struct {
@@ -80,7 +82,9 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"a session's message", message(fromSession), []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"one that names other projects", message(fromSession, "ZED", "CORE", "ZED", "_", "ACME"), []string{"ACME", "CORE", "ZED"}, "notifications.envoy.notice.ACME.s9"},
 		{"one to a role outside every project", outside, []string{}, "notifications.envoy.notice._.s9"},
-		{"one of a session whose token does not name the project", stranger, []string{"ACME"}, "notifications.envoy.notice._.s9"},
+		{"one to a role of a public project", open, []string{"ACME"}, "notifications.envoy.notice._.s9"},
+		{"an operator's for a session, to one of a public project", openOperator, []string{"ACME"}, "notifications.envoy.notice._.s7"},
+		{"one to a role of a private project", private, []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", message(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", message(fromOperator), []string{"ACME"}, ""},

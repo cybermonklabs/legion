@@ -44,8 +44,8 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		subject string
 		body    func(t *testing.T, raw []byte, event, id string, expired bool)
 	}{
-		{sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
-		{operator, forSession, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{sender, nil, "notifications.envoy.notice._.ses_sender", letter},
+		{operator, forSession, "notifications.envoy.notice._.ses_sender", letter},
 		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			type notice struct {
 				bus.KeptCopyExpiry
