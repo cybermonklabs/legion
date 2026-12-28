@@ -215,7 +215,7 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	err := tx.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
-			where post_kind = $1 and post_id = $2 and target = $3
+			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
 	`, kind, message.ID, target, attempt, session).Scan(&named)
@@ -480,7 +480,7 @@ func (s *server) recordPendingMessageDelivery(
 		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
 		           and i.post_id = message_deliveries.message_id and i.target = $2
 		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
-		       )
+		       ) and not `+model.LaterReleaseMessageAttemptSQL("message_deliveries")+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
