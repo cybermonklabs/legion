@@ -1,5 +1,35 @@
 Build a third-party package without the build tags that the main repository declares.
 
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -37,6 +37,10 @@
+     "cgo_configure",
+ )
+ 
++def _without_tags(mode):
++    """A mode but for its build tags: a package that no tag changes can be compiled without them."""
++    return {key: value for key, value in structs.to_dict(mode).items() if key != "tags"}
++
+ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
+     """See go/toolchains.rst#archive for full documentation."""
+ 
+@@ -82,10 +86,13 @@
+     direct = source.deps
+ 
+     files = []
++    accepted_mode = go.mode
+     for a in direct:
+         files.append(a.runfiles)
+-        if a.source.mode != go.mode:
+-            fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
++        if a.source.mode != accepted_mode:
++            if _without_tags(a.source.mode) != _without_tags(go.mode):
++                fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
++            accepted_mode = a.source.mode
+     runfiles = source.runfiles.merge_all(files)
+ 
+     importmap = "main" if source.is_main else source.importmap
 diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
 --- a/go/private/rules/transition.bzl
 +++ b/go/private/rules/transition.bzl
