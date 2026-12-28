@@ -438,6 +438,7 @@ var rebuildFields = map[string]string{
 	"credentialWaits":       built,
 	"credentialSince":       built,
 	"wake":                  built,
+	"taskStartLet":          built + ": the let-out of a held task process start goes with its wake, so the next start asks the pacing again",
 	"pluginRelaunch":        built,
 	"heldNames":             built,
 	"unheldDelivery":        built,
