@@ -1130,6 +1130,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		HandedOver:      observation.HandedOver,
 		LastDispatchSeq: observation.Seq,
 		DispatchStatus:  observation.Status,
+		TodoMoveSeq:     observation.TodoMove(),
 		Repo:            resolution.Repo,
 		DefaultBranch:   resolution.DefaultBranch,
 		GitHubRepo:      resolution.GitHubRepo,
@@ -1320,7 +1321,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	o := observed{
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
-		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, ReadmittedSeq: readmitted,
+		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq, ReadmittedSeq: readmitted, TodoMove: summary.TodoMove(),
 	}
 	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
 		if proven {
@@ -1427,7 +1428,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	handed := observation.HandedOver
 	o := observed{
 		Title: observation.Title, Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved,
-		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: observation.Seq,
+		Status: observation.Status, Shown: observation.Status, Ancestry: observation.Ancestry, HandedOver: handed, Seq: observation.Seq, ReadmittedSeq: observation.Seq, TodoMove: observation.TodoMove(),
 	}
 	if stored.StoppedBy != "" && !record.OutOfWorkflow(observation.Status) {
 		o.Status = stored.Status
@@ -1547,6 +1548,7 @@ type observed struct {
 	HandedOver                         bool
 	Seq                                int64
 	ReadmittedSeq                      int64
+	TodoMove                           int64
 }
 
 func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
@@ -1556,7 +1558,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	}
 	if stored.Title == o.Title && stored.Rank == o.Rank && stored.Priority == o.Priority && stored.Resolved == o.Resolved && stored.Status == o.Status && stored.DispatchStatus == o.Shown &&
 		stored.HandedOver == o.HandedOver && sameParent(stored.Parent, record.ParentOf(o.Parent)) && stored.LastDispatchSeq == o.Seq &&
-		slices.Equal(stored.Ancestry, ancestry) {
+		stored.TodoMoveSeq >= o.TodoMove && slices.Equal(stored.Ancestry, ancestry) {
 		return nil
 	}
 	stored.Title = o.Title
@@ -1566,6 +1568,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	stored.Resolved = o.Resolved
 	stored.Status = o.Status
 	stored.DispatchStatus = o.Shown
+	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.HandedOver = o.HandedOver
 	stored.LastDispatchSeq = o.Seq
 	stored.Ancestry = ancestry
@@ -1626,6 +1629,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.ReadmittedSeq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
+	stored.TodoMoveSeq = max(stored.TodoMoveSeq, o.TodoMove)
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
@@ -3647,7 +3651,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
 		}
-		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
+		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" || child.TodoMoveSeq == 0 {
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

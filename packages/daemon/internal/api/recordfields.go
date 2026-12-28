@@ -262,6 +262,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the generation a person's move of the issue back to todo opened, which says the re-admission its first starts carry to its claims is of the issue's run now: a reader acts on the issue's `generation` and `status`, and on the claims' `wake`, never on the fence itself"},
 	{Field: "ReadmittedSeq", Column: ColumnWithheld,
 		Reason: "the sequence in the issue's Dispatch event log of the move back to todo that opened its generation, which names the re-admission its first starts carry to its claims, so each claim resets once for it: a reader acts on the issue's `status` and on the claims' `wake`, never on the fence itself"},
+	{Field: "TodoMoveSeq", Column: ColumnWithheld,
+		Reason: "the sequence in the issue's Dispatch event log of its newest proven move to todo, which a child left at done with status todo while its tree was not live records as `ReadmittedSeq` when its root's re-admission re-enters it: a reader acts on the issue's `status` and `generation`, never on the mark"},
 	{Field: "Merge", Column: ColumnWithheld,
 		Reason: "the merge snapshot the close reads the Verification checks against and the merge a next change follows; readers see production merges in productionChecks and close-wait.md"},
 	{Field: "CloseWaitSince", Column: ColumnWithheld,
