@@ -118,7 +118,7 @@ An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also me
 An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
-`EnvelopeSchema`, `decodeEnvelope`, `statedSender` and their Go twins take and refuse the same bodies, by the rules `schemas/envelope.schema.json` states and the rows of `fixtures/envoy-native/envelope.json` and `fixtures/envelope-blank-fields.json` pin:
+`decodeEnvelope`, `statedSender` and their Go twins take and refuse the same bodies, by the rules `schemas/envelope.schema.json` states and the rows of `fixtures/envoy-native/envelope.json` and `fixtures/envelope-blank-fields.json` pin:
 
 - a declared key counts only in its own case, the last of a repeated key counts, and an unknown key is ignored, one nested in `sender` included;
 
@@ -133,6 +133,7 @@ The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generat
 - `expects_reply` is `false`, `"optional"` or `"required"`, and a reader also takes the two old forms a stored message can hold: `"none"`, read as `false`, and `null`, read as an absent field.
   A sender writes neither: `EXPECTS_REPLY_VALUES` holds the words it may write.
 
+`EnvelopeSchema` judges every field by the same rules, but takes a `format` above 1, which `decodeEnvelope` refuses.
 `EnvelopeSchema.parse` leaves an `expects_reply` of `null` as a key with no value, which `decodeEnvelope` removes.
 `listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.

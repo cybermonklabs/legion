@@ -11,14 +11,18 @@ body: |-
   - A declared key counts only in its own case, so `Topic` beside `topic` is ignored.
   - A message whose `expects_reply` is `"none"` or `null`, the two old forms, now gives its sender to
     `StatedSender`, where it gave none, so its publication digest names its sender.
+  - A message with white space alone in one of the 17 text fields that may not be blank, which
+    `DecodeEnvelope` refused already, now gives `StatedSender` no sender, where it gave one.
 
   A refusal names the field at fault.
 
   The listener's publish and send routes now answer 400 to a message whose `expires_at` is past
-  2^53 - 1, such as one in nanoseconds, and to one whose `source_session` is white space alone,
-  which no reader took. The answer names the field, and nothing is published. The routes use the new
-  `Envelope.ValidateSend`. `Envelope.Validate` is unchanged, so the live listener still delivers such
-  a message where it was stored before.
+  2^53 - 1, such as one in nanoseconds, and to one whose `source_session` is white space alone.
+  Neither shared reader takes them. Until now the listener stored both: it delivered the first, which
+  a plugin shows with a note on the field, and not the second, whose stamped sender is blank. The
+  answer names the field, and nothing is published. The routes use the new `Envelope.ValidateSend`.
+  `Envelope.Validate` is unchanged, so the live listener still delivers a message with such an
+  `expires_at` that was stored before.
 time: 2026-12-27T23:30:00Z
 custom:
     Issue: envelope-one-reading
