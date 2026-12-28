@@ -844,7 +844,7 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 				}
 			}
 		}
-		releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the carried attempts' sends")
+		releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the carried attempts' sends")
 		for post := range want {
 			requireReleaseOneKeysOnce(t, roll, post, "the carried attempt")
 		}
@@ -893,7 +893,7 @@ func releaseOneSendsSince(roll *releaseOneRoll, post string, count int) []releas
 // one send was stored, by sender where it is set, and every send was under the one key want.
 func requireReleaseOneRetryOnce(t *testing.T, roll *releaseOneRoll, post string, count int, sender, want, what string) {
 	t.Helper()
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, what)
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, what)
 	sends := releaseOneSendsSince(roll, post, count)
 	stored := 0
 	for _, send := range sends {

@@ -62,7 +62,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher(t *testi
 	if settled.State != "failed" {
 		t.Errorf("the undeliverable attempt settled %q, want failed: %+v", settled.State, settled)
 	}
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps over release 1's posts while the base held the publisher")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps over release 1's posts while the base held the publisher")
 	every := append(slices.Clone(held.posts), crowded...)
 	for _, post := range every {
 		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
@@ -168,7 +168,7 @@ func TestReleaseOneSendsWhatABaseProcessOpenedAtOnce(t *testing.T) {
 			t.Errorf("the %s build sent %s under %s, want release 1 under the message's key", send.sender, post, send.key)
 		}
 	}
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the sends")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the sends")
 	requireReleaseOneKeysOnce(t, roll, command, "the base's command")
 	requireReleaseOneKeysOnce(t, roll, carried.pending, "the carried attempt")
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
@@ -245,7 +245,7 @@ func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
 	}
 	roll.markPhase(t, "the reply's send")
 	awaitReleaseOneClaimsLapsed(t, roll.database, "the base tab's reply", reply)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the reply's claims lapsed")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base's sweeps after the reply's claims lapsed")
 	roll.markPhase(t, "sweeps after the claims lapsed")
 	requireReleaseOneKeysOnce(t, roll, reply, "the base tab's reply")
 	for _, send := range roll.listener.sendsOf(reply, "") {
@@ -303,7 +303,7 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base after the rollback")
 	awaitReleaseOneClaimsLapsed(t, roll.database, "the killed head's claims", post, retried, carried.pending)
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base alone's sweeps after the killed head's claims lapsed")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the base alone's sweeps after the killed head's claims lapsed")
 	roll.markPhase(t, "the base alone's sweeps")
 	for _, of := range []string{post, retried} {
 		if sends := roll.listener.sendsOf(of, releaseOneBaseSender); len(sends) > 0 {
@@ -322,7 +322,7 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, carried.pending, carried.sessions[0], releaseOneRelayWait, "the carried attempt")
 	roll.listener.awaitSends(t, retried, 1, releaseOneRelayWait, "the killed head's retry")
 	roll.markPhase(t, "release 1's sends after the rollback")
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the killed head's sends were finished")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "the sweeps after the killed head's sends were finished")
 	for _, of := range []string{post, retried, carried.pending} {
 		requireReleaseOneKeysOnce(t, roll, of, "a killed head's send finished after the rollback")
 	}
@@ -709,7 +709,7 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 			return sends, len(sends) > 0
 		})
 	}
-	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "release 1's sweeps after the carried attempts' claims lapsed")
+	releaseOneAwaitPasses(t, roll.database, releaseOneDeliverySweepLease, 3, "release 1's sweeps after the carried attempts' claims lapsed")
 	for _, id := range shapes.IDs() {
 		sends := roll.listener.sendsOf(id, releaseOneHeadSender)
 		if settled[id] && len(sends) > 0 {
