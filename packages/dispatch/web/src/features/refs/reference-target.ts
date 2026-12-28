@@ -1180,11 +1180,13 @@ export function useReferenceHref(route: DispatchReferenceRoute | undefined): str
 
 export async function fetchReferenceHref(
   queryClient: QueryClient,
-  route: DispatchReferenceRoute
+  route: DispatchReferenceRoute,
+  { strictPin = false } = {}
 ): Promise<string | undefined> {
   if (!needsSpecSlug(route)) {
     return referenceHref(route);
   }
   const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key)).catch(() => undefined);
-  return referenceHref(route, summarySpec(issue)?.slug);
+  const slug = summarySpec(issue)?.slug;
+  return strictPin && slug === undefined ? undefined : referenceHref(route, slug);
 }

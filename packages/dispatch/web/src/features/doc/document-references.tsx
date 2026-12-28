@@ -1,11 +1,9 @@
 import type { EditorReferences, OfferedReference, ReferenceTarget } from "@legion/proof-editor";
-import { replaceEqualDeep, useQueryClient } from "@tanstack/react-query";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   memo,
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,23 +11,15 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { useNavigate } from "react-router-dom";
 
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import { isPartyRoute } from "../refs/party-references";
-import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useFirstWaveMounted } from "../refs/reference-reads-together";
-import {
-  fetchReferenceHref,
-  needsSpecSlug,
-  useReferenceLabel,
-  useReferenceTarget,
-} from "../refs/reference-target";
+import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { RecordIssue } from "../refs/role-holders";
-import { type DispatchReferenceRoute, parseNodeReference, referenceHref } from "../refs/routes";
+import type { DispatchReferenceRoute } from "../refs/routes";
 import { readTextReferences, type TextSource } from "../refs/text-references";
 import { useTextReferences } from "../refs/useTextReferences";
-import { AgentWorkspaceNavigation, openStandaloneAgentPath } from "../refs/WorkspaceLink";
 import {
   drawnTarget,
   type ReferenceName,
@@ -271,43 +261,3 @@ export const DocumentReferences = memo(function DocumentReferences({
     </RecordIssue.Provider>
   );
 });
-
-function dispatchHrefOf(anchor: Element): string | null {
-  const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href");
-  return href?.startsWith("dispatch://") ? href : null;
-}
-
-export function useReferenceClick(): (event: ReactMouseEvent<HTMLElement>) => void {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const workspace = useContext(AgentWorkspaceNavigation);
-  return useCallback(
-    (event: ReactMouseEvent<HTMLElement>) => {
-      if (!isPlainClick(event.nativeEvent)) return;
-      const selection = window.getSelection();
-      if (selection !== null && !selection.isCollapsed) {
-        return;
-      }
-      const anchor = (event.target as HTMLElement).closest<HTMLAnchorElement>("a");
-      if (anchor === null || !opensInThisTab(anchor)) return;
-      const target = dispatchHrefOf(anchor);
-      const route = target === null ? undefined : parseNodeReference(target);
-      if (route === undefined) {
-        return;
-      }
-      event.preventDefault();
-      if (needsSpecSlug(route)) {
-        void fetchReferenceHref(queryClient, route).then((href) => {
-          if (href !== undefined) navigate(href);
-        });
-        return;
-      }
-      const href = referenceHref(route);
-      if (href === undefined) return;
-      if (route.kind === "agent-session" && openStandaloneAgentPath(workspace, anchor, href))
-        return;
-      navigate(href);
-    },
-    [navigate, queryClient, workspace]
-  );
-}
