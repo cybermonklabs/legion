@@ -527,6 +527,7 @@ func TestALateGiveUpLeavesAHeadWhoseRowChangedSinceThePassListedIt(t *testing.T)
 				t.Fatalf("the head whose row changed while GitHub answered is %+v, want it not given up", got)
 			}
 
+			h.exec(`update pull_request_heads set event_at = $3 where repo = $1 and number = $2`, gitHubRepository, pull.number, longAgo)
 			h.pass()
 
 			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Checks) != 1 {

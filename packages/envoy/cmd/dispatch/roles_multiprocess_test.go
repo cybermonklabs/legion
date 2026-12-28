@@ -683,6 +683,9 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 			}
 		}
 		requireWorkerPoolSizes(t, p, size)
+		if started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", "); !slices.Contains(started, jobs[jobCIRecordWatch].name) {
+			t.Errorf("worker %s, with NATS and no GitHub App, started %v; want the CI record watch among them", id, started)
+		}
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -4684,7 +4687,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
 	})
 	p.waitHealthy(t)
-	step.through(t, ids[0])
+	left := step.through(t, ids[0])
 	awaitBM25BatchBehind(t, database, blocker, tag, "bm25-load-01")
 	paused := awaitNewLines(p, keywordPauseLines.Paused, bm25CountsPauseLines.Paused)
 	continued := awaitNewLines(p, keywordPauseLines.Continues, bm25CountsPauseLines.Continues)
@@ -4699,6 +4702,9 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	before := readWorkerFillProgress(t, database)
 	if before.keyword < ids[0] || before.keyword >= ids[len(ids)-1] || before.id == "" || before.done || before.counted {
 		t.Fatalf("the fills paused at %+v; want each with a committed batch and work still owed", before)
+	}
+	if waiting := left + (left - ids[0] + 1); before.keyword > waiting {
+		t.Fatalf("the keyword fill paused at cursor %d; want no batch after the one that waited when the load began, which ends at %d", before.keyword, waiting)
 	}
 	testwait.Span(t, 2200*time.Millisecond, "The fills run in another process. No test barrier joins their timers; more than two one-second samples exercises a fill that resumes while the external transactions remain open.")
 	requireFillSignal(t, database, true)
@@ -4820,6 +4826,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
+		d.waitForLog(t, 30*time.Second, keywordFillStandbyLine)
 		kept := keywordRowsThrough(t, database, left)
 		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
 		second := keywordFillHolder(t, d, time.Until(deadline))
@@ -4859,6 +4866,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		}
 		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
+		d.waitForLog(t, 30*time.Second, "leased pass skipped", "lease="+api.BM25CountsFillLease)
 		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
 		defer cancel()
 		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
