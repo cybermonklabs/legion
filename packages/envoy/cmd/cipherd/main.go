@@ -529,7 +529,7 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold:     holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		NATSHold:     holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {

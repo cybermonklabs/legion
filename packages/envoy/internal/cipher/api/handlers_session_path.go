@@ -52,8 +52,9 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "this broker admits no caller here: BROKER_NATS_SERVICES lists no operator entry and no session-move entry, or no NATS audience verifies its token", nil)
 		return caller{}, false
 	}
-	verified, ok := platformCaller(w, r, paths.Token)
-	if !ok {
+	verified, err := verifyPlatformToken(r, paths.Token)
+	if err != nil {
+		s.refuseHoldCaller(w, "verify the caller's platform token", err)
 		return caller{}, false
 	}
 	who := pathCaller{account: verified.Account.Address, operator: hold.namesOperator(verified)}

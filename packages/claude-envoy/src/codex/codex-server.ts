@@ -1475,19 +1475,20 @@ function startCodexThreadRuntime(
       if (phaseRole === undefined) return false
       return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
     }
-    const managedItem = (handoff: ManagedCodexHandoff): CodexInboxItem => ({
+    const managedItem = (handoff: ManagedCodexHandoff, attempt?: number): CodexInboxItem => ({
       content: handoff.content,
       dispatchMessageId: handoff.messageId,
+      ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
       take: { sessionId: bound.session_id, messageId: handoff.messageId },
       ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
     })
-    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string) => {
+    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string, attempt?: number) => {
       if (handoff.inbox !== inbox)
         throw new Error("The accepted Codex handoff belongs to another inbox")
       return {
         inbox,
         entry: handoff.entry,
-        item: managedItem(handoff),
+        item: managedItem(handoff, attempt),
         stage: handoff.admission === "prepared" && handoff.hostConfirmed === 0,
       }
     }
@@ -1626,6 +1627,7 @@ function startCodexThreadRuntime(
               return planHandoff(
                 await prepareManagedCodexHandoff(await phaseRole(), inbox, entry, item),
                 inbox,
+                item.dispatchAttempt,
               )
             },
       resumeManagedHandoff:
