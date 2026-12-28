@@ -411,3 +411,35 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
 	}
 }
+
+// TestAUseWithoutAListIsRememberedForGood: one use without a list is enough, and a row that does not know its earlier
+// uses learns only of such a use.
+func TestAUseWithoutAListIsRememberedForGood(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into agent_sessions (id, person) values ('of-the-release-before', 'dave')`)
+	for _, step := range []struct {
+		session  string
+		projects []string
+		want     string
+	}{
+		{"new", []string{"SEEDA", "SEEDB"}, "false"},
+		{"new", nil, "true"},
+		{"new", []string{"SEEDA", "SEEDB"}, "true"},
+		{"new-without-a-list", nil, "true"},
+		{"of-the-release-before", []string{"SEEDA", "SEEDB"}, "not known"},
+		{"of-the-release-before", nil, "true"},
+	} {
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: "dave", Projects: step.projects}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(used_without_list::text, 'not known') from agent_sessions where id = $1`, step.session).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != step.want {
+			t.Errorf("after a use of %s with the list %v, used_without_list is %s, want %s", step.session, step.projects, got, step.want)
+		}
+	}
+}

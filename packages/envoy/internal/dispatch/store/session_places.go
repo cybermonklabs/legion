@@ -52,6 +52,12 @@ const placeFoundSessions = `
 	update public.agent_sessions session set project_key = held.project, placed_by_broker = true
 	from held where session.id = held.id and session.project_key is null`
 
+// A row from before the release does not know whether a credential without a list used the session, and unknown counts as
+// used by one. Such a session is taken as used with lists alone. A use that says otherwise, before this or later, stays.
+const settleUsedWithoutList = `
+	update public.agent_sessions set used_without_list = false
+	where ctid >= $1::tid and ctid < $2::tid and used_without_list is null`
+
 const sessionsWithoutProject = `
 	select count(*), count(*) filter (where exists (
 		select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = held.id

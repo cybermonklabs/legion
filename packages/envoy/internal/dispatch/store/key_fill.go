@@ -285,8 +285,13 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 		run: func(ctx context.Context, tx pgx.Tx, first, past string) (stale int64, err error) {
 			if fill.places != "" {
 				var candidates []string
-				err = tx.QueryRow(ctx, fill.places, first, past).Scan(&candidates)
-				return placing.take(candidates), err
+				if err := tx.QueryRow(ctx, fill.places, first, past).Scan(&candidates); err != nil {
+					return 0, err
+				}
+				if _, err := tx.Exec(ctx, settleUsedWithoutList, first, past); err != nil {
+					return 0, err
+				}
+				return placing.take(candidates), nil
 			}
 			if !followed {
 				err = tx.QueryRow(ctx, fill.statement, first, past).Scan(&stale)

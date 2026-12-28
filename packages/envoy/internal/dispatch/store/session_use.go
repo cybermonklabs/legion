@@ -45,7 +45,7 @@ type SessionUse struct {
 	Person string
 	// Project is the one project that the credential itself is held to, whoever it acts for.
 	Project string
-	// Projects are the projects that the credential's list names.
+	// Projects are the projects that the credential's list names, and none where it has no list.
 	Projects []string
 	// Broker says that the secrets broker issued the credential, and not Dispatch.
 	Broker bool
@@ -57,6 +57,8 @@ type SessionUse struct {
 // one. A limited member's personal token gives it only while that member is the session's only user,
 // and after the first use only where dispatch_session_reader_person says so: the row can miss a use
 // from before it was made.
+// The row also says whether a credential without a list ever used the session (used_without_list), since such a use can
+// have seen whatever its person sees. A row that the release before made does not know it, and stays so.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
@@ -136,17 +138,19 @@ const recordSessionUse = `
 				and not exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1::text)
 			end as is_first
 	), written as (
-		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys)
+		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys, used_without_list)
 		select $1::text, case when first_use.is_first then c.person end, placed.project, case when placed.project is not null then c.broker end,
-			array(select distinct listed from unnest(c.projects) listed order by listed)
+			array(select distinct listed from unnest(c.projects) listed order by listed), cardinality(c.projects) = 0
 		from credential c left join first_use on true
 		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
 			person = case when held.person = $2::text then held.person end,
 			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
 			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
-			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed)
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed),
+			used_without_list = held.used_without_list or cardinality($4::text[]) = 0
 		where held.person <> $2::text
+			or cardinality($4::text[]) = 0 and held.used_without_list is distinct from true
 			or not held.target_project_keys @> $4::text[]
 			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
 		returning project_key, person

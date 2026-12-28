@@ -109,6 +109,67 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 	}
 }
 
+// TestTheKeyFillTakesAnOldAgentAsUsedWithListsAlone: the control is the fill without the step, which leaves what no use
+// has recorded unknown.
+func TestTheKeyFillTakesAnOldAgentAsUsedWithListsAlone(t *testing.T) {
+	t.Parallel()
+	for _, fill := range []struct {
+		name    string
+		without bool
+		old     string
+	}{{"every step", false, "false"}, {"control: without the step", true, "unknown"}} {
+		t.Run(fill.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			fillClock(t, database)
+			plantEntries(t, database, "without a row", "")
+			changeRow(t, database, `insert into agent_sessions (id, used_without_list) values
+				('with a row', null), ('used with lists', false), ('used without a list', true)`)
+			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(each keyFill) bool { return fill.without && each.places != "" })
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+				t.Fatalf("fill the keys: %v", err)
+			}
+			contentWant(t, database, `select string_agg(id || ' ' || coalesce(used_without_list::text, 'unknown'), ', ' order by id) from agent_sessions`,
+				"used with lists false, used without a list true, with a row "+fill.old+", without a row "+fill.old)
+		})
+	}
+}
+
+// TestAUseWithoutAListWinsOverTheKeyFill: the use commits after the fill's statement has met the row.
+func TestAUseWithoutAListWinsOverTheKeyFill(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	changeRow(t, database, `insert into agent_sessions (id) values ('used')`)
+	user, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer user.Rollback(context.Background())
+	if _, err := user.Exec(ctx, `update agent_sessions set used_without_list = true where id = 'used'`); err != nil {
+		t.Fatal(err)
+	}
+	settled := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(ctx, settleUsedWithoutList, "(0,0)", "(64,0)")
+		settled <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the statement to wait for the use", "the statement", settled, func() (bool, bool) {
+		var waiting bool
+		if err := user.QueryRow(ctx, waitingBehind("pg_backend_pid()")+`select exists (select from waiting)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if err := user.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the statement after the use", settled); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select used_without_list::text from agent_sessions`, "true")
+}
+
 // TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions: the control reads one page, which ends before the entry
 // that notes a project.
 func TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions(t *testing.T) {
