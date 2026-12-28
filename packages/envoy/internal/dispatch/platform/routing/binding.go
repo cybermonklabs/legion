@@ -127,7 +127,16 @@ func (in *In[Q, B]) Path(name string) string             { return in.request.Pat
 func (in *In[Q, B]) Header(name string) string           { return in.request.Headers.Get(name) }
 func (in *In[Q, B]) Version() int                        { return in.request.Version }
 func (in *In[Q, B]) Callers() Callers                    { return in.request.Callers }
-func (in *In[Q, B]) ReadInput() (any, error)             { return in.request.ReadInput() }
+
+// ReadInput is the module's own read of a request the decoder does not read (WithInputReader),
+// made when the handler asks, so its refusal comes where today's handler parses.
+func (in *In[Q, B]) ReadInput() (any, error) {
+	if in.request.ReadInput == nil {
+		return nil, errors.New("the operation's request is read by the decoder, and its binding has no input reader")
+	}
+	return in.request.ReadInput()
+}
+
 func (in *In[Q, B]) File() File {
 	if in.request.File == nil {
 		return File{}
@@ -160,6 +169,14 @@ type Binding struct {
 	typed    bool
 	register func(api huma.API, registered huma.Operation)
 	handler  http.HandlerFunc
+	reader   func(*http.Request) (any, error)
+}
+
+// WithInputReader gives an operation the decoder does not read (Policy.Undecoded) its module's read
+// of the request, today's parse moved out of its handler, which In.ReadInput calls.
+func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Binding {
+	binding.reader = read
+	return binding
 }
 
 // Bind binds a typed operation to its handler, which reads only its input and returns its output
@@ -223,6 +240,14 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 			return nil, fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		}
+		switch {
+		case binding.typed && !facts.Decoded() && binding.reader == nil:
+			return nil, fmt.Errorf("%s %s of module %s: the decoder does not read its request, and its binding gives no input reader (WithInputReader)",
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		case facts.Decoded() && binding.reader != nil:
+			return nil, fmt.Errorf("%s %s of module %s: the decoder reads its request, and its binding gives an input reader too",
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		}
 		needs := layer.Needs(facts)
 		for _, hook := range []struct {
 			name   string
@@ -268,6 +293,10 @@ func (binding Binding) innermost(layer Layer) http.Handler {
 		}
 		step := r.Context().Value(nextKey{}).(humaNext)
 		if value := layer.Request(r, binding.facts); value != nil {
+			if binding.reader != nil {
+				request := r
+				value.ReadInput = func() (any, error) { return binding.reader(request) }
+			}
 			r = r.WithContext(WithRequest(r.Context(), value))
 		}
 		r.Header.Set("Accept", "application/json")

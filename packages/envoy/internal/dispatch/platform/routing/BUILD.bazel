@@ -31,6 +31,7 @@ go_test(
         "answers_test.go",
         "binding_test.go",
         "client_shape_test.go",
+        "input_reader_test.go",
         "mount_test.go",
         "operation_test.go",
         "policy_layer_test.go",
