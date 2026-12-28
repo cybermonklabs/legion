@@ -31,6 +31,7 @@ type Operation[I, O any] struct {
 	GoingExempt         string
 
 	module    string
+	defaults  Policy
 	generated bool
 }
 
@@ -53,15 +54,18 @@ func (op Operation[I, O]) Ref() OperationRef {
 // OperationFacts is an operation without its Go types as type parameters, for the code that reads
 // every operation of a set alike.
 type OperationFacts struct {
-	Ref     OperationRef
-	Module  string
-	Huma    huma.Operation
-	Policy  Policy
-	Query   any
-	Body    RequestBody
-	Answers AnswerSet
-	Input   reflect.Type
-	Output  reflect.Type
+	Ref    OperationRef
+	Module string
+	Huma   huma.Operation
+	Policy Policy
+	// Defaults are its module's defaults, which Policy already holds where the operation states
+	// none of its own; zero for an operation no set stores.
+	Defaults Policy
+	Query    any
+	Body     RequestBody
+	Answers  AnswerSet
+	Input    reflect.Type
+	Output   reflect.Type
 
 	Generated           bool
 	DecisionBlockExempt string
@@ -70,7 +74,7 @@ type OperationFacts struct {
 
 func (op Operation[I, O]) Facts() OperationFacts {
 	return OperationFacts{
-		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Query: op.Query, Body: op.Body,
+		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Query: op.Query, Body: op.Body,
 		Answers: op.Answers, Input: reflect.TypeFor[I](), Output: reflect.TypeFor[O](), Generated: op.generated,
 		DecisionBlockExempt: op.DecisionBlockExempt, GoingExempt: op.GoingExempt,
 	}
@@ -143,7 +147,7 @@ func (set *Set) Module() string { return set.module }
 // returns the stored operation.
 func Declare[I, O any](set *Set, op Operation[I, O]) Operation[I, O] {
 	op.Policy = op.Policy.WithDefaults(set.defaults)
-	op.module = set.module
+	op.module, op.defaults = set.module, set.defaults
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if set.sealed {
