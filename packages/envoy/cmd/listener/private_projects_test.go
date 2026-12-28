@@ -52,6 +52,7 @@ type privateRigOptions struct {
 	unread   bool
 	noBucket bool
 	nakDelay time.Duration
+	url      string
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -67,7 +68,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		private.now = options.now
 	}
 	met := metrics.New()
-	rig := newEdgeRigServing(t, nil, func(relays *sessionRelays) {
+	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		outcomes := newDeliveryOutcomes(met)
 		relays.delivery.outcomes = outcomes
@@ -75,7 +76,13 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}
-	})
+	}
+	var rig *edgeRig
+	if options.url == "" {
+		rig = newEdgeRigServing(t, nil, configure)
+	} else {
+		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
@@ -813,6 +820,9 @@ func TestReachesProjectReadsEachFamilyAProjectIsNamedIn(t *testing.T) {
 		"notifications.dispatch.issue.>":                                      true,
 		"notifications.dispatch.issue.*.*.comment.created":                    true,
 		"notifications.dispatch.issue.*.comment.created":                      true,
+		"notifications.dispatch.record.>":                                     false,
+		"notifications.dispatch.record.PRIV.>":                                false,
+		"notifications.dispatch.record.INFRA.>":                               false,
 		"notifications.dispatch.document.*.>":                                 true,
 		"notifications.dispatch.project.>":                                    true,
 		"notifications.role.*":                                                true,

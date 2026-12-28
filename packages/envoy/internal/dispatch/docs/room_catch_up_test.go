@@ -195,7 +195,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	pair := newProcessPair(t)
 	runCatchUps(t, pair.taskA)
 	browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-	if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatal(err)
 	}
 	room := pair.taskA.srv.GetDoc(pair.artifactID)
@@ -208,7 +208,7 @@ func TestAWriteOnTheOtherProcessReachesThisProcessesBrowserWithoutAClose(t *test
 	if !strings.Contains(stored, "Bob writes on the other process.") {
 		t.Fatalf("the stored document after the other process's write = %q, want its paragraph", stored)
 	}
-	if err := browser.WaitForText(peerMarkdown, stored, roomWait(t)); err != nil {
+	if err := browser.AwaitText(t, peerMarkdown, stored); err != nil {
 		t.Fatalf("the browser on task A never saw task B's write: %v", err)
 	}
 	t.Logf("task B's write reached the browser on task A %v after it began", time.Since(started).Round(time.Millisecond))
@@ -413,7 +413,7 @@ func TestARebuildOnTheOtherProcessClosesAResidentRoom(t *testing.T) {
 			pair := newProcessPair(t)
 			runCatchUps(t, pair.taskA)
 			browser := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
-			if err := browser.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), 10*time.Second); err != nil {
+			if err := browser.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 				t.Fatal(err)
 			}
 			cursor := pair.taskA.cursorOf(pair.taskA.srv.GetDoc(pair.artifactID))
@@ -975,7 +975,10 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	heard := listenForDocumentChanges(t, database)
 
 	replacement := "Rebuilt.\n"

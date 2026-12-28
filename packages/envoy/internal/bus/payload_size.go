@@ -17,14 +17,19 @@ func (c *Client) checkSend(msg *nats.Msg) error {
 }
 
 func (c *Client) payloadLimit() int64 {
-	limit, answered := readPayloadLimit(context.Background(), c.Connection())
+	limit, _ := c.payloadLimitOf(c.Connection())
+	return limit
+}
+
+func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = readPayloadLimit(context.Background(), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
 	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
-		return c.maxPayloadCap
+		limit = c.maxPayloadCap
 	}
-	return limit
+	return limit, answered
 }
 
 func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
@@ -75,7 +80,10 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	return ownTopicTooLarge(size, forwardHeader(msgID, keep), subject, maxPayload)
+	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
+		return err
+	}
+	return relayFrameTooLarge(size, subject, maxPayload)
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {
