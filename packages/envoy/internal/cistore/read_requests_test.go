@@ -261,6 +261,10 @@ func TestIncompleteRunCensusReadsPreserveWebhookOverflowAndStopGuards(t *testing
 			}
 			if r.pub.count() != 0 {
 				t.Fatalf("a guarded incomplete census published settlements: %+v", r.pub.all())
+			}
+		})
+	}
+}
 
 func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) {
 	t.Parallel()

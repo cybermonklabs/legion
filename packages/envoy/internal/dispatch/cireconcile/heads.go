@@ -235,13 +235,6 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 
 func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, lastTry bool, answer *headAnswer, c *counts) error {
 	short := held.ShortReruns(r.VerdictAppID)
-	for _, run := range answer.workflowRuns {
-		if suite := restGitHubID(run.CheckSuiteID); short[suite] == "" {
-			if _, ok := short[suite]; ok {
-				short[suite] = restGitHubID(run.ID)
-			}
-		}
-	}
 	for _, suite := range slices.Sorted(maps.Keys(short)) {
 		run, err := strconv.ParseInt(short[suite], 10, 64)
 		if err != nil {
