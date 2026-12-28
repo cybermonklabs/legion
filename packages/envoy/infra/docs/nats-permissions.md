@@ -1084,7 +1084,10 @@ The auth service ends each connection 600 seconds after its sign-in at the lates
 - `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
   It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and `_R_.>`, where the server takes the answer to a request that another account imports.
 
-No static user that Envoy itself makes holds either grant.
+- `natsgrant.CatchupSession` adds to a session's grant the publish of its own heartbeat, `envoy.catchup.v1.heartbeat.session.<session>.<context id>`, and the subscribe of its answers, `_INBOX_envoy.session.<session>.<context id>.catchup.>`.
+  The sessions that get it are those that get `natsgrant.RoleSession`.
+
+No static user that Envoy itself makes holds any of these grants.
 
 To go back to a release from before these kinds, stop the read service and take both entries out of `BROKER_NATS_SERVICES` before the auth service goes back: an earlier release refuses to start on either.
 

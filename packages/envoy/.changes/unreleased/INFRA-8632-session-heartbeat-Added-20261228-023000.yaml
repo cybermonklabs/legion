@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session whose token names a readable authority may send its own heartbeat to the read service,
+  `envoy.catchup.v1.heartbeat.session.<id>.<context id>`, and hears the answer below
+  `_INBOX_envoy.session.<id>.<context id>.catchup.` (`natsgrant.CatchupSession`). These are the sessions
+  that may send to a role; every other session keeps the grant that it had.
+time: 2026-12-28T02:30:00Z
+custom:
+  Issue: INFRA-8632

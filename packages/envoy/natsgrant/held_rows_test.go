@@ -262,10 +262,10 @@ func TestIsHoldCensusRefusesAnAddedSubject(t *testing.T) {
 	}
 }
 
-// No grant publishes on a catch-up session's subjects but a native session
-// user on its own session id, and the shared session user never does: no grant of the table has a
-// publish allow that meets bus.CatchupSessionSubjects outside its own session's, and the deny
-// refusing it counts only where it covers that meeting.
+// No grant publishes on a session's subjects to the read service but the one that a native session's
+// token adds, on its own session id, and the shared session user never does: no other grant of the
+// table has a publish allow that meets bus.CatchupSessionSubjects, and the deny refusing it counts only
+// where it covers that meeting.
 func TestNoClientPublishesACatchupSessionButItsOwnSession(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy.catchup.v1.*.session.>", bus.CatchupSessionSubjects)
@@ -275,7 +275,7 @@ func TestNoClientPublishesACatchupSessionButItsOwnSession(t *testing.T) {
 			if !ok || serverDenies(grant.PublishDeny, meet) {
 				continue
 			}
-			own := name == "Session(ses_a)" && natsserver.SubjectMatchesFilter(meet, "envoy.catchup.v1.ses_a.session.>")
+			own := strings.HasPrefix(name, "CatchupSession(ses_a, ") && natsserver.SubjectMatchesFilter(meet, "envoy.catchup.v1.*.session.ses_a.*")
 			require.True(t, own, "%s publishes %q on a catch-up session's subjects", name, meet)
 		}
 	}

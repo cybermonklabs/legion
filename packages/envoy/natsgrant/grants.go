@@ -20,6 +20,10 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	if err != nil {
 		return nil, err
 	}
+	catchupSession, err := CatchupSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -53,6 +57,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
+	grants["CatchupSession("+sessionID+", "+contextID+")"] = catchupSession
 	grants["ProofFrontier("+list+")"] = frontier
 	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
 		grants["Operator("+string(phase)+")"] = Operator(phase)

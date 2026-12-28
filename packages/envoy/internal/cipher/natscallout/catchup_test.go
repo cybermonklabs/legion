@@ -127,14 +127,14 @@ type catchupHub struct {
 	admin *nats.Conn
 }
 
-func startCatchupHub(t *testing.T, widened natsgrant.Permissions) catchupHub {
+func startCatchupHub(t *testing.T, widened natsgrant.Permissions, sessions ...*session) catchupHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
 	settings := serviceSettings(t, url, keys)
 	settings.Services = catchupServices(t)
-	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken},
+	startServiceWith(t, settings, Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken},
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {

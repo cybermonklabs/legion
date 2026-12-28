@@ -1,0 +1,19 @@
+# nats-heartbeat-without-an-authority: a session whose token answer names no authority gets a heartbeat too, under a context that nobody verified.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionWithNoReadableAuthorityKeepsItsGrantAndSendsNoHeartbeat/no_authority
+# must fail: TestATokenWithNoReadableAuthorityKeepsItsGrantAndSendsToNoRole/absent
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -407,7 +407,11 @@
+ 
+ func withContextGrants(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+ 	if len(authority) == 0 {
+-		return grant, nil
++		heartbeat, err := natsgrant.CatchupSession(session, "0000000000000000000000000000000000000000000000000000000000000000")
++		if err != nil {
++			return grant, nil
++		}
++		return joined(grant, heartbeat), nil
+ 	}
+ 	var stated native.TokenAnswer
+ 	if err := json.Unmarshal(authority, &stated); err != nil {

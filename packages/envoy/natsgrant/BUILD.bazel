@@ -6,6 +6,7 @@ go_library(
     name = "natsgrant",
     srcs = [
         "catchup.go",
+        "catchup_session.go",
         "census.go",
         "families.go",
         "flow_control.go",
@@ -40,6 +41,7 @@ go_test(
     name = "natsgrant_test",
     size = "small",
     srcs = [
+        "catchup_session_test.go",
         "catchup_test.go",
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",

@@ -1,0 +1,14 @@
+# nats-heartbeat-of-another-context: a session's heartbeat is granted under another context than its token's authority names, so its own is refused.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsAnswerAlone/as-answered
+# must fail: TestASessionsRoleSubjectsNameItsVerifiedAuthority/named
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -419,6 +419,7 @@
+ 	}
+ 	for _, build := range []func(session, contextID string) (natsgrant.Permissions, error){natsgrant.RoleSession, natsgrant.CatchupSession} {
+ 		added, err := build(session, contextID)
++		contextID = contextID[32:] + contextID[:32]
+ 		if err != nil {
+ 			return grant, nil
+ 		}

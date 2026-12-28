@@ -308,9 +308,9 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 }
 
 // Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
-// is answered with natsgrant.Session of the session its live token names, and its role sends
-// (withRoleSends), once its proof verifies over req's nonce and while Dispatch does not hold the
-// person its token names (decideSession); a service with its kind's grant, held to its projects
+// is answered with natsgrant.Session of the session its live token names, and its role sends and its
+// heartbeat (withContextGrants), once its proof verifies over req's nonce and while Dispatch does not
+// hold the person its token names (decideSession); a service with its kind's grant, held to its projects
 // (scopeGrant), once its platform token verifies and lives no longer than a token login may (an
 // hour, beside the proof clock skew) and its account is listed in services in an entry of the
 // CONNECT user it sent (config.NATSService.HasUser) that names the token's issuer
@@ -405,7 +405,7 @@ const sessionNamePrefix = "session/"
 
 const sessionLife = 10 * time.Minute
 
-func withRoleSends(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
+func withContextGrants(grant natsgrant.Permissions, session string, authority json.RawMessage) (natsgrant.Permissions, error) {
 	if len(authority) == 0 {
 		return grant, nil
 	}
@@ -417,11 +417,14 @@ func withRoleSends(grant natsgrant.Permissions, session string, authority json.R
 	if err != nil {
 		return grant, err
 	}
-	sends, err := natsgrant.RoleSession(session, contextID)
-	if err != nil {
-		return grant, nil
+	for _, build := range []func(session, contextID string) (natsgrant.Permissions, error){natsgrant.RoleSession, natsgrant.CatchupSession} {
+		added, err := build(session, contextID)
+		if err != nil {
+			return grant, nil
+		}
+		grant = joined(grant, added)
 	}
-	return joined(grant, sends), nil
+	return grant, nil
 }
 
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
@@ -465,7 +468,7 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if err != nil {
 		return Decision{}, refuse(labelBadSessionID, "session id is not one subject token")
 	}
-	grant, unread := withRoleSends(grant, caller.Session, answer.Authority)
+	grant, unread := withContextGrants(grant, caller.Session, answer.Authority)
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
 	}

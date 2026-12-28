@@ -1,0 +1,15 @@
+# nats-heartbeat-hears-the-whole-inbox: a session's grant subscribes its whole reply prefix in place of the read service's part of it.
+# package: ./natsgrant/
+# must fail: TestASessionsCatchupGrantIsExactly
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsAnswerAlone/as-answered/subscribe/its-whole-inbox
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsAnswerAlone/as-answered/subscribe/another-reply-of-its-inbox
+--- a/packages/envoy/natsgrant/catchup_session.go
++++ b/packages/envoy/natsgrant/catchup_session.go
+@@ -14,5 +14,5 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	return built(Permissions{Publish: []string{heartbeat}, Subscribe: []string{replies + "." + catchupReplyToken + ".>"}}), nil
++	return built(Permissions{Publish: []string{heartbeat}, Subscribe: []string{replies + ".>"}}), nil
+ }

@@ -58,8 +58,8 @@ func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin, sender := adminIn(""), heartbeatSender(t, "")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
+	admin := adminIn("")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -75,7 +75,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				return
 			}
 			if entry.kind == natsgrant.KindCatchupAnswer {
-				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
+				answersASessionsHeartbeat(t, s.url, callout, c)
 				return
 			}
 			if entry.kind == natsgrant.KindProbe {

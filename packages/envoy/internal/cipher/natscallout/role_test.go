@@ -62,7 +62,9 @@ func sessionAnswer(t testing.TB, s *session) natsgrant.Permissions {
 	require.NoError(t, err)
 	sends, err := natsgrant.RoleSession(s.id, roleContextID(t, s))
 	require.NoError(t, err)
-	return joined(grant, sends)
+	heartbeats, err := natsgrant.CatchupSession(s.id, roleContextID(t, s))
+	require.NoError(t, err)
+	return joined(joined(grant, sends), heartbeats)
 }
 
 func roleSubjects(t testing.TB, s *session) (send, reply string) {
@@ -636,8 +638,8 @@ func TestASessionsRoleSubjectsNameItsVerifiedAuthority(t *testing.T) {
 			require.NoError(t, err)
 			today, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
-			require.Equal(t, append(today.Publish, "envoy.roles.v1.send.session.ses_a."+row.contextID), decision.Grant.Publish)
-			require.Equal(t, append(today.Subscribe, "_INBOX_envoy.session.ses_a."+row.contextID+".roles.>"), decision.Grant.Subscribe)
+			require.Equal(t, append(today.Publish, "envoy.roles.v1.send.session.ses_a."+row.contextID, "envoy.catchup.v1.heartbeat.session.ses_a."+row.contextID), decision.Grant.Publish)
+			require.Equal(t, append(today.Subscribe, "_INBOX_envoy.session.ses_a."+row.contextID+".roles.>", "_INBOX_envoy.session.ses_a."+row.contextID+".catchup.>"), decision.Grant.Subscribe)
 			require.Equal(t, today.PublishDeny, decision.Grant.PublishDeny)
 			require.Equal(t, today.SubscribeDeny, decision.Grant.SubscribeDeny)
 		})

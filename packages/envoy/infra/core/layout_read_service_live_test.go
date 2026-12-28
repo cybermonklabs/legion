@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -14,27 +13,9 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-func heartbeatAddresses(t *testing.T) (heartbeat, replies string) {
+func answersASessionsHeartbeat(t *testing.T, url string, callout *rigCallout, answering *rigClient) {
 	t.Helper()
 	const id = "layout-heartbeat-session"
-	contextID := strings.Repeat("c4", 32)
-	heartbeat, err := native.SessionServiceSubject("heartbeat", id, contextID)
-	require.NoError(t, err)
-	prefix, err := native.SessionReplyPrefix(id, contextID)
-	require.NoError(t, err)
-	return heartbeat, prefix + ".catchup."
-}
-
-func heartbeatSender(t *testing.T, account string) *rigStatic {
-	t.Helper()
-	heartbeat, replies := heartbeatAddresses(t)
-	return &rigStatic{name: "layout-heartbeat-sender", account: account, grant: natsgrant.Permissions{
-		Publish: []string{heartbeat}, Subscribe: []string{replies + ">"},
-	}}
-}
-
-func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
-	t.Helper()
 	ctx := rigContext(t)
 	_, err := answering.QueueSubscribe(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue, func(m *natsgo.Msg) {
 		_ = m.Respond([]byte("answer to " + string(m.Data)))
@@ -42,15 +23,21 @@ func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) 
 	require.NoError(t, err)
 	require.NoError(t, answering.FlushWithContext(ctx))
 
-	heartbeat, replies := heartbeatAddresses(t)
-	answers, err := sender.SubscribeSync(replies + ">")
+	session, err := callout.sessionClient(t, url, id)
 	require.NoError(t, err)
-	require.NoError(t, sender.PublishRequest(heartbeat, replies+"1", []byte("a heartbeat")))
-	require.NoError(t, sender.FlushWithContext(ctx))
-	require.NoError(t, sender.LastError(), "the server refused the sender")
+	contextID, err := sessionAuthority.ContextID(id)
+	require.NoError(t, err)
+	heartbeat, err := native.SessionServiceSubject("heartbeat", id, contextID)
+	require.NoError(t, err)
+	prefix, err := native.SessionReplyPrefix(id, contextID)
+	require.NoError(t, err)
+	answers, err := session.SubscribeSync(prefix + ".catchup.>")
+	require.NoError(t, err)
+	require.NoError(t, session.PublishRequest(heartbeat, prefix+".catchup.1", []byte("a heartbeat")))
 	answer, err := answers.NextMsgWithContext(ctx)
 	require.Empty(t, answering.errs.String(), "the server refused the answering login")
-	require.NoError(t, err, "the sender heard no answer")
+	require.Empty(t, session.errs.String(), "the server refused the session")
+	require.NoError(t, err, "the session heard no answer")
 	require.Equal(t, "answer to a heartbeat", string(answer.Data))
 }
 
@@ -72,14 +59,12 @@ func TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout(t *te
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			sender := heartbeatSender(t, natslayout.ClientsAccount)
-			r := startStepRig(t, step, nil, "", sender)
-			require.Equal(t, sender.account, r.l.Place(natslayout.Occupant{Kind: natslayout.KindSession}), "the account that the sessions connect in")
+			r := startStepRig(t, step, nil, "")
 			answering, err := service(t, r.s.url, natsgrant.KindCatchupAnswer, "", "")
 			require.NoError(t, err)
 			occupant := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
 			require.Equal(t, r.l.Place(occupant), r.s.account(t, answering.Conn))
-			answersAHeartbeat(t, static(t, r.s.url, sender.name, sender.seed).Conn, answering)
+			answersASessionsHeartbeat(t, r.s.url, r.callout, answering)
 		})
 	}
 }
