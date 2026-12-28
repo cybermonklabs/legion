@@ -888,8 +888,19 @@ A foreign key locks only writers out, but those of `issues` too, so each of thes
 Each file waits at most 500 ms for a lock, then lets go of all it holds, and the runner tries it again.
 After the last fill the same job validates them one at a time, under the same pause and pace; readers and writers of the table go on meanwhile.
 Where a stored row breaks one, the job logs `dispatch: a constraint on stored keys is not validated` with the table and the constraint, validates the others, and tries that one again at its next run.
-Find such rows with the constraint's own expression (`select pg_get_constraintdef(oid) from pg_constraint where conname = '<constraint>'`).
-An update of a row, `update <table> set id = id where …`, gives it its keys again.
+
+**Wrong stored keys.**
+Two writes that overlap can leave a row with another key than its parents give it, such as a link to an issue that is being created.
+The fill passes such a row by, because its keys are not empty.
+`go test ./internal/dispatch/store -run '^TestTheKeyCountsNameEachTableThatHoldsAWrongKey$' -args -write-key-counts <absolute path>` writes a script for `psql`, which the tables' owner runs:
+
+1. `psql -X -f <script>` reads every table that stores keys, and lists each wrong row by its primary key.
+   It writes to a temporary table alone.
+   A row is `stale` where its keys are not those of its parents, `misplaced` where its last writer placed it in another project than the writer names, and `unjudged` where that writer cannot be judged.
+2. `psql -X -v stamp=1 -f <script>` does the same, then gives the stale rows their keys again, 100 to a transaction, and lists once more.
+   A step that waits 500 ms for a lock, or runs for 5 s, changes nothing. Run the script again for its rows.
+
+No statement changes a misplaced or an unjudged row, or a row of `going_requests` and `going_runs`: a person decides on each of these.
 
 **A release that needs the keys of the release before.**
 `20261229095900_key_fills_ended` refuses a database that holds work while a key fill of the release before has not ended, and names the table.
