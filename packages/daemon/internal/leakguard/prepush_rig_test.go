@@ -473,7 +473,7 @@ func prepushRecorderPath() (string, error) {
 }
 
 func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
-	return append([]string{recorder, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, cmd...)
+	return append([]string{recorder, "-f", "--seccomp-bpf", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, cmd...)
 }
 
 func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
