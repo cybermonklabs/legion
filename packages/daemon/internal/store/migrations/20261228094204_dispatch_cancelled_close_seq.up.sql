@@ -1,21 +1,34 @@
--- 20261228094204_dispatch_cancelled_close_seq.up.sql — the Dispatch close that cancelled an issue.
+-- 20261228094204_dispatch_cancelled_close_seq.up.sql — the copy of Dispatch's issues
+-- (dispatch_issues) keeps, for each issue, the Dispatch sequence at which its cancellation closed it
+-- (cancelled_close_seq).
 --
--- dispatch_issues.cancelled_close_seq holds the Dispatch sequence of the close that cancelled the
--- issue, so admission and the blocker reads tell a cancelled close from a delivered one. The column
--- defaults to 0, which reads as no cancelled close, so no row is rewritten. A row a daemon of the
--- release before inserts reads 0, and a row it updates keeps the value it held.
+-- Dispatch's listing and its events carry cancelled_close_seq (dispatch/wire.go, intake/decode.go),
+-- and the copy writes it with the issue's status, at the status's own sequence
+-- (record.Postgres.PutDispatchIssue). 0 is an issue no cancellation closed. A done issue frees the
+-- issues it blocks only when no cancellation closed it (blockers.Row.completedByClose).
 --
--- 11ee4647 first stamped this file 20261226170908. That sorted below main's
--- 20261227120818_refusal_keys, so the file was restamped. No tag or release carried the first stamp,
--- but a store migrated from a build of the branch records 20261226170908 and holds the column, so
--- the column is added only where it is not there yet.
+-- The release before names each column it writes and none of this one, so it runs beside the column:
+-- its insert takes the default 0, and its update of a status keeps the value the row held. A status it
+-- writes can then stand beside a value of an older status: an issue its cancellation closed, then
+-- reopened and done in Dispatch while the release before ran, would read as cancelled once this
+-- release runs again. So the way back keeps the column and its values and deletes this migration's
+-- version row, and the next upgrade runs this file again. That run finds the column, keeps it, and
+-- marks each project that has rows for a refill (dispatch_issue_refills, as
+-- 20261120055717_dispatch_issue_value_sequences marks them): that project's first boot on this
+-- release writes each row again from the listing it reads, the status and cancelled_close_seq
+-- together. A first upgrade finds no column and marks nothing. Run the way back with every daemon of
+-- the database stopped, before the earlier image is pinned. internal/store's
+-- TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills runs it.
 --
--- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
--- migration's version row, so a roll forward runs this file again. Each statement runs again with
--- no error. The release before reads every close as an ordinary one. After a roll forward every row
--- reads 0, so a close cancelled before the way back reads as an ordinary one until Dispatch sends a
--- newer status of its issue.
+-- 11ee4647 first stamped this file 20261226170908, which sorted below 20261227120818_refusal_keys, so
+-- the file was restamped. A store migrated by a build of the branch at the first stamp holds the
+-- column, so this file runs over it as it runs after the way back: it keeps the column and its values
+-- and marks each project that has rows for a refill.
 --
--- alter table if exists dispatch_issues drop column if exists cancelled_close_seq;
 -- delete from schema_version where version = 20261228094204;
+insert into dispatch_issue_refills (project)
+  select distinct project from dispatch_issues
+  where project <> '' and exists (select from information_schema.columns where table_schema = current_schema()
+    and table_name = 'dispatch_issues' and column_name = 'cancelled_close_seq')
+  on conflict (project) do update set refilled_at = null;
 alter table dispatch_issues add column if not exists cancelled_close_seq bigint not null default 0;
