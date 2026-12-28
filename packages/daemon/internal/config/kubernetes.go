@@ -767,7 +767,37 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 	}
+	if err := checkBlockWorkSelection(settled); err != nil {
+		return SandboxConfig{}, err
+	}
 	return settled, nil
+}
+
+func checkBlockWorkSelection(sandbox SandboxConfig) error {
+	if sandbox.MicroVM == nil || sandbox.MicroVM.BlockWork == nil {
+		return nil
+	}
+	const key = microVMKey + ".block_work"
+	if sandbox.MicroVM.KeepVolume {
+		return fmt.Errorf("%s requires %s.keep_volume to be false: a Block workspace belongs to its Pod", key, microVMKey)
+	}
+	issues := sandbox.MicroVM.BlockWork.Issues
+	for index, issue := range issues {
+		if !sandbox.runsInMicroVM(issue) {
+			return fmt.Errorf("%s names an issue whose pod runs in gVisor: a Block workspace requires a microVM", entryNamed(key+".issues", index, issue))
+		}
+	}
+	if sandbox.Virtual != nil {
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
+		for index, issue := range sandbox.Virtual.Issues {
+			if len(issues) == 0 || slices.Contains(issues, issue) {
+				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
+			}
+		}
+	}
+	return nil
 }
 
 func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
@@ -1023,12 +1053,15 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		if worker != "" && !imageDigestRef.MatchString(worker) {
 			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
 		}
-		issues, err := readIssueKeys(members["issues"], key+".issues")
-		if err != nil {
-			return nil, err
-		}
-		if members["issues"] != nil && len(issues) == 0 {
-			return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+		var issues []string
+		if selection := members["issues"]; selection != nil {
+			issues, err = readIssueKeys(selection, key+".issues")
+			if err != nil {
+				return nil, err
+			}
+			if len(issues) == 0 {
+				return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+			}
 		}
 		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
 	}

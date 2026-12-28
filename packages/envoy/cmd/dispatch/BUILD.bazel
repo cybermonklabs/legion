@@ -117,6 +117,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
@@ -934,6 +935,7 @@ go_test_part(
         anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
     ],
     deadline = 60,
+    services = ["postgres_large"],
     shared_inner = True,
 )
 
@@ -949,6 +951,7 @@ go_test_part(
             anchored([case]),
         ],
         deadline = 60,
+        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres"],
         shared = True,
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
