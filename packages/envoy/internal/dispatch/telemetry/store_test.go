@@ -237,10 +237,12 @@ func oneRecordDirs(t *testing.T, part int) []string {
 		}
 	}
 	var selected []string
-	found := map[string]bool{}
+	found, stored := map[string]bool{}, absolute(t, "testdata")+string(filepath.Separator)
 	for _, dir := range append(caseDirs(t), absolute(t, filepath.Join("testdata", "refused-message-end"))) {
 		name := filepath.Base(dir)
-		found[name] = true
+		if strings.HasPrefix(dir, stored) {
+			found[name] = true
+		}
 		index, named := partOf[name]
 		if !named {
 			index = len(oneRecordParts) - 1
