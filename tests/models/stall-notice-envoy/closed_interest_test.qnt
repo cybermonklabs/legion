@@ -5,7 +5,7 @@ module closed_interest_test {
   ).* from "./stall_notice_envoy"
   action start=initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)
   run readNow=readStart("A").then(applyAnswer("A"))
-  run closedWhileUnsubscribedCannotTellLaterSessionTest=start.then(applyHeadEvent("A"))
+  run closedWhileUnsubscribedCannotTellLaterSessionTest=start.then(applyHeadEvent("A")).then(scan("A"))
     .then(compute("A")).then(readNow).then(tick).then(tick).then(readNow)
     .then(publish("A")).then(deliverWith("A",0)).then(leave("A"))
     .then(close("A")).then(applyHeadEvent("A"))

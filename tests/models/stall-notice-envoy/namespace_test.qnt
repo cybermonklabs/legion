@@ -8,20 +8,20 @@ module namespace_test {
   action confirm = readNow.then(tick).then(tick).then(readNow)
 
   run dottedTargetIsActuallyReadTest = initNamespaceCase(false,"1",false)
-    .then(requestNamespace).then(discoverNamespace).then(confirm)
+    .then(requestNamespace).then(discoverNamespace).then(scanTargets).then(confirm)
     .then(publishNamespace).then(deliverNamespace)
     .expect(watch.canonicalReads==Set(("A","acme/site.io")) and
       watch.canonicalPublishes==Set(("A","acme/site.io")) and watch.receipts==Set(("A",1,0)) and canonicalRepositoryIdentity)
 
   run ambiguousTargetsAreBothReadPublishedAndReceivedTest = initNamespaceCase(true,"1",false)
-    .then(requestNamespace).then(discoverNamespace).then(confirm)
+    .then(requestNamespace).then(discoverNamespace).then(scanTargets).then(confirm)
     .then(publishNamespace).then(deliverNamespace)
     .expect(watch.canonicalReads==Set(("A","acme/site.io"),("B","acme/site_io")) and
       watch.canonicalPublishes==Set(("A","acme/site.io"),("B","acme/site_io")) and
       watch.receipts==Set(("A",1,0),("B",1,0)) and canonicalRepositoryIdentity and onceForEachHead)
 
   run formerSubjectFindsCurrentCanonicalTargetTest = initNamespaceCase(false,"1",true)
-    .then(requestNamespace).then(discoverNamespace).then(confirm).then(publishNamespace).then(deliverNamespace)
+    .then(requestNamespace).then(discoverNamespace).then(scanTargets).then(confirm).then(publishNamespace).then(deliverNamespace)
     .expect(watch.receipts==Set(("A",1,0)) and watch.canonicalReads==Set(("A","acme/site.io")) and canonicalRepositoryIdentity)
 
   run zeroRejectedBeforeDiscoveryTest = initNamespaceCase(false,"0",false).then(requestNamespace)
@@ -36,7 +36,7 @@ module namespace_test {
   run oversizedIntHasNoPullRequestDeliveryObligationTest = initNamespaceCase(false,"2147483648",false)
     .expect(not(stuckAt("A",0)))
   run validNamespaceKeepsItsDeliveryObligationTest = initNamespaceCase(false,"1",false)
-    .expect(stuckAt("A",0)).then(requestNamespace).then(discoverNamespace).then(confirm)
+    .expect(stuckAt("A",0)).then(requestNamespace).then(discoverNamespace).then(scanTargets).then(confirm)
     .then(publishNamespace).then(deliverNamespace).expect(received("A",1,0))
 
   action plantGuessedTarget = all {
@@ -44,6 +44,6 @@ module namespace_test {
     gh'=gh,net'=net,rec'=rec,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
   }
   run wrongOperationalLookupIsObservedTest = initNamespaceCase(false,"1",false)
-    .then(requestNamespace).then(discoverNamespace).then(plantGuessedTarget).expect(canonicalRepositoryIdentity)
+    .then(requestNamespace).then(discoverNamespace).then(scanTargets).then(plantGuessedTarget).expect(canonicalRepositoryIdentity)
     .then(readPass).expect(not(canonicalRepositoryIdentity) and watch.canonicalReads==Set(("A","acme/site_io")))
 }

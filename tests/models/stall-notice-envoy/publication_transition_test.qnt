@@ -5,7 +5,7 @@ module publication_transition_test {
   ).* from "./stall_notice_envoy"
   action start=initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)
   run readNow=readStart("A").then(applyAnswer("A"))
-  run obsoletePendingHeadKeepsStandingRecipientsTest=start.then(applyHeadEvent("A"))
+  run obsoletePendingHeadKeepsStandingRecipientsTest=start.then(applyHeadEvent("A")).then(scan("A"))
     .then(compute("A")).then(readNow).then(tick).then(tick).then(readNow)
     .then(pushBaseWith(Map("A"->false),false)).then(applyBaseEvent).then(compute("A")).then(readNow)
     .then(publish("A"))

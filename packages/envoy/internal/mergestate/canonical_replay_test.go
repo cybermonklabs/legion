@@ -23,8 +23,8 @@ func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, module := range []string{"stall_notice_envoy_namespace_single", "stall_notice_envoy_namespace_ambiguous"} {
 		t.Run(module, func(t *testing.T) {
-			traces := runner.Run(t, modelreplay.RunOptions{Main: "tests/models/stall-notice-envoy/namespace_replay.qnt", Module: module, Seed: "0x51a7", Traces: 1, Samples: 1, Steps: 10})
-			if len(traces) != 1 || len(traces[0].States) != 11 {
+			traces := runner.Run(t, modelreplay.RunOptions{Main: "tests/models/stall-notice-envoy/namespace_replay.qnt", Module: module, Seed: "0x51a7", Traces: 1, Samples: 1, Steps: 11})
+			if len(traces) != 1 || len(traces[0].States) != 12 {
 				t.Fatalf("incomplete namespace trace: %+v", traces)
 			}
 			replayCanonicalTrace(t, traces[0])
@@ -135,9 +135,10 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 	now := time.Unix(100, 0)
 	listener := &Listener{Bucket: bucket, Subscribers: canonicalReplaySubscribers{subject}, Publisher: client, Now: func() time.Time { return now }}
 	github := &canonicalReplayGitHub{reads: map[string]string{}}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() RepositoryResolver {
+	// The model has no listener stop, so the reader reads as one that saw the heartbeat change now.
+	reader := listening(&Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now, NewResolver: func() RepositoryResolver {
 		return NewRepositoryResolver(&mergeCatalog{repositories: repositories})
-	}}
+	}}, now)
 	consumer, err := client.JS().PullSubscribe(contracts.LegacyAgentSubject("s1"), "canonical-replay", nats.DeliverNew(), nats.ManualAck())
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +149,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 			return nil
 		}
 		switch state.Action {
-		case "requestNamespace":
+		case "requestNamespace", "scanTargets":
 			err = listener.Scan()
 		case "discoverNamespace", "readPass":
 			reader.Pass(t.Context())

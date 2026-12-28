@@ -7,15 +7,16 @@ module stall_notice_envoy_namespace_sequence {
   var phase: int
   action init = all {phase'=0,M::initNamespaceCase(AMBIGUOUS,"1",false)}
   action step = all {
-    phase<10,phase'=phase+1,
+    phase<11,phase'=phase+1,
     any {
       all {phase==0,M::requestNamespace},
       all {phase==1,M::discoverNamespace},
-      all {Set(2,6).contains(phase),M::readPass},
-      all {Set(3,7).contains(phase),M::applyPass},
-      all {Set(4,5).contains(phase),M::tick},
-      all {phase==8,M::publishNamespace},
-      all {phase==9,M::deliverNamespace},
+      all {phase==2,M::scanTargets},
+      all {Set(3,7).contains(phase),M::readPass},
+      all {Set(4,8).contains(phase),M::applyPass},
+      all {Set(5,6).contains(phase),M::tick},
+      all {phase==9,M::publishNamespace},
+      all {phase==10,M::deliverNamespace},
     },
   }
   val canonicalRepositoryIdentity = M::canonicalRepositoryIdentity

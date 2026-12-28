@@ -42,8 +42,8 @@ func TestMergeStateAgreesWithTheModel(t *testing.T) {
 	}{
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_delivery_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 27}, 28},
 		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_lifetime_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 28}, 29},
-		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_compacted_confirmation_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 23}, 24},
-		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_unread_expiry_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 17}, 18},
+		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_compacted_confirmation_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 21}, 22},
+		{modelreplay.RunOptions{Main: opts.Main, Module: "stall_notice_envoy_unread_expiry_replay", Seed: opts.Seed, Traces: 1, Samples: 1, Steps: 18}, 19},
 		{opts, 0},
 	} {
 		traces := runner.Run(t, fixture.options)

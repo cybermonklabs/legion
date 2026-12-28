@@ -38,8 +38,11 @@ module stall_notice_envoy_test {
 
   run basePush(c: str -> bool): bool = pushBaseWith(PRS.mapBy(i => c.keys().contains(i) and c.get(i)), false).then(applyBaseEvent)
 
+  /// The scan that follows a pull request's first webhook: only the scan grants its read.
+  run scanned(i: str, reads: bool): bool = if (reads) scan(i) else stutter
+
   run opened(i: str, c: bool, reads: bool): bool =
-    applyHeadEvent(i).then(if (c) settleConflict(i, 0, reads) else settle(i, reads))
+    applyHeadEvent(i).then(scanned(i, reads)).then(if (c) settleConflict(i, 0, reads) else settle(i, reads))
 
   def toldOf(i: str): Set[int] = watch.told.get(i)
   def streamOf(i: str): Set[int] = stream.get(i).map(pair => pair._1)
@@ -52,14 +55,14 @@ module stall_notice_envoy_test {
 
   run oneReadTellsNobodyTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204"))
       .then(tick)
       .then(basePush(Map("6204" -> true))).then(compute("6204")).then(readNow("6204"))
       .expect(and { safe, rec.get("6204").pending == -1, rec.get("6204").first.head == 0, watch.decided.get("6204") == Set() })
 
   run clearedBeforeConfirmationTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204"))
       .then(basePush(Map("6204" -> false))).then(compute("6204")).then(readNow("6204"))
       .then(basePush(Map("6204" -> true))).then(compute("6204")).then(readNow("6204"))
       .then(tick)
@@ -88,9 +91,10 @@ module stall_notice_envoy_test {
 
   run unknownThenConfirmedTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).expect(not(due(rec.get("6204"))))
+      .then(scan("6204")).then(readNow("6204"))
       .expect(rec.get("6204").ladder and not(due(rec.get("6204"))))
-      .then(tick).then(scan("6204")).then(compute("6204")).then(readNow("6204"))
+      .then(tick).then(compute("6204")).then(readNow("6204"))
       .then(tick).then(tick).then(readNow("6204"))
       .expect(and { safe, unknownThenConfirmed, rec.get("6204").pending == 0 })
 
@@ -110,7 +114,7 @@ module stall_notice_envoy_test {
 
   run staleAnswerKeepsTheReadOwedTest =
     start(Set("4206"), Set(), true)
-      .then(applyHeadEvent("4206")).then(compute("4206"))
+      .then(applyHeadEvent("4206")).then(scan("4206")).then(compute("4206"))
       .then(readStart("4206"))
       .then(pushBaseWith(PRS.mapBy(i => i == "4206"), false)).then(applyBaseEvent)
       .then(applyAnswer("4206"))
@@ -118,14 +122,14 @@ module stall_notice_envoy_test {
 
   run republishDedupedTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
       .then(crashOnPublish("6204")).then(deliverWith("6204", 0))
       .then(publish("6204"))
       .expect(and { safe, republishDeduped, toldOf("6204") == Set(0), inbox.get("6204") == Set(), rec.get("6204").pending == -1 })
 
   run offlineSessionToldOnReturnTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
       .then(offline("6204"))
       .then(publish("6204"))
       .then(online("6204"))
@@ -134,7 +138,7 @@ module stall_notice_envoy_test {
 
   run lateSubscriberToldByACopyTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
       .then(publish("6204")).then(deliverWith("6204", 0))
       .then(leave("6204"))
       .then(subscribe("6204"))
@@ -146,7 +150,7 @@ module stall_notice_envoy_test {
 
   run eventWithNoSubscriberReachesTheNextTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
       .then(leave("6204"))
       .then(publish("6204"))
       .then(subscribe("6204"))
@@ -156,7 +160,7 @@ module stall_notice_envoy_test {
 
   run cleanHeadIsNotCopiedTest =
     start(Set("6204"), Set("6204"), true)
-      .then(applyHeadEvent("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
+      .then(applyHeadEvent("6204")).then(scan("6204")).then(compute("6204")).then(readNow("6204")).then(tick).then(tick).then(readNow("6204"))
       .then(publish("6204"))
       .then(basePush(Map("6204" -> false))).then(compute("6204")).then(readNow("6204"))
       .then(leave("6204"))
@@ -172,7 +176,7 @@ module stall_notice_envoy_test {
 
   run closedPullRequestIsNotReadTest =
     start(Set("4209"), Set("4209"), true)
-      .then(applyHeadEvent("4209"))
+      .then(applyHeadEvent("4209")).then(scan("4209"))
       .then(close("4209"))
       .then(readNow("4209"))
       .then(basePush(Map()))

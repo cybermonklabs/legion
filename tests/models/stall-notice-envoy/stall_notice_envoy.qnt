@@ -195,7 +195,8 @@ module stall_notice_envoy {
     val x = observeTerminal(if (a.state != OPEN or a.mergeable == MERGEABLE or a.head != x0.standing) { ...x0, standing: -1 } else x0, a.state)
     if (a.stale) { ...x0, owed: true }
     else if (a.state != OPEN) { ...noRecord, kept: true, owed: false, closed: true, told: x.told,
-      history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged }
+      history: x.history, observed: x.observed, prepared: x.prepared, closeAge: x.closeAge, merged: x.merged,
+      interest: x.interest }
     else if (a.mergeable == UNKNOWN) { ...x, ladder: true }
     else if (a.mergeable == MERGEABLE) { ...x, owed: owed, ladder: false, first: noFirst }
     else if (x.standing == a.head) { ...x, owed: owed, ladder: false, first: noFirst }
@@ -713,6 +714,20 @@ module stall_notice_envoy {
     rec'=PRS.mapBy(i => if (targets.contains(i)) {...owe(rec.get(i)),observed:Set(session.get(i))} else rec.get(i)),
     gh'=gh,net'=net,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,watch'=watch,
     },
+  }
+
+  /// The listener's scan after a topic resolution (mergestate.Listener.Scan): it checks every
+  /// record in one pass, so each canonical record the resolution owes a read, which names the
+  /// subscribed session, becomes subscribed together.
+  action scanTargets: bool = all {
+    env.namespace.enabled, env.namespace.resolved, env.reads,
+    val granted = env.namespace.targets.filter(i => subs.get(i) and not(env.retired.contains(i)) and rec.get(i).kept and
+      rec.get(i).observed.contains(session.get(i)) and rec.get(i).interest < 3)
+    all {
+      granted.size() > 0,
+      rec' = PRS.mapBy(i => if (granted.contains(i)) { ...rec.get(i), interest: 3 } else rec.get(i)),
+    },
+    gh'=gh,net'=net,inflight'=inflight,subs'=subs,session'=session,live'=live,stream'=stream,inbox'=inbox,env'=env,watch'=watch,
   }
 
   action publishNamespace: bool = all {
