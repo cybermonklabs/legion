@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -576,15 +581,28 @@ func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, re
 	if word != "" {
 		req.Report = handoffReport(issue, c.session, word)
 	}
+	c.mu.Lock()
+	reported := c.reportAs
+	c.mu.Unlock()
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
 	}
 	c.endTurn()
-	r.waitPhaseOf(issue, next)
+	if reported.Run == "" {
+		r.waitPhaseOf(issue, next)
+		return
+	}
+	r.waitTaskAfter(reported, next)
 }
 
 func (r *stepRecordsRig) complete(c *stepClaimant, req api.HandoffCompleteRequest) (int, string) {
 	r.t.Helper()
+	c.mu.Lock()
+	identity := c.reportAs
+	c.mu.Unlock()
+	if identity.Run != "" {
+		return r.reportTask(c, identity, req)
+	}
 	req.GrantID = c.grant()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false)
 	return status, string(body)
@@ -594,6 +612,10 @@ func (r *stepRecordsRig) review(state string, next phase.Phase) {
 	r.t.Helper()
 	c := r.worker(claim.RoleReviewer)
 	c.take()
+	if c.reportsTask() {
+		r.finish(c, "review", reviewCompletion(state, stepRecordsHead), next)
+		return
+	}
 	c.endTurn()
 	if state == "APPROVED" {
 		r.approve(c, r.number)
@@ -601,6 +623,20 @@ func (r *stepRecordsRig) review(state string, next phase.Phase) {
 		r.publishReview(r.number, state)
 	}
 	r.waitPhase(next)
+}
+
+func reviewCompletion(state, head string) api.HandoffCompleteRequest {
+	verdict := "pass"
+	if state != "APPROVED" {
+		verdict = "fail"
+	}
+	return api.HandoffCompleteRequest{Summary: "reviewed: " + state, Verdict: verdict, Commit: head}
+}
+
+func (c *stepClaimant) reportsTask() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reportAs.Run != ""
 }
 
 func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
@@ -643,6 +679,9 @@ func (r *stepRecordsRig) publishReview(number int, state string) {
 
 func (r *stepRecordsRig) accept() {
 	r.t.Helper()
+	if r.acceptsAsTask(r.key, r.lastStepInto()) {
+		return
+	}
 	if into, want := r.signOff(r.key), r.lastStepInto(); into != want {
 		r.t.Fatalf("the architect's sign-off of %s moved it into %s, want %s", r.key, into, want)
 	}
@@ -1142,6 +1181,7 @@ type stepClaimant struct {
 	turnsAtArrival atomic.Bool
 	begun          map[string]int
 	exited         atomic.Bool
+	reportAs       taskReportIdentity
 }
 
 func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
@@ -1304,6 +1344,11 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				continue
 			}
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
+			if identity, ok := taskReportIdentityOf(f, c.issue); ok {
+				c.mu.Lock()
+				c.reportAs = identity
+				c.mu.Unlock()
+			}
 			if c.workAlone(sh, d, reply, f) {
 				continue
 			}
@@ -2117,4 +2162,363 @@ func (p stepRecordsPull) answer() string {
 	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
 		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
+}
+
+type taskReportIdentity struct {
+	Issue   string `json:"issue,omitempty"`
+	Run     string `json:"run"`
+	Launch  uint64 `json:"launch"`
+	Binding string `json:"binding_id"`
+}
+
+func taskReportIdentityOf(prompt shimwire.Prompt, issue string) (taskReportIdentity, bool) {
+	_, object, found := strings.Cut(prompt.Message, "Task report identity: ")
+	var identity taskReportIdentity
+	if !found || json.NewDecoder(strings.NewReader(object)).Decode(&identity) != nil || identity.Run == "" || identity.Launch == 0 || identity.Binding == "" {
+		return taskReportIdentity{}, false
+	}
+	switch {
+	case identity.Issue != "":
+	case prompt.TaskLaunch != nil && prompt.TaskLaunch.Issue != "":
+		identity.Issue = prompt.TaskLaunch.Issue
+	default:
+		identity.Issue = issue
+	}
+	return identity, true
+}
+
+func (r *stepRecordsRig) reportTask(c *stepClaimant, identity taskReportIdentity, req api.HandoffCompleteRequest) (int, string) {
+	t := r.t
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(c.session, r.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Timeout: testwait.Remaining(t), Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	submission := report.Submission{Launch: identity.Launch, BindingID: identity.Binding, Facts: report.Facts{
+		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, Body: req.Report, ReturnTo: req.ReturnTo,
+		FailedTasks: req.FailedTasks, Rating: req.PlanRating, RatingReason: req.PlanReason,
+	}}
+	path := "/api/v2/issues/" + identity.Issue + "/runs/" + identity.Run + "/report"
+	encoded, err := json.Marshal(submission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPut, r.dispatch.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "DPoP "+token)
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("the %s's report of run %s of %s: %v", c.role, identity.Run, identity.Issue, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the answer to the %s's report of run %s of %s: %v", c.role, identity.Run, identity.Issue, err)
+	}
+	status := response.StatusCode
+	t.Logf("the %s's report of run %s launch %d of %s = %d %s", c.role, identity.Run, identity.Launch, identity.Issue, status, body)
+	if status == http.StatusOK {
+		var written struct {
+			Recipients struct {
+				Events []int64 `json:"event_ids"`
+			} `json:"write_recipients"`
+		}
+		if err := json.Unmarshal(body, &written); err != nil {
+			t.Fatalf("decode the receipt of the %s's report of run %s: %v", c.role, identity.Run, err)
+		}
+		r.relayEvents(identity.Issue, written.Recipients.Events)
+	}
+	return status, string(body)
+}
+
+func (r *stepRecordsRig) relayEvents(key string, ids []int64) {
+	t := r.t
+	t.Helper()
+	var feed []json.RawMessage
+	if err := r.personRead("/api/v1/issues/"+key+"/events?after=0", &feed); err != nil {
+		t.Fatalf("read the events of %s: %v", key, err)
+	}
+	relayed := 0
+	for _, stored := range feed {
+		var head struct {
+			ID   int64  `json:"id"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(stored, &head); err != nil {
+			t.Fatalf("decode an event of %s's feed: %v", key, err)
+		}
+		if slices.Contains(ids, head.ID) {
+			r.publishEnvelope("notifications.dispatch.issue."+key+"."+head.Type, "dispatch", fmt.Sprintf("dispatch-%d", head.ID), string(stored))
+			relayed++
+		}
+	}
+	if relayed != len(ids) {
+		t.Fatalf("the feed of %s holds %d of the events %v the report wrote", key, relayed, ids)
+	}
+}
+
+func (r *stepRecordsRig) workflowOf(issue string) (dispatch.WorkflowSnapshot, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	token := sharedScratchBroker().mint(dispatch.DaemonSession(r.cfg.Project), r.cfg.Project, true, keyThumbprint(r.t, key))
+	proved := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		request = request.Clone(request.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		return proved.RoundTrip(request)
+	}))
+	return client.WorkflowSnapshot(context.Background(), issue)
+}
+
+func phaseTaskRole(at phase.Phase) string {
+	switch at {
+	case phase.Planning:
+		return string(claim.RolePlanner)
+	case phase.Implementing:
+		return string(claim.RoleImplementer)
+	case phase.Testing:
+		return string(claim.RoleTester)
+	case phase.Reviewing:
+		return string(claim.RoleReviewer)
+	case phase.Accepting:
+		return "acceptance"
+	case phase.Merging:
+		return string(claim.RoleMerger)
+	case phase.Retro:
+		return "retro"
+	}
+	return ""
+}
+
+func describeWorkflow(snapshot dispatch.WorkflowSnapshot) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "revision %d", snapshot.Revision)
+	for _, attempt := range snapshot.Attempts {
+		decision := attempt.Decision
+		if attempt.Report != nil {
+			decision += "/" + string(attempt.Report.Status)
+		}
+		fmt.Fprintf(&text, "; %s/%s %s role=%s current=%t launches=%d decision=%s", attempt.Task, attempt.TaskKey, attempt.ID, attempt.Definition.Role, attempt.Current, len(attempt.Launches), decision)
+	}
+	for _, set := range snapshot.Checks {
+		fmt.Fprintf(&text, "; checks %s@%s serial=%d current=%t", set.Repository, set.Head, set.Serial, set.Current)
+		for _, check := range set.Checks {
+			fmt.Fprintf(&text, " [%s %s %s ci=%q cursor=%d]", check.ID, check.State, check.Reason, check.CI, check.Cursor)
+		}
+	}
+	return text.String()
+}
+
+func (r *stepRecordsRig) waitTaskAfter(reported taskReportIdentity, next phase.Phase) {
+	t := r.t
+	t.Helper()
+	role := phaseTaskRole(next)
+	var last string
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		snapshot, err := r.workflowOf(reported.Issue)
+		if err != nil {
+			last = err.Error()
+			return false
+		}
+		last = describeWorkflow(snapshot)
+		for _, attempt := range snapshot.Attempts {
+			if attempt.ID != reported.Run && attempt.Current && attempt.Definition.Role == role && len(attempt.Launches) > 0 && attempt.Report == nil {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("after run %s of %s reported, no current launched %q task for %s within %s; the daemon holds the issue in %q; the workflow reads: %s",
+			reported.Run, reported.Issue, role, next, stepRecordsWait, r.d.state().Issues[reported.Issue].Phase, last)
+	}
+	t.Logf("after run %s of %s: %s", reported.Run, reported.Issue, last)
+}
+
+func (r *stepRecordsRig) runningTask(issue string) string {
+	t := r.t
+	t.Helper()
+	var task, last string
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		snapshot, err := r.workflowOf(issue)
+		if err != nil {
+			last = err.Error()
+			return false
+		}
+		last = describeWorkflow(snapshot)
+		for _, attempt := range snapshot.Attempts {
+			if attempt.Current && len(attempt.Launches) > 0 && attempt.Report == nil {
+				task = attempt.Task
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("%s runs no launched task within %s; the workflow reads: %s", issue, stepRecordsWait, last)
+	}
+	return task
+}
+
+func (r *stepRecordsRig) acceptsAsTask(issue string, next phase.Phase) bool {
+	t := r.t
+	t.Helper()
+	snapshot, err := r.workflowOf(issue)
+	if err != nil {
+		t.Fatalf("read the workflow of %s before its acceptance: %v", issue, err)
+	}
+	var acceptance dispatch.WorkflowAttempt
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Definition.Role == "acceptance" {
+			acceptance = attempt
+		}
+	}
+	if acceptance.ID == "" {
+		return false
+	}
+	c := r.worker(claim.RoleArchitect)
+	var identity taskReportIdentity
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		c.mu.Lock()
+		identity = c.reportAs
+		c.mu.Unlock()
+		return identity.Run == acceptance.ID
+	}) {
+		t.Fatalf("the architect %s was given no brief of the acceptance run %s of %s within %s; its last brief names run %q; the workflow reads: %s",
+			c.token, acceptance.ID, issue, stepRecordsWait, identity.Run, describeWorkflow(snapshot))
+	}
+	if status, body := r.reportTask(c, identity, api.HandoffCompleteRequest{Summary: "accepted", Verdict: "pass"}); status != http.StatusOK {
+		t.Fatalf("the architect's acceptance of %s = %d %s, want 200", issue, status, body)
+	}
+	r.waitTaskAfter(identity, next)
+	return true
+}
+
+type r17Attempt struct {
+	role            string
+	model           string
+	modelWithoutNul bool
+	reported        bool
+	verdict         string
+	commit          string
+}
+
+func (r *stepRecordsRig) taskAttemptsOf(issue string) ([]report.TaskAttempt, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	token := sharedScratchBroker().mint(dispatch.DaemonSession(r.cfg.Project), r.cfg.Project, true, keyThumbprint(r.t, key))
+	proved := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	var raw []byte
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		request = request.Clone(request.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		response, err := proved.RoundTrip(request)
+		if err != nil || !strings.HasSuffix(request.URL.Path, "/workflow") {
+			return response, err
+		}
+		raw, err = io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		response.Body = io.NopCloser(bytes.NewReader(raw))
+		return response, err
+	}))
+	if _, err := client.WorkflowSnapshot(context.Background(), issue); err != nil {
+		return nil, err
+	}
+	var snapshot struct {
+		Attempts []report.TaskAttempt `json:"attempts"`
+	}
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, fmt.Errorf("decode the attempts of the workflow read of %s: %w", issue, err)
+	}
+	return snapshot.Attempts, nil
+}
+
+func r17Gaps(attempt report.TaskAttempt, want r17Attempt) []string {
+	var gaps []string
+	if attempt.Definition.Role != want.role {
+		gaps = append(gaps, fmt.Sprintf("role: definition.role = %q, want %q", attempt.Definition.Role, want.role))
+	}
+	if attempt.RoleType == "" {
+		gaps = append(gaps, fmt.Sprintf("type: role_type is empty (definition.type = %q)", attempt.Definition.Type))
+	}
+	if attempt.PlanVersion < 1 {
+		gaps = append(gaps, fmt.Sprintf("plan version: plan_version = %d, want at least 1", attempt.PlanVersion))
+	}
+	if attempt.StartedAt == nil {
+		gaps = append(gaps, "start: started_at is empty")
+	}
+	launch := attempt.LatestLaunch()
+	if launch == nil {
+		return append(gaps, "agent, model, end: launches is empty")
+	}
+	if launch.Agent == "" {
+		gaps = append(gaps, "agent: launches[].agent_key is empty")
+	}
+	switch {
+	case want.modelWithoutNul:
+		if launch.ExecutionModel != nil && strings.ContainsRune(*launch.ExecutionModel, 0) {
+			gaps = append(gaps, fmt.Sprintf("model: launches[].execution_model = %q holds a NUL", *launch.ExecutionModel))
+		}
+	case want.model == "" && launch.ExecutionModel != nil:
+		gaps = append(gaps, fmt.Sprintf("model: launches[].execution_model = %q, want none observed", *launch.ExecutionModel))
+	case want.model != "" && launch.ExecutionModel == nil:
+		gaps = append(gaps, fmt.Sprintf("model: launches[].execution_model is null, want %q", want.model))
+	case want.model != "" && *launch.ExecutionModel != want.model:
+		gaps = append(gaps, fmt.Sprintf("model: launches[].execution_model = %q, want %q", *launch.ExecutionModel, want.model))
+	}
+	if launch.EndedAt == nil {
+		gaps = append(gaps, "end: launches[].ended_at is null")
+	}
+	switch {
+	case want.reported && attempt.Report == nil:
+		gaps = append(gaps, fmt.Sprintf("verdict: report is empty (decision = %q)", attempt.Decision))
+	case want.reported && attempt.Report.Verdict == "" && attempt.Decision == "":
+		gaps = append(gaps, fmt.Sprintf("verdict: report %s has no verdict and decision is empty", attempt.Report.ID))
+	case want.reported && attempt.Report.Verdict != want.verdict:
+		gaps = append(gaps, fmt.Sprintf("verdict: report.verdict = %q, want %q", attempt.Report.Verdict, want.verdict))
+	case want.reported && attempt.Report.Commit != want.commit:
+		gaps = append(gaps, fmt.Sprintf("revisions: report.commit = %q, want %q", attempt.Report.Commit, want.commit))
+	case !want.reported && attempt.Report != nil:
+		gaps = append(gaps, fmt.Sprintf("verdict: report %s is %s, want none for a stopped attempt", attempt.Report.ID, attempt.Report.Status))
+	}
+	return gaps
+}
+
+func (r *stepRecordsRig) waitR17Attempt(issue string, want r17Attempt) report.TaskAttempt {
+	t := r.t
+	t.Helper()
+	var found report.TaskAttempt
+	last := []string{"no workflow read"}
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		attempts, err := r.taskAttemptsOf(issue)
+		if err != nil {
+			last = []string{err.Error()}
+			return false
+		}
+		last = []string{fmt.Sprintf("no attempt of role %q among %d", want.role, len(attempts))}
+		for _, attempt := range attempts {
+			if attempt.Definition.Role != want.role {
+				continue
+			}
+			found, last = attempt, r17Gaps(attempt, want)
+			if len(last) == 0 {
+				return true
+			}
+		}
+		return false
+	}) {
+		shown, _ := json.Marshal(found)
+		t.Fatalf("the workflow read of %s shows no %s attempt with each fact of R17 within %s: %s; the attempt reads %s",
+			issue, want.role, stepRecordsWait, strings.Join(last, "; "), shown)
+	}
+	shown, _ := json.Marshal(found)
+	t.Logf("R17 facts of the %s attempt of %s: %s", want.role, issue, shown)
+	return found
 }

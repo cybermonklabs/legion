@@ -835,15 +835,7 @@ func TestAModelHoldingANulIsNotKept(t *testing.T) {
 	planner.answer()
 	planner.model = "stand-in/mo\x00del"
 	r.plan()
-	r.waitSteps("the end of planning", func(got stepRecordsRead) error {
-		switch found := got.find("step", 1, 1); {
-		case found.ID == "" || found.EndedAt == nil || found.Result != "passed":
-			return fmt.Errorf("planning reads %+v, want it ended passed", found)
-		case found.Session != planner.session || found.Model != "":
-			return fmt.Errorf("planning names session %q and model %q, want %q and no model", found.Session, found.Model, planner.session)
-		}
-		return nil
-	})
+	r.waitR17Attempt(r.key, r17Attempt{role: string(claim.RolePlanner), modelWithoutNul: true, reported: true})
 }
 
 func TestEachRecordNamesItsOwnAgentsSessionAndModel(t *testing.T) {

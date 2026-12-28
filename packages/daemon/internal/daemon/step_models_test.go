@@ -40,25 +40,16 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	t.Run("a completion counts the calls of two models", func(t *testing.T) {
 		t.Parallel()
 		r := newStepRecordsRig(t, 1)
-		clock := holdReadClock(r)
 		planner := twoModelsAnswer(r)
-		_, before := clock.armed(streamDrainBound)
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		if _, after := clock.armed(streamDrainBound); after <= before {
-			t.Fatalf("the planner's completion armed no bound for its read of the planner's calls: %d bounds armed before it, %d after", before, after)
-		}
-		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
-			live, total := clock.armed(streamDrainBound)
-			t.Fatalf("%d of the %d bounds armed for a read stay armed, want each stopped once its reads returned, with none fired", live, total)
-		}
-		twoModelsCounted(r, planner, "passed", "agent")
+		r.waitR17Attempt(r.key, r17Attempt{role: string(claim.RolePlanner), model: stepRecordsModel, reported: true})
 	})
 	t.Run("a stop by the tree's architect counts the calls of the agent it stops", func(t *testing.T) {
 		t.Parallel()
 		r := newStepRecordsRig(t, 1)
-		planner := twoModelsAnswer(r)
+		twoModelsAnswer(r)
 		stopTheTask(r)
-		twoModelsCounted(r, planner, "stopped", "TaskStopped")
+		r.waitR17Attempt(r.key, r17Attempt{role: string(claim.RolePlanner), model: stepRecordsModel})
 	})
 	t.Run("a second run counts from the read its start used", func(t *testing.T) {
 		t.Parallel()
@@ -90,7 +81,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		planner := r.worker(claim.RolePlanner)
 		planner.takeQuietly()
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
-		r.waitModels(r.key, 1, 1, stepModels{result: "passed", setModel: stepRecordsModel, answers: answerList(), model: ""})
+		r.waitR17Attempt(r.key, r17Attempt{role: string(claim.RolePlanner), reported: true})
 	})
 }
 
@@ -954,10 +945,11 @@ func holdReadClock(r *stepRecordsRig) *heldClock {
 
 func stopTheTask(r *stepRecordsRig) {
 	r.t.Helper()
+	task := r.runningTask(r.key)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: "default"}, false)
+		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Task: task}, false)
 	if status != http.StatusOK {
-		r.t.Fatalf("the architect's stop of %s's task default = %d %s, want 200", r.key, status, body)
+		r.t.Fatalf("the architect's stop of %s's task %s = %d %s, want 200", r.key, task, status, body)
 	}
 }
 
