@@ -70,6 +70,8 @@ On a stream without ClickHouse's consumer, which a listener creates, a Dispatch 
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
+The Pi Legion scenario rig uses Dispatch and the fake broker through the HTTP API, not a browser.
+
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
 loopback database: `e2e/reset.ts` empties it before every row by default (the paragraph of the
@@ -1350,7 +1352,7 @@ The `RECORD` and `OBSERVATION` lines name their context, and a process start nam
 A frame is a line that begins with `DISPATCH_E2E_MODULE_TIMING_` as it was written, or after one GitHub Actions envelope and its one space (`<timestamp> `, or `gh run view --log`'s `<job>\t<step>\t<timestamp> `), with ANSI codes, a trailing CR, and one U+FEFF at the line's start or just before its `<timestamp>` removed.
 The marker anywhere else, as in quoted JSON metadata or after an indentation, is ordinary output; an unknown kind at the start of a message is malformed framing.
 Find the test label in the run's Build Event Protocol file, `bep.json`, in the `bazel-bep` artifact
-for pull requests or the `bazel-bep-<job>` artifact for main pushes. Look up each
+for pull requests or the `bazel-bep-<part>` artifact for main pushes. Look up each
 `//packages/dispatch:e2e_multiprocess` suite member by its own label.
 The Build Event Protocol records the tested commit as `COMMIT_SHA` without putting run identity in
 the test's action key. Failed attempts' logs and JUnit reports are under `failed-tests/`; passing
