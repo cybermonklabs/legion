@@ -249,7 +249,8 @@ fn a_layer_made_with_another_fact_does_not_hold_where_the_load_reads_the_same() 
     let a = project.run_with(&["--fact", "hidden=2", "a"]);
     assert!(a.units["a"].starts_with("ran"), "{:?} {}", a.units, a.errors);
     assert_eq!(project.scratch.read("out/a.txt"), "one2in");
-    assert_eq!(project.loads(), 2, "the load of the run with b holds for a: {}", a.errors);
+    // The load of the run with b was not asked about a: it runs again after the units, with a's question.
+    assert_eq!(project.loads(), 3, "{}", a.errors);
 }
 
 /// What the client accepts goes to the recorder of the load, and the variables that it gives go to the load: a load that was
@@ -337,4 +338,63 @@ fn a_layer_made_while_the_load_ran_holds_in_no_later_run() {
     // The layers of the killed run are there, and none of them holds.
     let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
     assert!(kept == 0 && dropped.as_u64() > Some(0), "{}", again.errors);
+}
+
+/// The recorded load holds only for the questions that it was asked: the load reads what a question needs, as the plug-in
+/// does. An answer that rests on the load and asks another question makes the load program run after the units, and what it
+/// read for it goes into the record.
+#[test]
+fn a_question_that_the_recorded_load_was_not_asked_starts_the_load_after_the_units() {
+    let project = Project::new(&[("a", "one"), ("b", "two")]);
+    project.scratch.write("params/b.txt", "1");
+    project.run_with(&["a"]);
+    project.run_with(&["b"]);
+    let before = project.loads();
+    project.scratch.write("params/b.txt", "2");
+    let asked = project.run_with(&["b"]);
+    assert!(asked.units["b"].starts_with("ran"), "{:?}", asked.units);
+    assert_eq!(project.loads(), before + 1, "the load program ran after the units: {}", asked.errors);
+    assert!(!asked.errors.contains("load: "), "{}", asked.errors);
+    project.scratch.write("params/b.txt", "3");
+    let again = project.run_with(&["b"]);
+    assert!(again.units["b"].starts_with("ran"), "{:?} {}", again.units, again.errors);
+    assert_eq!(project.scratch.read("out/b.txt"), "two3in");
+    let kept = project.run_with(&["b"]);
+    assert!(kept.units["b"].starts_with("kept"), "{:?} {}", kept.units, kept.errors);
+}
+
+/// What the record was asked stays in it, as long as all that the load read holds: once each question was asked, runs of one
+/// unit and of the other start the load no more. A unit asks new questions twice: in its first run what the plug-in says of
+/// it, and in its second the answers that its record has, as a run without a record asks none.
+#[test]
+fn runs_of_one_unit_and_of_the_other_start_the_load_only_for_a_question_that_is_new() {
+    let project = Project::new(&[("a", "one"), ("b", "two")]);
+    let mut loads = Vec::new();
+    for unit in ["a", "b", "a", "b"] {
+        project.run_with(&[unit]);
+        loads.push(project.loads());
+    }
+    assert_eq!(loads, [1, 2, 3, 4], "one load for each run in which a question is new");
+    let first = project.loads();
+    for unit in ["a", "b", "a", "b"] {
+        let said = project.run_with(&[unit]);
+        assert!(said.units[unit].starts_with("kept"), "{:?} {}", said.units, said.errors);
+    }
+    assert_eq!(project.loads(), first, "no question is new");
+}
+
+/// A unit changes what the load reads for a question after the plug-in answered it: the two answers differ, and nothing that
+/// rests on the load is recorded. The next run asks again.
+#[test]
+fn a_unit_that_changes_what_the_load_reads_for_a_question_leaves_no_record_of_it() {
+    let project = Project::new(&[("b", "two"), ("write_b", "w")]);
+    project.run_with(&["b"]);
+    let changed = project.run_with(&["b", "write_b"]);
+    assert!(changed.units["b"].starts_with("kept"), "{:?} {}", changed.units, changed.errors);
+    assert!(changed.units["write_b"].starts_with("ran"), "{:?}", changed.units);
+    assert!(changed.errors.contains("load: not recorded: the two loads differ"), "{}", changed.errors);
+    let after = project.run_with(&["b"]);
+    assert!(after.units["b"].starts_with("ran"), "{:?} {}", after.units, after.errors);
+    assert_eq!(project.scratch.read("out/b.txt"), "twowrittenin");
+    assert!(!after.errors.contains("load: "), "{}", after.errors);
 }

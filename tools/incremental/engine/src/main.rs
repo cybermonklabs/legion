@@ -253,23 +253,50 @@ fn load_watch(options: &Options) -> Watch {
 /// Starts the load program that the plug-in names ([`load_watch`]), where the recorded load was handed other things than
 /// it would be now, with other options of the run, or what it read is not all the same now ([`incremental::load`]).
 fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Option<Program> {
-    let mut watch = load_watch(options);
     let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
-    let handover = handed(&watch, &command, &root).ok();
+    let handover = handed(&load_watch(options), &command, &root).ok();
     let holds = engine.hold_load(load, handover.as_ref(), settings(options));
     if holds.inspect_err(|error| eprintln!("load: not recorded: {error}")).unwrap_or(true) {
         return None;
     }
-    watch.stamps = engine.stamps();
-    match recorder(watch).and_then(|starter| Program::launch(starter, command, root)) {
+    match launch_load(options, engine, load, root) {
         Ok(program) => {
             engine.begin_load();
             Some(program)
         }
         Err(error) => {
-            eprintln!("load: not recorded: it did not start: {error}");
+            eprintln!("load: not recorded: {error}");
             None
         }
+    }
+}
+
+/// Starts the load program that the plug-in names, in the way of [`load_watch`].
+fn launch_load(options: &Options, engine: &Engine, load: &Load, root: PathBuf) -> std::result::Result<Program, String> {
+    let command: Vec<OsString> = load.command.iter().map(OsString::from).collect();
+    let watch = Watch { stamps: engine.stamps(), ..load_watch(options) };
+    recorder(watch)
+        .and_then(|starter| Program::launch(starter, command, root))
+        .map_err(|error| format!("it did not start: {error}"))
+}
+
+/// Lets the load program end and keeps what it read ([`Engine::end_load`]). Where the recorded load held, and an answer of
+/// this run that rests on it asks what it was not asked, the load program starts now, after the units.
+fn end_load(
+    options: &Options,
+    engine: &mut Engine,
+    (load, root): (Option<Load>, PathBuf),
+    loader: Option<Program>,
+    left: Option<Left>,
+) -> Result<Option<Left>> {
+    match (loader, load) {
+        (Some(program), _) => engine.end_load(Ok(program), left),
+        (None, Some(load)) if engine.needs_load() => {
+            engine.begin_late_load();
+            let program = launch_load(options, engine, &load, root);
+            engine.end_load(program, left)
+        }
+        _ => Ok(left),
     }
 }
 
@@ -290,13 +317,10 @@ fn run(options: &Options) -> Result<bool> {
     if options.is_forced {
         engine.force_all();
     }
-    let loader = load.and_then(|load| start_load(options, &mut engine, &load, root));
+    let loader = load.as_ref().and_then(|load| start_load(options, &mut engine, load, root.clone()));
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     let left = if options.units.is_empty() { Some(engine.left(&ends, settings(options))?) } else { None };
-    let left = match loader {
-        Some(program) => engine.end_load(program, left)?,
-        None => left,
-    };
+    let left = end_load(options, &mut engine, (load, root), loader, left)?;
     tell_clocks(&engine);
     note_counts(&engine);
     let lines = engine.lines();

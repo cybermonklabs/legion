@@ -13,6 +13,7 @@ use crate::start::{Handover, Seen};
 use crate::store::Maker;
 use crate::world::digest;
 use crate::{Error, Result};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The load of a plug-in in one run.
@@ -21,6 +22,8 @@ pub struct State {
     pub load: Load,
     /// The options of the run ([`handed`]).
     pub settings: Settings,
+    /// Where the recorded load holds, the questions that it was asked, each as the engine asks it. It holds for no other.
+    pub asked: BTreeSet<Question>,
     /// The answer to `{"load": "project"}` in this run.
     pub answer: Answer,
     /// Where the recorded load holds, what it read, as notes. None while the load program runs.

@@ -11,6 +11,8 @@
 //! the recorder cannot see, reads that file, and lists that directory before it changes. Where `slow.txt` is there, it waits a minute before its first line. The unit `touch` waits until a load has read the project,
 //! and then writes `extra.txt` anew. Where `state/hidden.txt` is there, each param ends with what it holds: the client hands
 //! the project something there that the recorder does not see, as the load leaves `state` out, and says so with `--fact`.
+//! Where `params/<unit>.txt` is there, the param of that unit ends with what it holds, and only an answer for that unit or
+//! its run reads it. A unit `write_<unit>` waits a moment and then writes `written` to `params/<unit>.txt`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -36,6 +38,11 @@ fn param<'a>(units: &'a [(String, String)], unit: &str) -> Option<&'a str> {
     units.iter().find(|(name, _)| name == unit).map(|(_, param)| param.as_str())
 }
 
+/// What `params/<unit>.txt` holds, read only now.
+fn lazy(unit: &str) -> String {
+    std::fs::read_to_string(format!("params/{unit}.txt")).unwrap_or_default()
+}
+
 /// The answer to a question, from what was loaded.
 fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: bool) -> Value {
     let full = |key: &str, what: Value| json!({key: what, "rests_on": [{"load": "project"}], "complete": complete});
@@ -53,10 +60,11 @@ fn answer(units: &[(String, String)], question: &Value, complete: &Value, odd: b
     if let Some([kind, unit]) = own.map(Vec::as_slice)
         && kind == "param"
     {
-        let param = param(units, unit.as_str().unwrap_or_default());
+        let unit = unit.as_str().unwrap_or_default();
+        let param = param(units, unit).map(|param| format!("{param}{}", lazy(unit)));
         return full(
             "answer",
-            param.map_or(json!(false), |param| json!(if odd { format!("{param}x") } else { param.to_owned() })),
+            param.map_or(json!(false), |param| json!(if odd { format!("{param}x") } else { param })),
         );
     }
     json!(null)
@@ -127,7 +135,12 @@ fn main() {
             if name == "touch" {
                 touch();
             }
-            let param = param(&units, name).unwrap_or_default().to_owned();
+            if let Some(other) = name.strip_prefix("write_") {
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::create_dir_all("params").expect("params");
+                std::fs::write(format!("params/{other}.txt"), "written").expect("params");
+            }
+            let param = format!("{}{}", param(&units, name).unwrap_or_default(), lazy(name));
             let (input, out) = (format!("in/{name}.txt"), format!("out/{name}.txt"));
             std::fs::create_dir_all("out").expect("out");
             std::fs::write(&out, format!("{param}{}", std::fs::read_to_string(&input).unwrap_or_default()))

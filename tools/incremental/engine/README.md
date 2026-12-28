@@ -217,6 +217,7 @@ Name a program that loads the project in the same way:
 - Then say `{"load": "project"}` among what an answer rests on, where the answer comes from your load.
   The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, and only where something that the load read last time is not the same now.
   Another load is one with another command, other `leaves_out`, other variables or values of them, or in a run with another `--fact`, `--give` or `--accept`: all that the engine hands the load counts, as the recorder can not see it. Where the project is does not count.
+  A record of the load holds only for the questions that the load program was asked, as it may read what a question needs: where an answer of a run asks another one, the load program runs after the units, is asked every answer that rests on the load, and its record replaces the one before.
 - The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
   It runs no unit and marks nothing, and the engine gives it no `INCREMENTAL_MARK`.
 - Its standard input is the engine's line, as for your program: give a program that the project starts during the load another one, such as `/dev/null`, or it reads the requests.

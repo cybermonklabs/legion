@@ -508,19 +508,20 @@ impl<'a> Engine<'a> {
     /// else it is not known. Without a [`Handover`], no load can start, and none holds.
     pub fn hold_load(&mut self, load: &Load, handover: Option<&Handover>, settings: Settings) -> Result<bool> {
         let handed = handover.and_then(|handover| load::handed(handover, &self.maker, load, &settings).ok());
-        let (was, read) = self.store.load(&self.maker, load)?;
+        let (was, read, asked) = self.store.load(&self.maker, load)?;
         let is_same = |(question, answer): &Fact| self.world.answer(question).is_some_and(|now| holds(answer, &now));
         let handed = handed.filter(|handed| *handed == was);
         let does = handed.is_some() && !read.is_empty() && read.iter().all(is_same);
-        let (answer, read) = match handed {
+        let (answer, read, asked) = match handed {
             Some(handed) if does => {
                 let answer = load::answer_of(&handed, &read);
-                (answer, read.into_iter().map(|(asked, got)| self.store.facts.note(asked, got)).collect())
+                let read = read.into_iter().map(|(question, got)| self.store.facts.note(question, got)).collect();
+                (answer, read, asked.into_iter().collect())
             }
-            _ => (Answer::Unknown, vec![]),
+            _ => (Answer::Unknown, vec![], BTreeSet::new()),
         };
         self.world.set_load(load::PROJECT, answer.clone());
-        self.load = Some(load::State { load: load.clone(), settings, answer, read, runs: false });
+        self.load = Some(load::State { load: load.clone(), settings, asked, answer, read, runs: false });
         Ok(does)
     }
 
@@ -535,6 +536,26 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Whether the load program has to run after the units, although the recorded load held: an answer that rests on it
+    /// asks what the recorded load was not asked, so what a load reads for it is in no record.
+    pub fn needs_load(&mut self) -> bool {
+        let held = self.load.as_ref().filter(|state| !state.runs && state.answer != Answer::Unknown);
+        let Some(answer) = held.map(|state| state.answer.clone()) else { return false };
+        let note = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), answer);
+        let resting = self.today.resting_on(note);
+        let (Some(state), questions) = (&self.load, &self.store.facts.questions) else { return false };
+        resting.iter().any(|((_, question), _)| !state.asked.contains(questions.get(*question)))
+    }
+
+    /// Says that the load program runs after the units, where the recorded load held ([`Engine::needs_load`]). It is asked
+    /// each answer that rests on the held load, and the record is of what it reads; where that does not hold, nothing that
+    /// rests on the load is kept.
+    pub fn begin_late_load(&mut self) {
+        if let Some(state) = &mut self.load {
+            state.runs = true;
+        }
+    }
+
     /// The digests that the engine knows, for a program that it starts beside the plug-in.
     pub fn stamps(&self) -> Stamps {
         self.world.seen().clone()
@@ -544,23 +565,44 @@ impl<'a> Engine<'a> {
     /// answer is the same, the recorder saw all, and all that it read still is as it read it. Else nothing that rests on the
     /// load is kept, a set of this run is none, and standard error says why. `left` is what the run leaves for a run
     /// without the plug-in.
-    pub fn end_load(&mut self, program: Program, mut left: Option<Left>) -> Result<Option<Left>> {
+    pub fn end_load(
+        &mut self,
+        program: std::result::Result<Program, String>,
+        mut left: Option<Left>,
+    ) -> Result<Option<Left>> {
         let Some(state) = self.load.as_ref().filter(|state| state.runs) else { return Ok(left) };
         let (load, settings, was) = (state.load.clone(), state.settings.clone(), state.answer.clone());
+        // Where the recorded load held and the program runs after the units, what the record read and was asked stays in
+        // it: both were so in the same state, and the next run checks all of it.
+        let facts = &self.store.facts;
+        let fact = |note: &NoteNo| {
+            let note = facts.notes.get(*note);
+            (facts.questions.get(note.question).clone(), note.answer.clone())
+        };
+        let (held, before): (Vec<Fact>, Vec<Question>) =
+            (state.read.iter().map(fact).collect(), state.asked.iter().cloned().collect());
         let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), was);
-        // What the program was handed as it started, and not what a program would be handed now.
-        let handed = program.handover().map(|handover| load::handed(handover, &self.maker, &load, &settings));
         let (began, cpu) = (Instant::now(), profile::children_cpu_ms());
-        let settled = self.settle_load(program, &load, old).and_then(|read| match handed {
-            Some(Ok(handed)) => Ok((handed, read)),
-            Some(Err(error)) => Err(format!("what it was handed has no digest: {error}")),
-            None => Err("nobody watched it".to_owned()),
+        let settled = program.and_then(|program| {
+            // What the program was handed as it started, and not what a program would be handed now.
+            let handed = program.handover().map(|handover| load::handed(handover, &self.maker, &load, &settings));
+            self.settle_load(program, &load, old).and_then(|read| match handed {
+                Some(Ok(handed)) => Ok((handed, read)),
+                Some(Err(error)) => Err(format!("what it was handed has no digest: {error}")),
+                None => Err("nobody watched it".to_owned()),
+            })
         });
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
-        let (answer, read) = match settled {
-            Ok((handed, read)) => {
-                self.store.keep_load(&self.maker, &load, &handed, &read)?;
+        let (answer, read, asked) = match settled {
+            Ok((handed, (mut read, mut asked))) => {
+                read.extend(held);
+                read.sort();
+                read.dedup();
+                asked.extend(before);
+                asked.sort();
+                asked.dedup();
+                self.store.keep_load(&self.maker, &load, &handed, &read, &asked)?;
                 let answer = load::answer_of(&handed, &read);
                 let read: Vec<NoteNo> =
                     read.into_iter().map(|(asked, got)| self.store.facts.note(asked, got)).collect();
@@ -572,7 +614,7 @@ impl<'a> Engine<'a> {
                     set.facts.sort_unstable();
                     set.facts.dedup();
                 }
-                (answer, read)
+                (answer, read, asked.into_iter().collect())
             }
             Err(why) => {
                 eprintln!("load: not recorded: {why}");
@@ -580,22 +622,22 @@ impl<'a> Engine<'a> {
                 if let Some(Left::Set(_)) = left {
                     left = Some(Left::Reasons(vec![format!("the load of the project is not recorded: {why}")]));
                 }
-                (Answer::Unknown, Vec::new())
+                (Answer::Unknown, Vec::new(), BTreeSet::new())
             }
         };
         self.world.set_load(load::PROJECT, answer.clone());
-        self.load = Some(load::State { load, settings, answer, read, runs: false });
+        self.load = Some(load::State { load, settings, asked, answer, read, runs: false });
         self.today.close(&self.store, &self.maker)?;
         Ok(left)
     }
 
-    /// What the load program read, or why it is not recorded.
+    /// What the load program read, and the questions that it was asked, or why it is not recorded.
     fn settle_load(
         &mut self,
         mut program: Program,
         load: &Load,
         old: NoteNo,
-    ) -> std::result::Result<Vec<Fact>, String> {
+    ) -> std::result::Result<(Vec<Fact>, Vec<Question>), String> {
         program.greet().map_err(|error| format!("it did not say which plug-in it is: {error}"))?;
         let (name, version) = (program.name().to_owned(), program.version().to_owned());
         if (name.as_str(), version.as_str()) != (self.maker.plugin.as_str(), self.maker.version.as_str()) {
@@ -634,7 +676,7 @@ impl<'a> Engine<'a> {
         if let Some((question, _)) = read.iter().find(is_other) {
             return Err(format!("{} is not as it was when it read it", text(question)));
         }
-        Ok(read)
+        Ok((read, questions))
     }
 
     /// Asks the plug-in every question that a layer answers today, and gives how many those are and which answers differ.
