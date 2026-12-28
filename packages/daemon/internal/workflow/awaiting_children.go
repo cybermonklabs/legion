@@ -320,9 +320,13 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if hold.Readmission, err = e.queuedReadmission(ctx, tx, s, role, worker); err != nil {
 			return false, err
 		}
-		if undeliveredStart(issue, stands, role, owed) {
+		stopped := fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands)
+		switch {
+		case undeliveredStart(issue, stands, role, owed):
 			hold.Cause = fmt.Sprintf("its start of %s was written and had not reached the %s", stands, role)
-		} else {
+		case !phaseTaken(issue, entry):
+			hold.Cause = stopped
+		default:
 			var named claim.Token
 			if recordsSteps(issue) {
 				project, err := claim.ProjectToken(issue.Project)
@@ -333,7 +337,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 					return false, err
 				}
 			}
-			hold.Cause, hold.Ended, hold.EndedClaim = fmt.Sprintf("the admission pass stopped the %s's %s phase", role, stands), role, worker
+			hold.Cause, hold.Ended, hold.EndedClaim = stopped, role, worker
 			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role, Claim: named,
 				Generation: issue.Generation, Phase: stands, Entry: entry.Entry.Entry}); err != nil {
 				return false, err
@@ -405,6 +409,10 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 		}
 	}
 	return false
+}
+
+func phaseTaken(issue record.Issue, entry record.Run) bool {
+	return !recordsSteps(issue) || (entry.Entry.Entry > 0 && entry.Ref.Generation() == issue.Generation)
 }
 
 func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
