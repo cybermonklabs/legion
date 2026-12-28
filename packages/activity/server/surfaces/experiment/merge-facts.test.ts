@@ -1289,15 +1289,22 @@ describe("a read model at experiment.010", () => {
 
   test("a saved read before experiment.011 is unknown until a refresh binds its project", async () => {
     using db = oldModel();
+    using empty = model();
+    const neverRead = readMerges(empty, [experiment], from, to, "g0", project);
     migrate(db, migrations);
     const legacy = readMerges(db, [experiment], from, to, "g0", project);
     expect(counts(legacy.delivered)).toEqual(unknownCounts);
     expect(legacy.delivered.reason).toEqual(expect.any(String));
+    expect(legacy.delivered.reason).not.toBe(neverRead.delivered.reason);
     expect(legacy.source).toMatchObject({
+      observedAt: null,
       version: null,
       publishedAt: null,
-      reason: expect.any(String),
+      reason: legacy.delivered.reason,
     });
+    const outside = readMerges(db, [experiment], to, cut.to, "g0", project);
+    expect(outside.source.reason).toBe(neverRead.source.reason);
+    expect(counts(outside.delivered)).toEqual(unknownCounts);
     const { store } = answering({
       [experiment]: [coverage(), mergeRow("fresh", 7, "2026-12-25 10:00:00.000")],
     });
@@ -1336,9 +1343,6 @@ describe("a read model at experiment.010", () => {
     db.run("UPDATE experiment_merge_reads SET project = ? WHERE experiment_id = ?", [
       project,
       experiment,
-    ]);
-    db.run("UPDATE surface_preparations SET surface = ? WHERE surface = 'experiment-merges'", [
-      mergeFactsSurface(project),
     ]);
     const { delivered } = readMerges(db, [experiment], from, to, "g0", project);
     expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });

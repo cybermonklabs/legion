@@ -317,13 +317,26 @@ function mergePreparation(db: Database, project: string): SurfacePreparation | n
 }
 
 function readGap(
+  db: Database,
   preparation: SurfacePreparation | null,
-  project: string | undefined
+  project: string | undefined,
+  window: Bindings
 ): string | null {
   if (project === undefined)
     return "ACTIVITY_EXPERIMENT_PROJECT names no project for the scoped merge facts read";
   if (keptRead(preparation) !== null) return null;
-  if (preparation?.reason == null) return "the merge facts were never read";
+  if (preparation?.reason == null) {
+    const unbound = db
+      .query<{ present: number }, Bindings>(
+        `SELECT 1 AS present FROM experiment_merge_reads
+         WHERE project IS NULL AND experiment_id IN (SELECT value FROM json_each($ids))
+           AND requested_since < $to AND requested_until > $from LIMIT 1`
+      )
+      .get(window);
+    return unbound === null
+      ? "the merge facts were never read"
+      : "the saved merge facts for this window have no project and need a fresh read";
+  }
   return preparation.failedAt === null
     ? `the merge facts were never read: ${preparation.reason}`
     : `the merge facts could not be read since ${time(preparation.failedAt)}: ${preparation.reason}`;
@@ -572,11 +585,12 @@ export function readMerges(
   const ids = chosen.flatMap((choice) =>
     choice.experimentId === null ? [] : [choice.experimentId]
   );
+  const idList = JSON.stringify(ids);
   const savedProject = project ?? null;
   const coverage = coverageOf(db, ids, from, to, savedProject);
   const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
   const preparation = project === undefined ? null : mergePreparation(db, project);
-  const gap = readGap(preparation, project) ?? coverage.reason;
+  const gap = readGap(db, preparation, project, { ids: idList, from, to }) ?? coverage.reason;
   const source = sourceOf(
     preparation,
     generation,
@@ -605,7 +619,6 @@ export function readMerges(
   const reasons = [...noId, ...(gap === null ? [] : [gap])];
   if (reasons.length > 0) return unknownMerges(reasons.join("; "));
 
-  const idList = JSON.stringify(ids);
   const facts = db
     .query<FactRow, Bindings>(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha,
