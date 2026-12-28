@@ -1144,7 +1144,9 @@ cmd_seed() {
       die "the loadgen at $BIN was built from a checkout that has no seed-polls; rebuild loadgen before running stack.sh seed --polls"
   fi
   [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
-  check_build_record "$BIN/envoy-dispatch.json"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  require_build_versions "$build_versions"
   local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null

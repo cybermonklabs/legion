@@ -486,6 +486,13 @@ case $verb in
           echo '{"projects": 4, "issues": 1000}'
         fi
         ;;
+      # Dispatch's migrations give its role a 30 s statement_timeout, which a vacuum of a whole seed passes.
+      psql*"vacuum analyze")
+        if [[ $c != *" -c set statement_timeout = 0 -c vacuum analyze" ]]; then
+          echo 'ERROR:  canceling statement due to statement timeout' >&2
+          exit 1
+        fi
+        ;;
       psql*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.

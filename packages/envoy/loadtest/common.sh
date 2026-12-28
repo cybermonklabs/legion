@@ -683,9 +683,10 @@ commit_migration_versions() {
 
 check_build_record() {
   local record=$1 binary=${1%.json} digest
-  digest=$(jq -er 'if has("dispatch_binary_sha256") then .dispatch_binary_sha256 | tostring else "unrecorded" end' "$record") ||
+  jq -e 'type == "object"' "$record" >/dev/null ||
     die "cannot read the Dispatch build record $record; run stack.sh setup again"
-  [ "$digest" != unrecorded ] || return 0
+  jq -e 'has("dispatch_binary_sha256")' "$record" >/dev/null || return 0
+  digest=$(jq -r .dispatch_binary_sha256 "$record")
   [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256_of "$binary")" ]] ||
     die "$record does not describe $binary: its dispatch_binary_sha256 '$digest' is not that file's sha256, so it may be another build's. Run stack.sh setup again before seeding or reusing a seed"
 }
@@ -701,7 +702,7 @@ stack_build_migration_versions() {
     jq -r '.migrations[]' "$record" || die "cannot read the migrations in $record; run stack.sh setup again"
   else
     local commit
-    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record"
+    commit=$(jq -er .dispatch_commit "$record") || die "cannot read Dispatch's commit from $record; run stack.sh setup again"
     commit_migration_versions "$SRC" "$commit"
   fi
 }
@@ -709,9 +710,14 @@ stack_build_migration_versions() {
 RETIRED_FILL_CREATORS=(20261101182501 20261109120100 20261117100016 20261124011834 20261201082431
   20261203101734 20261204124952 20261205103102 20261206010102 20261206095644)
 
+require_build_versions() {
+  [[ $1 =~ ^[0-9]+($'\n'[0-9]+)*$ ]] ||
+    die "cannot read the build under test's migration set, so no seed can be made or reused with it; on the local stack, run stack.sh setup again"
+}
+
 seed_reuse_check() {
   local build=$1 seed=$2 what=$3 mode=${4:-ledger} creator
-  [[ $build =~ ^[0-9]+($'\n'[0-9]+)*$ ]] || die "cannot read the build under test's migration set; refusing seed reuse"
+  require_build_versions "$build"
   for creator in "${RETIRED_FILL_CREATORS[@]}"; do
     [[ $'\n'$build$'\n' == *$'\n'"$creator"$'\n'* ]] || continue
     if [ "$mode" = manifest ]; then

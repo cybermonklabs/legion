@@ -3298,7 +3298,8 @@ replay_prepare_run() {
   stop_copy
 
   t0=$EPOCHREALTIME
-  psql_write dispatch 'vacuum analyze' >/dev/null || die "vacuum analyze of database dispatch failed"
+  postgres_exec psql -X -U dispatch -d dispatch -v ON_ERROR_STOP=1 -c 'set statement_timeout = 0' -c 'vacuum analyze' >/dev/null ||
+    die "vacuum analyze of database dispatch failed"
   s_vacuum=$(elapsed_since "$t0")
   local after checksum
   after=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the migrated seed's migration failed"

@@ -623,7 +623,11 @@ case_seed_record() (
 
   printf '%s\n' '{"dispatch_binary_sha256":"0"}' >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"
-  for damage in another-binary unreadable absent; do
+  printf '{}\n' >"$ROOT/empty-object.json"
+  printf 'null\n' >"$ROOT/null.json"
+  printf '%s\n' '{"dispatch_binary_sha256":"unrecorded"}' >"$ROOT/unrecorded.json"
+  printf '%s\n' '{"migrations":[]}' >"$ROOT/no-migrations.json"
+  for damage in another-binary unreadable absent empty-object null unrecorded no-migrations; do
     rm -f -- "$record"
     [ "$damage" = absent ] || cp -- "$ROOT/$damage.json" "$record"
     : >"$trace"
