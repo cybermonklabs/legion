@@ -1000,7 +1000,7 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 	case operation == "DIRECT.GET" && get == "":
 		body = []byte(`{"last_by_subj":"` + sample + `"}`)
 	case operation == "CONSUMER.MSG.NEXT":
-		body = []byte(`{"batch":1,"no_wait":true}`)
+		body = pullUntilDelivered(t)
 	}
 	before := elsewhereState(t, s, consumer)
 	requireRefusedBeside(t, c, subject, body, natsgo.ErrNoResponders, func(t *testing.T) {
@@ -1010,10 +1010,23 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 		requireStepDownAnswer(t, admin, subject)
 		return
 	}
-	requireAPIAnswer(t, admin, subject, body)
-	if operation == "CONSUMER.CREATE" {
+	answer := requireAPIAnswer(t, admin, subject, body)
+	switch operation {
+	case "CONSUMER.CREATE":
 		require.NoError(t, rigJetStream(t, admin).DeleteConsumer(rigContext(t), name, consumer))
+	case "CONSUMER.MSG.NEXT":
+		requireDeliveredBy(t, name, consumer, answer)
 	}
+}
+
+func pullUntilDelivered(t *testing.T) []byte {
+	t.Helper()
+	return fmt.Appendf(nil, `{"batch":1,"expires":%d}`, testwait.UntilGiveUp(t)-time.Second)
+}
+
+func requireDeliveredBy(t *testing.T, stream, consumer string, msg *natsgo.Msg) {
+	t.Helper()
+	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s, status %s %s)", consumer, msg.Subject, msg.Reply, msg.Header.Get("Status"), msg.Header.Get("Description"))
 }
 
 func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream.Stream, sample string) {
@@ -1030,8 +1043,8 @@ func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream
 		})
 	}
 	storeOn(t, admin, sample, "elsewhere")
-	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, []byte(`{"batch":1,"no_wait":true}`))
-	require.True(t, strings.HasPrefix(delivered.Reply, "$JS.ACK."+name+"."+elsewhereConsumer+"."), "%s's pull delivered %s (reply %s)", elsewhereConsumer, delivered.Subject, delivered.Reply)
+	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, pullUntilDelivered(t))
+	requireDeliveredBy(t, name, elsewhereConsumer, delivered)
 	acks := func(t *testing.T) [2]uint64 {
 		t.Helper()
 		consumer, err := s.Consumer(rigContext(t), elsewhereConsumer)
@@ -1306,10 +1319,8 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							}
 						case "CONSUMER.MSG.NEXT":
 							storeOn(t, admin, samples[stream], "import")
-							body = []byte(`{"batch":1,"no_wait":true}`)
-							read = func(t *testing.T, msg *natsgo.Msg) {
-								require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s)", consumer, msg.Subject, msg.Reply)
-							}
+							body = pullUntilDelivered(t)
+							read = func(t *testing.T, msg *natsgo.Msg) { requireDeliveredBy(t, stream, consumer, msg) }
 						case "CONSUMER.CREATE":
 							body = []byte(`{"stream_name":"` + stream + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
 							read = func(t *testing.T, _ *natsgo.Msg) { require.True(t, consumerExists(t, streams[stream], consumer)) }
