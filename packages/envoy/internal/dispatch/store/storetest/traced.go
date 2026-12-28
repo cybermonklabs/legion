@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) *store.Pool {
+func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
 	t.Helper()
 	config := pool.Config()
 	configure(config)
@@ -27,12 +27,13 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	}
 	reopened := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
-	return reopened
+	return reopened, opened
 }
 
 func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) *store.Store {
 	t.Helper()
-	return withTestDeadline(t, &store.Store{Pool: reopenedPool(t, database.Pool, configure)})
+	reopened, _ := ReopenedWithPool(t, database, configure)
+	return reopened
 }
 
 // ReopenedWithPool opens a second pool on database's database, as Reopened does, and also returns
@@ -40,14 +41,7 @@ func Reopened(t testing.TB, database *store.Store, configure func(*pgxpool.Confi
 // goroutine holds at that moment included.
 func ReopenedWithPool(t testing.TB, database *store.Store, configure func(*pgxpool.Config)) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
-	config := database.Pool.Config()
-	configure(config)
-	opened, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		t.Fatalf("open a second pool on the same database: %v", err)
-	}
-	reopened := store.NewPool(opened)
-	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
+	reopened, opened := reopenedPool(t, database.Pool, configure)
 	return withTestDeadline(t, &store.Store{Pool: reopened}), opened
 }
 
@@ -62,12 +56,13 @@ func SingleConnection(t testing.TB, database *store.Store) *store.Store {
 
 func Traced(t testing.TB, pool *store.Pool, tracer pgx.QueryTracer, params map[string]string) *store.Pool {
 	t.Helper()
-	return reopenedPool(t, pool, func(config *pgxpool.Config) {
+	traced, _ := reopenedPool(t, pool, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = tracer
 		for name, value := range params {
 			config.ConnConfig.RuntimeParams[name] = value
 		}
 	})
+	return traced
 }
 
 type StatementCounter struct{ count atomic.Int64 }

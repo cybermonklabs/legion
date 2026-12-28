@@ -258,6 +258,7 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 		delete(env, "LEGION_GO_CASE_ADAPTER")
 		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
 		env["XML_OUTPUT_FILE"] = row.Cases
+		env["TEST_UNDECLARED_OUTPUTS_DIR"] = filepath.Join(env["TEST_UNDECLARED_OUTPUTS_DIR"], m.ID+"."+test.Name)
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
