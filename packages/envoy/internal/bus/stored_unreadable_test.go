@@ -1,6 +1,7 @@
 package bus_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -944,8 +945,9 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		Deleted    []uint64 `json:"deleted,omitempty"`
 	}
 	type streamInfo struct {
-		State   streamState     `json:"state"`
+		State   *streamState    `json:"state"`
 		Cluster json.RawMessage `json:"cluster"`
+		listed  *streamState
 	}
 	var answers atomic.Pointer[streamInfo]
 	var listed atomic.Bool
@@ -960,10 +962,14 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			}
 		}
 		answer := *answers.Load()
-		if asked.Deleted {
+		switch {
+		case asked.Deleted:
 			listed.Store(true)
-		} else {
-			answer.State.Deleted = nil
+			answer.State = cmp.Or(answer.listed, answer.State)
+		case answer.State != nil:
+			unlisted := *answer.State
+			unlisted.Deleted = nil
+			answer.State = &unlisted
 		}
 		data, err := json.Marshal(answer)
 		if err != nil {
@@ -1003,16 +1009,21 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		want    error
 		lists   bool
 		setup   func(t *testing.T)
+		answer  func(info *streamInfo)
 	}{
-		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil},
-		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil},
-		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false, nil},
-		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false, nil},
-		{"nothing is removed from inside the stream", leader, streamState{First: 1, Last: asked}, bus.ErrUnreadableSubject, false, nil},
-		{"it is among the removed ones", leader, streamState{First: 1, Last: 100, NumDeleted: 3, Deleted: []uint64{40, asked, 60}}, natsgo.ErrMsgNotFound, true, nil},
-		{"others are removed", leader, streamState{First: 1, Last: 100, NumDeleted: 2, Deleted: []uint64{asked - 1, asked + 1}}, bus.ErrUnreadableSubject, true, nil},
-		{"as many are removed as one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax, Deleted: []uint64{asked}}, natsgo.ErrMsgNotFound, true, nil},
-		{"more are removed than one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1, Deleted: []uint64{asked}}, bus.ErrUnreadableSubject, false, nil},
+		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false, nil, nil},
+		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false, nil, nil},
+		{"the stream's start passes it between the two answers", leader, streamState{First: 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, true, nil, func(info *streamInfo) {
+			info.listed = &streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}
+		}},
+		{"the answer holds no state", leader, streamState{}, unfinished, false, nil, func(info *streamInfo) { info.State = nil }},
+		{"nothing is removed from inside the stream", leader, streamState{First: 1, Last: asked}, bus.ErrUnreadableSubject, false, nil, nil},
+		{"it is among the removed ones", leader, streamState{First: 1, Last: 100, NumDeleted: 3, Deleted: []uint64{40, asked, 60}}, natsgo.ErrMsgNotFound, true, nil, nil},
+		{"others are removed", leader, streamState{First: 1, Last: 100, NumDeleted: 2, Deleted: []uint64{asked - 1, asked + 1}}, bus.ErrUnreadableSubject, true, nil, nil},
+		{"as many are removed as one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax, Deleted: []uint64{asked}}, natsgo.ErrMsgNotFound, true, nil, nil},
+		{"more are removed than one list takes", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1, Deleted: []uint64{asked}}, bus.ErrUnreadableSubject, false, nil, nil},
 		{"more are removed, and the first message the server can read lies past it", leader, streamState{First: 1, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, natsgo.ErrMsgNotFound, false, func(t *testing.T) {
 			js, err := responder.JetStream()
 			if err != nil {
@@ -1022,14 +1033,18 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 				t.Fatalf("drop every message below %d: %v", asked+1, err)
 			}
 			store(asked + 1)
-		}},
-		{"more are removed, and it is the stream's first", leader, streamState{First: asked, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, nil},
+		}, nil},
+		{"more are removed, and it is the stream's first", leader, streamState{First: asked, Last: 1 << 40, NumDeleted: bus.ListedDeletedMax + 1}, bus.ErrUnreadableSubject, false, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.setup != nil {
 				row.setup(t)
 			}
-			answers.Store(&streamInfo{State: row.state, Cluster: json.RawMessage(row.cluster)})
+			info := &streamInfo{State: &row.state, Cluster: json.RawMessage(row.cluster)}
+			if row.answer != nil {
+				row.answer(info)
+			}
+			answers.Store(info)
 			listed.Store(false)
 			lines, counted := len(logs.unreadable(t)), bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter)
 			stored, err := client.StoredMessageAt(bus.WithStoredReadOwner(testwait.Context(t), bus.KeptRoleReadOwner, role), lanes, asked)

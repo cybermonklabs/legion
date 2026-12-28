@@ -202,6 +202,48 @@ func TestHandoversOfABatchSideBySideEndAtOneDeadline(t *testing.T) {
 	})
 }
 
+type stalledClaims struct{ heldRoles }
+
+func (stalledClaims) RoleClaim(ctx context.Context, _ string) (envoystore.RoleClaim, error) {
+	<-ctx.Done()
+	return envoystore.RoleClaim{}, ctx.Err()
+}
+
+type stalledCopies struct{ KeptLaneReader }
+
+func (stalledCopies) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
+	<-ctx.Done()
+	return bus.StoredMessage{}, ctx.Err()
+}
+
+func TestAReadThatGetsNoAnswerEndsAtItsBound(t *testing.T) {
+	t.Parallel()
+	for name, read := range map[string]func(ctx context.Context) error{
+		"the holder of a handover's role": func(ctx context.Context) error {
+			holder := stalledClaims{heldRoles{Windows: roles.Windows{Now: time.Now}}}
+			deps := Deps{KeptLanes: stalledCopies{}, RoleClaims: holder, Sessions: holder}
+			return handOverKeptCopy(ctx, deps, &sentForwards{}, "kept-stalled", keptItem("kept-stalled", "1"), time.Now(), newKeptHandovers())
+		},
+		"the copy that an expiry notice names": func(ctx context.Context) error {
+			laneClock := Deps{}.keptLaneClock()
+			_, err := boundedKeptLanes{reader: stalledCopies{}, clock: &laneClock}.StoredMessageAt(ctx, bus.KeptTopicPrefix+">", 1)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				began := time.Now()
+				if err := read(ctx); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != probeTimeout {
+					t.Errorf("the read ended after %s with %v, want context.DeadlineExceeded after %s", time.Since(began), err, probeTimeout)
+				}
+			})
+		})
+	}
+}
+
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAKeepPastItsBatchsTimeIsLeftToTheSweepWithOneWarningARole(t *testing.T) {
 	recorder := &logtest.Recorder{}
