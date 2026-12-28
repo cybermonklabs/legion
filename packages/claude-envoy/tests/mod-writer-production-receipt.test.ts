@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   claudeFindDurableEvent,
+  claudeSessionNotifier,
   type FindDurableEvent,
   ReceiptTimeoutError,
   terminalNotifier,
@@ -712,5 +713,92 @@ test("multi-byte UTF-8 character split at 256 KiB chunk boundary", async () => {
     expect(result.definitive).toBe(true)
     expect(result.position).toBeDefined()
     expect(result.position!.scannedBytes).toBe(full.length)
+  })
+})
+
+const CARD = renderedEnvoy(EVENT_A, "hello")
+const HEADED = `The claude-envoy plugin sent a message:\n${CARD}`
+const QUOTED = `What does this mean?\n${CARD}`
+const OURS = { kind: "plugin", name: "claude-envoy" }
+const PARTS = (text: string) => [{ type: "text", text }]
+
+test.each([
+  { name: "a card during a turn", origin: OURS, isMeta: true, content: PARTS(CARD), found: true },
+  { name: "a card to an idle session", origin: OURS, content: CARD, found: true },
+  { name: "a card under Claude Code's line", origin: OURS, isMeta: true, content: PARTS(HEADED), found: true },
+  { name: "another plugin's card", origin: { ...OURS, name: "another" }, isMeta: true, content: PARTS(CARD), found: false },
+  { name: "a person's message that quotes the card during a turn", origin: OURS, isMeta: true, content: PARTS(QUOTED), found: false },
+  { name: "a person's message that quotes the card to an idle session", origin: { ...OURS, asUser: true }, content: QUOTED, found: false },
+])("$name, as Claude Code 2.1.311 stores it, is the card on disk: $found", async (stored) => {
+  const { origin, isMeta, content, found } = stored
+  await withTranscript(async (configDir, transcript) => {
+    const line = row({ type: "user", uuid: "stored", origin, isMeta, message: { role: "user", content } })
+    await writeFile(transcript, `${line}\n`)
+    const scan = await claudeFindDurableEvent(configDir, SESSION)(EVENT_A)
+    expect(scan.answer !== undefined).toBe(found)
+
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, new AbortController().signal, 200)
+    const checked = receipt({ as: "row", uuid: "stored" }, CARD)
+    if (found) await checked
+    else await expect(checked).rejects.toThrow("timed out")
+  })
+})
+
+function sessionCards(options: {
+  readonly configDir: string
+  readonly environment?: Readonly<Record<string, string>>
+  readonly sessionId: () => string
+}) {
+  let shown = 0
+  const notifier = claudeSessionNotifier({
+    claude: {
+      connected: () => true,
+      show: async () => ({ as: "row", uuid: `row-${++shown}` }),
+      showStatus: async () => undefined,
+    },
+    environment: {},
+    signal: AbortSignal.timeout(2_000),
+    ...options,
+  })
+  return {
+    send: (eventId: string) =>
+      notifier.notification({ content: renderedEnvoy(eventId, "hello"), eventId }),
+    shown: () => shown,
+  }
+}
+
+test("after a switch a card is looked for in the transcript of the session served by then, and one on its way in its own", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const next = "ses-after-clear"
+    let served = SESSION
+    const { send, shown } = sessionCards({ configDir, sessionId: () => served })
+    const onItsWay = (await send(EVENT_A)) as TakenWithReceipt
+    served = next
+    const after = (await send(EVENT_B)) as TakenWithReceipt
+
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await writeFile(
+      join(dirname(transcript), `${next}.jsonl`),
+      `${attachmentRow("row-2", EVENT_B, "hello").replace(SESSION, next)}\n`,
+    )
+    await Promise.all([onItsWay.receipt, after.receipt])
+
+    expect(await send(EVENT_B)).toBe("taken")
+    expect(shown()).toBe(2)
+  })
+})
+
+test("a session that ENVOY_SESSION_ID names for Envoy has its cards confirmed from Claude Code's own transcript", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const environment = { ENVOY_SESSION_ID: "ses-for-envoy", CLAUDE_CODE_SESSION_ID: SESSION }
+    const { send } = sessionCards({
+      configDir,
+      environment,
+      sessionId: () => environment.ENVOY_SESSION_ID,
+    })
+    const card = (await send(EVENT_A)) as TakenWithReceipt
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await card.receipt
+    expect(await send(EVENT_A)).toBe("taken")
   })
 })
