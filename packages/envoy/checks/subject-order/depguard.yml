@@ -8,6 +8,8 @@
 # Beside the order: the wire families import only the standard library and dispatchwire, never
 # net/http (strict: only what allow lists passes); lib imports no pgx and no net/http, and from
 # the Envoy module only its own packages and what lib's note depends on outside Dispatch.
+# An independent evaluation imports nothing of the code that it evaluates: nothing of the
+# Envoy module but its own package.
 version: "2"
 run:
   tests: false
@@ -854,6 +856,15 @@ linters:
             - "github.com/sjawhar/envoy/listenerwire/native$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "lib imports from the Envoy module only its own packages and what lib's note depends on outside Dispatch"}
+        independent-evaluation:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/evals/independent/**"
+            - "!$test"
+          allow:
+            - "github.com/sjawhar/envoy/internal/dispatch/evals/independent$"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/", desc: "an independent evaluation imports nothing of the code that it evaluates"}
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
