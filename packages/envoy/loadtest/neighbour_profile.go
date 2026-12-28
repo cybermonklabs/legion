@@ -218,16 +218,34 @@ A trial is refused where it is of another hour or multiple, where its databases'
 this profile's (it ran another profile than this one without a factor), where the profile it ran
 carries a trial's factors already, and where one of its minutes holds no CPU or no block accesses,
 which a later neighbour-cpu may read.
--out then holds one of three. The profile, whose trial records the trial's file, its sha256, the sha256
-of the profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
-factors come from (factor_start_minute, factor_minutes), the aim, and for each database its factor,
-its share of the neighbours' work over the hour, T, C, W, its blocks for each call beside
-production's (`+neighbourCPUFileName+`'s call_blocks) and its ruling. Or no profile but stop, the reason that the
-calibration stops before its hour, beside the same trial: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, or a
-database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not known. Or no profile but
-needs_ruling beside the trial: a factor below `+fmt.Sprint(neighbourFactorLeast)+` or above `+fmt.Sprint(neighbourFactorMost)+` of a database that does `+fmt.Sprint(neighbourFactorWorkShare)+` or more of
-the neighbours' work, which INFRA-7170's architect rules on: -factor-ruling DATABASE=REFERENCE names
-the ruling, which the profile records. The command ends 1 where it writes no profile.
+-idle and -alone give the trial's `+neighbourCPUFileName+` of its idle minute and of each large database's run
+alone, which a factor above `+fmt.Sprint(neighbourFactorMost)+` needs. Each run's CPU less the idle minute's is set beside its work
+and the calls it sent, writes included, over its minutes in memory, and the least squares of the
+`+fmt.Sprint(neighbourFitRuns)+` or more runs' relative error give the CPU of a second of work and of a call (fit). It is no fit
+where a cost is negative or a run is over `+fmt.Sprintf("%.0f%%", 100*neighbourFitTolerance)+` from its fitted cost. By it, production_cost is
+what -multiple times production's own work and calls would cost each group beside its CPU target: all
+the work and calls of its databases, those of statements that the load does not drive too, since the
+target is their share of the instance's whole CPU.
+The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWorkShare)+` or more of the neighbours' work:
+  `+neighbourOutcomeBounds+`  each is from `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`; neither -idle nor -alone is needed;
+  `+neighbourOutcomeStands+`          one is above that and at most `+fmt.Sprint(neighbourFactorMostFitted)+`, the runs alone give a fit, and the forecast of
+                         each group's CPU (forecast) is within its limits;
+  `+neighbourOutcomeLowered+`        such a one, with a forecast above a limit in a group whose production_cost over the
+                         hour is from its target to `+fmt.Sprintf("%.0f%%", 100*neighbourCPUTolerance)+` above it: every factor above `+fmt.Sprint(neighbourFactorMost)+` is lowered by the
+                         largest one share that brings the forecast within the limits, and lowered
+                         records the share and the work then missing, for each database and in all;
+  `+neighbourOutcomeRuled+`                  -factor-ruling DATABASE=REFERENCE names INFRA-7170's architect's ruling on each
+                         factor outside `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`, which stands as it is;
+  `+neighbourOutcomeStop+`                   anything else, and whatever the factors: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, a
+                         database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not
+                         known, or a forecast below its target, none of which a ruling lifts.
+-out then holds the profile, whose trial records the trial's file, its sha256, the sha256 of the
+profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
+factors come from (factor_start_minute, factor_minutes), the aim, for each database its factor, its
+share of the neighbours' work over the hour, T, C, W, its blocks for each call beside production's
+(`+neighbourCPUFileName+`'s call_blocks) and its ruling, and the outcome with the figures above; or, at a stop,
+no profile but stop, the reason that the calibration stops before its hour with its numbers, beside
+the same trial, and the command ends 1.
 -catalog-snapshots DIR: the catalog snapshots agent-infra's tenancy CronJob publishes, each a .json
 file of one JSON object in INFRA-9516's form (started, ended, complete, statement_ms; databases,
 each with its name, its state read, not_readable or missed, its reason (cloud_sql_own, private or
@@ -266,6 +284,8 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	textsPath := fs.String("statement-texts", "", "a JSON object of whole statement texts by query hash, for those Query Insights holds the first 4,500 bytes of alone, which no server runs")
 	statBlocksPath := fs.String("stat-blocks", "", "a JSON object of production's mean blocks a call by database, each as mean_blocks, read_at and source, from its pg_stat_statements: posted beside the run's for a database that runs another's statements, whose blocks are not judged")
 	trialPath := fs.String("trial", "", "the "+neighbourCPUFileName+" of a calibration's trial of this profile made without it, from which each database's reads take their factor")
+	idlePath := fs.String("idle", "", "with -trial, the "+neighbourCPUFileName+" of the minute with no load after it")
+	alonePaths := fs.String("alone", "", "with -trial, comma-separated "+neighbourCPUFileName+" files of each large database's run alone after it")
 	rulings := neighbourRulings{}
 	fs.Var(rulings, "factor-ruling", "with -trial, the reference to INFRA-7170's architect's ruling on a database's factor outside "+
 		fmt.Sprintf("%g to %g", neighbourFactorLeast, neighbourFactorMost)+", as DATABASE=REFERENCE (repeated, one a database)")
@@ -298,6 +318,8 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return errors.New("-trial is refused with -check, which recomputes each factor from the trial the profile records")
 	case *trialPath == "" && len(rulings) > 0:
 		return errors.New("-factor-ruling goes with -trial, whose factors it rules on")
+	case *trialPath == "" && (*idlePath != "" || *alonePaths != ""):
+		return errors.New("-idle and -alone go with -trial, after which they ran")
 	case *check == "" && *tierPath != "":
 		return errors.New("-tier goes with -check")
 	}
@@ -348,14 +370,19 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		if err != nil {
 			return err
 		}
+		var stop string
 		if stored.Trial != nil {
-			trial, err := stored.Trial.recomputed(recomputed)
+			trial, why, err := stored.Trial.recomputed(recomputed)
 			if err != nil {
 				return fmt.Errorf("-check %s: %w", *check, err)
 			}
 			recomputed.carry(trial)
+			stop = why
 		}
 		diffs := checkNeighbourProfile(stored, recomputed)
+		if stop != "" {
+			diffs = append(diffs, "the trial lets no profile be written: "+stop)
+		}
 		if *tierPath != "" {
 			tierDiffs, err := checkNeighbourTier(*tierPath, stored, sum)
 			if err != nil {
@@ -375,7 +402,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		return err
 	}
 	if *trialPath != "" {
-		if err := takeNeighbourTrial(*trialPath, *out, &p, rulings, logger); err != nil {
+		if err := takeNeighbourTrial(*trialPath, *idlePath, splitList(*alonePaths), *out, &p, rulings, logger); err != nil {
 			return err
 		}
 	}

@@ -59,6 +59,7 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 		md.row(d.Name, fmt.Sprintf("%.3f", d.Factor), neighbourPercent(d.WorkShare), fmt.Sprintf("%.3f", d.WorkTarget), fmt.Sprintf("%.3f", d.Work), fmt.Sprintf("%.3f", d.WritesWork), fmt.Sprintf("%.3f", d.CPU),
 			fmt.Sprintf("%.3f", d.Blocks.OfProduction), mdCell(d.Ruling))
 	}
+	renderNeighbourFit(md, run)
 }
 
 func renderNeighbourWorkCost(md *markdown, f neighbourCPUFile) {

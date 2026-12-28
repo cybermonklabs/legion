@@ -180,6 +180,7 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 		{"legion_infra's work in minute 3", f.Databases[1].WorkUs[3], 2e6},
 		{"legion_infra's reads' server time in minute 3", f.Databases[1].ReadsServerMs[3], 450},
 		{"legion_infra's writes' server time in minute 3", f.Databases[1].WritesServerMs[3], 150},
+		{"legion_infra's calls sent a second in minute 3, its writes too", f.Databases[1].CallsSent[3], (590.0 + 98) / 60},
 	} {
 		if !nearRel(c.got, c.want) {
 			t.Errorf("%s is %g, want %g", c.what, c.got, c.want)
@@ -194,6 +195,56 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 	}
 	if f.VCPUs != 32 || f.Tier == nil || f.Tier.Tier != "db-custom-32-212992" || f.Tier.MemoryMiB != 212992 || f.OwnWorkTier == nil || len(f.Tier.Runs) != 1 {
 		t.Errorf("the run on %d vCPUs posts tier %+v and own work tier %+v, want db-custom-32-212992 from its one run", f.VCPUs, f.Tier, f.OwnWorkTier)
+	}
+}
+
+// TestNeighbourCPUReadsTheIdleMinute: a run file of a minute with no load, which names no database,
+// gives the whole instance's CPU in that minute, and is neither judged nor compared with production. A
+// minute that Cloud Monitoring does not hold yet, or holds in part since no sample ends after it, is
+// refused and writes no file.
+func TestNeighbourCPUReadsTheIdleMinute(t *testing.T) {
+	for _, c := range []struct {
+		what    string
+		handler http.HandlerFunc
+		held    bool
+	}{
+		{"held", neighbourCPUTestFake(false, 32), true},
+		{"not held yet", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{}`) }, false},
+		{"held in part", func(w http.ResponseWriter, r *http.Request) {
+			if from, _ := time.Parse(time.RFC3339, r.URL.Query().Get("interval.startTime")); from.After(neighbourCPUTestWindow) {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			neighbourCPUTestFake(false, 32)(w, r)
+		}, false},
+	} {
+		srv := httptest.NewServer(c.handler)
+		t.Cleanup(srv.Close)
+		at := neighbourCPUTestWindow
+		path := neighbourTestFile(t, "neighbour-idle.json", fmt.Sprintf(`{"profile_sha256": "sha", "hour": %q, "multiple": 10, "idle": true, "window_start": %q, "window_end": %q, "start_minute": 0, "minutes": 1}`,
+			storedTestHour.Format(time.RFC3339), at.Format(time.RFC3339), at.Add(time.Minute).Format(time.RFC3339)))
+		out := filepath.Join(filepath.Dir(path), "idle-cpu.json")
+		err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL, "-out", out}, cloudsqlTestTokens)
+		if !c.held {
+			if _, statErr := os.Stat(out); err == nil || !strings.Contains(err.Error(), neighbourCPUUsageMetric) || statErr == nil {
+				t.Errorf("an idle minute %s answered %v (%v), want a refusal naming the CPU metric and no file", c.what, err, statErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("neighbour-cpu of an idle minute: %v", err)
+			continue
+		}
+		f, _, err := readStepFile[neighbourCPUFile](out, "idle minute", "a "+neighbourCPUFileName, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !f.Idle || !near(f.CPUSecondsPerSecond[0], 10) || f.CPUSecondsPerSecond[1] != 0 || f.Minutes != 1 || f.VCPUs != 32 || f.ProfileSHA256 != "sha" || f.Meets || !f.WindowStart.Equal(at) {
+			t.Errorf("the idle minute's file is %+v, want 10 CPU s/s in its one minute, never a pass", f)
+		}
+		if _, err := os.Stat(strings.TrimSuffix(out, ".json") + ".md"); err == nil {
+			t.Error("an idle minute wrote a comparison with production's figures")
+		}
 	}
 }
 

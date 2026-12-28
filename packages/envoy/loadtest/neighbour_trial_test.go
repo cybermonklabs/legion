@@ -426,7 +426,7 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 				t.Errorf("%s: the file stops the calibration for %q and the command says %v, want both naming %q", c.what, held.Stop, err, want)
 			}
 		}
-		if held.NeedsRuling != "" || held.Trial.FactorStartMinute != c.first || held.Trial.File == "" {
+		if held.Trial.Outcome != neighbourOutcomeStop || held.Trial.FactorStartMinute != c.first || held.Trial.File == "" {
 			t.Errorf("%s: the file holds %+v, want the trial's figures with the blocks in memory from minute %d", c.what, held, c.first)
 		}
 		if _, _, err := readNeighbourProfile(out); err == nil {
@@ -446,11 +446,12 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 	}
 }
 
-// TestAFactorOutsideItsBoundsWaitsForARuling: a factor above 1.6 of a database with a tenth or more of
-// the neighbours' work writes no profile but a file that names it with the trial's figures, until
-// -factor-ruling gives a reference, which the profile records; a ruling on a factor within its bounds
-// or on no database of the trial is refused, and none lifts a stop.
-func TestAFactorOutsideItsBoundsWaitsForARuling(t *testing.T) {
+// TestAFactorOutsideItsBoundsStopsTheCalibrationUnlessRuledOn: a factor above 1.6 of a database with a
+// tenth or more of the neighbours' work, in a trial with no idle minute and no run alone, stops the
+// calibration, the file naming it with the trial's figures, unless -factor-ruling gives a reference,
+// which the profile records; a ruling on a factor within its bounds or on no database of the trial is
+// refused, and none lifts a stop for a database's blocks.
+func TestAFactorOutsideItsBoundsStopsTheCalibrationUnlessRuledOn(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, nil)
 	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
 	if err != nil {
@@ -469,15 +470,15 @@ func TestAFactorOutsideItsBoundsWaitsForARuling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if held.Stop != "" || !strings.Contains(held.NeedsRuling, "legion_infra") || !strings.Contains(held.NeedsRuling, "1.667") || !nearRel(trialDatabase(t, held.Trial.Databases, "legion_infra").Factor, 20.0/12) {
-		t.Errorf("the file holds %+v, want no stop and legion_infra's factor of 1.667 waiting for a ruling", held)
+	if !strings.Contains(held.Stop, "legion_infra") || !strings.Contains(held.Stop, "1.667") || held.Trial.Outcome != neighbourOutcomeStop || !nearRel(trialDatabase(t, held.Trial.Databases, "legion_infra").Factor, 20.0/12) {
+		t.Errorf("the file holds %+v, want a stop for legion_infra's factor of 1.667", held)
 	}
 	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-trial", trial, "-factor-ruling", "legion_infra="+ruling)
 	if err != nil {
 		t.Fatalf("neighbour-profile with the ruling: %v", err)
 	}
-	if got := trialDatabase(t, p.Trial.Databases, "legion_infra"); got.Ruling != ruling || !nearRel(got.Factor, 20.0/12) {
-		t.Errorf("legion_infra records %+v, want its factor of 20/12 on %s", got, ruling)
+	if got := trialDatabase(t, p.Trial.Databases, "legion_infra"); got.Ruling != ruling || !nearRel(got.Factor, 20.0/12) || p.Trial.Outcome != neighbourOutcomeRuled {
+		t.Errorf("legion_infra records %+v in the outcome %q, want its factor of 20/12 on %s", got, p.Trial.Outcome, ruling)
 	}
 	checkReadsTimesEach(t, profileDatabase(t, given, "legion_infra"), profileDatabase(t, p, "legion_infra"), func(m int) float64 {
 		if m == 7 {
@@ -506,10 +507,10 @@ func TestAFactorOutsideItsBoundsWaitsForARuling(t *testing.T) {
 	}
 	for _, c := range []struct {
 		factor, share float64
-		waits         bool
+		outside       bool
 	}{{0.65, 0.5, false}, {0.649, 0.5, true}, {1.6, 0.5, false}, {1.601, 0.5, true}, {1.601, 0.1, true}, {1.601, 0.099, false}, {0, 0.02, false}} {
-		if got := (neighbourTrial{Databases: []neighbourTrialDatabase{{Name: "x", Factor: c.factor, WorkShare: c.share}}}).unruled() != ""; got != c.waits {
-			t.Errorf("a factor of %g with %g of the work waits for a ruling %t, want %t", c.factor, c.share, got, c.waits)
+		if got := (neighbourTrialDatabase{Name: "x", Factor: c.factor, WorkShare: c.share}).outsideBounds(); got != c.outside {
+			t.Errorf("a factor of %g with %g of the work is outside its bounds %t, want %t", c.factor, c.share, got, c.outside)
 		}
 	}
 }

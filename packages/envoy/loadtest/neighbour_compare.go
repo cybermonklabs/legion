@@ -137,6 +137,7 @@ type neighbourFile struct {
 	Multiple                  float64                   `json:"multiple"`
 	Trial                     *neighbourTrial           `json:"trial,omitempty"`
 	Only                      []string                  `json:"only,omitempty"`
+	Idle                      bool                      `json:"idle,omitempty"`
 	ReadsChange               [2]float64                `json:"reads_change"`
 	DriveStart                time.Time                 `json:"drive_start"`
 	DriveEnd                  time.Time                 `json:"drive_end"`

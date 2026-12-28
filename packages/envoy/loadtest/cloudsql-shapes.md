@@ -34,10 +34,10 @@ Beside a neighbour load both windows open on the first full clock minute after i
 `cluster.sh instance` runs one verb of the deployment's scratch-instance tool in a Job of `run-job`, for example to delete an instance a failed run left.
 `cluster.sh calibrate --tier TIER --profile-wait D` calibrates the neighbour load alone on a scratch instance of its own: a tier of production's series (32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD-SSD that holds the profile's relations with 30% free.
 Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives a trial: the whole load on the profile as given, for the warm-up and the twenty minutes in a row whose statements are most like the whole hour's in each large database, which the profile names (`trial_window`; `neighbour-trial.json`).
+With `--alone-minutes N`, the trial then leaves the instance one full clock minute with no load (`neighbour-idle.json`) and runs each large database alone for N of its minutes (`neighbour-alone-<database>.json`).
 It then waits at `/work/steps/calibrate/paused` until the issue pod copies in `/work/steps/calibrate/profile.json`: the profile made again with `neighbour-profile -trial` from the `neighbour-cpu` file of that trial, which must name the profile the trial ran.
 It drives the hour on that profile (`neighbour.json`), ships it with `calibrate.json`, and deletes the instance unless `--keep-instance`.
-With `--alone-minutes N`, it then runs each large database alone for N of the trial's minutes (`neighbour-alone-<database>.json`), which shows what a second of its work costs in CPU.
-A file with `stop`, a reason, in place of the profile ends the calibration there, with no hour: `neighbour-profile -trial` writes one where the trial shows that the hour could not hold, and one of a reason alone can be written by hand.
+A file with `stop`, a reason, in place of the profile ends the calibration there, with no hour: `neighbour-profile -trial` writes one where no hour may run, and one of a reason alone can be written by hand.
 The Job's log prints the stop's reason and each database's figures, `calibrate.json` records and ships them (`stop`), and the instance is deleted as on any other end.
 The trial proves nothing: `neighbour-cpu` judges it against no target, and the hour is judged on its own minutes.
 `cluster.sh recall --deadline D --check-commit SHA` runs the recall check on a kept scratch instance in a Job of its own that holds only that instance's DSN, under `--check-dsn-env` (default `DATABASE_URL`), and deletes no instance.
@@ -104,7 +104,13 @@ Above 5% of the neighbours' work, such databases together are judged as every ot
 `neighbour-profile -stat-blocks` takes production's mean blocks a call of such a database, from its `pg_stat_statements`, and the post sets the run's mean over every statement beside it.
 A statement whose blocks one side does not give stays out of both, and the file gives the share of the work that leaves out (`call_blocks` in `neighbour-cpu.json`).
 A group's total of blocks is posted beside production's and not judged, since a factor changes how many calls run.
-A factor below 0.65 or above 1.6 of a database with a tenth or more of the neighbours' work writes no profile until `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling, which the profile records.
+For a database with a tenth or more of the neighbours' work, a factor from 0.65 to 1.6 stands by itself.
+One above 1.6 and up to 2.5 stands where the forecast is within every CPU limit and the runs alone give a fit, each read by `neighbour-cpu` and given to `neighbour-profile` as `-idle` and `-alone`.
+The fit is the CPU of a second of work and of a call: the least squares of the relative error of each run's CPU less the idle minute's, and no fit where a cost is negative or a run is over 10% from its fitted cost.
+By it the profile records what ten times production's own work and calls would cost each group beside its CPU target (`production_cost`): all of them, those of statements that the load does not drive too, since the target is their share of the whole instance's CPU.
+Where the forecast is above a limit and that cost over the hour is from the group's target to 10% above it, only the added calls are too much: every factor above 1.6 is lowered by the largest one share that brings the forecast within the limits, and the profile records the share and the work then missing (`lowered`).
+Any other case stops the calibration before its hour with its numbers, unless `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling on each factor outside 0.65 to 1.6, which the profile records.
+The trial's `outcome` in the profile names which of these it was.
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
 Stored and live metric intervals are split over the clock minutes they cover, by the seconds in each, with slot 0 at the replayed hour's start.

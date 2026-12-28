@@ -1494,7 +1494,7 @@ calibrate_minutes() {
   read -r CALIBRATE_TRIAL_START CALIBRATE_TRIAL_MINUTES <<<"$window"
   CALIBRATE_ALONE_MINUTES=${OPT[alone-minutes]:-0} CALIBRATE_ALONE=()
   [[ $CALIBRATE_ALONE_MINUTES =~ ^(0|[1-9][0-9]?)$ ]] && ((CALIBRATE_ALONE_MINUTES <= CALIBRATE_TRIAL_MINUTES)) ||
-    die "calibrate: --alone-minutes '${OPT[alone-minutes]:-}' is not a whole number from 1 to the trial's $CALIBRATE_TRIAL_MINUTES minutes: how long each large database runs alone after the hour"
+    die "calibrate: --alone-minutes '${OPT[alone-minutes]:-}' is not a whole number from 1 to the trial's $CALIBRATE_TRIAL_MINUTES minutes: how long each large database runs alone after the trial"
   ((CALIBRATE_ALONE_MINUTES > 0)) || return 0
   mapfile -t CALIBRATE_ALONE < <(jq -r '.trial_window.distances // {} | keys[]' "$f")
   ((${#CALIBRATE_ALONE[@]} > 0)) || die "calibrate: --alone-minutes is given, but --neighbour-profile '$f' names no large database in trial_window.distances"
@@ -1530,16 +1530,16 @@ calibrate_run() {
   runner_put "$RUN_DIR/instance.json" "$CALIBRATE_DIR/instance.json"
   note "calibrate: writing instance.json, neighbour-seed.json and neighbour-trial.json to the Job's log (loadgen job-files)"
   step_job_files calibrate instance.json neighbour-seed.json neighbour-trial.json
-  calibrate_profile_wait "$name" "$tier"
-  calibrate_drive whole "$CALIBRATE_DIR/profile.json" neighbour.json "$CALIBRATE_WARMUP_S" "$CALIBRATE_DURATION_S"
   if ((${#CALIBRATE_ALONE[@]} > 0)); then
-    step_job_files calibrate neighbour.json
+    calibrate_idle
     calibrate_alone
     mapfile -t files < <(printf 'neighbour-alone-%s.json\n' "${CALIBRATE_ALONE[@]}")
-    calibrate_ship "$name" "$tier" "${files[@]}"
-  else
-    calibrate_ship "$name" "$tier" neighbour.json
+    note "calibrate: writing neighbour-idle.json and ${files[*]} to the Job's log (loadgen job-files)"
+    step_job_files calibrate neighbour-idle.json "${files[@]}"
   fi
+  calibrate_profile_wait "$name" "$tier"
+  calibrate_drive whole "$CALIBRATE_DIR/profile.json" neighbour.json "$CALIBRATE_WARMUP_S" "$CALIBRATE_DURATION_S"
+  calibrate_ship "$name" "$tier" neighbour.json
   down_run
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
@@ -1557,10 +1557,31 @@ calibrate_statements() {
   scratch_step pg-stat-statements "$started"
 }
 
+calibrate_idle() {
+  local started from start end left nap file=$RUN_DIR/neighbour-idle.json
+  started=$(utc_ms) from=$(now)
+  # A CPU sample can cover parts of two minutes, so the minute has none with load on either side.
+  start=$(((from + CALIBRATE_IDLE_SETTLE_S + 59) / 60 * 60))
+  end=$((start + 60 + CALIBRATE_IDLE_SETTLE_S))
+  left=$((end - from))
+  note "calibrate: no load until $(hold_at "$end"): the minute from $(hold_at "$start") is the instance's idle minute (neighbour-idle.json)"
+  while ((left > 0)); do
+    nap=$((left < SHAPE_PAUSE_POLL_SECONDS ? left : SHAPE_PAUSE_POLL_SECONDS))
+    sleep "$nap"
+    left=$((left - nap))
+  done
+  # shellcheck disable=SC2016
+  jq --arg s "$(sha256_of "${OPT[neighbour-profile]}")" --arg ws "$(hold_at "$start")" --arg we "$(hold_at $((start + 60)))" \
+    '{profile_sha256: $s, hour, multiple, idle: true, window_start: $ws, window_end: $we, start_minute: 0, minutes: 1}' "${OPT[neighbour-profile]}" >"$file" ||
+    die "calibrate: writing $file failed"
+  runner_put "$file" "$CALIBRATE_DIR/neighbour-idle.json"
+  scratch_step idle-minute "$started"
+}
+
 calibrate_alone() {
   local db duration=$((CALIBRATE_ALONE_WARMUP_S + FULL_MINUTE_SECONDS + 60 * CALIBRATE_ALONE_MINUTES + NEIGHBOUR_AFTER_SECONDS))
   for db in "${CALIBRATE_ALONE[@]}"; do
-    calibrate_drive "alone-$db" "$CALIBRATE_DIR/profile.json" "neighbour-alone-$db.json" "$CALIBRATE_ALONE_WARMUP_S" "$duration" \
+    calibrate_drive "alone-$db" "$CALIBRATE_DIR/neighbour-profile.json" "neighbour-alone-$db.json" "$CALIBRATE_ALONE_WARMUP_S" "$duration" \
       "-databases $db -start-minute $CALIBRATE_TRIAL_START -minutes $CALIBRATE_ALONE_MINUTES"
   done
 }

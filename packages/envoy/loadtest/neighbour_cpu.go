@@ -41,6 +41,7 @@ type neighbourCPUFile struct {
 	WindowEnd           time.Time              `json:"window_end"`
 	StartMinute         int                    `json:"start_minute"`
 	Only                []string               `json:"only,omitempty"`
+	Idle                bool                   `json:"idle,omitempty"`
 	Minutes             int                    `json:"minutes"`
 	CPUSecondsPerSecond neighbourMinutes       `json:"cpu_s_per_s"`
 	VCPUs               int                    `json:"vcpus"`
@@ -63,6 +64,7 @@ type neighbourCPUDatabase struct {
 	WorkTarget        neighbourMinutes     `json:"work_target_s_per_s"`
 	ReadsServerMs     neighbourMinutes     `json:"reads_server_ms"`
 	WritesServerMs    neighbourMinutes     `json:"writes_server_ms"`
+	CallsSent         neighbourMinutes     `json:"calls_sent_per_s"`
 	CPU               neighbourMinutes     `json:"cpu_s_per_s"`
 	CPUTarget         neighbourMinutes     `json:"cpu_target_s_per_s"`
 	Disk              neighbourMinutes     `json:"disk_per_s"`
@@ -134,7 +136,8 @@ the issue pod), the run's instance in each selected minute of neighbour.json's m
 I/O − lock, the profile's measure) and each database's blocks read by source (blocks_read_count).
 It writes each database's work in each minute (µs at the run's multiple: databases, work_us) and,
 from neighbour.json's own server figures, the time its reads and its writes took there
-(reads_server_ms, writes_server_ms: server_calls times server_mean_ms), and,
+(reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
+second, its writes too (calls_sent_per_s), and,
 for each group and each database, its test databases' CPU in each minute (their share of the work
 times the instance's CPU) and block accesses by source beside the targets neighbour.json carries
 from the profile (cpu_s_per_s, disk_per_s and buffer_cache_per_s beside cpu_target_s_per_s,
@@ -170,7 +173,10 @@ operation's statements and tuples beside production's at the multiple, and its C
 accesses beside its targets.
 A run of part of the hour on a profile that carries no trial's factors is a trial, the calibration's
 first run: its figures are what neighbour-profile -trial sets the factors from, it is judged against
-no target, and meets is false.
+no target, and meets is false. So is a run of some databases alone.
+cluster.sh calibrate's neighbour-idle.json, a run with idle true and no database, is its minute with
+no load: the file holds the instance's CPU in that minute (cpu_s_per_s, minute 0) and its vCPUs, no
+comparison is written, and a minute that Cloud Monitoring does not hold yet is refused.
 A run of the whole hour posts the neighbours' instance tier (tier: tier, vcpus, memory_mib, why,
 next_run_vcpus where no run decides it yet, and the runs it read), `+neighbourTierRule+`; this
 run and each of -tier-runs must measure the whole hour on an instance of that many vCPUs.
@@ -203,7 +209,7 @@ shape-price prices the neighbours' own instance at tier.`)
 	if err != nil {
 		return err
 	}
-	if !run.WindowEnd.After(run.WindowStart) || len(run.Groups) == 0 {
+	if !run.WindowEnd.After(run.WindowStart) || len(run.Groups) == 0 && !run.Idle {
 		return fmt.Errorf("-neighbour %s holds no measured hour or no group", *neighbourPath)
 	}
 	if err := checkNeighbourWindow(run.StartMinute, run.Minutes); err != nil {
@@ -250,11 +256,15 @@ shape-price prices the neighbours' own instance at tier.`)
 	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
+	logger := newLogger("neighbour-cpu")
+	if f.Idle {
+		logger.Printf("the minute with no load from %s: %.3f CPU s/s on %d vCPUs; wrote %s", f.WindowStart.Format(time.RFC3339), f.CPUSecondsPerSecond[f.StartMinute], f.VCPUs, *out)
+		return nil
+	}
 	post := strings.TrimSuffix(*out, ".json") + ".md"
 	if err := os.WriteFile(post, []byte(renderNeighbourComparison(run, f)), 0o644); err != nil {
 		return err
 	}
-	logger := newLogger("neighbour-cpu")
 	for _, g := range f.Groups {
 		logger.Printf("%s: CPU %.2f of its target over %s, %.2f in its target's p95 minute (%d) and %.2f in its highest (%d); blocks %.2f of their target, not judged",
 			g.Name, g.CPUHourOfTarget, neighbourWindowSpan(f.StartMinute, f.Minutes), g.CPUP95OfTarget, g.CPUP95Minute, g.CPUPeakOfTarget, g.CPUPeakMinute, g.BlocksHourOfTarget)
@@ -277,14 +287,18 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// errNeighbourLate is a read of a window whose last minute Query Insights holds in part: its samples
+// errNeighbourLate is a read of a window whose last minute Cloud Monitoring holds in part: its samples
 // end some seconds past the full minute, and Google holds each some minutes later.
-var errNeighbourLate = errors.New("Query Insights holds the window's last minute in part")
+var errNeighbourLate = errors.New("Cloud Monitoring holds the window's last minute in part")
 
 const (
 	neighbourLatePoll = 20 * time.Second
 	neighbourLateMost = 10 * time.Minute
 )
+
+func neighbourLateError(end time.Time, metric string) error {
+	return fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errNeighbourLate, end.UTC().Format(time.RFC3339), metric)
+}
 
 func minuteIndex(start, end time.Time) (int, bool) {
 	at := end.Add(-cloudsqlAlignment / 2)
@@ -302,7 +316,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	}
 	databaseID := cloudsqlDatabaseID(project, instance)
 	f := neighbourCPUFile{ProfileSHA256: run.ProfileSHA256, Hour: run.Hour, Multiple: run.Multiple, Trial: run.Trial,
-		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n, Only: run.Only}
+		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n, Only: run.Only, Idle: run.Idle}
 	index := func(at time.Time) (int, bool) {
 		m, ok := minuteIndex(ws, at)
 		return first + m, ok && m < n
@@ -330,6 +344,17 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		if _, ok := index(p.At); ok {
 			f.VCPUs = max(f.VCPUs, int(math.Round(p.Value)))
 		}
+	}
+	if f.Idle {
+		past, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, neighbourCPUUsageMetric, cloudsqlAlignSum, databaseID, we, we.Add(cloudsqlAlignment))
+		if err != nil {
+			return f, err
+		}
+		if len(past) == 0 {
+			return f, neighbourLateError(we, neighbourCPUUsageMetric)
+		}
+		f.Misses = []string{"a minute with no load, which shows what the instance alone costs and is judged against no target"}
+		return f, nil
 	}
 
 	statement := map[string]*neighbourMinutes{}
@@ -371,7 +396,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 			return f, err
 		}
 		if !slices.ContainsFunc(past, func(s groupedSeriesRead) bool { return len(s.points) > 0 }) {
-			return f, fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errNeighbourLate, we.UTC().Format(time.RFC3339), metric)
+			return f, neighbourLateError(we, metric)
 		}
 	}
 
@@ -420,6 +445,11 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 			w.WorkUs = *s
 		}
 		w.ReadsServerMs, w.WritesServerMs = neighbourServerMs(d, first, n)
+		for _, s := range d.Statements {
+			for m := first; m < first+n; m++ {
+				w.CallsSent[m] += float64(s.Sent[m]) / 60
+			}
+		}
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)
 		w.neighbourWorkCost = neighbourWorkCostOf(w.WorkUs.scaled(1.0/60e6), w.WorkTarget, w.CPU, w.CPUTarget, first, n)
 		f.Databases = append(f.Databases, w)

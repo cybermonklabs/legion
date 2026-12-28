@@ -1,0 +1,589 @@
+package main
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fitTestDatabase struct {
+	name, group  string
+	work, factor float64
+}
+
+const (
+	fitTestTargetPerWork = 2.0
+	fitTestCallsPerWork  = 1000.0
+)
+
+func fitTestDatabases() []fitTestDatabase {
+	return []fitTestDatabase{{"broker", neighbourGroupBroker, 1, 1.2}, {"legion_infra", neighbourGroupDaemons, 5, 1.2},
+		{"legion_vlx", neighbourGroupDaemons, 3, 1.2}, {"legion_linux_k8s", neighbourGroupDaemons, 1, 1.2}}
+}
+
+// fitTestTrial is a profile whose every minute is alike and a trial of it: each database is to do its
+// work in seconds a second, at 2 CPU seconds each by its group's target and in 1,000 calls each in
+// production, none of it in writes. The trial sets it its factor, and each second of work cost perWork
+// there, so the forecast is 1.05 x perWork / 2 of each group's target in every minute.
+func fitTestTrial(t *testing.T, perWork float64, dbs []fitTestDatabase) (neighbourProfile, neighbourTrial) {
+	t.Helper()
+	p := neighbourProfile{TrialWindow: neighbourTrialWindow{Minutes: neighbourTrialMinutes, Distances: map[string]float64{}}}
+	trial := neighbourTrial{Aim: neighbourTrialAim, Minutes: 10, FactorMinutes: 10}
+	for _, name := range neighbourGroups {
+		g := neighbourGroup{Name: name}
+		for _, d := range dbs {
+			if d.group == name {
+				g.Databases = append(g.Databases, d.name)
+				for m := range g.CPUTarget {
+					g.CPUTarget[m] += fitTestTargetPerWork * d.work
+				}
+			}
+		}
+		p.Groups = append(p.Groups, g)
+	}
+	for _, d := range dbs {
+		p.Databases = append(p.Databases, neighbourDatabase{Name: d.name, Group: d.group, Source: neighbourSourceOwn,
+			Target:     neighbourDatabaseTarget{ExecMs: everyNeighbourMinute(60e3 * d.work), Calls: everyNeighbourMinute(60 * fitTestCallsPerWork * d.work)},
+			Statements: []neighbourStatement{{Hash: "s", Calls: everyNeighbourMinute(600)}}})
+		p.TrialWindow.Distances[d.name] = 0
+		work := neighbourTrialAim * d.work / d.factor
+		trial.Databases = append(trial.Databases, neighbourTrialDatabase{Name: d.name, CPU: perWork * work, Work: work, Blocks: neighbourCallBlocks{Calls: 1, Within: true}})
+	}
+	if err := trial.setFactors(p); err != nil {
+		t.Fatal(err)
+	}
+	return p, trial
+}
+
+// ranAlone gives the trial an idle minute of 0.5 CPU s/s and each database's run alone, which cost that
+// and work and call for each second of its work and each of its calls.
+func (t neighbourTrial) ranAlone(work, call float64) neighbourTrial {
+	t.Idle = &neighbourIdleMinute{CPU: 0.5}
+	t.Alone = nil
+	for _, r := range []neighbourAloneRun{{Database: "broker", Work: 0.5, Calls: 2000}, {Database: "legion_infra", Work: 4, Calls: 900},
+		{Database: "legion_vlx", Work: 3, Calls: 1500}, {Database: "legion_linux_k8s", Work: 1, Calls: 2200}} {
+		r.FitMinutes, r.CPU = 5, 0.5+work*r.Work+call*r.Calls
+		t.Alone = append(t.Alone, r)
+	}
+	return t
+}
+
+// TestTheRunsAloneGiveTheCostOfWorkAndOfACall: runs that cost 1.5 CPU seconds a second of work and
+// 600 µs a call above the idle minute give both back, each run on its fitted cost. Runs that two such
+// numbers do not describe are no fit, named with why: one that cost 20% more and is then over 10% from
+// its fitted cost, a cost that comes out negative, databases that all do the same work a call, one that
+// cost no more than the idle minute, and one with no minute in memory.
+func TestTheRunsAloneGiveTheCostOfWorkAndOfACall(t *testing.T) {
+	p, base := fitTestTrial(t, 2, fitTestDatabases())
+	for _, c := range []struct {
+		what  string
+		edit  func(t *neighbourTrial)
+		noFit []string
+	}{
+		{"runs that two costs describe", func(*neighbourTrial) {}, nil},
+		{"a run 5% off", func(t *neighbourTrial) { t.Alone[1].CPU = 0.5 + 1.05*(t.Alone[1].CPU-0.5) }, nil},
+		{"a run 20% off", func(t *neighbourTrial) { t.Alone[2].CPU = 0.5 + 1.2*(t.Alone[2].CPU-0.5) }, []string{"legion_vlx", "12.9%", "10%"}},
+		{"calls that cost less than nothing", func(t *neighbourTrial) {
+			for i := range t.Alone {
+				t.Alone[i].CPU = 0.5 + 2*t.Alone[i].Work - 2e-4*t.Alone[i].Calls
+			}
+		}, []string{"negative", "-200.0"}},
+		{"the same work a call in each", func(t *neighbourTrial) {
+			for i := range t.Alone {
+				t.Alone[i].Calls = 1000 * t.Alone[i].Work
+			}
+		}, []string{"same work"}},
+		{"a run that cost no more than the idle minute", func(t *neighbourTrial) { t.Alone[2].CPU = 0.5 }, []string{"legion_vlx", "0.500"}},
+		{"a run with no minute in memory", func(t *neighbourTrial) { t.Alone[3].FitMinutes = 0 }, []string{"legion_linux_k8s", "in memory"}},
+	} {
+		trial := base.ranAlone(1.5, 6e-4)
+		c.edit(&trial)
+		trial.fit(p)
+		if trial.Fit == nil {
+			t.Errorf("%s: no fit was tried", c.what)
+			continue
+		}
+		if (trial.Fit.NoFit != "") != (c.noFit != nil) {
+			t.Errorf("%s: %+v on %+v, want a fit %t", c.what, *trial.Fit, trial.Alone, c.noFit == nil)
+		}
+		for _, want := range c.noFit {
+			if !strings.Contains(trial.Fit.NoFit, want) {
+				t.Errorf("%s is no fit for %q, want it to name %q", c.what, trial.Fit.NoFit, want)
+			}
+		}
+	}
+	trial := base.ranAlone(1.5, 6e-4)
+	trial.fit(p)
+	if trial.Fit == nil || !nearRel(trial.Fit.WorkCPU, 1.5) || !nearRel(1e6*trial.Fit.CallCPU, 600) {
+		t.Fatalf("the runs give %+v, want 1.5 CPU seconds a second of work and 600 µs a call", trial.Fit)
+	}
+	for _, r := range trial.Alone {
+		if !nearRel(r.Fitted, r.CPU-0.5) || !nearRel(r.Miss, 0) {
+			t.Errorf("%s fits %g s/s, %g off, want its own %g above the idle minute", r.Database, r.Fitted, r.Miss, r.CPU-0.5)
+		}
+	}
+	for _, c := range []struct {
+		what string
+		edit func(t *neighbourTrial)
+	}{{"no idle minute", func(t *neighbourTrial) { t.Idle = nil }}, {"no run of one database", func(t *neighbourTrial) { t.Alone = t.Alone[:3] }}} {
+		trial := base.ranAlone(1.5, 6e-4)
+		c.edit(&trial)
+		if trial.fit(p); trial.Fit != nil || trial.ProductionCost != nil {
+			t.Errorf("a trial with %s gave the fit %+v", c.what, trial.Fit)
+		}
+	}
+}
+
+// TestTheFitWeighsEachRunByItsOwnCost: the two costs are the least squares of each run's relative
+// error, so a small database's run counts as a large one's: at the fit, moving either cost up or down
+// makes the sum of the squares larger.
+func TestTheFitWeighsEachRunByItsOwnCost(t *testing.T) {
+	p, base := fitTestTrial(t, 2, fitTestDatabases())
+	trial := base.ranAlone(1.5, 6e-4)
+	for i, off := range []float64{1.04, 0.97, 1.02, 0.95} {
+		trial.Alone[i].CPU = 0.5 + off*(trial.Alone[i].CPU-0.5)
+	}
+	trial.fit(p)
+	if trial.Fit == nil || trial.Fit.WorkCPU <= 0 {
+		t.Fatalf("the runs give %+v, want a fit", trial.Fit)
+	}
+	squares := func(work, call float64) float64 {
+		var sum float64
+		for _, r := range trial.Alone {
+			off := (work*r.Work+call*r.Calls)/(r.CPU-0.5) - 1
+			sum += off * off
+		}
+		return sum
+	}
+	a, b := trial.Fit.WorkCPU, trial.Fit.CallCPU
+	for _, by := range []float64{0.999, 1.001} {
+		if squares(a*by, b) <= squares(a, b) || squares(a, b*by) <= squares(a, b) {
+			t.Errorf("%g and %g give %g, and moving one by %g gives %g and %g, want the least at the fit", a, b, squares(a, b), by, squares(a*by, b), squares(a, b*by))
+		}
+	}
+}
+
+// TestProductionsOwnWorkAndCallsCostBesideTheTarget: at 1.5 CPU seconds a second of work and 600 µs a
+// call, a database's 5 s/s in 5,000 calls cost 10.5 of its target of 10. A database of the group with
+// no statement to drive counts too, as it does in the target, and in a minute whose reads are moved
+// up, the work is the moved work and the calls are production's own.
+func TestProductionsOwnWorkAndCallsCostBesideTheTarget(t *testing.T) {
+	p, base := fitTestTrial(t, 2, fitTestDatabases())
+	undriven := neighbourDatabase{Name: "legion_bet_v2", Group: neighbourGroupDaemons, Target: neighbourDatabaseTarget{ExecMs: everyNeighbourMinute(60e3), Calls: everyNeighbourMinute(60 * 3000)}}
+	p.Databases = append(p.Databases, undriven)
+	scale := everyNeighbourMinute(1)
+	scale[7] = 2
+	p.Databases[1].ReadsScale = &scale
+	daemons := &p.Groups[1]
+	daemons.Databases = append(daemons.Databases, "legion_bet_v2")
+	for m := range daemons.CPUTarget {
+		daemons.CPUTarget[m] += 2
+	}
+	daemons.CPUTarget[7] = 30
+	trial := base.ranAlone(1.5, 6e-4)
+	trial.fit(p)
+	if len(trial.ProductionCost) != 2 {
+		t.Fatalf("the trial costs production's own work and calls at %+v, want one for each group", trial.ProductionCost)
+	}
+	broker, own := trial.ProductionCost[0], trial.ProductionCost[1]
+	if broker.Group != neighbourGroupBroker || !nearRel(broker.CPU[3], 2.1) || !nearRel(broker.Hour, 1.05) || !nearRel(broker.P95, 1.05) || !nearRel(broker.Peak, 1.05) {
+		t.Errorf("broker's own work and calls cost %+v, want 2.1 s/s, 1.05 of its target throughout", broker)
+	}
+	each, seventh := 1.5*10+6e-4*12000, 1.5*15+6e-4*12000
+	if own.Group != neighbourGroupDaemons || !nearRel(own.CPU[3], each) || !nearRel(own.CPU[7], seventh) || !nearRel(own.Hour, (59*each+seventh)/(59*20+30)) || !nearRel(own.P95, each/20) || !nearRel(own.Peak, seventh/30) {
+		t.Errorf("the daemons' own work and calls cost %+v, want %g s/s and %g in minute 7, beside 20 and 30", own, each, seventh)
+	}
+}
+
+// TestEachOutcomeOfATrial: the forecast is 1.05 of each target where a second of work cost 2 CPU
+// seconds in the trial, as production's does, and 1.155, over the limit, where it cost 2.2; production's
+// own work and calls cost 1.05 of the target at 600 µs a call.
+func TestEachOutcomeOfATrial(t *testing.T) {
+	const work, call = 1.5, 6e-4
+	factors := func(broker, infra, vlx, k8s float64) []fitTestDatabase {
+		dbs := fitTestDatabases()
+		dbs[0].factor, dbs[1].factor, dbs[2].factor, dbs[3].factor = broker, infra, vlx, k8s
+		return dbs
+	}
+	alone := func(call float64) func(neighbourTrial) neighbourTrial {
+		return func(t neighbourTrial) neighbourTrial { return t.ranAlone(work, call) }
+	}
+	none := func(t neighbourTrial) neighbourTrial { return t }
+	ruled := func(names ...string) func(neighbourTrial) neighbourTrial {
+		return func(t neighbourTrial) neighbourTrial {
+			for _, name := range names {
+				t.of(name).Ruling = "dispatch://EX-1/comment/7"
+			}
+			return t
+		}
+	}
+	for _, c := range []struct {
+		what    string
+		perWork float64
+		dbs     []fitTestDatabase
+		with    func(neighbourTrial) neighbourTrial
+		outcome string
+		stop    []string
+	}{
+		{"every factor at a bound, none of the runs", 2, factors(1.6, 0.65, 1.6, 1.2), none, neighbourOutcomeBounds, nil},
+		{"every factor in bounds, the forecast over a limit", 2.2, factors(1.6, 0.65, 1.6, 1.2), none, neighbourOutcomeBounds, nil},
+		{"every factor in bounds, runs that fit nothing", 2, factors(1.2, 1.2, 1.2, 1.2), func(t neighbourTrial) neighbourTrial {
+			t = t.ranAlone(work, call)
+			t.Alone[1].CPU *= 1.3
+			return t
+		}, neighbourOutcomeBounds, nil},
+		{"a factor of 1.601, the forecast within", 2, factors(1.2, 1.601, 1.2, 1.2), alone(call), neighbourOutcomeStands, nil},
+		{"a factor of 2.5, the forecast within", 2, factors(1.2, 2.5, 1.2, 1.2), alone(call), neighbourOutcomeStands, nil},
+		{"a factor above 2.5", 2, factors(1.2, 2.501, 1.2, 1.2), alone(call), neighbourOutcomeStop, []string{"legion_infra's is 2.501", "2.5"}},
+		{"a factor below 0.65", 2, factors(1.2, 1.2, 0.649, 1.2), alone(call), neighbourOutcomeStop, []string{"legion_vlx's is 0.649", "0.65"}},
+		{"no idle minute", 2, factors(1.2, 2, 1.2, 1.2), func(t neighbourTrial) neighbourTrial {
+			t = t.ranAlone(work, call)
+			t.Idle = nil
+			return t
+		}, neighbourOutcomeStop, []string{"legion_infra's is 2.000", "minute with no load"}},
+		{"a database that did not run alone", 2, factors(1.2, 2, 1.2, 1.2), func(t neighbourTrial) neighbourTrial {
+			t = t.ranAlone(work, call)
+			t.Alone = t.Alone[:3]
+			return t
+		}, neighbourOutcomeStop, []string{"legion_linux_k8s alone"}},
+		{"none of the runs", 2, factors(1.2, 2, 1.2, 1.2), none, neighbourOutcomeStop, []string{"minute with no load", "broker alone", "legion_vlx alone"}},
+		{"no fit, the forecast within", 2, factors(1.2, 2, 1.2, 1.2), func(t neighbourTrial) neighbourTrial {
+			t = t.ranAlone(work, call)
+			t.Alone[1].CPU *= 1.3
+			return t
+		}, neighbourOutcomeStop, []string{"no fit", "legion_infra"}},
+		{"production's own cost over the target too", 2.2, factors(2, 2, 2, 2), alone(9e-4), neighbourOutcomeStop, []string{"1.200", "1.155", "900.0"}},
+		{"production's own cost under the target", 2.2, factors(2, 2, 2, 2), alone(3e-4), neighbourOutcomeStop, []string{"0.900", "1.155"}},
+		{"production's own cost at the target", 2.2, factors(2, 2, 2, 2), alone(5e-4), neighbourOutcomeLowered, nil},
+		{"production's own cost 10% above it", 2.2, factors(2, 2, 2, 2), alone(7e-4), neighbourOutcomeLowered, nil},
+		{"a group over a limit with no factor to lower", 2.2, factors(1.2, 2, 2, 2), alone(call), neighbourOutcomeStop, []string{"no common share", "1.155"}},
+		{"a factor below 0.65 once lowered", 5.5, factors(1.7, 1.7, 1.7, 1.7), alone(call), neighbourOutcomeStop, []string{"no common share"}},
+		{"a ruling, none of the runs", 2.2, factors(1.2, 3, 1.2, 1.2), ruled("legion_infra"), neighbourOutcomeRuled, nil},
+		{"a ruling on one factor of two", 2, factors(1.2, 3, 2, 1.2), ruled("legion_infra"), neighbourOutcomeStop, []string{"legion_vlx's is 2.000"}},
+	} {
+		p, trial := fitTestTrial(t, c.perWork, c.dbs)
+		trial = c.with(trial)
+		trial.fit(p)
+		stop := trial.settle(p)
+		if trial.Outcome != c.outcome || (stop != "") != (c.stop != nil) || (trial.Lowered != nil) != (c.outcome == neighbourOutcomeLowered) {
+			t.Errorf("%s: the outcome is %q (%q) with factors lowered %+v, want %q", c.what, trial.Outcome, stop, trial.Lowered, c.outcome)
+		}
+		for _, want := range c.stop {
+			if !strings.Contains(stop, want) {
+				t.Errorf("%s stops for %q, want it to name %q", c.what, stop, want)
+			}
+		}
+		if trial.Outcome == neighbourOutcomeLowered {
+			continue
+		}
+		for _, d := range c.dbs {
+			if got := trial.of(d.name); !nearRel(got.Factor, d.factor) || !nearRel(got.MinuteFactors[9], d.factor) {
+				t.Errorf("%s: %s's factor is %g, want it left at %g", c.what, d.name, got.Factor, d.factor)
+			}
+		}
+	}
+}
+
+// TestTheFactorsAboveTheirBoundAreLoweredByOneShare: with a second of work at 2.2 CPU seconds the
+// forecast is 1.155 of each target. Broker's factor of 2 takes 1.1 / 1.155 of itself to reach the
+// limit of 1.1. The daemons' group holds 1.8 of its 9 s/s of work in databases whose factors stay, so
+// the others, one of them too small to have a bound, take (1.1 x 9 / 1.155 - 1.8) / 7.2: that is the
+// smaller share, and all of them take it. Each then does 1.05 times that share of its work, and what
+// is missing of production's is said for each and of all the databases' work.
+func TestTheFactorsAboveTheirBoundAreLoweredByOneShare(t *testing.T) {
+	dbs := []fitTestDatabase{{"broker", neighbourGroupBroker, 1, 2}, {"legion_infra", neighbourGroupDaemons, 6.7, 2},
+		{"legion_vlx", neighbourGroupDaemons, 1.8, 1.6}, {"legion_linux_k8s", neighbourGroupDaemons, 0.5, 4}}
+	p, trial := fitTestTrial(t, 2.2, dbs)
+	trial = trial.ranAlone(1.5, 6e-4)
+	trial.fit(p)
+	if stop := trial.settle(p); stop != "" || trial.Outcome != neighbourOutcomeLowered || trial.Lowered == nil {
+		t.Fatalf("the outcome is %q (%q), want the factors lowered", trial.Outcome, stop)
+	}
+	share := (1.1*9/1.155 - 1.8) / 7.2
+	low := *trial.Lowered
+	if !nearRel(low.Share, share) || len(low.ForecastBefore) != 2 || !nearRel(low.ForecastBefore[0].Hour, 1.155) || len(low.Databases) != 3 {
+		t.Fatalf("the factors were lowered by %+v, want a share of %g of three databases' and the forecast of 1.155 before it", low, share)
+	}
+	missing := max(0, 1-1.05*share)
+	for _, d := range dbs {
+		want := d.factor
+		if d.factor > neighbourFactorMost {
+			want *= share
+			i := slices.IndexFunc(low.Databases, func(m neighbourMissingWork) bool { return m.Name == d.name })
+			if i < 0 {
+				t.Errorf("no missing work is recorded for %s: %+v", d.name, low.Databases)
+			} else if m := low.Databases[i]; !nearRel(m.FactorBefore, d.factor) || !nearRel(m.WorkTarget, d.work) ||
+				!nearRel(m.Work, 1.05*share*d.work) || !nearRel(m.Missing, missing*d.work) || !nearRel(m.MissingShare, missing) {
+				t.Errorf("%s records %+v, want a factor of %g before, %g of its %g s/s of work and %g of it missing", d.name, m, d.factor, 1.05*share*d.work, d.work, missing)
+			}
+		}
+		if got := trial.of(d.name); !nearRel(got.Factor, want) || !nearRel(got.MinuteFactors[30], want) {
+			t.Errorf("%s's factor is %g, want %g", d.name, got.Factor, want)
+		}
+	}
+	if !nearRel(low.Missing, missing*8.2) || !nearRel(low.MissingShare, missing*8.2/10) {
+		t.Errorf("%g s/s of work is missing, %g of all, want %g and %g", low.Missing, low.MissingShare, missing*8.2, missing*8.2/10)
+	}
+	if f := trial.Forecast; !nearRel(max(f[1].Hour, f[1].P95, f[1].Peak), 1.1) || !nearRel(f[0].Hour, 1.155*share) || f[0].least() < 1 {
+		t.Errorf("the forecast with the lowered factors is %+v, want the daemons at the limit of 1.1 and broker at %g", f, 1.155*share)
+	}
+}
+
+// fitTestSeries has each of the four databases that carry work run statements of its own, so each is a
+// large one that runs alone.
+func fitTestSeries(t *testing.T) string {
+	t.Helper()
+	return writeNeighbourTestSeries(t, func(f *storedTestFixture) {
+		for db, exec := range map[string]float64{"legion_bet_v2": 1e6, "legion_linux_k8s": 0.5e6} {
+			labels := map[string]string{"user": db, "query_hash": "own-" + db, "querystring": "select token from claims where token = $1"}
+			for file, v := range map[string]float64{neighbourSeriesQueryCalls: 10, neighbourSeriesQueryExec: exec, neighbourSeriesQueryIO: 0, neighbourSeriesQueryLock: 0, neighbourSeriesQueryBlocks: 100, neighbourSeriesQueryRows: 30} {
+				f.insights(file, db, labels, everyMinute(v))
+			}
+		}
+	})
+}
+
+// fitTestRuns writes the neighbour-cpu files of an idle minute of 2 CPU s/s and of each database alone
+// for five minutes, the first of them cold, at 50 CPU seconds a second of work and 0.14 a call, and
+// gives the flags that name them. In production the daemons' databases make 100 calls in each second
+// of their work, so their own work and calls cost 64 of the target's 61 CPU seconds.
+func fitTestRuns(t *testing.T, p neighbourProfile, edit func(idle *neighbourCPUFile, alone map[string]*neighbourCPUFile)) []string {
+	t.Helper()
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	idle := neighbourCPUFile{ProfileSHA256: "the-trials-profile", Hour: p.Hour, Multiple: p.Multiple, Idle: true, WindowStart: at, WindowEnd: at.Add(time.Minute), Minutes: 1}
+	idle.CPUSecondsPerSecond[0] = 2
+	alone := map[string]*neighbourCPUFile{}
+	for db, ran := range map[string][2]float64{"broker": {0.1, 40}, "legion_infra": {0.4, 20}, "legion_bet_v2": {0.3, 60}, "legion_linux_k8s": {0.2, 35}} {
+		f := &neighbourCPUFile{ProfileSHA256: "the-trials-profile", Hour: p.Hour, Multiple: p.Multiple, StartMinute: 5, Minutes: 5, Only: []string{db}, ShareSource: neighbourShareInsights}
+		d := neighbourCPUDatabase{Name: db}
+		for m := 5; m < 10; m++ {
+			d.WorkUs[m], d.CallsSent[m], d.Disk[m], d.BufferCache[m] = 60e6*ran[0], ran[1], 10, 990
+			f.CPUSecondsPerSecond[m] = 2 + 50*ran[0] + 0.14*ran[1]
+			f.MeasuredCPU[m] = f.CPUSecondsPerSecond[m]
+		}
+		d.Disk[5], d.BufferCache[5], f.CPUSecondsPerSecond[5] = 50, 950, 90
+		f.Databases = []neighbourCPUDatabase{d}
+		alone[db] = f
+	}
+	if edit != nil {
+		edit(&idle, alone)
+	}
+	write := func(name string, f neighbourCPUFile) string {
+		path := filepath.Join(dir, name)
+		if err := writeIndentedJSON(path, f); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var paths []string
+	for _, db := range []string{"broker", "legion_infra", "legion_bet_v2", "legion_linux_k8s"} {
+		if alone[db] != nil {
+			paths = append(paths, write("alone-"+db+".json", *alone[db]))
+		}
+	}
+	return []string{"-idle", write("idle.json", idle), "-alone", strings.Join(paths, ",")}
+}
+
+// fitTestWork sets what each database's work was in the trial, by the CPU it is to cost at 61 CPU
+// seconds each, and has each second of it cost perWork.
+func fitTestWork(t *testing.T, perWork float64, work map[string]float64) func(f *neighbourCPUFile) {
+	return func(f *neighbourCPUFile) {
+		for i := range f.Databases {
+			d := &f.Databases[i]
+			at61, ok := work[d.Name]
+			if !ok {
+				at61 = trialReading(t, f, d.Name).CPU[5]
+			}
+			d.WorkUs = everyNeighbourMinute(at61 / neighbourTestCPUPerWork * 60e6)
+			for m := 3; m < 10; m++ {
+				d.CPU[m] = at61 / neighbourTestCPUPerWork * perWork
+			}
+		}
+	}
+}
+
+// TestATrialTakesItsIdleMinuteAndRunsAlone: with their files, a factor of 20/12 stands without a
+// ruling and the profile records each file, what it read over its minutes in memory, and the fit.
+// Without them the file holds a stop that names what is missing, with the trial's figures. A file of
+// another profile, of no idle minute, of no database alone, of one given twice or with a minute Cloud
+// Monitoring had not given is refused by name, and so are the flags without -trial.
+func TestATrialTakesItsIdleMinuteAndRunsAlone(t *testing.T) {
+	dir := fitTestSeries(t)
+	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	if len(given.TrialWindow.Distances) != 4 {
+		t.Fatalf("the fixture's large databases are %v, want four", given.TrialWindow.Distances)
+	}
+	trial := []string{"-trial", neighbourTestTrial(t, given, fitTestWork(t, neighbourTestCPUPerWork, map[string]float64{"legion_infra": 16}))}
+	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, append(trial, fitTestRuns(t, given, nil)...)...)
+	if err != nil {
+		t.Fatalf("neighbour-profile with the runs alone: %v", err)
+	}
+	got := p.Trial
+	if got.Outcome != neighbourOutcomeStands || !nearRel(trialDatabase(t, got.Databases, "legion_infra").Factor, 20.0/12) || got.Lowered != nil {
+		t.Errorf("the trial's outcome is %q with %+v, want legion_infra's 20/12 to stand", got.Outcome, got.Databases)
+	}
+	if got.Idle == nil || got.Idle.CPU != 2 || got.Idle.SHA256 == "" || got.Idle.WindowEnd.Sub(got.Idle.WindowStart) != time.Minute || len(got.Alone) != 4 || got.Fit == nil ||
+		!nearRel(got.Fit.WorkCPU, 50) || !nearRel(got.Fit.CallCPU, 0.14) || len(got.ProductionCost) != 2 || !nearRel(got.ProductionCost[1].Hour, 64.0/61) {
+		t.Fatalf("the profile records the idle minute %+v, runs %+v, fit %+v and production's own cost %+v; want 2 s/s, four runs, 50 and 0.14 and 64/61 of the target", got.Idle, got.Alone, got.Fit, got.ProductionCost)
+	}
+	for _, r := range got.Alone {
+		if r.FitStartMinute != 6 || r.FitMinutes != 4 || r.StartMinute != 5 || r.Minutes != 5 || len(r.DiskShares) != 5 || r.SHA256 == "" || r.CPU > 89 {
+			t.Errorf("%s's run records %+v, want its four minutes in memory from minute 6", r.Database, r)
+		}
+	}
+
+	_, out, err := runNeighbourTestProfile(t, dir, storedTestHour, trial...)
+	if err == nil {
+		t.Fatal("a factor of 20/12 with none of the runs wrote a profile")
+	}
+	held, _, err := readStepFile[neighbourTrialHeld](out, "stop", "a stop", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(held.Stop, "minute with no load") || !strings.Contains(held.Stop, "legion_infra's is 1.667") || held.Trial.Outcome != neighbourOutcomeStop || len(held.Trial.Databases) != 4 {
+		t.Errorf("the file holds %+v, want a stop that names the factor and the missing minute, with the trial's figures", held)
+	}
+
+	for _, c := range []struct {
+		what string
+		edit func(idle *neighbourCPUFile, alone map[string]*neighbourCPUFile)
+		want []string
+	}{
+		{"an idle minute of another profile", func(idle *neighbourCPUFile, _ map[string]*neighbourCPUFile) { idle.ProfileSHA256 = "other" }, []string{"-idle", "other"}},
+		{"an idle minute that is none", func(idle *neighbourCPUFile, _ map[string]*neighbourCPUFile) { idle.Idle = false }, []string{"-idle", "no idle minute"}},
+		{"a run alone of another profile", func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) { alone["broker"].ProfileSHA256 = "other" }, []string{"-alone", "other"}},
+		{"a run of two databases", func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) {
+			alone["broker"].Only = []string{"broker", "legion_infra"}
+		}, []string{"-alone", "one database alone"}},
+		{"one database twice", func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) {
+			alone["legion_infra"].Only, alone["legion_infra"].Databases[0].Name = []string{"broker"}, "broker"
+		}, []string{"-alone", "broker", "twice"}},
+		{"a minute with no CPU yet", func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) { alone["broker"].MeasuredCPU[9] = 0 }, []string{"-alone", "[9]"}},
+		{"work that Query Insights did not give", func(_ *neighbourCPUFile, alone map[string]*neighbourCPUFile) {
+			alone["broker"].ShareSource = neighbourShareStatements
+		}, []string{"-alone", "Query Insights"}},
+	} {
+		_, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append(trial, fitTestRuns(t, given, c.edit)...)...)
+		if err == nil {
+			t.Errorf("%s was taken", c.what)
+			continue
+		}
+		for _, want := range c.want {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s answered %v, want a refusal naming %q", c.what, err, want)
+			}
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%s wrote %s", c.what, out)
+		}
+	}
+	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, fitTestRuns(t, given, nil)...); err == nil || !strings.Contains(err.Error(), "go with -trial") {
+		t.Errorf("the runs with no trial answered %v, want them refused", err)
+	}
+}
+
+// TestTheCheckRecomputesTheFitTheShareAndTheOutcome: a profile whose factors were lowered by a common
+// share holds against its series, and does not where a stored figure of the runs alone, the fit, the
+// cost of production's own work and calls, the share, the missing work or the outcome was changed.
+func TestTheCheckRecomputesTheFitTheShareAndTheOutcome(t *testing.T) {
+	dir := fitTestSeries(t)
+	snapshots, _, _ := neighbourTestSnapshots(t, nil)
+	seed := neighbourTestFile(t, "seed.csv", neighbourTestSeedSizesCSV)
+	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", snapshots)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	args := append([]string{"-catalog-snapshots", snapshots, "-trial", neighbourTestTrial(t, given, fitTestWork(t, 65, map[string]float64{"legion_infra": 16, "broker": 7}))}, fitTestRuns(t, given, nil)...)
+	p, path, err := runNeighbourTestProfile(t, dir, storedTestHour, args...)
+	if err != nil {
+		t.Fatalf("neighbour-profile with a forecast of 1.05 x 65 / 61: %v", err)
+	}
+	if p.Trial.Outcome != neighbourOutcomeLowered || p.Trial.Lowered.Share >= 1 || len(p.Trial.Lowered.Databases) != 2 {
+		t.Fatalf("the trial's outcome is %q, lowered %+v, want legion_infra's and broker's factors lowered", p.Trial.Outcome, p.Trial.Lowered)
+	}
+	for _, name := range []string{"legion_infra", "broker"} {
+		set := trialDatabase(t, p.Trial.Databases, name)
+		checkReadsTimesEach(t, profileDatabase(t, given, name), profileDatabase(t, p, name), func(m int) float64 { return set.MinuteFactors[m] })
+	}
+	check := func(path string) error {
+		return runNeighbourProfile([]string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-check", path, "-seed-sizes", seed, "-catalog-snapshots", snapshots})
+	}
+	if err := check(path); err != nil {
+		t.Fatalf("the profile's own check: %v", err)
+	}
+	for _, c := range []struct {
+		what string
+		edit func(t *neighbourTrial)
+		want string
+	}{
+		{"a run's CPU", func(t *neighbourTrial) { t.Alone[0].CPU *= 1.02 }, "CPU of a second of work"},
+		{"the idle minute's CPU", func(t *neighbourTrial) { t.Idle.CPU = 3 }, "CPU of a second of work"},
+		{"the cost of a call", func(t *neighbourTrial) { t.Fit.CallCPU *= 1.001 }, "CPU of a call"},
+		{"a run's miss", func(t *neighbourTrial) { t.Alone[1].Miss = 0.05 }, "legion_infra's run alone"},
+		{"production's own cost", func(t *neighbourTrial) { t.ProductionCost[1].Hour = 1.01 }, "daemons's own work and calls"},
+		{"the share", func(t *neighbourTrial) { t.Lowered.Share *= 1.01 }, "common share"},
+		{"the missing work", func(t *neighbourTrial) { t.Lowered.MissingShare += 0.01 }, "missing"},
+		{"the outcome", func(t *neighbourTrial) { t.Outcome = neighbourOutcomeStands }, neighbourOutcomeStands},
+		{"runs that no longer fit", func(t *neighbourTrial) { t.Alone[1].CPU *= 1.5 }, "lets no profile be written"},
+	} {
+		stored, _, err := readNeighbourProfile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.edit(stored.Trial)
+		edited := filepath.Join(t.TempDir(), "edited.json")
+		if err := writeCompactJSON(edited, stored); err != nil {
+			t.Fatal(err)
+		}
+		if err := check(edited); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("the check of a profile with %s changed answered %v, want a refusal naming %q", c.what, err, c.want)
+		}
+	}
+}
+
+// TestTheComparisonPostsTheFitAndTheMissingWork: what the calibration's hour posts holds each run
+// alone beside its fitted cost, the two costs, production's own work and calls beside each group's
+// target with what they count, and, where the factors were lowered, the share, the missing work and the
+// forecast before it, which the command's log says too.
+func TestTheComparisonPostsTheFitAndTheMissingWork(t *testing.T) {
+	dbs := fitTestDatabases()
+	for i := range dbs {
+		dbs[i].factor = 2
+	}
+	p, trial := fitTestTrial(t, 2.4, dbs)
+	trial = trial.ranAlone(1.5, 6e-4)
+	trial.fit(p)
+	if stop := trial.settle(p); stop != "" {
+		t.Fatalf("the trial stops: %s", stop)
+	}
+	md := renderNeighbourComparison(neighbourFile{Multiple: 10, Groups: p.Groups, Trial: &trial}, neighbourCPUFile{})
+	section := neighbourPostSection(t, md, "The cost")
+	for _, want := range []string{"1.500 CPU seconds", "600.0 µs", "not drive", "| legion_vlx | 5 | 5.900 | 3.000 | 1500.0 | 5.400 |",
+		"| daemons | 18.900 of 18.000 (1.050) | 18.900 of 18.000 (1.050) | 18.900 of 18.000 (1.050) |"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the section does not hold %q:\n%s", want, section)
+		}
+	}
+	lowered := neighbourPostSection(t, md, "The lowered")
+	share := 1.1 / 1.26
+	const before = "daemons's 1.260 of its target over the hour"
+	for _, want := range []string{"0.873", "| legion_infra | 2.000 | 1.746 | 5.000 | 4.583 | 0.417 | 8.3% |", "8.3% of all", before} {
+		if !strings.Contains(lowered, want) {
+			t.Errorf("the section does not hold %q (a share of %g):\n%s", want, share, lowered)
+		}
+	}
+	if log := strings.Join(trial.lines(), "\n"); !strings.Contains(log, before) {
+		t.Errorf("the log does not hold %q:\n%s", before, log)
+	}
+	if math.Abs(trial.Lowered.Share-share) > 1e-9 {
+		t.Errorf("the share is %g, want %g", trial.Lowered.Share, share)
+	}
+}

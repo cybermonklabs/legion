@@ -215,6 +215,7 @@ go_library(
         "neighbour_cpu.go",
         "neighbour_drive.go",
         "neighbour_fill.go",
+        "neighbour_fit.go",
         "neighbour_lists.go",
         "neighbour_params.go",
         "neighbour_post.go",
@@ -2178,6 +2179,7 @@ go_test(
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
 # gazelle:exclude neighbour_cpu_test.go
+# gazelle:exclude neighbour_fit_test.go
 # gazelle:exclude neighbour_params_test.go
 # gazelle:exclude neighbour_profile_fixture_test.go
 # gazelle:exclude neighbour_profile_test.go
@@ -2202,6 +2204,7 @@ go_test(
         "mix_line_test.go",
         "neighbour_compare_test.go",
         "neighbour_cpu_test.go",
+        "neighbour_fit_test.go",
         "neighbour_params_test.go",
         "neighbour_profile_fixture_test.go",
         "neighbour_profile_test.go",

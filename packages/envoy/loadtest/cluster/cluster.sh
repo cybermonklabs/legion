@@ -1340,26 +1340,29 @@
 #       and -minutes), -warmup --warmup (default 30m), -full-minute, -duration that warm-up, the
 #       minute the window may wait for, its minutes and 2 min, -conns --neighbour-conns (default
 #       64), into neighbour-trial.json, which job-files ships at once with
-#       instance.json and neighbour-seed.json; then the pause: the runner's
+#       instance.json and neighbour-seed.json; with --alone-minutes N, one full clock minute with no
+#       load, and none in the minute before it or after it, whose start and end neighbour-idle.json
+#       holds in the form of a run with no database, and then each database of the profile's
+#       trial_window.distances, the large ones, alone (neighbour-drive -databases) on the trial's
+#       profile for N minutes of its window from its first, after a warm-up of 1 min, into
+#       neighbour-alone-<database>.json: job-files ships these too, and a trial that sets a reads'
+#       factor above 1.6 needs them; then the pause: the runner's
 #       /work/steps/calibrate/paused holds one line, "calibrate <UTC time>", and every 10 s the run
 #       looks for /work/steps/calibrate/profile.json, for at most --profile-wait D (a whole number of
 #       s, m or h): the profile the issue pod makes again with loadgen neighbour-profile -trial, from
-#       the trial's neighbour-cpu.json, with one factor for each database's reads, and copies in
+#       the trial's neighbour-cpu.json (with -idle and -alone, those of the idle minute and of the runs
+#       alone), with one factor for each database's reads, and copies in
 #       (kubectl cp to profile.json.part, then kubectl exec mv to profile.json, so the run never reads
 #       half a file). No file by then stops the run, and so does one whose trial.profile_sha256 is not
 #       --neighbour-profile's sha256, the profile the trial ran, or that holds no database. A file
 #       that holds stop, a reason, ends the calibration there with no hour: loadgen neighbour-profile
-#       -trial writes one where the trial's blocks were in memory in fewer than 5 minutes, a
-#       database's blocks for each call were over 25% from production's or the hour's CPU would fall
-#       short of its target, and {"stop": "<reason>"} written by hand is one. The run prints the reason and each database's figures where the file
+#       -trial writes one at each outcome in which no hour may run (its -h), and
+#       {"stop": "<reason>"} written by hand is one. The run prints the reason and each database's figures where the file
 #       holds them, records both in calibrate.json's stop, ships it and exits 1. Else the hour, loadgen
 #       neighbour-drive on the profile made again with the same warm-up and connections, -full-minute,
 #       -duration that warm-up, a minute, the hour and 2 min, into neighbour.json, judged on its own
-#       minutes, which job-files ships at once where --alone-minutes N is given: then each database of
-#       the profile's trial_window.distances, the large ones, runs alone (neighbour-drive -databases)
-#       for N minutes of that window from its first, after a warm-up of 1 min, into
-#       neighbour-alone-<database>.json, which shows the CPU that a second of its work costs; loadgen
-#       job-files of the files not shipped yet and calibrate.json (the instance's name, --tier, the relations' bytes and the
+#       minutes; loadgen
+#       job-files of neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
 #       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the
 #       trial's first minute and minutes, --alone-minutes, each drive's duration, the connections, --profile-wait, the sha256 of the
 #       profile the trial ran and of the hour's, null where no hour ran, stop, null but at a stop, and
@@ -2200,7 +2203,7 @@ SWAP_SCALE_UP_S="" SWAP_SERVERS_STOPPED_S="" SWAP_BACK_START_S="" SWAP_BACK_END_
 SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE="" SWAP_PODS_SEEN='[]' SWAP_DEF="" SWAP_NEXT=null SWAP_OLD=null SWAP_SQL_POD=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
-CALIBRATE_TRIAL_START="" CALIBRATE_TRIAL_MINUTES="" CALIBRATE_ALONE_MINUTES="" CALIBRATE_ALONE_WARMUP_S=60
+CALIBRATE_TRIAL_START="" CALIBRATE_TRIAL_MINUTES="" CALIBRATE_ALONE_MINUTES="" CALIBRATE_ALONE_WARMUP_S=60 CALIBRATE_IDLE_SETTLE_S=60
 BASELINE_DOCUMENTS_DEFAULT=130089
 BASELINE_COMMENTS_DEFAULT=268870
 BASELINE_ASKS_DEFAULT=13293
