@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,7 +62,8 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(t.Context())
-			body := strings.Repeat("A system comment. ", contracts.DispatchEventBodyMax/10)
+			paragraph := strings.TrimSpace(strings.Repeat("A system comment. ", contracts.DispatchEventBodyMax/20))
+			body := "It is about dispatch://" + issue + ".\n\n" + paragraph + "\n\n" + paragraph
 			commit, err := background.QueueSystemComment(t.Context(), tx, model.Actor{Kind: "system", ID: "system-work-test"}, model.SystemComment{IssueKey: &issue, Body: body})
 			if err != nil {
 				return err
@@ -76,7 +78,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			if !stored {
 				return errors.New("the commit kept no comment on " + issue)
 			}
-			if _, kept := storedTreeOf(t, database, body); !kept {
+			if _, kept := storedTreeIn(t, database, pmdoc.DisplayBody, body); !kept {
 				return errors.New("the commit stored no display tree of a body that its event cuts: its write after the commit failed")
 			}
 			return nil

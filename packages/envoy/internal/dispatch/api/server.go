@@ -1188,13 +1188,7 @@ func (s *server) background() Background {
 			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
 		},
 		QueueSystemComment: func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error) {
-			commit, err := s.queueSystemComment(store.WithSystemWork(ctx), tx, actor, comment)
-			if err != nil {
-				return nil, err
-			}
-			return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
-				return commit(store.WithSystemWork(ctx), last)
-			}, nil
+			return s.queueSystemComment(store.WithSystemWork(ctx), tx, actor, comment)
 		},
 		RelayIntent: s.relayIntent,
 		TimeAuth:    s.timeAuth,
