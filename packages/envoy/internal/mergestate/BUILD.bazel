@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "bound.go",
         "bucket.go",
+        "canonical.go",
         "github.go",
         "listener.go",
         "move.go",
