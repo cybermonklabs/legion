@@ -144,7 +144,8 @@ func (v *ExistingMessage) UnmarshalJSON(data []byte) error {
 }
 
 // Asks which conversation this is, and whether a turn runs. The request stays open: the launcher
-// answers it again each time the conversation or the turn changes, and when a turn ends.
+// answers it again each time the conversation or the turn changes, and when a turn ends. The live
+// view reads from it whether there is a turn to stop.
 type ConversationRequest struct {
 	// New for each request.
 	ID string `json:"id"`
@@ -552,7 +553,9 @@ func (v *EndedTurn) UnmarshalJSON(data []byte) error {
 }
 
 // How a turn ended: it completed, a person stopped it, it failed with an error, or it was
-// interrupted because the program or the launcher ended.
+// interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher
+// ended. After stopped, the plugin keeps a message of that turn for the next turn. After each other
+// reason, it asks for a turn for a message that no model read.
 type EndReason string
 
 const (
@@ -716,9 +719,11 @@ func DecodeStartTaskAnswer(data []byte) (StartTaskAnswer, error) {
 
 // The agent may start this task. The daemon has checked that the project is not paused, Dispatch
 // has checked that the task and this launch of the agent are the current ones, and the daemon has
-// looked at the pause once more. The command now reads the task from Dispatch with the agent's
-// login. That read is the record that the agent got the task: until Dispatch has it, the daemon
-// sends its message again.
+// looked at the pause once more. The command now reads the task from Dispatch for this attempt and
+// launch, with the agent's login, and not for the ones of an earlier answer to agent. That read is
+// the record that the agent got the task. may-start alone is no such record: until Dispatch has the
+// read, the daemon sends its message again. Dispatch has no route for this read yet. Until it has
+// one, the command stops after may-start with an error that says so.
 type MayStart struct {
 	// The request that this answers.
 	ID string `json:"id"`
@@ -726,6 +731,12 @@ type MayStart struct {
 	Issue string `json:"issue"`
 	// The key of the task in the issue's plan.
 	Task string `json:"task"`
+	// The attempt that the daemon and Dispatch have just checked.
+	Attempt string `json:"attempt"`
+	// The launch that they have just checked, from 1.
+	Launch uint64 `json:"launch"`
+	// The binding of that launch.
+	BindingID string `json:"binding_id"`
 }
 
 var mayStartMembers = []member{
@@ -733,6 +744,9 @@ var mayStartMembers = []member{
 	{key: "state", required: true, values: []any{"may-start"}},
 	{key: "issue", required: true},
 	{key: "task", required: true},
+	{key: "attempt", required: true},
+	{key: "launch", required: true, least: 1},
+	{key: "binding_id", required: true},
 }
 
 // UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
@@ -905,8 +919,8 @@ const SavedAnswerSuffix = ".answer.json"
 //
 // Whoever sends the request holds a lock on the file. Under the lock, it first looks whether the
 // answer is there already, and it writes the answer before it lets the lock go. After the answer,
-// the launcher gives it to the daemon, and deletes both files when the daemon has saved it. It is a
-// SavedReport or SavedWait.
+// the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A
+// refusal goes to the architect with its reason. It is a SavedReport or SavedWait.
 type SavedRequest interface{ isSavedRequest() }
 
 func (SavedReport) isSavedRequest() {}
@@ -924,7 +938,8 @@ func DecodeSavedRequest(data []byte) (SavedRequest, error) {
 // A saved report. The dispatch command sends it to Dispatch. The launcher later runs dispatch
 // resend with the file, when an agent ends, when the launcher starts, and before the disk goes.
 // That sends only a report, only to the report endpoint, and only for the attempt, launch and
-// binding_id in the file.
+// binding_id in the file. The launcher gives it the right to send for that attempt, whatever the
+// agent, or a new one, works on now.
 type SavedReport struct {
 	// A UUID, made once. It is the Idempotency-Key of the request.
 	Key string `json:"key"`
@@ -981,7 +996,8 @@ func (v SavedReport) MarshalJSON() ([]byte, error) {
 }
 
 // A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each
-// interruption, when the launcher starts and when an agent ends.
+// interruption, when the launcher starts and when an agent ends. The daemon confirms the wait only
+// when it has Dispatch's answer.
 type SavedWait struct {
 	// A UUID, made once. It is the ID of the wait in Dispatch.
 	Key string `json:"key"`
@@ -1057,7 +1073,8 @@ func (v *WaitBody) UnmarshalJSON(data []byte) error {
 // retriesUnderKey in packages/contracts/src/dispatch-api-constants.ts says which answers of
 // Dispatch are not final. A connection error and a 401 are not final either. A 409 with the code
 // KEY_COMMITTED, or a repeat with ANSWER_NOT_KEPT, says that Dispatch has the report and no longer
-// has its answer: the command then reads the receipt with GET, and saves that.
+// has its answer: the command then reads the receipt with GET on the report's path, which gives the
+// newest one of the attempt, and saves that.
 type SavedAnswer struct {
 	// The HTTP status of the answer.
 	Status int `json:"status"`

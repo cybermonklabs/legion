@@ -66,6 +66,32 @@ describe("the example lines", () => {
     expect(readerOf(reader).safeParse(line).success).toBe(false);
   });
 
+  test("need each field that the shortest example of a shape has", () => {
+    const cuts = new Map<string, { reader: string; line: unknown }[]>();
+    const cut = (shape: string, reader: string, object: object, put: (rest: object) => unknown) => {
+      const fields = Object.entries(object);
+      if (fields.length >= (cuts.get(shape)?.length ?? Number.POSITIVE_INFINITY)) return;
+      cuts.set(
+        shape,
+        fields.map((field) => ({
+          reader,
+          line: put(Object.fromEntries(fields.filter((other) => other !== field))),
+        }))
+      );
+    };
+    for (const { reader, is, line, reads } of lines) {
+      const whole = (reads ?? line) as object;
+      cut(is, reader, whole, (rest) => rest);
+      for (const [key, value] of Object.entries(whole)) {
+        if (typeof value !== "object" || Array.isArray(value)) continue;
+        cut(`${is}.${key}`, reader, value, (rest) => ({ ...whole, [key]: rest }));
+      }
+    }
+    const all = [...cuts.values()].flat();
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.filter(({ reader, line }) => readerOf(reader).safeParse(line).success)).toEqual([]);
+  });
+
   test("hold every field and every word of the schema", () => {
     const seen = new Set<string>();
     const visit = (at: string, definition: Definition, value: unknown): void => {

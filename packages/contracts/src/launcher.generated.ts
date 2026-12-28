@@ -102,7 +102,8 @@ export type LauncherExistingMessage = z.infer<typeof LauncherExistingMessageSche
 
 /**
  * Asks which conversation this is, and whether a turn runs. The request stays open: the launcher
- * answers it again each time the conversation or the turn changes, and when a turn ends.
+ * answers it again each time the conversation or the turn changes, and when a turn ends. The live
+ * view reads from it whether there is a turn to stop.
  */
 export const LauncherConversationRequestSchema = /* @__PURE__ */ lazySchema("LauncherConversationRequestSchema", () =>
   z.object({
@@ -303,7 +304,9 @@ export type LauncherEndedTurn = z.infer<typeof LauncherEndedTurnSchema>;
 
 /**
  * How a turn ended: it completed, a person stopped it, it failed with an error, or it was
- * interrupted because the program or the launcher ended.
+ * interrupted. It was interrupted when the daemon cancelled it, or when the program or the launcher
+ * ended. After stopped, the plugin keeps a message of that turn for the next turn. After each other
+ * reason, it asks for a turn for a message that no model read.
  */
 export const LauncherEndReasonSchema = /* @__PURE__ */ lazySchema("LauncherEndReasonSchema", () =>
   z.enum(["completed","stopped","failed","interrupted"])
@@ -388,9 +391,11 @@ export type LauncherStartTaskAnswer = z.infer<typeof LauncherStartTaskAnswerSche
 /**
  * The agent may start this task. The daemon has checked that the project is not paused, Dispatch
  * has checked that the task and this launch of the agent are the current ones, and the daemon has
- * looked at the pause once more. The command now reads the task from Dispatch with the agent's
- * login. That read is the record that the agent got the task: until Dispatch has it, the daemon
- * sends its message again.
+ * looked at the pause once more. The command now reads the task from Dispatch for this attempt and
+ * launch, with the agent's login, and not for the ones of an earlier answer to agent. That read is
+ * the record that the agent got the task. may-start alone is no such record: until Dispatch has the
+ * read, the daemon sends its message again. Dispatch has no route for this read yet. Until it has
+ * one, the command stops after may-start with an error that says so.
  */
 export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMayStartSchema", () =>
   z.object({
@@ -401,6 +406,12 @@ export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMaySta
     issue: z.string(),
     /** The key of the task in the issue's plan. */
     task: z.string(),
+    /** The attempt that the daemon and Dispatch have just checked. */
+    attempt: z.string(),
+    /** The launch that they have just checked, from 1. */
+    launch: z.number().int().min(1),
+    /** The binding of that launch. */
+    binding_id: z.string(),
   })
 );
 export type LauncherMayStart = z.infer<typeof LauncherMayStartSchema>;
@@ -487,7 +498,8 @@ export const LAUNCHER_SAVED_ANSWER_SUFFIX = ".answer.json";
  *
  * Whoever sends the request holds a lock on the file. Under the lock, it first looks whether the
  * answer is there already, and it writes the answer before it lets the lock go. After the answer,
- * the launcher gives it to the daemon, and deletes both files when the daemon has saved it.
+ * the launcher gives it to the daemon, and deletes both files when the daemon has saved it. A
+ * refusal goes to the architect with its reason.
  */
 export const LauncherSavedRequestSchema = /* @__PURE__ */ lazySchema("LauncherSavedRequestSchema", () =>
   z.union([LauncherSavedReportSchema, LauncherSavedWaitSchema])
@@ -498,7 +510,8 @@ export type LauncherSavedRequest = z.infer<typeof LauncherSavedRequestSchema>;
  * A saved report. The dispatch command sends it to Dispatch. The launcher later runs dispatch
  * resend with the file, when an agent ends, when the launcher starts, and before the disk goes.
  * That sends only a report, only to the report endpoint, and only for the attempt, launch and
- * binding_id in the file.
+ * binding_id in the file. The launcher gives it the right to send for that attempt, whatever the
+ * agent, or a new one, works on now.
  */
 export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSavedReportSchema", () =>
   z.object({
@@ -530,7 +543,8 @@ export type LauncherSavedReport = z.infer<typeof LauncherSavedReportSchema>;
 
 /**
  * A saved wait. Only the launcher sends it, to the daemon: after declare-wait, after each
- * interruption, when the launcher starts and when an agent ends.
+ * interruption, when the launcher starts and when an agent ends. The daemon confirms the wait only
+ * when it has Dispatch's answer.
  */
 export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSavedWaitSchema", () =>
   z.object({
@@ -574,7 +588,8 @@ export type LauncherWaitBody = z.infer<typeof LauncherWaitBodySchema>;
  * retriesUnderKey in packages/contracts/src/dispatch-api-constants.ts says which answers of
  * Dispatch are not final. A connection error and a 401 are not final either. A 409 with the code
  * KEY_COMMITTED, or a repeat with ANSWER_NOT_KEPT, says that Dispatch has the report and no longer
- * has its answer: the command then reads the receipt with GET, and saves that.
+ * has its answer: the command then reads the receipt with GET on the report's path, which gives the
+ * newest one of the attempt, and saves that.
  */
 export const LauncherSavedAnswerSchema = /* @__PURE__ */ lazySchema("LauncherSavedAnswerSchema", () =>
   z.object({

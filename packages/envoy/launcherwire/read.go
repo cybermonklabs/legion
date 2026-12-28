@@ -2,6 +2,7 @@ package launcherwire
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,12 @@ type UnsupportedVersionError struct {
 
 func (e *UnsupportedVersionError) Error() string {
 	return fmt.Sprintf("launcherwire: unsupported version %d", e.Version)
+}
+
+// decode reads only the fields with exactly the names of into. json.Unmarshal also takes a name in
+// other capitals, which is a field that this build does not know.
+func decode(data []byte, into any) error {
+	return jsonv2.Unmarshal(data, into, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false))
 }
 
 type member struct {
@@ -50,7 +57,7 @@ func readObject(name string, data []byte, members []member, into any) error {
 			return fmt.Errorf("launcherwire: %s has the %s %s", name, m.key, raw)
 		}
 	}
-	if err := json.Unmarshal(data, into); err != nil {
+	if err := decode(data, into); err != nil {
 		return fmt.Errorf("launcherwire: %s: %w", name, err)
 	}
 	return nil
@@ -90,7 +97,7 @@ func readOneOf[T any](name string, data []byte, version int, keys []string, choi
 			V  int    `json:"v"`
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(data, &head); err != nil {
+		if err := decode(data, &head); err != nil {
 			return none, fmt.Errorf("launcherwire: %s: %w", name, err)
 		}
 		if _, stated := object["v"]; stated && head.V != version {

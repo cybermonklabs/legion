@@ -361,7 +361,15 @@
       "name": "the agent may start its task",
       "reader": "StartTaskAnswer",
       "is": "MayStart",
-      "line": { "id": "r-9", "state": "may-start", "issue": "LEGION-208", "task": "build-api" }
+      "line": {
+        "id": "r-9",
+        "state": "may-start",
+        "issue": "LEGION-208",
+        "task": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0"
+      }
     },
     {
       "name": "the agent has nothing to do now",
@@ -486,6 +494,13 @@
         "cwd": "/work/legion",
         "ended": { "turn": "turn-7", "reason": "completed" }
       }
+    },
+    {
+      "name": "an answer with a field that differs from a known one only in its capitals",
+      "reader": "TurnAnswer",
+      "is": "TurnBusy",
+      "line": { "id": "r-1", "state": "busy", "turn": "turn-6", "Turn": "turn-5" },
+      "reads": { "id": "r-1", "state": "busy", "turn": "turn-6" }
     }
   ],
   "refused": [
@@ -508,6 +523,40 @@
       "version": 2
     },
     {
+      "name": "a saved report of a launch that is not from 1",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "report",
+        "method": "PUT",
+        "path": "/p",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 0,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "2026-12-28T06:52:42Z"
+      }
+    },
+    {
+      "name": "a saved wait with a time that is not RFC 3339",
+      "reader": "SavedRequest",
+      "line": {
+        "v": 1,
+        "key": "k",
+        "kind": "wait",
+        "body": "{}",
+        "issue": "LEGION-208",
+        "attempt": "a",
+        "launch": 1,
+        "binding_id": "b",
+        "session": "s",
+        "saved_at": "today"
+      }
+    },
+    {
       "name": "a request with no version",
       "reader": "Request",
       "line": { "id": "r-22", "kind": "agent" }
@@ -518,9 +567,18 @@
       "line": { "v": 1, "kind": "agent" }
     },
     {
-      "name": "a kind that version 1 does not have",
+      "name": "a kind that version 1 does not have, with the fields of each kind that it has",
       "reader": "Request",
-      "line": { "v": 1, "id": "r-23", "kind": "compact" }
+      "line": {
+        "v": 1,
+        "id": "r-23",
+        "kind": "compact",
+        "conversation": "c",
+        "message": "m",
+        "blocks": [],
+        "turn": "turn-7",
+        "key": "k"
+      }
     },
     {
       "name": "a turn whose message is null",
@@ -543,7 +601,17 @@
         "kind": "turn",
         "conversation": "c",
         "message": "m",
-        "blocks": [{ "type": "video", "data": "AAEC" }]
+        "blocks": [
+          {
+            "type": "video",
+            "text": "t",
+            "data": "AAEC",
+            "mimeType": "video/mp4",
+            "name": "n",
+            "uri": "file:///v.mp4",
+            "resource": { "uri": "file:///v.mp4", "blob": "AAEC" }
+          }
+        ]
       }
     },
     {
@@ -562,9 +630,16 @@
       "line": { "id": "r-1", "state": "busy" }
     },
     {
-      "name": "an answer that belongs to another request",
+      "name": "an answer that belongs to another request, with the fields of each answer to turn",
       "reader": "TurnAnswer",
-      "line": { "id": "r-1", "state": "stopped" }
+      "line": {
+        "id": "r-1",
+        "state": "stopped",
+        "turn": "turn-7",
+        "proof": "turn",
+        "code": "closing",
+        "supported": [1]
+      }
     },
     {
       "name": "an end of a turn with a reason that nobody defined",
@@ -581,6 +656,11 @@
       "name": "an optional field that is null",
       "reader": "ConversationAnswer",
       "line": { "id": "r-5", "state": "open", "conversation": "c", "cwd": "/", "turn": null }
+    },
+    {
+      "name": "may-start with no launch, so the task could be read for an older one",
+      "reader": "StartTaskAnswer",
+      "line": { "id": "r-9", "state": "may-start", "issue": "LEGION-208", "task": "build-api" }
     },
     {
       "name": "a launch that is not from 1",

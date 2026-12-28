@@ -149,6 +149,21 @@ func TestEachRefusedLineIsAnError(t *testing.T) {
 	}
 }
 
+func TestATimeInMillisecondsIsAsLongInGo(t *testing.T) {
+	t.Parallel()
+	var schema struct {
+		Defs struct {
+			RepeatAfterMs struct {
+				Const int64 `json:"const"`
+			} `json:"RepeatAfterMs"`
+		} `json:"$defs"`
+	}
+	readContracts(t, "schemas/launcher.schema.json", &schema)
+	if got, want := launcherwire.RepeatAfter.Milliseconds(), schema.Defs.RepeatAfterMs.Const; got != want {
+		t.Errorf("RepeatAfter is %d ms, want %d", got, want)
+	}
+}
+
 type definition struct {
 	Ref        string                `json:"$ref"`
 	OneOf      []definition          `json:"oneOf"`
