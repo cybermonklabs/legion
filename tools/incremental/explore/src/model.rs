@@ -153,3 +153,66 @@ pub fn list(v: &Value) -> Vec<String> {
 pub fn own(kind: &str, what: impl Into<String>) -> Value {
     json!({"own": [kind, what.into()]})
 }
+
+/// A time of a file system: seconds and nanoseconds.
+type Time = (i64, i64);
+
+fn changed(there: &fs::Metadata) -> Time {
+    use std::os::unix::fs::MetadataExt;
+    (there.ctime(), there.ctime_nsec())
+}
+
+/// The time that the file system of this directory gives now to a new file without a name (`O_TMPFILE`), which nobody sees.
+fn unnamed(dir: &Path) -> std::io::Result<Time> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new().write(true).mode(0o600).custom_flags(libc::O_TMPFILE).open(dir)?;
+    Ok(changed(&file.metadata()?))
+}
+
+/// The wait before a `ran` line that names an output, as the engine's README tells it: until the clock of the file system
+/// of each output has moved past the unit's last write there. For each file system that holds what is at one of these
+/// paths, what a link there leads to, or what is below that, a file without a name in a directory there must get a later
+/// change time than all of them; where no such file can be made, the wait is 10 ms, the longest tick of a kernel's clock.
+/// Written from the README and not with the engine's `clock::settle`, so that a fault that the two share cannot hide.
+pub fn settle(paths: &[std::path::PathBuf]) {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, Instant};
+    fn note(at: &Path, there: &fs::Metadata, latest: &mut BTreeMap<u64, (Time, std::path::PathBuf)>) {
+        let dir = if there.is_dir() { at } else { at.parent().unwrap_or(at) };
+        let one = latest.entry(there.dev()).or_insert_with(|| (changed(there), dir.to_owned()));
+        one.0 = one.0.max(changed(there));
+    }
+    fn below(at: &Path, latest: &mut BTreeMap<u64, (Time, std::path::PathBuf)>) {
+        let Ok(there) = fs::symlink_metadata(at) else { return };
+        note(at, &there, latest);
+        if there.is_dir() {
+            for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+                below(&entry.path(), latest);
+            }
+        }
+    }
+    let mut latest = BTreeMap::new();
+    for path in paths {
+        if let Ok(link) = fs::symlink_metadata(path) {
+            note(path, &link, &mut latest);
+        }
+        if let Ok(real) = fs::canonicalize(path) {
+            below(&real, &mut latest);
+        }
+    }
+    for (time, dir) in latest.values() {
+        // Even a clock that moves in steps of a second has moved in this time.
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match unnamed(dir) {
+                Ok(now) if now > *time => break,
+                Ok(_) if Instant::now() < until => std::thread::sleep(Duration::from_micros(500)),
+                _ => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    break;
+                }
+            }
+        }
+    }
+}

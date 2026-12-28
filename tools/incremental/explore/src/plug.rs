@@ -739,6 +739,15 @@ impl Plug {
                     open.retain(|(u, _)| *u != name);
                 }
             }
+            // The README: before a `ran` line that names an output, wait until the clock of each output's file system has
+            // moved past the unit's last write, so that an output with the time of the line or a later one changed after it.
+            let paths: Vec<PathBuf> = (ran["outputs"].as_object().into_iter().flatten())
+                .filter_map(|(_, o)| o["path"].as_str())
+                .map(|p| self.at(p))
+                .collect();
+            if !paths.is_empty() {
+                settle(&paths);
+            }
             self.say(&json!({"ran": ran}));
         }
         self.out.lock().unwrap().open.remove(&id);
