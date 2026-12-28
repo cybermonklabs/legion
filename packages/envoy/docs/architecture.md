@@ -2163,7 +2163,7 @@ The copy's message id remains the kept message id followed by `:frame:` and the 
 Two copies of one frame are stored once, while each takeover can forward the message to a previous holder again.
 A host that already showed the message drops its copy by the event id.
 A pass reads at most
-two hundred messages and writes the record again with the sequence it reached. The claim route's
+two hundred messages and writes the record again. The claim route's
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
 none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
@@ -2182,7 +2182,7 @@ The list decides about the forms alone: every pass reads the agent subject by on
 When a pass that is not a record's last reaches the end without an error and its record is written, the record's saved sequence is the one after the end of the pass's list, so the next pass does not make nats-server search the same stretch of the log again.
 It is never a later end, which could lie past a message on a form that the list leaves out.
 A saved place past that end stays, since a sweep's list can be older than the pass that saved it.
-A pass that failed or stopped at its limit of messages saves the place that it reached, and a pass that was set back saves none.
+A pass that failed or stopped at its limit of messages saves the place that it reached, and a pass that was set back, or that found no message to start at, saves none.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
 The next call lists the subjects again, or reads those that are still unread, so it skips no earlier mail.
