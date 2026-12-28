@@ -53,7 +53,12 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	}
 	set := fstest.MapFS{name: {Data: sql}}
 	fake := underLocking(store, shortLockTimeout)
-	read, err := connectForTest(t, ctx, store).Begin(ctx)
+	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the reader: %v", err)
+	}
+	t.Cleanup(func() { reader.Close(context.Background()) })
+	read, err := reader.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the reader's transaction: %v", err)
 	}

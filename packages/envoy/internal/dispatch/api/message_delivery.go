@@ -246,7 +246,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
@@ -746,7 +750,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	defer tx.Rollback(r.Context())
 	message, err := s.loadMessage(r.Context(), tx, "", r.PathValue("id"))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if message.IssueKey != nil {
@@ -785,7 +793,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		from message_deliveries where message_id = $1 and attempt = $2 for update
 	`, message.ID, input.Attempt))
 	if err != nil {
-		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+		if unaddressed(err) {
+			writeError(w, r, apicode.MessageNotFound, "message delivery not found")
+			return
+		}
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(messageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {

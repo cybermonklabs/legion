@@ -188,8 +188,12 @@ type requestKeyClaimKey struct{}
 type keepKeyedFailureKey struct{}
 
 func keepKeyedFailure(ctx context.Context) {
+	setKeepsKeyedFailure(ctx, true)
+}
+
+func setKeepsKeyedFailure(ctx context.Context, keeps bool) {
 	if keep, ok := ctx.Value(keepKeyedFailureKey{}).(*atomic.Bool); ok {
-		keep.Store(true)
+		keep.Store(keeps)
 	}
 }
 

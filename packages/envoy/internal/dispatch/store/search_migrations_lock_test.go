@@ -68,7 +68,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	store := openMigratedTestStore(t, 55)
 	store.locking.RetryBudget = threeAttempts
 	fake := underLocking(store, 0)
-	holder, err := connectForTest(t, ctx, store).Begin(ctx)
+	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)
 	}

@@ -99,7 +99,8 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 func TestEverySessionDispatchOpensBoundsAnIdleTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, url := migratedToOne(t)
+	_, url := migratedToOne(t)
+	store := openStoreAt(t, url)
 	const setting = "idle_in_transaction_session_timeout"
 	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set `+setting+` = ''1h''', current_database()); end $$`); err != nil {
 		t.Fatalf("make 1h the database's own default: %v", err)

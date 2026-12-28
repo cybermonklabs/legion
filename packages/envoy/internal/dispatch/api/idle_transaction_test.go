@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,12 +147,107 @@ func answerOfAnEndedSession(t *testing.T, terminate, atCommit bool) string {
 	return stalled.Result().Status + " " + stalled.Body.String()
 }
 
+func stalledStore(t *testing.T, plain *store.Store, sql string) (stalled *store.Store, reached func() bool) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	stalled = storetest.Reopened(t, plain, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = gate
+		config.ConnConfig.RuntimeParams[idleBoundSetting] = "2000"
+	})
+	var ended atomic.Bool
+	holds := func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, sql) }
+	var stall func(context.Context, *pgx.Conn)
+	stall = func(_ context.Context, conn *pgx.Conn) {
+		if conn.PgConn().TxStatus() != 'T' {
+			gate.Arm(holds, stall)
+			return
+		}
+		pid := conn.PgConn().PID()
+		testwait.Until(t, "the stalled request's session to be ended", func() (storetest.Backend, bool) {
+			backend := storetest.ReadBackend(plain, pid)
+			return backend, backend.Err == nil && !backend.There
+		})
+		ended.Store(true)
+	}
+	gate.Arm(holds, stall)
+	return stalled, ended.Load
+}
+
+func TestAReplyWhoseIdleSessionWasEndedIsNoMissingDelivery(t *testing.T) {
+	t.Parallel()
+	const session = "ses_idle_reply"
+	toMessage := func(rig *roleRouteReplies) (path string, body map[string]any) {
+		message := rig.direct(t, session, "A message whose answer stalls")
+		return "/api/v1/messages/" + message.ID + "/reply", map[string]any{}
+	}
+	toComment := func(rig *roleRouteReplies) (path string, body map[string]any) {
+		comment := rig.mentionOf(t, "session:"+session, session, "A mention whose answer stalls")
+		return "/api/v1/comments/" + comment.ID + "/reply", map[string]any{"target": "session:" + session}
+	}
+	for _, row := range []struct {
+		name, stallsAt string
+		of             func(*roleRouteReplies) (string, map[string]any)
+	}{
+		{"at the message", "from messages where id = $1", toMessage},
+		{"at the message's attempt", "from message_deliveries where message_id = $1 and attempt = $2 for update", toMessage},
+		{"at the comment's attempt", "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", toComment},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRouteReplies(t)
+			path, body := row.of(rig)
+			body["actor"], body["attempt"], body["body"] = map[string]any{"kind": "session", "id": session}, 1, "Stored once."
+			database, reached := stalledStore(t, rig.database, row.stallsAt)
+			stalling, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: rig.listener.server.URL})
+			if stalled := bearerRequest(t, stalling, http.MethodPost, path, body); !reached() || stalled.Code < 500 {
+				t.Fatalf("the reply whose session was ended (%t): status=%d body=%s, want a 5xx", reached(), stalled.Code, stalled.Body.String())
+			}
+			if again := bearerRequest(t, rig.handler, http.MethodPost, path, body); again.Code != http.StatusCreated {
+				t.Fatalf("the same reply again: status=%d body=%s, want it stored", again.Code, again.Body.String())
+			}
+		})
+	}
+}
+
+func TestAReplyToAnIDThatIsNoUUIDFindsNothing(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	for _, path := range []string{"/api/v1/messages/no-uuid/reply", "/api/v1/comments/no-uuid/reply"} {
+		answer := bearerRequest(t, handler, http.MethodPost, path, map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "ses_idle_reply"}, "attempt": 1, "body": "To nobody.",
+		})
+		if answer.Code != http.StatusNotFound {
+			t.Errorf("%s: status=%d body=%s, want 404", path, answer.Code, answer.Body.String())
+		}
+	}
+}
+
+func TestAKeyedDefineWhoseIdleSessionWasEndedRunsAgain(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	database, reached := stalledStore(t, rig.database, "insert into definitions")
+	deps := rig.served.deps
+	deps.Store, deps.Notices = database, nil
+	stalling := http.NewServeMux()
+	registerJoined(t, stalling, deps)
+	send := func(handler http.Handler) *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-idle")
+	}
+	if stalled := send(stalling); !reached() || stalled.Code < 500 || replayed(stalled) {
+		t.Fatalf("the Define whose session was ended (%t): status=%d body=%s, want a 5xx", reached(), stalled.Code, stalled.Body.String())
+	}
+	if again := send(rig.handler); again.Code != http.StatusCreated || replayed(again) {
+		t.Fatalf("the same Define again: status=%d body=%s replayed=%t, want it run", again.Code, again.Body.String(), replayed(again))
+	}
+}
+
 func requireUsualIdleBound(t *testing.T, database *store.Store) {
 	t.Helper()
-	conns := database.Pool.AcquireAllIdle(context.Background())
-	if len(conns) == 0 {
-		t.Fatal("the store holds no idle connection to read")
-	}
+	conns := testwait.Until(t, "a connection of the store's pool to be idle", func() ([]*pgxpool.Conn, bool) {
+		idle := database.Pool.AcquireAllIdle(context.Background())
+		return idle, len(idle) > 0
+	})
 	for _, conn := range conns {
 		var bound string
 		err := conn.QueryRow(context.Background(), `select current_setting('`+idleBoundSetting+`')`).Scan(&bound)
