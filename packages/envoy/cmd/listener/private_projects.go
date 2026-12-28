@@ -226,7 +226,7 @@ func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.
 	}
 	private := newPrivateProjects(client.Connection, logger)
 	private.static = bus.ConnectsAsStaticUser(lookup)
-	private.operatorMade = client.StreamsOperatorMade()
+	private.operatorMade = true
 	return private
 }
 
