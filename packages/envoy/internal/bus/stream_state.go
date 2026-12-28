@@ -99,9 +99,6 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 		return
 	}
 	read.state = s.trailed(state)
-	s.losses.mu.Lock()
-	s.losses.answered = read
-	s.losses.mu.Unlock()
 	close(read.done)
 	s.checkLosses(state.id, storedEnd{seq: state.lastSeq, time: lastAt})
 }

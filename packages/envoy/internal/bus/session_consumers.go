@@ -608,7 +608,7 @@ func untilOwnDeadline(ctx context.Context, clk clock.Clock) (context.Context, co
 }
 
 func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
-	state, err := stream.wait(ctx)
+	state, err := s.checkedState(ctx, stream, callsAfterAKeep)
 	if err != nil {
 		return SessionConsumerStart{}, "", nil, err
 	}
@@ -618,7 +618,6 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if err != nil {
 		return SessionConsumerStart{}, "", nil, err
 	}
-	s.awaitLossCheck(ctx, callsAfterAKeep, lossCheckWait)
 	if judged := s.judge(state, past, startSeq, datedStart{position, info.Created}); judged.lost || judged.clamped() {
 		return SessionConsumerStart{}, recreatePastStreamEnd, &judged, nil
 	}
@@ -971,12 +970,12 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if _, pending := s.pendingStart(name); pending {
 		return SessionConsumerStart{}, false, nil
 	}
-	state, err := s.streamState(ctx)
+	state, err := s.checkedState(ctx, s.joinStreamRead(), 0)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if !s.staysListed(ctx, state, startSeq, info.Created) {
+	if startSeq > state.lastSeq+1 || s.judge(state, false, startSeq, datedStart{startSeq, info.Created}).lost {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}.withPrior(info), true, nil
@@ -1470,6 +1469,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	clk := s.client.ownClock()
 	began := clk.Now()
 	created := start.created
+	var waited time.Duration
 	if start.judged != nil {
 		state = start.judged.read
 	} else {
@@ -1480,14 +1480,16 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		if start.seq == 0 {
 			created = read.lastAt
 		}
+		waited = clk.Now().Sub(began)
+		s.awaitLossCheck(ctx, read, callsAfter+1)
 	}
 	stateRead := clk.Now()
-	last, err := s.recordFor(ctx, sessionID, state.id, start, time.Duration(callsAfter)*stateRead.Sub(began))
+	held := s.afterLosses(state, start.held)
+	last, err := s.recordFor(ctx, sessionID, state.id, start, time.Duration(callsAfter)*waited)
 	if err != nil {
 		return nil, err
 	}
 	pace := clk.Now().Sub(stateRead)
-	held := start.held
 	recorded := last.sequence > 0 && last.endedAfter(held)
 	startSeq := start.seq
 	switch {
@@ -1510,16 +1512,12 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		if err != nil {
 			return nil, err
 		}
-		s.awaitLossCheck(ctx, callsAfter, lossCheckWait)
-		held = s.afterLosses(bound, held)
-		if !recorded && last.sequence > 0 && last.endedAfter(held) {
-			recorded = true
-			if last.Floor+1 < startSeq {
-				startSeq, created = last.Floor+1, last.start().created
-				unclamped = startSeq
-			}
+		own := datedStart{start.seq, start.created}
+		record := own
+		if recorded {
+			record = last.start()
 		}
-		judged = s.judge(bound, past, startSeq, datedStart{start.seq, start.created}, last.start())
+		judged = s.judge(bound, past, startSeq, own, record)
 	}
 	if judged.lost {
 		created = judged.created

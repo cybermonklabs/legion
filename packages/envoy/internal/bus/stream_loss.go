@@ -25,7 +25,6 @@ const (
 	lossRestartsFor = 10 * time.Minute
 
 	callsAfterAKeep         = 17
-	callsAfterAListedKeep   = 1
 	callsAfterAFreshStart   = 14
 	callsAfterAFreshReplace = 12
 )
@@ -42,7 +41,6 @@ type streamLosses struct {
 	unchecked []storedEnd
 
 	mu       sync.Mutex
-	answered *streamRead
 	streamID string
 	pulled   []storedEnd
 	second   int64
@@ -84,38 +82,27 @@ func (l *streamLosses) take(streamID string, end storedEnd) {
 	for _, message := range slices.Backward(l.pulled) {
 		l.unchecked = append(l.unchecked, message)
 	}
-	for len(l.unchecked) > rememberedMost {
-		oldest := 1
-		for i := 2; i < len(l.unchecked); i++ {
-			if l.unchecked[i].time.Before(l.unchecked[oldest].time) {
-				oldest = i
-			}
-		}
-		l.unchecked = slices.Delete(l.unchecked, oldest, oldest+1)
-	}
+	l.unchecked = l.unchecked[:min(len(l.unchecked), rememberedMost)]
 	if l.pulled = l.pulled[:0]; end.seq > 0 {
 		l.pulled = append(l.pulled, end)
 	}
 }
 
-func (s *SessionConsumers) awaitLossCheck(ctx context.Context, callsAfter int, most time.Duration) {
-	s.losses.mu.Lock()
-	read := s.losses.answered
-	s.losses.mu.Unlock()
-	ctx, cancel := s.leaving(ctx, time.Duration(callsAfter)*read.took, most)
+func (s *SessionConsumers) checkedState(ctx context.Context, read *streamRead, callsAfter int) (sessionStreamState, error) {
+	state, err := read.wait(ctx)
+	if err == nil {
+		s.awaitLossCheck(ctx, read, callsAfter)
+	}
+	return state, err
+}
+
+func (s *SessionConsumers) awaitLossCheck(ctx context.Context, read *streamRead, callsAfter int) {
+	ctx, cancel := s.leaving(ctx, time.Duration(callsAfter)*read.took, lossCheckWait)
 	defer cancel()
 	select {
 	case <-read.checked:
 	case <-ctx.Done():
 	}
-}
-
-func (s *SessionConsumers) staysListed(ctx context.Context, read sessionStreamState, startSeq uint64, created time.Time) bool {
-	if startSeq > read.lastSeq+1 {
-		return false
-	}
-	s.awaitLossCheck(ctx, callsAfterAListedKeep, lossCheckWait)
-	return !s.judge(read, false, startSeq, datedStart{startSeq, created}).lost
 }
 
 func (s *SessionConsumers) checkLosses(streamID string, end storedEnd) {

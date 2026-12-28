@@ -202,7 +202,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		if judged != nil && judged.seq != 0 && (judged.seq == start.Seq || judged.lost && judged.start == start.Seq) {
 			end = *judged
 		} else {
-			state, err := s.streamState(ctx)
+			state, err := s.checkedState(ctx, s.joinStreamRead(), callsAfterAFreshStart)
 			if err != nil {
 				return nil, err
 			}
@@ -249,7 +249,6 @@ func (s *SessionConsumers) judgeFreshStart(ctx context.Context, sessionID string
 	if source.present == seq {
 		return s.judge(read, past, seq)
 	}
-	s.awaitLossCheck(ctx, callsAfterAFreshStart, lossCheckWait)
 	oldest := s.judge(read, past, seq, datedStart{seq: seq})
 	if !oldest.lost {
 		return oldest
@@ -441,7 +440,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 				judged = *past
 			}
 		} else {
-			state, err := stream.wait(ctx)
+			state, err := s.checkedState(ctx, stream, callsAfterAFreshReplace)
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
@@ -450,7 +449,6 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
-			s.awaitLossCheck(ctx, callsAfterAFreshReplace, lossCheckWait)
 			if found := s.judge(state, past, position, datedStart{position, info.Created}); found.lost || past {
 				judged = found
 			}
@@ -505,12 +503,12 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if err := s.freshAnswer(sessionID, s.fresh.names.Owns(sessionID, info)); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
-	state, err := s.streamState(ctx)
+	state, err := s.checkedState(ctx, s.joinStreamRead(), 0)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if !s.staysListed(ctx, state, startSeq, info.Created) {
+	if startSeq > state.lastSeq+1 || s.judge(state, false, startSeq, datedStart{startSeq, info.Created}).lost {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil
