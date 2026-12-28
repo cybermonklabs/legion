@@ -250,7 +250,7 @@ func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
-	if info.Config.MaxAge == maxAge || operatorMade {
+	if info.Config.MaxAge == maxAge || (operatorMade && bucket != MergeStateBucket) {
 		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
