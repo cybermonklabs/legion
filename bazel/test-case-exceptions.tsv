@@ -12889,7 +12889,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestPruneEdgeInterestsSkipsAnUnadmittedSession"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestTheEdgeStartsAndServesUnderItsRenderedGrant"]	120	-
-//packages/envoy/cmd/listener:listener_natslive_test	go	["TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart"]	120	-
 //packages/envoy/cmd/listener:listener_serverchange_test	go	["TestServerChange"]	150	-
 //packages/envoy/cmd/listener:listener_test	go	["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]	270	["//packages/envoy/cmd/listener:listener_test_shard_6","go",["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]	270	["//packages/envoy/cmd/listener:listener_test_shard_18","go",["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]]
@@ -13694,7 +13693,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_test	go	["TestSubscribeHandler_RejectsEmptySessionID"]	270	["//packages/envoy/cmd/listener:listener_test_shard_20","go",["TestSubscribeHandler_RejectsEmptySessionID"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSend"]	270	["//packages/envoy/cmd/listener:listener_test_shard_11","go",["TestTaskSubagentDirectSend"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270	["//packages/envoy/cmd/listener:listener_test_shard_12","go",["TestTaskSubagentDirectSendRejectsSpecialRoutes"]]
-//packages/envoy/cmd/listener:listener_test	go	["TestTheAbsenceCensusSettingIsOffUnlessItNamesBothMachines"]	270	-
 //packages/envoy/cmd/listener:listener_test	go	["TestTheBindLogsTheSentinelsRefusalOncePerChange"]	270	["//packages/envoy/cmd/listener:listener_test_shard_4","go",["TestTheBindLogsTheSentinelsRefusalOncePerChange"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270	["//packages/envoy/cmd/listener:listener_test_shard_14","go",["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270	["//packages/envoy/cmd/listener:listener_test_shard_2","go",["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]]
@@ -14323,7 +14321,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestCredentialCoversDecidesOnlyPrivateProjects"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestCredentialSeesAgreesWithTheSQLRule"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryAccessWriteAppendsItsEvent"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryProjectClauseReadsPresentProjects"]	900	-
@@ -19272,7 +19269,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]	300	-
+//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes"]	300	["//packages/envoy/internal/dispatch/architecture:architecture_test","go",["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]]
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300	-
