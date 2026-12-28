@@ -4,7 +4,7 @@ runs the replay and maps each fault to its own executable."""
 
 load("@rules_go//go:def.bzl", _go_test = "go_test", _go_test_binary = "go_test_binary")
 load("//bazel:go_patch.bzl", "go_patched_library")
-load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/go:defs.bzl", "all_files", "model_go_case_cap")
 load("//bazel/sh:defs.bzl", "step_args")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -72,28 +72,30 @@ def go_model_test(name, inner, faults, command, declaration, data, size, deadlin
       faults: the faults dict that go_inner_test took; its keys name the executables.
       command: the words checkout.sh runs.
       declaration: MODELS_GO_TEST_BINARY, less binary and faults.
-      data: the target's data; it gains the inner test, each fault's executable and //:bazel_pins.
+      data: the target's data; it gains the case wrapper's files, the inner test, each fault's
+        executable and //:bazel_pins.
       size: with_tools_test's size.
       deadline: with_tools_test's deadline.
       services: with_tools_test's services.
-      tags: with_tools_test's tags.
+      tags: with_tools_test's tags; go-case-cap is added.
       tools: with_tools_test's tools.
       env_inherit: with_tools_test's env_inherit.
     """
     executables = {fault: ":" + _fault_executable(inner, fault) for fault in faults}
+    replay = model_go_case_cap(name, None)
     with_tools_test(
         name = name,
         size = size,
         test = "//bazel/sh:checkout.sh",
         args = step_args(command),
-        data = data + [":" + inner] + executables.values() + ["//:bazel_pins"],
+        data = replay.data + data + [":" + inner] + executables.values() + ["//:bazel_pins"],
         deadline = deadline,
-        env = {"MODELS_GO_TEST_BINARY": json.encode(declaration | {
+        env = replay.env | {"MODELS_GO_TEST_BINARY": json.encode(declaration | {
             "binary": "$(rlocationpath :%s)" % inner,
             "faults": {fault: "$(rlocationpath %s)" % executable for fault, executable in executables.items()},
         })},
         env_inherit = env_inherit,
         services = services,
-        tags = tags,
+        tags = tags + ["go-case-cap"],
         tools = tools,
     )
