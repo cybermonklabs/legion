@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  NATS image tests log candidate_revision before starting the image, preferring the tested
+  checkout to an inherited GitHub revision and falling back to the build version.
+  Their Bazel target inherits both revision variables, and the writer-hold proof uses
+  the same checkout selector while keeping its driver identity fallback.
+time: 2026-12-26T11:53:06Z
+custom:
+  Issue: INFRA-7052

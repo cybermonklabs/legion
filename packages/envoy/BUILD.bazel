@@ -601,6 +601,36 @@ go_srcs(
     ],
 )
 
+# keep
+go_srcs(
+    name = "writer_hold_proof_go_srcs",
+    testonly = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    deps = [
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
+# keep
+go_module_seed(
+    name = "forced_order_writer_hold_seed",
+    testonly = True,
+    cgo = True,
+    flags = [
+        "-tags",
+        "odatrace",
+        "-trimpath",
+        "-race",
+    ],
+    module = "packages/envoy/infra",
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    deps = [
+        "//packages/envoy/infra/streams:streams_test",
+        "//packages/envoy/infra/writerhold:writerhold_test",
+    ],
+)
+
 # The imports of the overlaid dispatch-blocks and ask-oracle programs, not the server's main package.
 # keep
 go_srcs(

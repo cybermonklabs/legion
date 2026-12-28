@@ -3,6 +3,7 @@ package buildversion
 import (
 	"regexp"
 	"runtime/debug"
+	"strings"
 )
 
 var tag string
@@ -13,7 +14,7 @@ var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func ConnectionBuild() string {
 	if fullCommit.MatchString(commit) {
-		return "legion@" + commit
+		return connectionBuildPrefix + commit
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
@@ -31,7 +32,18 @@ func ConnectionBuild() string {
 	if modified != "false" || !fullCommit.MatchString(revision) {
 		return ""
 	}
-	return "legion@" + revision
+	return connectionBuildPrefix + revision
+}
+
+// connectionBuildPrefix opens every build ConnectionBuild answers but "": legion@<commit>.
+const connectionBuildPrefix = "legion@"
+
+// IsConnectionBuild reports whether word is a build ConnectionBuild can answer: legion@ and a whole
+// commit id. A reader of another binary's connection name, whose build it does not know, tells the
+// build word apart with it (bus.CutConnectionBuild).
+func IsConnectionBuild(word string) bool {
+	commit, ok := strings.CutPrefix(word, connectionBuildPrefix)
+	return ok && fullCommit.MatchString(commit)
 }
 
 type Build struct {

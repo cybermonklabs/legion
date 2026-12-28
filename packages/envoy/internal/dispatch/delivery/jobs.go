@@ -57,7 +57,6 @@ type pendingRun struct {
 }
 
 const (
-	jobSubject       = "notifications.github.*.*.job.>"
 	jobQuiet         = 2 * time.Second
 	jobMaxWait       = 10 * time.Second
 	jobMaxAckPending = 64
@@ -85,16 +84,12 @@ func (j *JobIntake) Run(ctx context.Context) {
 }
 
 func jobConsumerConfig(*intakeTuning) natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchJobDurable,
-		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  jobSubject,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		AckWait:        jobAckWait,
-		MaxAckPending:  jobMaxAckPending,
-		Metadata:       consumerGenerationMetadata(),
-	}
+	config := bus.DispatchJobConsumer()
+	config.DeliverSubject = natsgo.NewInbox()
+	config.AckWait = jobAckWait
+	config.MaxAckPending = jobMaxAckPending
+	config.Metadata = consumerGenerationMetadata()
+	return config
 }
 
 func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {

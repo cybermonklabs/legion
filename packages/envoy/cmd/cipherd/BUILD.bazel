@@ -266,6 +266,7 @@ go_test(
         "named_issuers_test.go",
         "nats_hold_reader_test.go",
         "nats_hold_test.go",
+        "nats_narrowing_test.go",
         "natscallout_issuers_test.go",
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
@@ -431,6 +432,7 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -438,6 +440,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -445,6 +448,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -452,6 +456,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -459,6 +464,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -466,6 +472,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -473,6 +480,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -480,6 +488,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -487,6 +496,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -494,6 +504,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -501,6 +512,7 @@ go_test(
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",

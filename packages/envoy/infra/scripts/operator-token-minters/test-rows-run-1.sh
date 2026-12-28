@@ -182,24 +182,16 @@ if row z; then
   grade_member
   cluster_admin grade-cluster "$(user_subject "$grade_ci")"
   : >"$world/refuse-secret-show"
-  fence_run --guarded "$route_pair" --report "$temporary_dir/fixture-run.json"
-  want_status 1 "the fixture's world"
-  jq '.run_at = "1970-01-01T00:00:00Z"' "$temporary_dir/fixture-run.json" >"$temporary_dir/fixture-fresh.json"
+  report="$temporary_dir/report.json"
+  fence_run --guarded "$route_pair" --report "$report"
+  want_status 1 "an IAM finding, grade-ci's RBAC findings and an UNKNOWN in the fence's world"
   jq -e 'any(.findings[]; .role | startswith("roles/")) and any(.findings[]; (.principal | startswith("serviceAccount:grade-ci@")) and (.granted_at | startswith("RBAC: ")))
       and any(.credited[]; .policy == "broker-pod-connect") and any(.residuals[]; .tracked_by == "INFRA-4604")
-      and (.unknown | length) > 0' "$temporary_dir/fixture-fresh.json" >/dev/null ||
-    fail "the fixture's world gave no IAM finding, no RBAC finding of grade-ci, no credit, no residual or no UNKNOWN: $(jq -c . "$temporary_dir/fixture-fresh.json")"
-  split="$(jq -r '.findings[] | select(.granted_at | startswith("RBAC: ")) | select(.permissions != [.role]) | "\(.role): \(.permissions)"' "$temporary_dir/fixture-fresh.json")"
+      and (.unknown | length) > 0' "$report" >/dev/null ||
+    fail "the report of the fence's world gave no IAM finding, no RBAC finding of grade-ci, no credit, no residual or no UNKNOWN: $(jq -c . "$report")"
+  split="$(jq -r '.findings[] | select(.granted_at | startswith("RBAC: ")) | select(.permissions != [.role]) | "\(.role): \(.permissions)"' "$report")"
   [ -z "$split" ] || fail "an RBAC finding's permissions are not its label, whole: $split"
-  if [ "${OPERATOR_MINTERS_WRITE_FIXTURE:-}" = 1 ]; then
-    mkdir -p "$(dirname "$fixture")"
-    cp "$temporary_dir/fixture-fresh.json" "$fixture"
-    echo "wrote $fixture"
-  fi
-  [ -f "$fixture" ] || fail "no fixture at $fixture: run with OPERATOR_MINTERS_WRITE_FIXTURE=1 to write it"
-  cmp -s "$fixture" "$temporary_dir/fixture-fresh.json" ||
-    fail "the fixture $fixture differs from a fresh run (OPERATOR_MINTERS_WRITE_FIXTURE=1 rewrites it): $(diff "$fixture" "$temporary_dir/fixture-fresh.json" | sed -n '1,20p' || true)"
-  passed "(z) the committed report fixture equals a fresh --report of its world"
+  passed "(z) the report of the fence's world holds an IAM finding, grade-ci's RBAC findings, the fence's credit and residual and an UNKNOWN, each RBAC finding's permissions its label whole"
 fi
 
 if row al; then

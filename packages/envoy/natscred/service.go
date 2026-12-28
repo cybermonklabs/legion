@@ -38,9 +38,10 @@ const OperatorUserPrefix = "operator-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
 // OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
-// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
-// for, and whether a step declares the store account an operator user names, is the auth service's
-// to decide.
+// is no service's, so the auth service reads no platform token beside it. It is the one rule of
+// which users are a service's, which the auth service and a client refusing to present one both
+// read. Which entry a user asks for, and whether a step declares the store account an operator user
+// names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:

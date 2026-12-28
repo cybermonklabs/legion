@@ -183,7 +183,8 @@ The three share one module, which pins their dependency versions, and one image;
 ### The NATS account layout
 
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
-  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
+  It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, and `infra/core` renders a step's accounts from it.
+  The writer hold's command reads no declaration: its preflight refuses a hub whose render holds an accounts block, so `envoy-infra hold` runs only on a hub with no step.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
   The declared-graph digest reads rendered configuration through it with nothing allowed, and excludes only the declaration's closed per-stack crossing kinds.
   `infra/core`'s closed-limit check reads generated hub configuration through it with the chart's `auth.conf` include and its three route and server-name variables allowed.
@@ -195,7 +196,8 @@ The three share one module, which pins their dependency versions, and one image;
   It decides nothing at run time: `infra/core` runs it before it writes a step, and the layout's tests run it on the declaration.
   At the containment step it judges `reviewed`'s cut writer sets, the grants each cut leaves its writers, not the rendered listener grants, which hold more.
 
-- `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, for the writer hold's census, and judges none of it.
+- `natscensus` reads what every declared server holds, its connections and its accounts' graphs, through the system account, as the user `hold-census`, and judges none of it.
+  The writer hold's command does not call it: `infra/writerhold` reads each server's connections through that server's monitoring port.
 
 - The hub's authorization assembly in `infra/gcp` owns the refusal of a static user whose rules admit a protected subject, a stream barrier or a flow-control form; `core`'s generic validation of an authorization, which `aws:NatsService` also takes, refuses no such user, and the ECS NATS service renders only the rules its deployment writes.
 

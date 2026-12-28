@@ -41,7 +41,7 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	const stranger = "system:serviceaccount:example-ns:stranger"
 	now := time.Now()
 	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount+" listener/example-hub/*="+listenerAccount+"=first,second"+
-		" measure/-/*=google:"+measureAccount, namedIssuers(t))
+		" measure/-/*=google:"+measureAccount+" operator/-/*="+operatorAccount+"=second", namedIssuers(t))
 	require.NoError(t, err)
 	token := func(account, issuer string) platformToken {
 		return platformToken{account: account, issuer: issuer, issued: now, expiry: now.Add(time.Hour)}
@@ -51,6 +51,8 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 		"daemon-of-second":   token(daemonAccount, "second"),
 		"listener-of-first":  token(listenerAccount, "first"),
 		"listener-of-second": token(listenerAccount, "second"),
+		"operator-of-first":  token(operatorAccount, "first"),
+		"operator-of-second": token(operatorAccount, "second"),
 		"stranger-of-first":  token(stranger, "first"),
 		"stranger-of-second": token(stranger, "second"),
 		"measure":            {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
@@ -59,6 +61,7 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	for raw, listed := range map[string]bool{
 		"daemon-of-first": true, "daemon-of-second": false,
 		"listener-of-first": true, "listener-of-second": true,
+		"operator-of-first": false, "operator-of-second": true,
 		"stranger-of-first": false, "stranger-of-second": false,
 		"measure": true,
 	} {

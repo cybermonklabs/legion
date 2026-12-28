@@ -31,7 +31,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	}
 	shortLegacy := testwait.Until(t, "an open of the bucket with a short wait to be answered", func() (nats.KeyValue, bool) {
 		handle, err := shortJS.KeyValue(bucket)
-		if err != nil && !unanswered(err) {
+		if err != nil && !Unanswered(err) {
 			t.Fatalf("open the bucket with a short wait: %v", err)
 		}
 		return handle, err == nil
