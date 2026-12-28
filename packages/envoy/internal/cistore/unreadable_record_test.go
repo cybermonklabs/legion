@@ -96,7 +96,7 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					if err != nil {
 						t.Fatalf("jetstream: %v", err)
 					}
-					unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+					unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
 					t.Cleanup(conn.Close)
 					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
@@ -137,7 +137,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, direct)
-	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	for _, elsewhere := range []head{{h.owner, "another-repo", h.number, h.sha}, {"another-org", h.repo, h.number, h.sha}} {
 		if err := record(store, elsewhere.check("build", 910, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", elsewhere.key(), err)
@@ -184,7 +184,7 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
 	readOnlyThroughTheLeader(t, direct)
-	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	conn := testnats.Connect(t, unread.URL())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -236,7 +236,7 @@ func TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing(t *testing.T) {
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	putRecord(t, openStore(t, direct), h, func(st *State) { st.VerifyStopped, st.VerifyStops = "stopped", 1 })
-	unread, subject := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket), testnats.KVSubject(bus.CIStateBucket, h.key())
+	unread, subject := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket), testnats.KVSubject(bus.CIStateBucket, h.key())
 	conn := testnats.Connect(t, unread.URL())
 	t.Cleanup(conn.Close)
 	writer := dispatchWriter(t, conn)
@@ -278,7 +278,7 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 		}
 		revisions[i] = entry.Revision()
 	}
-	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
 	base := writer.store.kv()
 	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
@@ -410,7 +410,7 @@ func TestANoteOntoAHeldRecordTheLeaderCannotReadIsAnError(t *testing.T) {
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
 	readOnlyThroughTheLeader(t, direct)
-	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
 	store, ctx := openStore(t, testnats.Connect(t, unread.URL())), testwait.Context(t)
 	if err := store.watcher.WaitReady(ctx); err != nil {
 		t.Fatalf("wait for the store's copy: %v", err)
