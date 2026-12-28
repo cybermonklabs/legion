@@ -312,8 +312,54 @@ func TestSignedChildRemovalMarksAnEmptyVisibleAncestorList(t *testing.T) {
 				event.Payload.Ancestors == nil || len(event.Payload.Ancestors) != 0 {
 				t.Fatalf("removal must name parent %s, child %s and an explicit empty ancestor list: %s", parent, child, frame.Event)
 			}
+
+			history := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent+"/events", nil)
+			requireTaken(t, "read former parent's event history", history, http.StatusOK)
+			var removals []string
+			for _, entry := range decodeBody[[]struct {
+				Type    string          `json:"type"`
+				Payload json.RawMessage `json:"payload"`
+			}](t, history) {
+				if entry.Type == "child.removed" {
+					removals = append(removals, string(entry.Payload))
+				}
+			}
+			if want := fmt.Sprintf(`{"child_key":%q}`, child); !slices.Equal(removals, []string{want}) {
+				t.Fatalf("removal history payloads = %s, want only %s", removals, want)
+			}
 		})
 	}
+}
+
+func TestLiveRemovalLeavesMalformedPayloadAsStored(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Former parent", nil)
+	var id int64
+	var stored string
+	err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select key, last_seq + 1, 'child.removed', '{"kind":"user","id":"alice"}',
+		       '{"child_key":"not-an-issue","scaled":1.00}', false
+		from issues where key = $1
+		returning id, payload::text
+	`, parent).Scan(&id, &stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.served.readEventsAfterIDOnLog(t.Context(), model.Actor{}, 0, time.Time{}, id, maxEventReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range rows {
+		if event.ID == id {
+			if raw := event.Payload.(json.RawMessage); string(raw) != stored {
+				t.Fatalf("malformed removal payload = %s, want stored %s", raw, stored)
+			}
+			return
+		}
+	}
+	t.Fatalf("live selection did not return removal %d", id)
 }
 
 func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {

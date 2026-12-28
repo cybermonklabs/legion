@@ -43,7 +43,9 @@ const eventFrom = `
 // counts. Do not persist it in activity or send it through the outbox. Socket delivery
 // projects these keys for each viewer, including on replay and after an access change.
 var liveEventSelect = eventHeaderColumns + `case when e.type = '` + contracts.DispatchChildRemoved + `'
-	and i.key is not null and jsonb_typeof(e.payload->'` + contracts.DispatchChildKeyField + `') = 'string'
+	and i.key is not null
+	and jsonb_typeof(e.payload->'` + contracts.DispatchChildKeyField + `') = 'string'
+	and e.payload->>'` + contracts.DispatchChildKeyField + `' ~ '` + childEventIssueKeyPattern + `'
 	then e.payload || jsonb_build_object('ancestors', ` + refs.IssueAncestorsTerm("i.parent_key") + `)
 	else e.payload end` + eventFrom
 

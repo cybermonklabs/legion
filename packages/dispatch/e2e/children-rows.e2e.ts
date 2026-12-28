@@ -1,6 +1,8 @@
 /** @stack real blocker statuses and expanded children come from the issue read. */
 import type { Page } from "@playwright/test";
 
+import type { DispatchEvent, LiveServerFrame } from "../web/src/api/types";
+
 import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -217,8 +219,13 @@ async function watchBranches(page: Page, root: string, newPage: boolean) {
         };
       })
       .sort((left, right) => left.branch.localeCompare(right.branch));
+  const issueDetailReads = () =>
+    traffic.requests
+      .filter(({ method }) => method === "GET")
+      .map(({ path }) => new URL(path, "http://dispatch.local").pathname)
+      .filter((path) => /^\/api\/v[12]\/issues\/[^/]+$/.test(path));
   await page.goto(`/issues/${root}/children`);
-  return { reads, rootRow, traffic };
+  return { issueDetailReads, reads, rootRow, traffic };
 }
 
 for (const newPage of [false, true]) {
@@ -497,6 +504,7 @@ for (const newPage of [false, true]) {
       project: "CORE",
       title: "Child leaving a parent whose ancestors are hidden",
     });
+    expect((await getIssue(visibleParent.key)).parent).toBe(privateRoot.key);
     expect(
       await sql(
         "update projects set owner = 'alice', visibility = 'private' where key = 'VAULT' returning key"
@@ -509,39 +517,34 @@ for (const newPage of [false, true]) {
     }
 
     let started = false;
-    const removals = new Map<
-      string,
-      { readonly child_key?: string; readonly ancestors?: readonly string[] }
-    >();
+    const removals = new Map<string, Extract<DispatchEvent, { type: "child.removed" }>>();
     page.on("websocket", (socket) => {
       if (!isLiveSocketUrl(new URL(socket.url()))) return;
       socket.on("framereceived", ({ payload }) => {
-        const frame = JSON.parse(String(payload)) as {
-          type: string;
-          event?: {
-            type: string;
-            issue_key: string | null;
-            payload: { child_key?: string; ancestors?: string[] };
-          };
-        };
+        const frame = JSON.parse(String(payload)) as LiveServerFrame;
         if (frame.type === "events_start") started = true;
         if (
           frame.type === "event" &&
-          frame.event?.type === "child.removed" &&
-          frame.event.issue_key
+          frame.event.type === "child.removed" &&
+          frame.event.issue_key !== null
         ) {
-          removals.set(frame.event.issue_key, frame.event.payload);
+          removals.set(frame.event.issue_key, frame.event);
         }
       });
     });
 
-    const { reads, traffic } = await watchBranches(page, root.key, newPage);
+    const { issueDetailReads, reads, traffic } = await watchBranches(page, root.key, newPage);
     await page
       .getByRole("button", { name: `Show the children of ${branch.key}`, exact: true })
       .click();
     const leafLink = page.locator(address(leaf.key));
     await expectNothingLater(page, traffic, () => expect(leafLink).toBeVisible());
     await expect.poll(() => started).toBe(true);
+    expect(reads(), "the non-leaf branch and its root were read").toEqual(
+      [root.key, branch.key]
+        .sort((a, b) => a.localeCompare(b))
+        .map((key) => ({ branch: key, cursor: null }))
+    );
 
     const readsByParent = [];
     for (const [parent, child] of [
@@ -551,23 +554,19 @@ for (const newPage of [false, true]) {
       traffic.reset();
       await patchIssue(child.key, { parent: null });
       await expect
-        .poll(() => removals.get(parent.key)?.child_key, {
+        .poll(() => removals.get(parent.key)?.payload.child_key, {
           message: "signed removal reaches the viewer",
         })
         .toBe(child.key);
       await expectNothingLater(page, traffic, () => expect(leafLink).toBeVisible());
-      const issueReads = traffic.requests
-        .filter(({ method }) => method === "GET")
-        .map(({ path }) => new URL(path, "http://dispatch.local").pathname)
-        .filter((path) => /^\/api\/v[12]\/issues\/[^/]+$/.test(path));
-      readsByParent.push({ parent: parent.key, branchReads: reads(), issueReads });
+      readsByParent.push({ parent: parent.key, branchReads: reads(), issueReads: issueDetailReads() });
     }
-    expect(readsByParent, "both removals leave the open tree's reads unchanged").toEqual([
+    expect(readsByParent, "unrelated removals make no branch or issue-detail requests").toEqual([
       { parent: outside.key, branchReads: [], issueReads: [] },
       { parent: visibleParent.key, branchReads: [], issueReads: [] },
     ]);
-    expect(removals.get(outside.key)?.ancestors).toEqual([]);
-    expect(removals.get(visibleParent.key)?.ancestors).toEqual([]);
+    expect(removals.get(outside.key)?.payload.ancestors).toEqual([]);
+    expect(removals.get(visibleParent.key)?.payload.ancestors).toEqual([]);
   });
 
   // SLOW(>=2s): the closed and unread branches must not be opened to find a moved child.
@@ -597,32 +596,25 @@ for (const newPage of [false, true]) {
     await page.routeWebSocket(isLiveSocketUrl, (socket) => {
       const server = socket.connectToServer();
       server.onMessage((message) => {
-        const frame = JSON.parse(String(message)) as {
-          type: string;
-          event?: {
-            type: string;
-            issue_key: string;
-            payload: { child_key?: string; ancestors?: string[] };
-          };
-        };
-        const event = frame.event;
+        const frame = JSON.parse(String(message)) as LiveServerFrame;
+        const event = frame.type === "event" ? frame.event : undefined;
         if (
-          frame.type === "event" &&
           event?.type === "child.removed" &&
           event.issue_key === hidden.key &&
           event.payload.child_key === unseen.key &&
           event.payload.ancestors?.includes(folded.key)
         ) {
           oldRemovals += 1;
-          delete event.payload.ancestors;
-          socket.send(JSON.stringify(frame));
+          const payload = { ...event.payload };
+          delete payload.ancestors;
+          socket.send(JSON.stringify({ ...frame, event: { ...event, payload } }));
           return;
         }
         socket.send(message);
       });
     });
 
-    const { rootRow, reads, traffic } = await watchBranches(page, root.key, newPage);
+    const { issueDetailReads, rootRow, reads, traffic } = await watchBranches(page, root.key, newPage);
     const from = rootRow(left.key).locator(linkedRow(source.key));
     const to = rootRow(right.key).locator(linkedRow(target.key));
     const closed = rootRow(left.key).locator(linkedRow(folded.key));
@@ -669,6 +661,9 @@ for (const newPage of [false, true]) {
         "the old-socket removal refreshes the unread former parent's visible ancestors"
       ).toBeVisible()
     );
+    expect(issueDetailReads(), "the older frame reads only the unread former parent").toEqual([
+      `/api/v2/issues/${hidden.key}`,
+    ]);
     await expect(show(folded.key)).toHaveAttribute("aria-expanded", "false");
     only(root.key, left.key);
 
