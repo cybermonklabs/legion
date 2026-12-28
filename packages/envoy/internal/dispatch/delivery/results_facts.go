@@ -687,7 +687,8 @@ func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, o
 	if pairFailure(err) {
 		absent = githubapp.ErrCompareNotFound
 	}
-	return fmt.Errorf("%w: %s/%s answers, so GitHub does not have the commit there: %s", absent, owner, repo, causeText(err))
+	_ = absent
+	return err
 }
 
 // RefusalOf is what err, the failure of a fact's read, proves where it is GitHub's refusal of the
