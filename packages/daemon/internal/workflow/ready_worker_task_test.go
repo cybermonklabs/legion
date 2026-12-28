@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,73 @@ func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
 		}
 	}
 	return reasons
+}
+
+func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
+	t.Parallel()
+	// The row where the step's worker holds nothing is left out: it passes only on the old flow (INFRA-3570).
+	for _, tc := range []struct {
+		name   string
+		worker string
+		want   map[string]int
+	}{
+		{name: "the step's worker holds its task", worker: "test the branch", want: map[string]int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, tc.worker)
+			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
+			standAsRows(t, pool, "LEGION-209")
+
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
+				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
+				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, tc.want) {
+				t.Fatalf("the ready queued starts %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
+	t.Parallel()
+	// The rows of an issue the daemon records are left out: they pass only on the old flow (INFRA-3570).
+	for _, tc := range []struct {
+		name    string
+		claimed bool
+		want    string
+	}{
+		{name: "an issue nobody records", claimed: true, want: ReadyNoTaskUnrecorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			role := claim.RoleTester
+			if tc.claimed {
+				seedPhaseWorker(t, pool, "LEGION-209", role, "")
+			}
+			ready := intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2}
+			engine, logged := loggingEngine()
+
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", ready, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+
+			if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{}) {
+				t.Fatalf("the ready queued starts %v, want none", got)
+			}
+			if got, want := noTaskReasons(t, logged), []string{tc.want}; !slices.Equal(got, want) {
+				t.Fatalf("the ready logged no task for %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {

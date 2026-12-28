@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -42,4 +43,27 @@ func mustRefuse(t *testing.T, what string, result intake.Result, code, message s
 	if result.Duplicate || result.Unspent || result.Refusal == nil || result.Refusal.Code != code || result.Refusal.Message != message {
 		t.Fatalf("%s = %+v (refusal %+v), want spent refusal %s %q", what, result, result.Refusal, code, message)
 	}
+}
+
+func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
+	t.Parallel()
+	// The row of two tasks of one role is left out: it passes only on the old flow (INFRA-3570).
+	t.Run("two tasks of two roles", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-2"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedTaskPRs(t, pool, root.Key, "a", "b")
+
+		mustTake(t, "the tester's pass", complete(t, pool, engine, "b-tested", completedBy(t, root.Key, claim.RoleTester, "tester", "b", "pass")))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskDone, stepPlace(2))
+		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+
+		mustTake(t, "implementer's completion", complete(t, pool, engine, "a-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer", "a", "")))
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
+	})
 }

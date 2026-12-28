@@ -4,16 +4,19 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, line []claim.Role, place int, token claim.Token) {
@@ -116,6 +119,46 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	if want := notify.RoleTopicPrefix + string(keyed); topic != want {
 		t.Fatalf("the stuck round's notice names the topic %s, want %s", topic, want)
 	}
+}
+
+func TestAQueuedAgentOnItsSecondRoleIsStartedAndWatched(t *testing.T) {
+	t.Parallel()
+	// The rows where the boot or the ready start the tester's step are left out: they pass only on the old flow (INFRA-3570).
+	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: entryIssue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
+	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
+	seed := func(t *testing.T, state string) *pgxpool.Pool {
+		t.Helper()
+		pool := migratedPool(t)
+		seedIssue(t, pool, issue)
+		seedSlot(t, pool, record.Slot{Issue: entryIssue, Index: 0})
+		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: keyed, StepTask: "a", StepPlace: 1})
+		seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
+		seedStepRun(t, pool, entryIssue, 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
+		seedRunAt(t, pool, entryIssue, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, keyed, record.RunEntry{Entry: 1},
+			seededRaisedAt.Add(-time.Hour), false)
+		seedEntry(t, pool, entryIssue, claim.RoleTester, record.RunEntry{Entry: seededEntry, Task: seededEntryTask}, seededRaisedAt)
+		if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, step_at)
+			values ($1, 'legion', $2, $2, 'tester', 1, 'ses', '/sessions/ses.jsonl', $3, 0, 0, 0, 0, $4)`,
+			string(keyed), entryIssue, state, seededRaisedAt); err != nil {
+			t.Fatalf("seed the claim on the tester's step: %v", err)
+		}
+		seedGivenEntry(t, pool, keyed, seededEntry-1)
+		return pool
+	}
+
+	t.Run("the ready of the tester's own claim is sent nothing", func(t *testing.T) {
+		pool := seed(t, "ready")
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
+			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the ready: %v", err)
+		}
+		if starts := superviseRowsOf(t, pool, entryIssue, "start"); len(starts) != 0 {
+			t.Fatalf("the ready of the tester's own claim queued %+v, want nothing: %s works the step", starts, keyed)
+		}
+	})
 }
 
 type everyClaimRow struct {

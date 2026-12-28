@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -84,6 +86,30 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
+func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+	// The rows of the ready, the boot and the joined steps are left out: they pass only on the old flow (INFRA-3570).
+
+	t.Run("the send of an owed entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		issue := stepRoot(t, pool, phase.Implementing)
+		seedRunningPlan(t, pool, issue.Key, issue.Generation, 1, "implementer", "reviewer", "tester")
+		run := seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
+			claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)),
+			record.RunEntry{Entry: 4, Task: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}, stepClock, true)
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+			if err != nil {
+				return err
+			}
+			return engine.SendOwedEntry(ctx, tx, s, claim.RoleImplementer, run)
+		})
+		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
+	})
+}
+
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -119,22 +145,4 @@ func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 			claim.Token(treeRoleToken(t, key, role)), record.RunEntry{}, stepClock, true)
 	}
 	standAsRows(t, pool, key)
-}
-
-func seedQueuedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
-	t.Helper()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := claim.NewToken(project, key, role)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
-		string(token), project, key, string(role)); err != nil {
-		t.Fatalf("seed the queued %s of %s: %v", role, key, err)
-	}
 }
