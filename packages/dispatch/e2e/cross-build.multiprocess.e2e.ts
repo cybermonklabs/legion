@@ -50,7 +50,13 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { waitingOf } from "./dashboard-support";
-import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import {
+  connectedDot,
+  type DocumentTransport,
+  documentEditor,
+  documentTransport,
+  typeAtEnd,
+} from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
   apiPinCookie,
@@ -1958,38 +1964,52 @@ async function pinContext(
   ]);
 }
 
+interface StagedSavedEdit {
+  readonly page: Page;
+  readonly rows: StoredEditRow[];
+  readonly transport: DocumentTransport;
+}
+
 async function stageSavedEdit(
   context: BrowserContext,
   document: SavedEditDocument,
   text: string,
-  phase: string
-): Promise<{ page: Page; rows: StoredEditRow[] }> {
+  process: DispatchProcess
+): Promise<StagedSavedEdit> {
   const page = await context.newPage();
-  const scopes = documentAdmissions(page, document.id);
   const transport = await documentTransport(page);
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect
-    .poll(() => [...new Set(scopes)], `${phase}: writable admission before typing`)
+    .poll(
+      () => transportAdmissions(transport),
+      `${builds[process]} alone admits the page writable before typing`
+    )
     .toEqual(["read-write"]);
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
   transport.hold();
   await transport.sever();
-  return { page, rows: await typeRows(page, document.id, text) };
+  return { page, rows: await typeRows(page, document.id, text), transport };
 }
 
 async function openReadonlyLegacy(
-  context: BrowserContext,
+  { page, transport }: StagedSavedEdit,
   document: SavedEditDocument
 ): Promise<Page> {
-  await pinContext(context, "b", "a");
+  await page.goto("/favicon.svg");
+  await pinContext(page.context(), "b", "a");
   await setHandshake("passthrough");
-  const page = await context.newPage();
-  const scopes = documentAdmissions(page, document.id);
+  await transport.release();
+  const framesBefore = transport.serverFrames().length;
   const opened = (await socketsProxied()).length;
   await measuredLoad(page, "b", "a", () => page.goto(document.path));
   await expect(documentEditor(page)).toContainText(document.shows);
-  await expectReadonlyOnA(page, document.id, scopes, opened);
+  await expectReadonlyOnA(
+    page,
+    document.id,
+    () => transportAdmissions(transport, framesBefore),
+    opened
+  );
   return page;
 }
 
@@ -2023,7 +2043,7 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
   try {
     await stopProcess("a");
     await expectLiveFleet(["b"]);
-    const own = await stageSavedEdit(context, control, "Typed under its own server", "B alone");
+    const own = await stageSavedEdit(context, control, "Typed under its own server", "b");
     const answeredByB = await admissionAnswered(own.page, control, () => own.page.reload());
     expect(answeredByB.code, `${builds.b}'s answer to the removed document's text`).toBe(
       "404 ARTIFACT_NOT_FOUND"
@@ -2035,12 +2055,11 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
       .toHaveLength(own.rows.length);
     await own.page.close();
 
-    const staged = await stageSavedEdit(context, removed, "Typed before A returned", "B alone");
-    await staged.page.close();
+    const staged = await stageSavedEdit(context, removed, "Typed before A returned", "b");
     const before = await storedText(removed.id);
     await startProcess("a");
     await expectLiveFleet(["a", "b"]);
-    const page = await openReadonlyLegacy(context, removed);
+    const page = await openReadonlyLegacy(staged, removed);
     expect(
       await storedText(removed.id),
       "A's read-only admission leaves the document as stored"
@@ -2088,17 +2107,12 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
   try {
     await stopProcess("a");
     await expectLiveFleet(["b"]);
-    const { page: staged, rows } = await stageSavedEdit(
-      context,
-      document,
-      "Typed before it was hidden.",
-      "B alone"
-    );
-    await staged.close();
+    const staged = await stageSavedEdit(context, document, "Typed before it was hidden.", "b");
+    const { rows } = staged;
     const before = await storedText(document.id);
     await startProcess("a");
     await expectLiveFleet(["a", "b"]);
-    const page = await openReadonlyLegacy(context, document);
+    const page = await openReadonlyLegacy(staged, document);
     expect(await storedText(document.id), "read-only admission leaves the document as stored").toBe(
       before
     );
@@ -2206,7 +2220,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     await ours.close();
     const storedBefore = await storedUpdates();
 
-    const storedTab = await stageSavedEdit(context, document, stored, "A alone");
+    const storedTab = await stageSavedEdit(context, document, stored, "a");
     await storedTab.page.close();
     const restoring = await context.newPage();
     await restoring.goto(document.path);
@@ -2249,14 +2263,14 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     );
     await rolledBack.close();
 
-    const novel = await stageSavedEdit(context, document, "Only saved by B.", "B alone");
+    const novel = await stageSavedEdit(context, document, "Only saved by B.", "b");
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
     await seedRows(novel.page, prunedCopies);
-    await novel.page.close();
+    const updatesBeforeReadonly = await storedUpdates();
     const beforeReadonly = await storedText(document.id);
     await startProcess("a");
     await expectLiveFleet(["a", "b"]);
-    const older = await openReadonlyLegacy(context, document);
+    const older = await openReadonlyLegacy(novel, document);
     await expect(documentEditor(older)).toContainText(stored.trim());
     await expect
       .poll(() => missingRows(older, document.id, prunedCopies), {
@@ -2276,9 +2290,10 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     expect(await storedText(document.id), "read-only pruning leaves the document as stored").toBe(
       beforeReadonly
     );
+    expect(await storedUpdates(), "read-only pruning appends no document update").toBe(
+      updatesBeforeReadonly
+    );
     await expectNotStored("after the rollback and read-only pruning");
-    await stopProcess("b");
-    await expectLiveFleet(["a"]);
 
     await pinContext(context, "a", "a");
     const panel = await openKeptEditsFromInbox(older, document.id);
@@ -2309,7 +2324,7 @@ async function residualPass(
   try {
     await stopProcess("b");
     await expectLiveFleet(["a"]);
-    const tab = await stageSavedEdit(context, document, stored, "A alone");
+    const tab = await stageSavedEdit(context, document, stored, "a");
     await tab.page.close();
     const sending = await context.newPage();
     await sending.goto(document.path);
@@ -2352,12 +2367,11 @@ async function residualPass(
     counted = await missingCount(older, document.id, copies);
     if (!closed) {
       await older.close();
-      const pending = await stageSavedEdit(context, document, "Kept before A returned.", "B alone");
-      await pending.page.close();
+      const pending = await stageSavedEdit(context, document, "Kept before A returned.", "b");
       const before = await storedText(document.id);
       await startProcess("a");
       await expectLiveFleet(["a", "b"]);
-      const readOnly = await openReadonlyLegacy(context, document);
+      const readOnly = await openReadonlyLegacy(pending, document);
       expect(await storedText(document.id), "A did not store the read-only page's edit").toBe(
         before
       );
@@ -2377,6 +2391,7 @@ async function residualPass(
   requireReleasePrecondition(
     counted > 0 ? undefined : `no row was ${removed}: this pass read nothing of ${residual}`
   );
+  expect(counted, `${builds.b}'s page ${removed} all duplicates of the stored update`).toBe(seeded);
 }
 
 function reportResidual(residual: "R-1" | "R-2" | "R-4", words: string, noResult: boolean): void {
@@ -2393,6 +2408,21 @@ test(`residual R-1: a page of ${builds.b} admitted read-only by the server of ${
   await residualPass(browser, "R-1", true, "readonly", "pruned");
 });
 
+function documentAdmissionScope(payload: string | Buffer): string | undefined {
+  const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
+  if (frame.kind !== "auth" || frame.subtype === "token") return undefined;
+  return frame.subtype === "authenticated" ? frame.text : `denied: ${frame.text}`;
+}
+
+function transportAdmissions(transport: DocumentTransport, framesBefore = 0): string[] {
+  const scopes = new Set<string>();
+  for (const { message } of transport.serverFrames().slice(framesBefore)) {
+    const scope = documentAdmissionScope(message);
+    if (scope !== undefined) scopes.add(scope);
+  }
+  return [...scopes];
+}
+
 function documentAdmissions(page: Page, artifactId?: string): string[] {
   const scopes: string[] = [];
   page.on("websocket", (socket) => {
@@ -2400,9 +2430,8 @@ function documentAdmissions(page: Page, artifactId?: string): string[] {
     if (!pathname.startsWith("/ws/doc/")) return;
     if (artifactId !== undefined && pathname !== `/ws/doc/${artifactId}`) return;
     socket.on("framereceived", ({ payload }) => {
-      const frame = decodeFrame(typeof payload === "string" ? payload : frameBytes(payload));
-      if (frame.kind !== "auth" || frame.subtype === "token") return;
-      scopes.push(frame.subtype === "authenticated" ? frame.text : `denied: ${frame.text}`);
+      const scope = documentAdmissionScope(payload);
+      if (scope !== undefined) scopes.push(scope);
     });
   });
   return scopes;
@@ -2411,20 +2440,26 @@ function documentAdmissions(page: Page, artifactId?: string): string[] {
 async function expectReadonlyOnA(
   page: Page,
   artifactId: string,
-  admissions: readonly string[],
+  admissions: readonly string[] | (() => readonly string[]),
   socketsBefore: number
 ): Promise<void> {
   await expect
     .poll(async () => {
       const sockets = (await socketsProxied()).slice(socketsBefore);
-      return sockets.some(
-        ({ path, upstream }) =>
-          upstream === "a" && new URL(path, baseUrl).pathname === `/ws/doc/${artifactId}`
-      );
+      return [
+        ...new Set(
+          sockets
+            .filter(({ path }) => new URL(path, baseUrl).pathname === `/ws/doc/${artifactId}`)
+            .map(({ upstream }) => upstream)
+        ),
+      ];
     }, `${builds.a} upgrades the old page's document socket`)
-    .toBe(true);
+    .toEqual(["a"]);
   await expect
-    .poll(() => [...new Set(admissions)], `${builds.a} authenticates the old page`)
+    .poll(
+      () => [...new Set(typeof admissions === "function" ? admissions() : admissions)],
+      `${builds.a} authenticates the old page`
+    )
     .toEqual(["readonly"]);
   await expect(page.getByText("Reload to edit.", { exact: true })).toBeVisible();
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
@@ -2437,9 +2472,10 @@ async function expectSavedBytes(
   message: string
 ): Promise<void> {
   expect(rows.length, `${message}: saved rows before the transition`).toBeGreaterThan(0);
-  const held = new Map((await storedRows(page, id)).map((row) => [rowName(row), row.update]));
+  const key = (row: StoredEditRow) => JSON.stringify([row.artifactId, row.clientId, row.seq]);
+  const held = new Map((await storedRows(page, id)).map((row) => [key(row), row.update]));
   expect(
-    rows.map((row) => held.get(rowName(row))),
+    rows.map((row) => held.get(key(row))),
     message
   ).toEqual(rows.map((row) => row.update));
 }
@@ -2462,15 +2498,31 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
   const [document] = await savedEditDocuments("Saved edits under the older server", [
     "Older server notes",
   ]);
-  const typed = "Typed against the older server.";
-  const context = await splitContext(browser, "a", "b");
+  if (document === undefined) throw new Error("one saved-edit document");
+  const typed = "Typed before the older server answered.";
+  const context = await splitContext(browser, "a", "a");
   try {
-    const { page, rows } = await typedOffline(context, document, typed);
+    await stopProcess("b");
+    await expectLiveFleet(["a"]);
+    const { page, rows } = await stageSavedEdit(context, document, typed, "a");
+    await startProcess("b");
+    await expectLiveFleet(["a", "b"]);
+    await pinContext(context, "a", "b");
+    const mark = (await proxiedRequests()).length;
     const answer = await admissionMeetsRemoval(page, document.id, () => page.reload());
     expect(
       (await answerOf(answer)).code,
       `${builds.b}'s answer to the removed document's text`
     ).toBe("404 ARTIFACT_NOT_FOUND");
+    const textPath = `/api/v1/artifacts/${document.id}/text`;
+    expect(
+      (await proxiedRequests())
+        .slice(mark)
+        .filter(({ path }) => new URL(path, baseUrl).pathname === textPath)
+        .map(({ upstream }) => upstream),
+      "the server answering A's removed-document text read"
+    ).toEqual(["b"]);
+    await expectSavedBytes(page, document.id, rows, "B's 404 keeps the bytes A's page saved");
     await rowsStay(
       page,
       document.id,
@@ -2482,6 +2534,7 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
     await expect(documentEditor(page)).toHaveCount(0);
     await expect(keptEditEntry(keptEditsPanel(view), typed)).toBeVisible();
   } finally {
+    await restoreProcesses();
     await context.close();
   }
 });
@@ -2493,50 +2546,55 @@ test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 del
 }) => {
   requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollback", ["Rollback notes"]);
+  if (document === undefined) throw new Error("one saved-edit document");
   const typed = "Typed before the rollback.";
   const context = await splitContext(browser, "a", "a");
   try {
-    const ours = await typedOffline(context, document, typed);
-    const copies = olderBuildCopies(document.id, ours.rows, controlClients[0]);
-    await seedRows(ours.page, copies);
+    await stopProcess("b");
+    await expectLiveFleet(["a"]);
+    const ours = await stageSavedEdit(context, document, typed, "a");
     await ours.page.close();
 
     await stopProcess("a");
-    const older = await context.newPage();
-    try {
-      await pinContext(context, "b", "b");
-      const answered = await admissionAnswered(older, document, () => older.goto(document.path));
-      expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
-        "404 ARTIFACT_NOT_FOUND"
-      );
-      const deleted = await missingCount(older, document.id, copies);
-      reportResidual(
-        "R-4",
-        `deleted ${deleted} of ${copies.length} rows, ${builds.b}'s page answered ` +
-          `${answered.code} with ${builds.a} stopped`,
-        false
-      );
-      expect(
-        deleted,
-        `${builds.b}'s page deleted none of the rows saved in its own key on the 404`
-      ).toBeGreaterThan(0);
-      await expect
-        .poll(() => missingRows(older, document.id, copies), {
-          message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
-        })
-        .toHaveLength(copies.length);
-      expect(
-        await missingRows(older, document.id, ours.rows),
-        `the rows ${builds.a}'s page saved, after ${builds.b}'s page met the 404 with A stopped`
-      ).toEqual([]);
-    } finally {
-      await restoreProcesses();
-    }
+    await expectLiveFleet([]);
+    await startProcess("b");
+    await expectLiveFleet(["b"]);
+    await pinContext(context, "b", "b");
+    const staged = await stageSavedEdit(context, document, "Saved by B during rollback.", "b");
+    const copies = staged.rows;
+    await expectSavedBytes(staged.page, document.id, ours.rows, "B starts with A's saved bytes");
+    const older = staged.page;
+    const answered = await admissionAnswered(older, document, () => older.reload());
+    expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
+      "404 ARTIFACT_NOT_FOUND"
+    );
+    const deleted = await missingCount(older, document.id, copies);
+    reportResidual(
+      "R-4",
+      `deleted ${deleted} of ${copies.length} rows, ${builds.b}'s page answered ` +
+        `${answered.code} with ${builds.a} stopped`,
+      false
+    );
+    expect(
+      deleted,
+      `${builds.b}'s page deleted none of the rows saved in its own key on the 404`
+    ).toBeGreaterThan(0);
+    await expect
+      .poll(() => missingRows(older, document.id, copies), {
+        message: `${builds.b}'s page deleted the rows saved in its own key on the 404`,
+      })
+      .toHaveLength(copies.length);
+    await expectSavedBytes(older, document.id, ours.rows, "B's rollback 404 keeps A's saved bytes");
+    await stopProcess("b");
+    await expectLiveFleet([]);
+    await startProcess("a");
+    await expectLiveFleet(["a"]);
 
     await pinContext(context, "a", "a");
     const panel = await openKeptEditsFromInbox(older, document.id);
     await expect(keptEditEntry(panel, typed)).toBeVisible();
   } finally {
+    await restoreProcesses();
     await context.close();
   }
 });
@@ -2742,16 +2800,31 @@ test(`saved edits (login): bob is shown none of the edits alice saved on a page 
 }) => {
   requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits of two people", ["Shared notes"]);
+  if (document === undefined) throw new Error("one saved-edit document");
   const alices = "Typed by alice on this tree's page.";
   const olders = "Typed on the older page.";
   const context = await splitContext(browser, "a", "a");
   try {
-    const ours = await typedOffline(context, document, alices);
+    await stopProcess("b");
+    await expectLiveFleet(["a"]);
+    const ours = await stageSavedEdit(context, document, alices, "a");
     await ours.page.close();
-    await pinContext(context, "b", "a");
-    const older = await typedOffline(context, document, olders);
+    await stopProcess("a");
+    await expectLiveFleet([]);
+    await startProcess("b");
+    await expectLiveFleet(["b"]);
+    await pinContext(context, "b", "b");
+    const older = await stageSavedEdit(context, document, olders, "b");
+    expect(
+      older.rows.every(({ login }) => login === undefined),
+      "B's saved rows name no login"
+    ).toBe(true);
     await older.page.close();
     await removeDocumentRow(document.id);
+    await stopProcess("b");
+    await expectLiveFleet([]);
+    await startProcess("a");
+    await expectLiveFleet(["a"]);
 
     await pinContext(context, "a", "a");
     await signIn(context, "bob");
@@ -2759,16 +2832,15 @@ test(`saved edits (login): bob is shown none of the edits alice saved on a page 
     const panel = await openKeptEditsFromInbox(page, document.id);
     await expect(keptEditEntry(panel, olders)).toBeVisible();
     await expect(keptEditEntry(panel, alices), "bob is shown alice's saved edits").toHaveCount(0);
-    expect(
-      await missingRows(page, document.id, ours.rows),
-      "the rows alice saved, after bob read the kept edits"
-    ).toEqual([]);
+    await expectSavedBytes(page, document.id, ours.rows, "Bob leaves Alice's saved bytes intact");
+    await expectSavedBytes(page, document.id, older.rows, "Bob can still read B's unscoped bytes");
 
     await signIn(context, "alice");
     await page.reload();
     await expect(keptEditEntry(panel, alices)).toBeVisible();
     await expect(keptEditEntry(panel, olders)).toBeVisible();
   } finally {
+    await restoreProcesses();
     await context.close();
   }
 });
