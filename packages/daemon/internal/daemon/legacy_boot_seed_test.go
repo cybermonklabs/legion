@@ -25,19 +25,33 @@ import (
 // Today's slot write skips a slot that a pending admission reservation holds. Each release before
 // 20261226171259 had no reservations and wrote the slot without that check, so for the seed only an empty
 // admission_slot_reservations stands in, which makes today's write the earlier one.
-// Today's pull request write sets pull_requests.head_confirmed, which 20261225095322 adds; apart from that column
-// its insert is the one of legion-v34.1.0. So for the seed only, a stand-in column with that migration's default
-// lets today's write store the earlier row.
+// Today's pull request write sets pull_requests.head_confirmed, which 20261225095322 adds, and reads
+// plan_tasks.does_not_merge, which 20261224173145 adds; apart from those columns its insert is the one of
+// legion-v34.1.0. Each migration adds its column with a default and no backfill, so for the seed only, stand-in
+// columns with those defaults let today's write store the row the earlier release wrote. They stand before the
+// views, so retained_tasks shows does_not_merge.
 // The seed drops each stand-in before it commits: the migrations then create their own relations and columns.
 func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var retained, reserving, confirming bool
+		var retained, reserving, confirming, optingOut bool
 		if err := tx.QueryRow(ctx, `select to_regclass('retained_runs') is not null,
 			to_regclass('admission_slot_reservations') is not null,
 			exists (select from information_schema.columns
-				where table_schema = current_schema() and table_name = 'pull_requests' and column_name = 'head_confirmed')`,
-		).Scan(&retained, &reserving, &confirming); err != nil {
-			return fmt.Errorf("read whether the store holds the retained task history, the admission reservations and the confirmed heads: %w", err)
+				where table_schema = current_schema() and table_name = 'pull_requests' and column_name = 'head_confirmed'),
+			exists (select from information_schema.columns
+				where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'does_not_merge')`,
+		).Scan(&retained, &reserving, &confirming, &optingOut); err != nil {
+			return fmt.Errorf("read which of today's relations and columns the predecessor store holds: %w", err)
+		}
+		if !optingOut {
+			if _, err := tx.Exec(ctx, `alter table plan_tasks add column does_not_merge boolean not null default false`); err != nil {
+				return fmt.Errorf("stand in the merge opt-out column for the predecessor's reads of its tasks: %w", err)
+			}
+		}
+		if !confirming {
+			if _, err := tx.Exec(ctx, `alter table pull_requests add column head_confirmed boolean not null default false`); err != nil {
+				return fmt.Errorf("stand in the confirmed-head column for the predecessor's pull request writes: %w", err)
+			}
 		}
 		if !retained {
 			if _, err := tx.Exec(ctx, `create view retained_runs as select * from step_starts;
@@ -50,11 +64,6 @@ func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.
 		if !reserving {
 			if _, err := tx.Exec(ctx, `create table admission_slot_reservations (issue text, tree text, slot_index integer)`); err != nil {
 				return fmt.Errorf("stand in an empty admission reservation table for the predecessor's slot writes: %w", err)
-			}
-		}
-		if !confirming {
-			if _, err := tx.Exec(ctx, `alter table pull_requests add column head_confirmed boolean not null default false`); err != nil {
-				return fmt.Errorf("stand in the confirmed-head column for the predecessor's pull request writes: %w", err)
 			}
 		}
 		if err := write(ctx, tx); err != nil {
@@ -73,6 +82,11 @@ func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.
 		if !confirming {
 			if _, err := tx.Exec(ctx, `alter table pull_requests drop column head_confirmed`); err != nil {
 				return fmt.Errorf("drop the stand-in confirmed-head column before the migration adds its own: %w", err)
+			}
+		}
+		if !optingOut {
+			if _, err := tx.Exec(ctx, `alter table plan_tasks drop column does_not_merge`); err != nil {
+				return fmt.Errorf("drop the stand-in merge opt-out column before the migration adds its own: %w", err)
 			}
 		}
 		return nil

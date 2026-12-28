@@ -111,10 +111,6 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
-	// legion-v34.1.0 left e running at its review: its reviewer's phase row names the claim given that step's entry.
-	// The task import opens e's run from that row, as the boot of that release did.
-	given.Queue(`insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
-		values ($1, 'reviewer', $2, '', '', 1, now(), 'e', 2)`, key, string(agent("reviewer-5")))
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.SendBatch(ctx, given).Close(); err != nil {
 			return err
@@ -124,6 +120,12 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	// legion-v34.1.0 left e running at its review: its reviewer's phase row names the claim given that step's entry.
+	// The task import opens e's run from that row, as the boot of that release did.
+	if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
+		values ($1, 'reviewer', $2, '', '', 1, now(), 'e', 2)`, key, string(agent("reviewer-5"))); err != nil {
+		t.Fatalf("record the v34 phase row of e's reviewer of %s: %v", key, err)
+	}
 	recordOutboxWrites(t, pool)
 
 	rolesTable, tasksTable := "plan_steps", "plan_tasks"
@@ -908,16 +910,6 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			if err := seedV34TaskBranch(ctx, tx, key, "a", claim.TaskBranch(key, "a")); err != nil {
 				return err
 			}
-			// legion-v34.1.0 left a running at its review: its reviewer's phase row names the claim given that
-			// step's entry. The task import opens a's run from that row, as the boot of that release did.
-			inspector, err := claim.AgentToken(project, key, "reviewer")
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
-				values ($1, 'reviewer', $2, '', '', 1, now(), 'a', 2)`, key, string(inspector)); err != nil {
-				return err
-			}
 		}
 		for id, head := range passed {
 			if err := records.SetPassedHead(ctx, tx, key, 1, id, head); err != nil {
@@ -958,6 +950,18 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	if !c.inputPassed {
+		// legion-v34.1.0 left a running at its review: its reviewer's phase row names the claim given that step's
+		// entry. The task import opens a's run from that row, as the boot of that release did.
+		inspector, err := claim.AgentToken(project, key, "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
+			values ($1, 'reviewer', $2, '', '', 1, now(), 'a', 2)`, key, string(inspector)); err != nil {
+			t.Fatalf("record the v34 phase row of a's reviewer of %s: %v", key, err)
+		}
+	}
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
