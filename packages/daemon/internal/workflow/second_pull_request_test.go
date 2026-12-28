@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -77,6 +79,86 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 		return err
 	})
 	return merge
+}
+
+func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
+	t.Parallel()
+	// The row where the issue closes once #3955's link is removed is left out: the close is Dispatch's verified close, and the daemon writes no other status (spec R47, INFRA-3570).
+	draft := fmt.Sprintf("%s#%d", replayRepo, 3955)
+	opened := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
+		t.Helper()
+		pool := migratedPool(t)
+		replayRoot(t, pool, at)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine.cfg.ProductionCheckRole = ""
+		apply := applyFacts(t, pool, engine)
+		mustSpend(t, "the open of #3654", apply("opened-3654", replayOpened(3654, "main", 0)))
+		mustSpend(t, "the open of #3955", apply("opened-3955", replayOpened(3955, replayCIBase, 5)))
+		return pool, apply
+	}
+
+	t.Run("both stand, and #3654 stays the issue's pull request", func(t *testing.T) {
+		pool, _ := opened(t, phase.Reviewing)
+		for _, want := range []struct {
+			number int
+			base   string
+		}{{3654, "main"}, {3955, replayCIBase}} {
+			pr := storedPullRequest(t, pool, replayRepo, want.number)
+			if pr == nil || pr.State != record.PullRequestOpen || pr.Base != want.base || pr.Issue != replayIssue {
+				t.Errorf("#%d is %+v, want open onto %s for %s: a second pull request from %s replaces none", want.number, pr, want.base, replayIssue, replayBranch)
+			}
+		}
+		if merge := mergeOf(t, pool, replayIssue); merge == nil || merge.Number != 3654 {
+			t.Errorf("the issue's pull request is %+v, want #3654, the first opened onto the task's base", merge)
+		}
+		if got, want := pullRequestSetOf(t, pool, replayIssue), []string{replayRepo + "#3654", draft}; !slices.Equal(got, want) {
+			t.Errorf("the set of %s is %v, want %v", replayIssue, got, want)
+		}
+	})
+
+	t.Run("the close of #3955 tells the architect #3654 is still open", func(t *testing.T) {
+		pool, apply := opened(t, phase.Reviewing)
+		mustSpend(t, "the close of #3955", apply("closed-3955", intake.PullRequestClosed{Repo: replayRepo, Number: 3955, HeadSHA: "a95b58b7",
+			UpdatedAt: replayAt.Add(10 * time.Minute)}))
+		if got := noticesOf(t, pool, replayIssue, "pr-closed-unmerged"); len(got) != 0 {
+			t.Errorf("the close of #3955 sent pr-closed-unmerged %+v, want none: #3654, the issue's pull request, is open", got)
+		}
+		others := noticesOf(t, pool, replayIssue, "pr-closed-others-open")
+		if len(others) != 1 || !strings.Contains(others[0].Reason, replayRepo+"#3654") {
+			t.Errorf("the close of #3955 sent pr-closed-others-open %+v, want one that names %s#3654 as still open", others, replayRepo)
+		}
+		if got := storedIssue(t, pool, replayIssue); got.Phase != phase.Reviewing {
+			t.Errorf("after the close of #3955 %s stands in %s, want reviewing: the close moves nothing", replayIssue, got.Phase)
+		}
+	})
+
+	t.Run("a link of #3955 takes it into the set as linked", func(t *testing.T) {
+		pool, apply := opened(t, phase.Reviewing)
+		mustSpend(t, "the link of #3955", apply("linked-3955", replayLinks(2, PhaseStatus(phase.Reviewing), 3955)))
+		if pr := storedPullRequest(t, pool, replayRepo, 3955); pr == nil || !pr.Linked {
+			t.Errorf("#3955 is %+v, want it linked", pr)
+		}
+		if merge := mergeOf(t, pool, replayIssue); merge == nil || merge.Number != 3654 {
+			t.Errorf("the issue's pull request is %+v, want #3654: a link makes no pull request the task's own", merge)
+		}
+		if got, want := pullRequestSetOf(t, pool, replayIssue), []string{replayRepo + "#3654", draft}; !slices.Equal(got, want) {
+			t.Errorf("the set of %s is %v, want %v", replayIssue, got, want)
+		}
+	})
+
+	t.Run("at #3654's merge the linked #3955 holds the close", func(t *testing.T) {
+		pool, apply := opened(t, phase.Merging)
+		mustSpend(t, "the link of #3955", apply("linked-3955", replayLinks(2, PhaseStatus(phase.Merging), 3955)))
+		mustSpend(t, "the merge of #3654", apply("merged-3654", intake.PullRequestMerged{Repo: replayRepo, Number: 3654, MergeSHA: "merge-3654",
+			HeadSHA: "a95b58b7"}))
+		if got := storedIssue(t, pool, replayIssue); got.Phase != phase.Merging || got.Status == "done" {
+			t.Errorf("after #3654's merge %s stands in %s at %s, want merging: the linked #3955 is open, and holds the close", replayIssue, got.Phase, got.Status)
+		}
+		holds := noticesOf(t, pool, replayIssue, "pr-holds-close")
+		if len(holds) != 1 || !strings.Contains(holds[0].Reason, draft) || !strings.Contains(holds[0].Reason, "link") {
+			t.Errorf("the hold sent pr-holds-close %+v, want one that names %s and the removal of its link", holds, draft)
+		}
+	})
 }
 
 func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.T) {

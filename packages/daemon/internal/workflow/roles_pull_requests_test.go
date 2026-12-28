@@ -319,6 +319,50 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 	}
 }
 
+func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
+	t.Parallel()
+	approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
+	approveLinked := reviewerReview(deployLink.Repo, deployLink.Number, reviewLinkedHead, "approved", 2)
+
+	// The rows where a GitHub review stands as a decision are left out: a GitHub review does not decide a round (spec R27, INFRA-3570).
+	for _, moved := range []struct {
+		name string
+		fact intake.Fact
+	}{
+		{"its head's synchronize", intake.PullRequestSynchronized{Repo: deployLink.Repo, Number: deployLink.Number, Branch: "fix/deploy",
+			Before: reviewLinkedHead, HeadSHA: reviewLinkedHeadNext, Sender: "a-writer", UpdatedAt: linkedAt.Add(time.Hour)}},
+		{"a push to its branch", intake.Push{Repo: deployLink.Repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
+			Pusher: "a-writer", Sender: "a-writer"}},
+	} {
+		t.Run("a changed linked head cannot use its old approval before the read, by "+moved.name, func(t *testing.T) {
+			t.Parallel()
+			pool, _, apply, root := reviewingWithLink(t)
+			mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+			mustSpend(t, moved.name, apply("moved", moved.fact))
+			mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
+			stillOpen(t, pool, root.Key, phase.Reviewing, "approval of own after push to linked")
+		})
+	}
+
+	t.Run("a settlement of the linked pull request tells the worker", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		linkDeploy(t, rig.pool, rig.apply, "LEGION-208", "", 2, "fix/deploy")
+		rig.apply("settled-6990", intake.PullRequestChecks{Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: "head-6990", Generation: 1,
+			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
+		implementer := string(wakeToken(t, claim.RoleImplementer))
+		var told []string
+		for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
+			if message.Role == implementer {
+				told = append(told, message.Body)
+			}
+		}
+		if len(told) != 1 || !strings.Contains(told[0], "head-6990") || !strings.Contains(told[0], `"build" failed`) {
+			t.Fatalf("the implementer is told %q, want one message naming head-6990 and build failed", told)
+		}
+	})
+}
+
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,6 +83,35 @@ func TestARestoredDecisionKeepsADismissedCopysFence(t *testing.T) {
 			}
 			if got := decisionWords(reviewerDecision(t, pool)); got != "none" {
 				t.Errorf("after both dismissals and the return to headOne the row holds %s; want no decision", got)
+			}
+		})
+	}
+}
+
+func TestAKeptReviewOfAnEarlierEntryAppliesNothing(t *testing.T) {
+	t.Parallel()
+	// The raised=false row is left out: a GitHub review does not decide a round (spec R27, INFRA-3570).
+	for _, raised := range []bool{true} {
+		t.Run(fmt.Sprintf("raised=%t", raised), func(t *testing.T) {
+			t.Parallel()
+			apply, push, base, pool := dismissalFixture(t, false, false)
+			seedDismissalLink(t, pool, base.Repo)
+			x, y := base, base
+			x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
+			y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
+			apply(y)
+			apply(x)
+			if raised {
+				at := base.SubmittedAt.Add(30 * time.Minute)
+				entry := record.RunEntry{Entry: 7, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#42."}
+				if !roundEntryOnOpenRun(t, pool, "LEGION-208", claim.RoleReviewer, entry, at) {
+					seedEntry(t, pool, "LEGION-208", claim.RoleReviewer, entry, at)
+				}
+			}
+			push(42, headTwo)
+			d := reviewerDecision(t, pool)
+			if byX := d != nil && d.State == "approved" && d.ReviewID == x.ID && d.Head == headTwo; byX == raised {
+				t.Errorf("raised=%t: row %s; want X's approval 200 at headTwo only where the entry was not raised after it", raised, decisionWords(d))
 			}
 		})
 	}
