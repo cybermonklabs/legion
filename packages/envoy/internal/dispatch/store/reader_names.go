@@ -297,8 +297,8 @@ func readerAgentPredicate(name, projects string, column func(string) string) str
 }
 
 // readerServerWords finds what a text of Dispatch's own can name: the project of an issue's agent by its role, the project
-// of an issue by the issue's key, and an agent by the address of a document that it keeps.
-const readerServerWords = `'\mlegion-([a-z][a-z0-9]{1,9})-|\m([A-Z][A-Z0-9]{1,9})-[0-9]+\M|dispatch://agent/([^/\s]+)'`
+// of an issue by the issue's key, and an agent or a project by the address of a document that it keeps.
+const readerServerWords = `'\mlegion-([a-z][a-z0-9]{1,9})-|\m([A-Z][A-Z0-9]{1,9})-[0-9]+\M|dispatch://(?:agent/([^/\s]+)|([A-Z][A-Z0-9]{1,9})/)'`
 
 // readerPostPredicate leaves out each comment and message that Dispatch itself wrote and that names an agent or a project
 // that is not public: nobody chose to show such a name to the readers of the issue. The merge bot writes for all of them,
@@ -307,7 +307,7 @@ const readerServerWords = `'\mlegion-([a-z][a-z0-9]{1,9})-|\m([A-Z][A-Z0-9]{1,9}
 func readerPostPredicate(name, projects string, column func(string) string) string {
 	if name == "comments" || name == "messages" {
 		return fmt.Sprintf(" and (%[1]s->>'kind' is distinct from 'system' or %[1]s->>'id' = 'merge-bot' or not exists (select from regexp_matches(%[2]s, %[3]s, 'g') named(words)"+
-			" where case when words[3] is null then upper(coalesce(words[1], words[2])) <> all(%[4]s) else not %[5]s end))",
+			" where case when words[3] is null then upper(coalesce(words[1], words[2], words[4])) <> all(%[4]s) else not %[5]s end))",
 			column("author"), column("body"), readerServerWords, projects, readerPublicAgent("words[3]", projects))
 	}
 	var predicate strings.Builder

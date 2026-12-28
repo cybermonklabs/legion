@@ -744,6 +744,7 @@ func TestTheReadLoginReadsNoHiddenNameInATextOfDispatch(t *testing.T) {
 		{"a comment of the merge bot", "comment", `{"kind":"system","id":"merge-bot"}`, "#7 left merge bot staging 4 with " + plantedIssue + ".", plantedIssue, true},
 		{"a comment that a person typed", "comment", `{"kind":"user","id":"owner"}`, "See " + plantedIssue + ".", plantedIssue, true},
 		{"an undelivered role of a private issue", "message", outbox, undelivered("legion-vellum-vellum-7-tester", ", dispatch://PUB-1/comment/00000000-0000-4000-8000-000000000001"), "legion-vellum", false},
+		{"an undelivered document of a private project", "message", outbox, undelivered("reviewer", ", on the document dispatch://"+plantedProject+"/artifact/notes"), plantedProject + "/artifact", false},
 		{"an undelivered document of a hidden agent", "message", outbox, undelivered("reviewer", ", on the document dispatch://agent/"+plantedID+"/artifact/notes"), plantedID, false},
 		{"an undelivered document of a public agent", "message", outbox, undelivered("legion-pub-pub-2-tester", ", on the document dispatch://agent/public-agent/artifact/notes"), "public-agent", true},
 	}
