@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -33,7 +35,7 @@ import (
 const reconcileInterval = 5 * time.Minute
 
 // beforeClaimLease is the last migration before the claim lease (20261228181952).
-const beforeClaimLease = 20261227194016
+const beforeClaimLease = 20261228150503
 
 // leaseAccount is the one account of the lease rig, whose App installation is leaseInstallation and
 // whose objects are check runs of leaseAccount/app.
@@ -1137,6 +1139,78 @@ func TestALossRangeDoesNotFinishWhileAClaimInItHoldsALease(t *testing.T) {
 	}
 }
 
+// A loss range does not finish when an overlapping pass releases a claim in it after this pass's
+// scan. acme's one object is read once and GitHub cuts off the answer, so its receipt keeps its claim
+// under a lease, and the range's coverage window then ends. A pass scans no owed receipt; as it checks
+// whether the range finishes, another pass, for which the claim's lease has lapsed, releases it. The
+// range stays ready, and the next pass reads the object again. The control: a range that finishes on
+// that scan, with its receipt owed again, never reads the object again.
+func TestALossRangeDoesNotFinishWhenAnOverlappingPassReleasesItsClaim(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLeaseRig(t, 1)
+	rig.drop("70000", true)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got := rig.github.taken(); got.drops != 1 || rig.owed() != 0 {
+		t.Fatalf("the first pass cut off %d answers and left %d receipts owed, want the one read whose answer GitHub cut"+
+			" off and its claim kept", got.drops, rig.owed())
+	}
+	rig.drop("70000", false)
+	if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set observed_at = observed_at - interval '73 hours'`); err != nil {
+		t.Fatalf("end the range's coverage window: %v", err)
+	}
+	inner, err := pgxpool.NewWithConfig(ctx, rig.pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var released atomic.Int32
+	release := func() {
+		if released.Add(1) != 1 {
+			return
+		}
+		if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 0, claimed_at = null,
+			lease_through = null, answer_after = null`); err != nil {
+			t.Errorf("release the claim as the overlapping pass does: %v", err)
+		}
+	}
+	pool := store.NewPool(inner, func(c store.Conn) store.Conn {
+		return releaseAtFinishCheck{Conn: c, release: release}
+	})
+	t.Cleanup(pool.Close)
+	overlapped := NewRepairStep(pool, rig.step.Publisher, nil)
+	overlapped.Run(ctx, time.Now().Add(reconcileInterval))
+	if released.Load() == 0 {
+		t.Fatal("the pass made no check of whether the range finishes, want one after its scan found no owed receipt")
+	}
+	var phase string
+	if err := rig.pool.QueryRow(ctx, `select phase from ci_loss_recovery where first_seq = 1`).Scan(&phase); err != nil {
+		t.Fatalf("read the range's phase: %v", err)
+	}
+	if phase != "ready" {
+		t.Fatalf("after another pass released the range's one claim as this pass checked whether the range finishes,"+
+			" the range is %s, want ready: its receipt is owed again", phase)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.owed() != 0 {
+		t.Errorf("the next pass read the object %d times and left %d receipts owed, want one read and none owed",
+			reads, rig.owed())
+	}
+}
+
+// releaseAtFinishCheck passes each call on to its Conn, and first runs release when the call is a
+// pass's check of whether a loss range finishes.
+type releaseAtFinishCheck struct {
+	store.Conn
+	release func()
+}
+
+func (c releaseAtFinishCheck) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if sql == rangeHoldsLease {
+		c.release()
+	}
+	return c.Conn.QueryRow(ctx, sql, args...)
+}
+
 // A pass settles a claimed receipt that an answer of its object missed. The CI intake applies an
 // answer to the receipts it sees, and a receipt inserted beside that apply copies the claim and its
 // ended lease but not the answer; unsettled, it keeps its commit's CI evidence incomplete for as long
@@ -1264,6 +1338,87 @@ func TestAPassSettlesAReceiptThatSawNoClaimWhenAnAnswerMissedIt(t *testing.T) {
 	}
 	if got := rig.github.taken(); got.reads+got.drops != before.reads+before.drops {
 		t.Errorf("the pass sent %d reads, want none", got.reads+got.drops-before.reads-before.drops)
+	}
+}
+
+// setDebt writes columns of the receipt of delivery guid, as a sequence of writes would leave them.
+func (rig *leaseRig) setDebt(guid, set string) {
+	rig.t.Helper()
+	tag, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts set `+set+` where delivery_guid = $1`, guid)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("write %s on receipt %s: %v", set, guid, err)
+	}
+}
+
+// addDebt adds a receipt of acme's one object, as receipt-1 but for delivery guid at sequence raw.
+func (rig *leaseRig) addDebt(guid string, raw int) {
+	rig.t.Helper()
+	tag, err := rig.pool.Exec(rig.t.Context(), `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id,
+		context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+		select repo, repository_id, head_sha, kind, object_id, context, attempt, $1, stream_epoch, $2::bigint, received_at,
+			$2::bigint + 100, raw_stream
+		from ci_receipt_debts where delivery_guid = 'receipt-1'`, guid, raw)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("add receipt %s: %v", guid, err)
+	}
+}
+
+// uncoveredReceipt is how many rows of the uncovered receipts' view the receipt of guid has.
+func (rig *leaseRig) uncoveredReceipt(guid string) int {
+	rig.t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_receipt_uncovered where delivery_guid = $1`, guid).
+		Scan(&n); err != nil {
+		rig.t.Fatal(err)
+	}
+	return n
+}
+
+// A missed receipt is settled from an answer whose boundary is the read receipt's own sequence: a
+// copy stream purged through its last sequence answers a read with that sequence as its boundary.
+// A receipt of copy 2 holds a claim through its own sequence 2 and that answer, and receipt-1 of
+// copy 1 holds the claim with no answer, as the race leaves it. The next pass settles receipt-1 and
+// sends no read. The control: a pass that takes an answer only from a boundary above the read
+// receipt's own sequence leaves receipt-1 uncovered.
+func TestAPassSettlesAMissedReceiptFromAnAnswerAtTheReadReceiptsSequence(t *testing.T) {
+	t.Parallel()
+	rig := newLeaseRig(t, 1)
+	rig.addDebt("receipt-read", 2)
+	rig.setDebt("receipt-read", `claimed_through = 2, claimed_at = 'infinity', lease_through = 2, answered_through = 2`)
+	rig.setDebt("receipt-1", `claimed_through = 2, claimed_at = 'infinity', lease_through = 2`)
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("before the pass receipt-1 is uncovered %d times, want once", n)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if n := rig.uncoveredReceipt("receipt-1"); n != 0 {
+		t.Fatalf("after the pass receipt-1 is uncovered %d times, want none: the answer through 2 covers it", n)
+	}
+	if got := rig.github.taken(); got.reads+got.drops != 0 {
+		t.Errorf("the pass sent %d reads, want none", got.reads+got.drops)
+	}
+}
+
+// A mark a receipt copied when it was inserted is no answer for another receipt. receipt-1 of copy 1
+// holds a claim through 4 whose stored answer settled nothing, so its lease ended with no answer. A
+// receipt of copy 3 whose own delivery applied is marked answered through 3, and a later receipt of
+// copy 2 copied that mark and the claim through 4 when it was inserted. The next pass leaves
+// receipt-1 unsettled: no answer through 4 has applied. The control: a pass that takes any mark above
+// a receipt's own sequence for an answer settles receipt-1.
+func TestAPassSettlesNoReceiptFromAMarkAnotherReceiptCopied(t *testing.T) {
+	t.Parallel()
+	rig := newLeaseRig(t, 1)
+	rig.setDebt("receipt-1", `claimed_through = 4, claimed_at = 'infinity', lease_through = 4`)
+	rig.addDebt("receipt-own", 3)
+	rig.setDebt("receipt-own", `answered_through = 3`)
+	rig.addDebt("receipt-copy", 2)
+	rig.setDebt("receipt-copy", `claimed_through = 4, claimed_at = 'infinity', lease_through = 4, answered_through = 3`)
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("before the pass receipt-1 is uncovered %d times, want once", n)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("after the pass receipt-1 is uncovered %d times, want once: no answer through its claim's boundary"+
+			" has applied", n)
 	}
 }
 
