@@ -95,7 +95,7 @@ A run that outlasts the deadline fails the Job, so the apply fails without rolli
 The next run applies only the versions not yet recorded, because each migration is recorded as it completes.
 So each migration's schema change must fit in what is left of the deadline.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a leased background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
-An index build on a table larger than 64 MiB runs outside the run too: the run records the marked build as owed, and a background job of the serving processes builds it ([Background index builds](background-index-builds.md)).
+An index build on a table larger than 64 MiB runs outside the run too: the run records the marked build as owed, and a background job of the processes whose roles include `worker` builds it ([Background index builds](background-index-builds.md)).
 
 **Migrations require the public schema.**
 After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public` (`refuseAnotherSchema` in `store.go`).
@@ -156,6 +156,7 @@ Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f 
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
+A file that does not delete its version row from `schema_migrations` leaves the migration recorded, so no boot applies it again: to put it back, run its `.up.sql` by hand the same way.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no run builds the index again in the step.
@@ -270,7 +271,7 @@ So three statements run in a task of the store once the catalog reads the index 
 
 ## Background index builds
 
-An index of a marked build that the release path did not build is owed, and a background job of the serving processes builds it: [background-index-builds.md](background-index-builds.md) holds the owed set, the job and its key, how it gives way to a migration run, its failures, the overdue check, the declarations and the operator's view.
+An index of a marked build that the release path did not build is owed, and a background job of the processes whose roles include `worker` builds it: [background-index-builds.md](background-index-builds.md) holds the owed set, the job and its key, how it gives way to a migration run, its failures, the overdue check, the declarations and the operator's view.
 
 ## Rolling releases
 
@@ -627,7 +628,7 @@ So a row is counted once, by the walk or by a trigger.
 A statement whose changes would take a project's item count or one of its word counts below zero takes that route itself and does not fail: `search_word_counts_add` lists the project the same way in the statement's transaction, which holds the search items lock, applies none of the statement's changes to it, applies them to its other projects, records the relist on the project's row (`relists` one more, `relisted_word` the word it found wrong, or `''` for the item count) and raises a warning in Postgres's own log naming the project and the count, so a wrong count never stops the worker, and the `check` stays as the backstop.
 A recount by hand leaves `relists` and `relisted_word` as they are, so they count the projects that a statement relisted, since a warning in a log is no count a reader of the deployment can rely on.
 The walk names each such project it fills, with both: at WARN, in one line `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` as it begins or, for a relist while it runs, after its next batch, once for each growth of `relists` that the process has seen; and at its end in its `dispatch: the search word counts walk finished` line, as `relisted`.
-`api.RunSearchWordCountsFill` starts once the BM25 counts fill has returned, and walks under the lease `search-word-counts-fill` whenever a project is listed, looking every minute.
+`api.RunSearchWordCountsFill` walks under the lease `search-word-counts-fill` whenever a project is listed, looking every minute.
 On its first look that finds no project listed, at its start and again after each look that found one listed, it logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, the sum of every project's `relists`, read in one statement with the list (`Store.SearchWordCountsOwed`), so that one line says both that every project is filled and whether a statement has ever relisted one.
 
 **The file text table holds the text of each uploaded file's latest version.**

@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  Dispatch builds an index on a table larger than 64 MiB in a leased background job of the serving
-  processes, so no release waits for the build and none needs a hand step. `envoy-dispatch migrate`,
+  Dispatch builds an index on a table larger than 64 MiB in a leased background job, `owed index
+  build`, of the processes whose roles include `worker`, so no release waits for the build and none
+  needs a hand step; every role runs the `index build overdue check`. `envoy-dispatch migrate`,
   a start with the migrate step off and the operator's commands that migrate record such a marked
   build as owed and go on. They build a marked index of a smaller table in the step within one
   30-second budget that the run's builds share: a build the budget ends, and each later one of the

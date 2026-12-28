@@ -1,6 +1,6 @@
 # Background index builds
 
-**An index of a marked build that the release path did not build is owed, and a background job of the serving process builds it.**
+**An index of a marked build that the release path did not build is owed, and a background job of each process whose roles include `worker` builds it.**
 The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set or, in a test process, that set joined by the files of `store.WithExtraMigrations`, less those whose index `store.RetiredIndexes` retires, or `store.WithRetiredIndexes` in a test.
 Only retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
@@ -10,7 +10,8 @@ An index an operator built by hand is not owed where the catalog reads it as bui
 A marked build whose version is not recorded is not owed.
 
 **The job holds a key of its own and builds one index at a time, on one session.**
-`api.RunOwedIndexBuild` starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
+`api.RunOwedIndexBuild` runs as the `owed index build` job of a process whose roles include `worker` (`jobs` in `cmd/dispatch/roles.go`), which every process is where no roles are set.
+It starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
 Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
 Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the shared pool, and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.
 On that session alone it sets `application_name` to `store.IndexBuildApplication` (`dispatch-index-build`) and `statement_timeout` to 0, whatever the role's default, and it runs every build and every drop of the round there.
@@ -56,7 +57,7 @@ Any other failure, a lock timeout, a cancel and a broken connection among them, 
 The job knows an index by its schema and its name held apart (`store.IndexName`), so no quoted name that holds a dot stands for another.
 
 **Every process reports an index owed too long.**
-`api.RunIndexBuildOverdueCheck` reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`api.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
+`api.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`api.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
 At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`api.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
