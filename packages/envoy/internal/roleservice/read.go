@@ -56,9 +56,14 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
-	if answer != rolelease.Yes || r.page == nil {
-		return rolemailbox.Answer(answer)
+	switch rolelease.MaySee(record.Mentions, r.by, r.public(ctx)) {
+	case rolelease.No:
+		return rolemailbox.No
+	case rolelease.Unknown:
+		return rolemailbox.Unknown
+	}
+	if r.page == nil {
+		return rolemailbox.Yes
 	}
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
 		return r.passOver(ctx, c, err)

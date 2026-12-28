@@ -16,7 +16,7 @@ import (
 )
 
 // Answer is yes, no or unknown. The zero value is Unknown, so a value that nobody filled in decides
-// nothing. The order is that of the mailbox's Answer.
+// nothing.
 type Answer uint8
 
 const (
@@ -76,13 +76,8 @@ func (c Caller) sight() Visibility {
 	return Visibility{Known: true, Projects: distinct(c.Projects)}
 }
 
-func (c Caller) hearsHolders() Caller {
-	c.SeesAll = c.SeesAll || c.Kind != CallerSession
-	return c
-}
-
 func (c Caller) seesSession(h Holder) bool {
-	return c.SeesAll || h.Session == c.Session && c.Session != "" ||
+	return c.Kind != CallerSession || c.SeesAll || h.Session == c.Session && c.Session != "" ||
 		slices.ContainsFunc(h.Sees.Projects, func(project string) bool { return slices.Contains(c.Projects, project) })
 }
 

@@ -18,7 +18,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 
 The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves, and checks each against its caller.
 For a role of a group that it serves, it keeps the message in the role's mailbox and records what became of it.
-For every other role it passes the send on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message, and stores nothing of it.
+For a role of a group whose record names the listener's side it passes the send on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message, and stores nothing of it.
+For a role of a group that moves, or that has no record, the sender hears `unavailable`.
 Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
 
 A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
@@ -203,7 +204,7 @@ At a stop it takes no new one and answers each that runs.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out within `store.RoleClaimRepairBound`.
   No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 - `envoy-listener raise-holder-epochs` is the listener binary's one command besides serving (`cmd/listener/raise_holder_epochs.go`), read off its first argument before the listener's configuration is loaded. With the listener's own NATS settings (`NATS_URLS`, `ENVOY_MACHINE_ID`, its credential and, at an edge, `ENVOY_EDGE_PROJECTS`) it opens `envoy_roles` alone, creating no bucket and no stream, and gives each standing role claim a holder epoch above the one it carries (in `grant_id`'s prefix when prefixed, else in `holder_epoch` paired with `holder_epoch_grant_id`, rising above any carried `holder_epoch`), each in one write conditional on the claim it read (`store.Registry.RaiseHolderEpochs`). It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>`, and exits 0 only when `m`, `k` and `f` are 0, else 1, and 2 for bad arguments. It runs while no listener serves the bucket: after a restore of the role bucket and before any listener starts on it, so no epoch answered before the restore is answered again. A second run raises again, which is safe.
-- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which a recovery raises before the role service serves again, so a store restored from a backup cannot roll the generation back. No program reads this object yet, and the role service of `cmd/role-service` needs no such step
+- one Cloud Storage object outside the NATS store holds a role's holder generation (`rolegeneration`), which `envoy-infra roles generation` reads and raises. The role service of `cmd/role-service` takes its epoch from the clock and never reads this object, and no other program does
 
 ## Listener API
 
@@ -2792,7 +2793,7 @@ So the send route and the durable of every listener that decides one message sto
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`keyedEventID`).
+The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 A daemon that reads `notifications.legion.wake` alone, as every daemon does today, gets every wake.

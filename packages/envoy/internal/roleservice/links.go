@@ -88,7 +88,7 @@ func (e *Engine) linksOf(ctx context.Context, session string) ([]rolelease.Link,
 func (e *Engine) link(ctx context.Context, key string) (*rolelease.Link, uint64, error) {
 	record, err := e.stores.Links.Read(ctx, key)
 	if err != nil || !record.Found {
-		return nil, 0, err
+		return nil, record.Revision, err
 	}
 	link, err := rolelease.DecodeLink(key, record.Value)
 	return &link, record.Revision, e.decoded(err)

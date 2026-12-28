@@ -62,11 +62,11 @@ func (e *Engine) writeLink(ctx context.Context, link rolelease.Link) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	record, err := e.stores.Links.Read(ctx, link.Key())
+	_, revision, err := e.link(ctx, link.Key())
 	if err != nil {
 		return false, err
 	}
-	return e.stores.Links.Write(ctx, link.Key(), value, record.Revision)
+	return e.stores.Links.Write(ctx, link.Key(), value, revision)
 }
 
 func (e *Engine) outcome(ctx context.Context, copyID string) (*rolelease.Outcome, uint64, error) {

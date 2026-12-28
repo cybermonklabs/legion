@@ -221,6 +221,7 @@ The listener logs `listener role send does not wait for its role's kept messages
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch alone, and `successors` from a listener and from `catchup`.
+Behind the auth service neither a listener nor `catchup` hears the answer of `successors` yet, since the service's grant holds no publish into their inboxes.
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
 
@@ -230,6 +231,7 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | A daemon whose scope is not its row in `ENVOY_ROLE_TRUSTED_SCOPES`, or a Dispatch that states another scope than its one | `not_allowed` to a `read`, and an error in the log |
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
 | A role that a listener serves, or one that moves | `unavailable` with a wait of 5 seconds |
+| A claim of a role without a lease, less than 30 seconds after the noted loss of the leases | `unavailable` with a wait of 5 seconds |
 
 ## A suspended agent
 
@@ -350,10 +352,19 @@ Where the leader names an older one, every act on that role hears `unavailable`,
 2. If they go on under each server, none holds the newest lease any more.
    Delete the leases that the log names, and at once set `leases_lost_at` to the present time in both records of `envoy_role_groups`.
    Do this only while the leader names no older lease but those that you delete, since each process then forgets what it has seen.
-   The agents then claim their roles again.
+   The agents then claim their roles again, and get them from 30 seconds after that time on.
 
-A bucket of leases that somebody made anew needs the same note of the time.
-Until then each role that a process has seen in the old bucket is `unavailable`.
+When the bucket of the leases is lost as a whole:
+
+1. Note the time of the loss: set `leases_lost_at` to it in both records of `envoy_role_groups`.
+
+2. Wait 30 seconds.
+   A process can go by the old record for that long.
+   In a new bucket it could then give a role an epoch below the last one, and what the new holder does would count as an old holder's.
+
+3. Make the bucket again.
+
+Without the note each role that a process has seen in the old bucket is `unavailable`.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since the note of a deletion ends after one hour.
 

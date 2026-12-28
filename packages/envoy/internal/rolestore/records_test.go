@@ -234,14 +234,15 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"mail that makes room": {mail, "to make room", func(c *nats.StreamConfig) {
 			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false
 		}},
-		"mail with two copies on a subject": {mail, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"mail that a newer copy replaces":   {mail, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
-		"mail that can be rolled up":        {mail, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
-		"outcomes that never end":           {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
-		"outcomes that end after a day":     {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
-		"leases that keep two values":       {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"links whose markers never end":     {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = false }},
-		"groups without a roll-up":          {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = false }},
+		"mail with two copies on a subject":   {mail, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"mail that a newer copy replaces":     {mail, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
+		"mail that can be rolled up":          {mail, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail that stays only for a consumer": {mail, "retention", func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }},
+		"outcomes that never end":             {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
+		"outcomes that end after a day":       {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
+		"leases that keep two values":         {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"links whose markers never end":       {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = false }},
+		"groups without a roll-up":            {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = false }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := rolestoretest.Configs()[c.stream]

@@ -207,8 +207,8 @@ func (b *Box) Identity(ctx context.Context, of Name) (string, error) {
 	return b.Store.Identity(ctx, of)
 }
 
-// Put stores a copy once. A copy with the same id that is still there stays as it is, and that is a success if it can
-// be read. It is ErrTryAgain while a message that is no copy stands there, until Waiting has deleted it.
+// Put stores a copy once. A copy with the same id that is still there stays as it is, and that is a success if Find
+// reads it. It is ErrTryAgain while a message that is no copy stands there, until Waiting has deleted it.
 func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) error {
 	subject, err := subjectOf(to, id)
 	if err != nil {
@@ -228,8 +228,9 @@ func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, b
 	return nil
 }
 
-// Find reads the copy with this id. A caller asks before it refuses a message that may have been
-// stored already. It is ErrTryAgain while a message that is no copy stands there, as Put is.
+// Find reads the copy with this id, also one whose Note is an error, since its message is stored all the same. A
+// caller asks before it refuses a message that may have been stored already. It is ErrTryAgain while a message that
+// is no copy stands there, as Put is.
 func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 	subject, err := subjectOf(of, id)
 	if err != nil {
@@ -525,14 +526,22 @@ func (b *Box) end(ctx context.Context, e Ender, subject string, c Copy, how End)
 }
 
 // Expire ends each copy of a mailbox that has reached MaxAge: it tells the sender, notes the gap,
-// then deletes. It goes on after a copy that fails, and returns the first error at the end. A copy
-// that the store or its owner cannot read stays and counts as unreadable: nobody knows whom to tell.
+// then deletes. It reads no copy that the box remembers as younger. It goes on after a copy that fails,
+// and returns the first error at the end. A copy that the store or its owner cannot read stays and counts
+// as unreadable: nobody knows whom to tell.
 func (b *Box) Expire(ctx context.Context, of Name, e Ender) (ended, unreadable int, err error) {
 	subjects, err := b.Store.Subjects(ctx, of)
 	if err != nil {
 		return 0, 0, err
 	}
 	now := b.Now()
+	b.mu.Lock()
+	subjects = slices.DeleteFunc(subjects, func(subject string) bool {
+		_, id, _ := Parse(subject)
+		m, known := b.known[of][id]
+		return known && !b.due(time.Unix(0, m.first), now)
+	})
+	b.mu.Unlock()
 	for _, subject := range subjects {
 		c, failed := b.Store.Read(ctx, subject)
 		if failed == nil && b.due(c.First, now) {

@@ -168,6 +168,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"it could not be placed", sending(t, atWork, fromSession, func(in *rolelease.SendInput) { in.Copy.Placed = false }), "stored", "", true, true},
 		{"it was answered before", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"})), "delivered", "", false, false},
 		{"it was refused before", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "refused", "unclaimed", false, false},
+		{"it was refused before, and its copy lies in the mailbox", sending(t, away, fromDaemon, alreadyThere, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1"})), "stored", "", false, true},
 		{"it was answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0"})), "stored", "", true, true},
 		{"a daemon's, just after the leases were lost", sending(t, lost(300*time.Second-1), fromDaemon), "unavailable", "", false, false},
 		{"a daemon's, one live window after that", sending(t, lost(300*time.Second), fromDaemon), "refused", "unclaimed", false, true},

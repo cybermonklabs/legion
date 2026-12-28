@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -68,26 +69,31 @@ func TestWhatASendIsAnswered(t *testing.T) {
 }
 
 func TestAnAnswerOfTheServerIsNeverTheCopyOfASend(t *testing.T) {
-	for _, mode := range []string{rolelease.ModeOrdinary, rolelease.ModeConnectedOnly} {
+	for _, row := range []struct {
+		mode, want string
+		copies     int
+	}{
+		{rolelease.ModeOrdinary, rolelease.SendStored, 1},
+		{rolelease.ModeConnectedOnly, rolelease.SendRefused, 0},
+	} {
 		s := plainScene(t)
-		ask := func(ask *roleservice.SendRequest) { ask.Mode = mode }
+		ask := func(ask *roleservice.SendRequest) { ask.Mode = row.mode }
 		role := rolelease.Role{Project: "ACME", Name: "reviewer"}
 		from := rolelease.Sender{Kind: rolelease.CallerSession, Session: sender.Session}
 		s.world.Mail.Aim(role.Mailbox() + "." + rolelease.CopyID(from, "m-1", role))
 		if got := s.send(sender, "m-1", ask); got.Result != rolelease.SendUnavailable {
-			t.Errorf("a send in the mode %s whose copy is not there = %+v, want unavailable", mode, got)
+			t.Errorf("a send in the mode %s whose copy is not there = %+v, want unavailable", row.mode, got)
 		}
 		if err := s.engine.Pass(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]string{rolelease.ModeOrdinary: rolelease.SendStored, rolelease.ModeConnectedOnly: rolelease.SendRefused}[mode]
-		if got := s.send(sender, "m-1", ask); got.Result != want {
-			t.Errorf("the same send after the pass = %+v, want %s", got, want)
+		if got := s.send(sender, "m-1", ask); got.Result != row.want {
+			t.Errorf("the same send after the pass = %+v, want %s", got, row.want)
 		}
 		a := agent(sessionA)
 		s.holds(a)
-		if s.read(a); len(s.copies) != map[string]int{rolelease.SendStored: 1}[want] {
-			t.Errorf("a send that heard %s left %+v", want, s.copies)
+		if s.read(a); len(s.copies) != row.copies {
+			t.Errorf("a send that heard %s left %+v", row.want, s.copies)
 		}
 	}
 }
@@ -135,6 +141,36 @@ func TestASendThatWasStoredIsNeverRefused(t *testing.T) {
 	s.release(agent(sessionA), native.RoleReleaseModeRelease)
 	if got := s.send(daemon, "m-1", nil); got.Result != rolelease.SendStored || waiting(t, s) != 1 {
 		t.Errorf("its repeat to the role that is free now = %+v with %d copies, want stored and one", got, waiting(t, s))
+	}
+}
+
+// The first try finds no holder, and its refusal lands between the second one's store and its outcome.
+func TestARefusedTryHidesNoMessageThatAnotherTryStored(t *testing.T) {
+	s := plainScene(t)
+	beforeItsOutcome := func(then func(land func() error) error) *roleservice.Engine {
+		var reached bool
+		return s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+			if call.Name != "Outcomes.Write" || reached {
+				return do()
+			}
+			reached = true
+			return then(do)
+		}))
+	}
+	var second roleservice.SendAnswer
+	s.engine = beforeItsOutcome(func(refusal func() error) error {
+		var landed error
+		s.holds(agent(sessionA))
+		s.engine = beforeItsOutcome(func(outcome func() error) error { landed = refusal(); return outcome() })
+		second = s.send(daemon, "m-1", nil)
+		delete(s.sent, "m-1")
+		return landed
+	})
+	first := s.send(daemon, "m-1", nil)
+	delete(s.sent, "m-1")
+	third := s.send(daemon, "m-1", nil)
+	if first.Result != rolelease.SendRefused || second.Result != rolelease.SendDelivered || third.Result != rolelease.SendDelivered || waiting(t, s) != 1 {
+		t.Errorf("the two tries hear %+v and %+v, and the next one %+v, with %d copies; want one refused, two delivered, and one copy", first, second, third, waiting(t, s))
 	}
 }
 

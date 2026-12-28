@@ -28,18 +28,25 @@ type ClaimDecision struct {
 	DropKey bool
 }
 
-// Claim decides one claim. To the session that a key of a suspended role names, the role has no lease:
-// its claim always wins, with an epoch above the key's. A hard claim rests on no presence and on no
-// mark. A soft one that rests on something unknown is unavailable. A claim of the holder's own session
-// goes by its presence alone: the session knows by itself that it is back. A soft claim wins against a
-// live holder in one case: a process began a new session, and names its last one, of the same principal,
-// as the one that it replaces. A process without an id counts as the same one there, as the listener
-// counts it.
+// lossWait is longer than two clocks can differ of which each is right to within clocksApart.
+const lossWait = 30 * time.Second
+
+// Claim decides one claim. For lossWait after a loss of the leases, a role without a lease goes to nobody:
+// the clock may still be behind that of an epoch from before. To the session that a key of a suspended role
+// names, the role has no lease: its claim always wins, with an epoch above the key's. A hard claim rests on
+// no presence and on no mark. A soft one that rests on something unknown is unavailable. A claim of the
+// holder's own session goes by its presence alone: the session knows by itself that it is back. A soft claim
+// wins against a live holder in one case: a process began a new session, and names its last one, of the same
+// principal, as the one that it replaces. A process without an id counts as the same one there, as the
+// listener counts it.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
 		return ClaimDecision{Answer: native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}}
 	case Unknown:
+		return claimLater()
+	}
+	if in.Lease.None() && in.Now.Sub(in.LeasesLostAt) < lossWait {
 		return claimLater()
 	}
 	held := in.Held()

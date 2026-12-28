@@ -62,7 +62,6 @@ func ReadHolder(f Facts, by Caller, public Public) native.RoleLeaseRead {
 	if by.Kind != CallerSession && f.justLost() {
 		none = later
 	}
-	by = by.hearsHolders()
 	switch {
 	case h.Holds == No && f.Lease.None(), h.ByKey && h.Holder.Session == by.Session:
 		return none

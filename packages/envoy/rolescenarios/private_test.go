@@ -81,7 +81,9 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := a.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultDone || r.inMailbox() != 1 {
 		t.Errorf("a receipt for a copy that its holder may not see hears %s and leaves %d copies", got, r.inMailbox())
 	}
-	a.takes(pushed)
+	if n := a.takes(pushed); n != 1 {
+		t.Errorf("%d pushes come from a send of a private event and one of a public event, want 1", n)
+	}
 	r.pass()
 	if n := a.takes(pushed); n != 0 {
 		t.Errorf("%d pushes tell the holder of a message that it may not see", n)

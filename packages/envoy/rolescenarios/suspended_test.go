@@ -27,6 +27,7 @@ import (
 
 const (
 	liveWindow = 300 * time.Second
+	lossWait   = 30 * time.Second
 	soft, hard = native.RoleClaimModeSoft, native.RoleClaimModeHard
 	marksStore = "KV_" + native.MarksBucket
 	linksStore = "KV_" + bus.RoleSuccessionBucket

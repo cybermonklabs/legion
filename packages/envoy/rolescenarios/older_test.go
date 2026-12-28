@@ -170,6 +170,7 @@ func TestAnOlderLeaseIsNotBelieved(t *testing.T) {
 		if got := holder.triesToRead(0); got.Result != native.RoleCatchupResultClaimAgain {
 			t.Errorf("the older lease is deleted and the time noted: the holder reads and hears %+v", got)
 		}
+		r.clock.Pass(lossWait)
 		if got := holder.triesToClaim(soft); got.Result != native.RoleClaimResultHeld {
 			t.Errorf("the older lease is deleted and the time noted: the holder claims again and hears %+v", got)
 		}
@@ -235,6 +236,7 @@ func TestAnOlderLeaseIsNotBelieved(t *testing.T) {
 		a.nobodyKnows("the leases are gone, after a change of connections", other)
 		r.notesALoss()
 		r.pass()
+		r.clock.Pass(lossWait)
 		if got := a.triesToClaim(soft); got.Result != native.RoleClaimResultHeld {
 			t.Fatalf("the loss is noted: the agent claims again and hears %+v", got)
 		}

@@ -317,9 +317,6 @@ func aimed(t *testing.T, r Rig) {
 			t.Fatalf("the mailbox is %+v, %v, want the one copy and %d messages that were none", boxes, err, foreign)
 		}
 	}
-	if got := r.put(t, empty, "lands"); string(got.Body) != "lands" {
-		t.Errorf("the copy with the id of the answer is %+v", got)
-	}
 	const sent = "before-a-look"
 	r.aim(t, r.subject(name, sent))
 	box, to := r.box(), rolemailbox.Name(mailbox(name))

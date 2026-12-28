@@ -38,9 +38,10 @@ func (e *Engine) Run(ctx context.Context) {
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, answers the suspend marks, and cleans up once an hour. The marks are read before the
-// leases: a claim that comes after that read finds the mark by itself. An error at one role stops nothing
-// at another, and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
+// the leases, answers the suspend marks, and cleans up if no engine of the process did so within the hour.
+// The marks are read before the leases: a claim that comes after that read finds the mark by itself. An
+// error at one role stops nothing at another, and is returned at the end: the pass was not whole then. An
+// engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
@@ -55,8 +56,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 		e.signals.heldBack(marks, held)
 		err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
 	}
-	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
-		e.tidied = now
+	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}
 	if err == nil {

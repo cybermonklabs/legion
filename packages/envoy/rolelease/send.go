@@ -75,7 +75,7 @@ type SendDecision struct {
 // refused.
 func Send(in SendInput) SendDecision {
 	var answer SendAnswer
-	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox
+	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case Unknown:
 		return SendDecision{Answer: sendLater()}
@@ -156,7 +156,7 @@ func (in SendInput) answerHolder(held Held) *AnswerHolder {
 	if held.Holds != Yes {
 		return nil
 	}
-	h := in.tell(held, in.By.hearsHolders())
+	h := in.tell(held, in.By)
 	if h == nil {
 		return nil
 	}

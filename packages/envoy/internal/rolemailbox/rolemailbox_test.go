@@ -279,6 +279,37 @@ func (w *watched) reads() string {
 	return read
 }
 
+func TestExpireReadsOnlyWhatCanBeDue(t *testing.T) {
+	t.Parallel()
+	f := newFixture()
+	store := f.watch()
+	expire := func(step, read string, ended, unreadable int) {
+		t.Helper()
+		o := &owner{still: func(rolemailbox.ID) bool { return true }}
+		gotEnded, gotUnreadable, err := f.Expire(t.Context(), inbox, o)
+		if got := store.reads(); err != nil || got != read || gotEnded != ended || gotUnreadable != unreadable {
+			t.Errorf("%s: read %q, ended %d, unreadable %d, %v; want %q, %d and %d", step, got, gotEnded, gotUnreadable, err, read, ended, unreadable)
+		}
+	}
+	f.put(t, inbox, "old", "x")
+	f.now = f.now.Add(time.Nanosecond)
+	for _, id := range strings.Fields(numbered(1, 50)) {
+		f.put(t, inbox, rolemailbox.ID(id), "x")
+	}
+	if _, err := f.Waiting(t.Context(), inbox); err != nil {
+		t.Fatal(err)
+	}
+	store.reads()
+	f.now = f.now.Add(maxAge - time.Nanosecond)
+	expire("one of 51 is due", "old", 1, 0)
+	f.put(t, inbox, "broken", "x")
+	f.put(t, inbox, "new", "x")
+	f.breakCopy(inbox, "broken")
+	for range 2 {
+		expire("one that cannot be read, and one that nobody has looked at", "broken new", 0, 1)
+	}
+}
+
 func TestWaiting(t *testing.T) {
 	t.Parallel()
 	f := newFixture()

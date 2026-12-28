@@ -451,7 +451,7 @@ type answeredEpoch struct {
 
 type message struct {
 	id                         string
-	began                      time.Time
+	stored                     time.Time
 	accepted, refused, settled bool
 	handled, told, excused     bool
 }
@@ -527,6 +527,12 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 			err := do()
 			if after := r.holder(role); after != before {
 				r.taken(h.act, role, after)
+			}
+			return err
+		case "Mail.Put":
+			err := do()
+			if _, id, _ := rolemailbox.Parse(call.Key); err == nil {
+				r.messageOf(string(id)).stored = r.world.Now()
 			}
 			return err
 		case "Links.Delete":
@@ -1010,7 +1016,7 @@ func (r *orders) send() {
 	i := slices.IndexFunc(r.messages, func(m *message) bool { return !m.settled })
 	if i < 0 {
 		i = len(r.messages)
-		r.messages = append(r.messages, &message{id: fmt.Sprintf("message-%03d", i), began: r.world.Now()})
+		r.messages = append(r.messages, &message{id: fmt.Sprintf("message-%03d", i)})
 	}
 	m := r.messages[i]
 	envelope := fmt.Sprintf(`{"event_id":"e","source":"agent","source_event_id":"e","topic":"notifications.role.%s","dedupe_key":%q,"issued_at":1,"payload_summary":"s","payload":"p","trace_id":"t"}`, orderRole.Name, m.id)
@@ -1151,8 +1157,8 @@ func (r *orders) hear() {
 				continue
 			}
 			m.told = true
-			if age := r.world.Now().Sub(m.began); !strings.Contains(body, "refused") && age < 72*time.Hour-10*time.Second {
-				r.fail("%s ended by its age %v after it was sent", m.id, age)
+			if age := r.world.Now().Sub(m.stored); !strings.Contains(body, "refused") && age < 72*time.Hour {
+				r.fail("%s ended by its age %v after it was stored", m.id, age)
 			}
 		}
 	}

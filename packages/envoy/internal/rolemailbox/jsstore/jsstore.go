@@ -210,6 +210,7 @@ type config struct {
 	MaxMsgsPerSubject    int64             `json:"max_msgs_per_subject"`
 	DiscardNewPerSubject bool              `json:"discard_new_per_subject"`
 	AllowRollup          bool              `json:"allow_rollup_hdrs"`
+	Retention            string            `json:"retention"`
 }
 
 var errUnfit = errors.New("the stream cannot hold role mail")
@@ -231,6 +232,8 @@ func (s *stream) judge(c config) error {
 		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", errUnfit, s.name)
 	case c.AllowRollup:
 		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", errUnfit, s.name)
+	case c.Retention != "limits":
+		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", errUnfit, s.name, c.Retention)
 	}
 	return nil
 }

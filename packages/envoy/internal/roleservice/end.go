@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -92,8 +93,13 @@ type dispatchNotice struct {
 }
 
 func (e ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelease.Notice) ([]byte, error) {
+	text := native.StatedEnvelope(c.Body)
+	if text == nil {
+		// An older release can have stored a text that this one does not take, and its sender is told all the same.
+		text = c.Body
+	}
 	var item contracts.Envelope
-	if err := json.Unmarshal(c.Body, &item); err != nil {
+	if err := json.Unmarshal(text, &item); err != nil {
 		return nil, fmt.Errorf("%w: the text of copy %s: %w", rolemailbox.ErrUnreadable, c.ID, err)
 	}
 	now := e.now()

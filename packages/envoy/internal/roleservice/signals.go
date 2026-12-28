@@ -2,6 +2,7 @@ package roleservice
 
 import (
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -16,8 +17,10 @@ const (
 
 var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListener: "listener", SideService: "service"}
 
-// Signals are the series of the role service, which its engines share.
+// Signals are what the engines of one process share: the series of the role service, and when one of them
+// last cleaned up.
 type Signals struct {
+	tidied                  atomic.Int64
 	wholePass, marksRead    *metrics.FloatGauge
 	unreadable              *metrics.FloatGauge
 	oldest, suspended, live *metrics.FloatGauge
@@ -81,6 +84,11 @@ func (s *Signals) UnreadableRecord() {
 	if s != nil {
 		s.unreadableRecords.Inc()
 	}
+}
+
+func (s *Signals) tidyIsDue(now time.Time) bool {
+	last := s.tidied.Load()
+	return now.Sub(time.Unix(0, last)) >= tidyEvery && s.tidied.CompareAndSwap(last, now.UnixNano())
 }
 
 func (s *Signals) sideOf(group string, side Side) {

@@ -38,6 +38,9 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 			item.SourceSession, item.DedupeKey, item.PayloadSummary = sender.Session, "publish.m-1", "the text of publish.m-1"
 		})
 	}
+	otherSpelling := func(ask *roleservice.SendRequest) {
+		ask.Envelope = append(bytes.TrimSuffix(ask.Envelope, []byte("}")), `,"Event_id":"other","Dedupe_key":"other"}`...)
+	}
 	at := start.UnixMilli()
 	for _, row := range []struct {
 		public  rolelease.Answer
@@ -50,7 +53,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		{rolelease.No, sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{rolelease.Unknown, sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
 		{rolelease.Yes, operator, forSession, "notifications.envoy.notice._.ses_sender", letter},
-		{rolelease.Yes, dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
+		{rolelease.Yes, dispatch, otherSpelling, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			type notice struct {
 				bus.KeptCopyExpiry
 				FinalReason string `json:"final_reason"`
