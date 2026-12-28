@@ -34,7 +34,8 @@ server, whichever server it is. S3 bucket names are unique across the whole part
 
 The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
 `ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
-back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+back to. `psql` reads that password from the task's environment, so its arguments do not hold it.
+On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
 verifies the server against the RDS roots of the endpoint's own region, which the component writes
 into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
@@ -42,8 +43,9 @@ database's writer endpoint (`<name>.global-<id>.global.…`), which names no reg
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
 The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
-region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
-without certificate verification.
+region's roots before connecting. They read the secret's `database_url_without_password` and get its
+`password` as `PGPASSWORD`, so no client's arguments hold the password. `databaseTls: "require"`
+keeps their connections encrypted without certificate verification.
 An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
 `/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
@@ -54,12 +56,69 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+Dispatch connects to `natsUrl` with no NATS credential. With `ownReplyInbox`, the task gets the
+component's name, `<N>`, as `ENVOY_MACHINE_ID`, the machine id Dispatch runs as. An image that reads
+the variable then takes the replies to its outbox's sends under an inbox of its own,
+`_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below). Before you turn the input on, let the NATS
+server grant Dispatch's connection that inbox, in the one entry below. Without the grant, the server
+refuses the subscription, no new Dispatch task behind a load balancer becomes healthy, and a new
+process sends nothing. Without the variable, such an image starts, takes those replies under `_INBOX.`, and
+sends one publish at a time, with no fast batch, and `/healthz` reports `outbox_one_at_a_time` true.
+
+Behind a load balancer, one step comes before a rollback of the image, on a stream that allows fast batches
+(`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running service, and wait until no task
+with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each. Dispatch then sends one publish at a time while the two builds take turns
+at the outbox.
+
+With `ownReplyInbox`, the component refuses, naming
+`name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
+one that holds a wildcard (`*`, `>`), a space, a percent sign, a double quote, a character that does
+not print, such as a control character or U+200B, or a byte that is not UTF-8, and one whose durable
+name, `listener-<N>`, is over NATS's 255-byte limit. In `<inbox>`, `<N>` is spelled as the listener spells a machine id in its NATS names (each `.`, `/` or `\` written
+as `%` and two hex digits). A NATS server that grants Dispatch's connection by hand, such as an
+`aws:NatsService` `authorization` whose `noAuthUser` Dispatch becomes, must let it subscribe
+`_INBOX_envoy.dispatch.<N>.>` (`natsgrant.ReplyRoot + ".dispatch." + <N> + ".>"`, the row of
+Dispatch's own grant) as that one `.>` entry. While `ENVOY_MACHINE_ID` is unset, the inbox is one
+under `_INBOX.`, so the grant must hold `_INBOX.>` as one entry instead. Under `noAuthUser`, every client connecting without
+a credential shares Dispatch's grant, its inbox included. Dispatch confirms its inbox with a subscription to
+all of it, `<inbox>.>`, and under a grant that refuses that subscription from the start, Dispatch's
+`/healthz` and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`)
+and Dispatch sends no event. A grant withdrawn from a Dispatch it has confirmed stops its events and
+leaves both at `200`: Dispatch then writes one line at `ERROR`, `dispatch outbox: the server refused
+the outbox's inbox`. A grant split into
+`<inbox>.*` and `<inbox>.*.>` admits every reply the outbox takes, but nats-server 2.15.4, the
+hub's version, refuses `<inbox>.>` under it: it checks a subscription against the allow list as
+a filter, and neither entry covers all of `<inbox>.>`. nats-server 2.10 reads the subscription's
+`>` as a literal token, which `<inbox>.*` covers, so the same grant passes there. On 2.15.4 that
+refusal names a grant of the wrong shape, not a missing row: write the one `.>` entry.
+The grant's `subscribe.deny` must hold no entry that overlaps `<inbox>.>`: nats-server 2.15.4
+refuses a subscription for a deny only where the deny covers all of it, so a deny of part of the
+inbox lets `<inbox>.>` through, and Dispatch serves while that deny can still refuse a reply
+subscription or drop the stream's answers to its sends.
+
+Behind a `listener`, the target group checks `/healthz`, and the service keeps ECS's rolling
+defaults (a maximum of 200% and a minimum of 100% healthy), so the earlier task serves until a new
+one passes the check, and while NATS is up a release whose grant lacks that inbox never replaces
+it. A task started while NATS is down has sent no subscription and passes the check, so during an
+outage the deploy order is the only guard.
+ECS replaces a task that fails the check once the service's 120-second grace period has passed, so
+such a release keeps failing; the apply fails when its 15-minute wait for a steady service ends,
+and `<N>-unhealthy-targets` pages.
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so a refused inbox, the database and NATS never fail it, and a NATS that
+is down or unreachable fails neither check.
+On a tailnet there is no target group, and the service stops the earlier task before it starts
+the new one, so no check can hold a release back: the NATS server must grant Dispatch's inbox
+before a release of Dispatch that takes it rolls out, or the new task serves with an outbox that
+sends nothing until the grant does.
+
 ### Inputs
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
@@ -286,6 +345,11 @@ Before a later major upgrade, stop all Dispatch processes.
 While the server still loads the library, run `DROP EXTENSION pg_textsearch CASCADE` in Dispatch's database.
 Only then attach the default parameter group and perform the required restart and upgrade.
 After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
+
+### Backup and restore
+
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
 
 ### Moving an existing deployment onto it
 

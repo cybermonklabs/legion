@@ -73,6 +73,12 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 			event, _, _ := projectDocumentAnswer(t, rig, role)
 			return event, nil
 		}},
+		{name: "a person's unsubscribe request", role: "kept-again-unsubscribe", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
+			seedIssue(t, rig.database, "T-1", new("role:"+role))
+			request := unsubscribeEvent("subscription.remove_requested", alice, nil)
+			request.IssueKey = new("T-1")
+			return appendEvent(t, rig.database, rig.broker, request).ID, nil
+		}},
 		{name: "an answer that names a role", role: "kept-again-answer", seed: func(t *testing.T, rig *roleRig, role string) (int64, map[string]string) {
 			seedIssue(t, rig.database, "T-1", nil)
 			asker := model.Actor{Kind: "session", ID: "session-asker"}
