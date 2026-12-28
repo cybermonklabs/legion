@@ -12,9 +12,12 @@ import (
 
 const since = "2026-12-28T18:00:00Z"
 
-var writers = []string{topology.ByPerson, topology.ByBackup, topology.ByCompare, topology.ByHold, topology.ByNewDisk, topology.ByRecovery}
+var servers = []string{"envoy-nats-0", "envoy-nats-1", "envoy-nats-2", "envoy-nats-accounts-0", "envoy-nats-accounts-1", "envoy-nats-accounts-2"}
+
+var writers = []string{"person", "backup", "compare", "hold", "new-disk", "recovery"}
 
 func TestStopsRestarts(t *testing.T) {
+	t.Parallel()
 	const marked = `{"by":"backup","since":"` + since + `","stores":["ENVOY_NOTIFICATIONS"],"explained":{"envoy-nats-1":3}}`
 	for name, c := range map[string]struct {
 		data    map[string]string
@@ -52,7 +55,7 @@ func TestStopsRestarts(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reasons, err := topology.StopsRestarts(c.data)
+			reasons, err := topology.StopsRestarts(c.data, servers)
 			if !slices.Equal(reasons, c.reasons) {
 				t.Errorf("reasons %q, want %q", reasons, c.reasons)
 			}
@@ -67,7 +70,7 @@ func TestStopsRestarts(t *testing.T) {
 		})
 	}
 	for _, by := range writers {
-		reasons, err := topology.StopsRestarts(map[string]string{"entry": `{"by":"` + by + `","since":"` + since + `"}`})
+		reasons, err := topology.StopsRestarts(map[string]string{"entry": `{"by":"` + by + `","since":"` + since + `"}`}, servers)
 		if want := []string{"entry: " + by + " since " + since}; err != nil || !slices.Equal(reasons, want) {
 			t.Errorf("an entry of %s gives %q and %v, want %q", by, reasons, err, want)
 		}
@@ -75,6 +78,7 @@ func TestStopsRestarts(t *testing.T) {
 }
 
 func TestReadLackingEntryRefuses(t *testing.T) {
+	t.Parallel()
 	for name, value := range map[string]string{
 		"no value":                          "",
 		"no object":                         `"envoy-nats-1"`,
@@ -97,42 +101,44 @@ func TestReadLackingEntryRefuses(t *testing.T) {
 		"a mark that gives less than none":  `{"since":"` + since + `","stores":["S"],"explained":{"envoy-nats-1":-1}}`,
 		"a mark that gives a part of a one": `{"since":"` + since + `","stores":["S"],"explained":{"envoy-nats-1":0.5}}`,
 	} {
-		if entry, err := topology.ReadLackingEntry(value); err == nil {
+		if entry, err := topology.ReadLackingEntry(value, servers); err == nil {
 			t.Errorf("%s: %s reads as %+v", name, value, entry)
 		}
 	}
 }
 
 func TestWriteLackingEntryWritesWhatItReads(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 28, 18, 0, 0, 0, time.UTC)
 	for _, entry := range []topology.LackingEntry{
-		{By: topology.ByNewDisk, Since: at, Server: "envoy-nats-2", Note: "its disk logged a failed sync"},
-		{By: topology.ByBackup, Since: at, Stores: []string{"ENVOY_NOTIFICATIONS"}, Explained: map[string]uint64{"envoy-nats-0": 0, "envoy-nats-accounts-1": 7}},
+		{By: "new-disk", Since: at, Server: "envoy-nats-2", Note: "its disk logged a failed sync"},
+		{By: "backup", Since: at, Stores: []string{"ENVOY_NOTIFICATIONS"}, Explained: map[string]uint64{"envoy-nats-0": 0, "envoy-nats-accounts-1": 7}},
 	} {
-		value, err := topology.WriteLackingEntry(entry)
+		value, err := topology.WriteLackingEntry(entry, servers)
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := topology.ReadLackingEntry(value)
+		read, err := topology.ReadLackingEntry(value, servers)
 		if err != nil || !reflect.DeepEqual(read, entry) {
 			t.Errorf("%s reads as %+v (%v), want %+v", value, read, err, entry)
 		}
 	}
 	for name, entry := range map[string]topology.LackingEntry{
 		"no writer":                  {Since: at},
-		"no time":                    {By: topology.ByHold},
-		"an unknown server":          {By: topology.ByHold, Since: at, Server: "envoy-nats"},
-		"a mark that breaks its row": {By: topology.ByBackup, Since: at, Explained: map[string]uint64{"envoy-nats-0": 1}},
+		"no time":                    {By: "hold"},
+		"an unknown server":          {By: "hold", Since: at, Server: "envoy-nats"},
+		"a mark that breaks its row": {By: "backup", Since: at, Explained: map[string]uint64{"envoy-nats-0": 1}},
 	} {
-		if value, err := topology.WriteLackingEntry(entry); err == nil {
+		if value, err := topology.WriteLackingEntry(entry, servers); err == nil {
 			t.Errorf("%s is written as %s", name, value)
 		}
 	}
 }
 
 func TestComparisonMayEnd(t *testing.T) {
+	t.Parallel()
 	for _, by := range append(slices.Clone(writers), "", "deploy") {
-		want := by != topology.ByPerson && by != topology.ByRecovery && slices.Contains(writers, by)
+		want := by != "person" && by != "recovery" && slices.Contains(writers, by)
 		for name, c := range map[string]struct {
 			entry topology.LackingEntry
 			want  bool
@@ -140,6 +146,7 @@ func TestComparisonMayEnd(t *testing.T) {
 			"a server":                     {topology.LackingEntry{By: by, Server: "envoy-nats-1"}, want},
 			"a store":                      {topology.LackingEntry{By: by, Stores: []string{"ENVOY_MAILBOXES"}}, want},
 			"neither a server nor a store": {topology.LackingEntry{By: by}, false},
+			"a store, marked as explained": {topology.LackingEntry{By: by, Stores: []string{"ENVOY_NOTIFICATIONS"}, Explained: map[string]uint64{"envoy-nats-1": 3}}, false},
 		} {
 			if got := topology.ComparisonMayEnd(c.entry); got != c.want {
 				t.Errorf("a comparison may end an entry of %q that names %s: %t, want %t", by, name, got, c.want)
