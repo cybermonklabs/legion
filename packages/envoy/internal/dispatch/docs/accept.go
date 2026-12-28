@@ -70,7 +70,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		if code {
 			return next, nil
 		}
-		base, err := parseFragmentAsBase(with, opensDocument(tree, match.From))
+		base, err := parseFragmentAsBase(with, opensDocument(tree, match.From), nil)
 		if err != nil {
 			return nil, err
 		}
