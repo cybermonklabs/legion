@@ -419,8 +419,10 @@ The parent then gets one card with the subagent's name, each sender and what the
 Later mail for the address reaches the parent in short cards.
 Mail that comes in the first 30 seconds after the end shares one card at the end of that time, because the listener can hold a refused message back that long.
 Once no mail has come for 60 seconds, the plugin takes the address out of the registration, and the listener answers a send to it with 404.
+A subagent that comes back to work ends the count.
+One that comes back later takes its address back, and with it the mail its parent has not been told.
 A text the card had to cut is whole in the session file, in an `envoy-ended-subagent-mail` entry.
-After a restart the plugin keeps the addresses of the subagents that ran before it until their waiting mail has reached the parent the same way, by address, since their names are not recorded.
+After a restart the plugin keeps the addresses of the subagents that ran before it until each comes back, or until its waiting mail has reached the parent the same way, by address, since their names are not recorded.
 
 `envoy_publish` uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a

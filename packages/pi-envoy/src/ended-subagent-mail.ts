@@ -8,13 +8,10 @@ import { encode } from "@toon-format/toon";
 
 export const ENDED_SUBAGENT_MAIL_ENTRY = "envoy-ended-subagent-mail";
 
-export const SUBAGENT_LIMIT_MS = 30_000;
+const SUBAGENT_LIMIT_MS = 30_000;
 
-/** The listener waits up to this long before it sends a refused message again. An edge listener has
- *  only 16 messages out at once, refused ones included, so until then new mail can come one by one. */
 const LISTENER_WAIT_MS = 30_000;
 
-/** A shorter time without mail does not show that none waits at the listener. */
 const QUIET_MS = 2 * LISTENER_WAIT_MS;
 
 const GATHER_MS = 1_000;
@@ -53,12 +50,9 @@ export function subagentMessage(
 
 function cut(text: string, most: number): string {
   if (text.length <= most) return text;
-  // A model request with half a surrogate pair in it is refused.
   return `${text.slice(0, Math.max(0, most - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
-/** The longest text that lets all of them fit in `chars`, where short ones leave their room to the
- *  long ones. */
 function longestText(messages: readonly SubagentMessage[], chars: number): number {
   const lengths = messages.map(({ text }) => text.length).sort((a, b) => a - b);
   let left = chars;
@@ -114,29 +108,35 @@ export function endedSubagentNotice(mail: {
 
 export interface EndedSubagentMailHost {
   sessionFile(): string | undefined;
-  /** Resolves true once the notice stands in the conversation and its messages are recorded as
-   *  delivered, and false when it will not stand. */
   tell(notice: EndedSubagentNotice, messages: readonly SubagentMessage[]): Promise<boolean>;
   delivered(identity: DedupeIdentity): boolean;
-  /** The open subscription a registration of this session feeds, by identity. */
   reader(): object | undefined;
   release(topic: string): void;
 }
 
-/** One subagent address's mail that no conversation has yet. */
-export interface SubagentMail {
+export interface SubagentDelivery {
+  readonly topic: string;
+  readonly name: string;
+  readonly message: SubagentMessage;
+  readonly subagent:
+    | { readonly wake: () => Promise<void>; readonly write: () => Promise<void> }
+    | undefined;
+  readonly sessionOpen: () => boolean;
+  readonly failed: (error: unknown) => void;
+  readonly taken: () => void;
+  readonly refuse: () => void;
+}
+
+interface SubagentMail {
   readonly topic: string;
   readonly name: string;
   readonly waiting: Map<string, SubagentMessage>;
-  readonly held: Map<string, (() => void)[]>;
+  readonly held: Map<string, SubagentDelivery[]>;
   ended: boolean;
   told: boolean;
-  /** Until this `performance.now()` a message refused before the end can still be at the listener. */
   refusedUntil: number;
-  /** Deliveries an open subagent has taken and not yet written. */
   writing: number;
-  /** The address ends when the last of them fails. */
-  due: boolean;
+  endsOnceWritten: boolean;
   step: "limit" | "gather" | "telling" | "quiet" | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -144,8 +144,8 @@ export interface SubagentMail {
 export class EndedSubagentMail {
   readonly #host: EndedSubagentMailHost;
   readonly #mail = new Map<string, SubagentMail>();
-  /** Mail of an address whose subagent came back while its parent was being told. */
-  readonly #leaving = new Set<SubagentMail>();
+  readonly #toldAfterReturn = new Set<SubagentMail>();
+  readonly #writtenAfterClose = new Set<string>();
 
   constructor(host: EndedSubagentMailHost) {
     this.#host = host;
@@ -155,58 +155,34 @@ export class EndedSubagentMail {
     return this.#mail.get(topic)?.ended === true;
   }
 
-  arrived(topic: string, name: string, message: SubagentMessage): SubagentMail {
-    const mail = this.#mailOf(topic, name);
-    mail.waiting.set(message.key, message);
-    return mail;
-  }
-
-  async write(
-    mail: SubagentMail,
-    message: SubagentMessage,
-    deliver: () => void | Promise<void>
-  ): Promise<void> {
-    mail.writing += 1;
-    try {
-      await deliver();
-    } finally {
-      mail.writing -= 1;
-    }
-    mail.waiting.delete(message.key);
-    mail.due = false;
-    this.#stop(mail);
-    if (mail.waiting.size === 0 && this.#mail.get(mail.topic) === mail) {
-      this.#mail.delete(mail.topic);
-    }
-  }
-
-  failed(mail: SubagentMail): void {
-    if (mail.due) this.#endOnceWritten(mail);
-    else if (!mail.ended && mail.step === undefined) {
-      this.#arm(mail, "limit", SUBAGENT_LIMIT_MS, () => this.#endOnceWritten(mail));
-    }
-  }
-
-  /** Keeps a message of an ended address for the next notice; `done` answers its frame. */
-  hold(mail: SubagentMail, message: SubagentMessage, done: () => void): void {
-    if (this.#host.delivered(message.identity)) {
-      mail.waiting.delete(message.key);
-      done();
+  async deliver(delivery: SubagentDelivery): Promise<void> {
+    const { topic, name, subagent } = delivery;
+    if (this.#notForSubagent(delivery)) return;
+    if (subagent === undefined) {
+      this.end(topic, name);
+      this.#hold(this.#mailOf(topic, name), delivery);
       return;
     }
-    mail.waiting.set(message.key, message);
-    mail.held.set(message.key, [...(mail.held.get(message.key) ?? []), done]);
-    this.#gather(mail);
+    this.#record(delivery);
+    try {
+      await subagent.wake();
+      if (!delivery.sessionOpen()) {
+        delivery.refuse();
+        return;
+      }
+      if (this.#notForSubagent(delivery)) return;
+      await this.#write(delivery, subagent.write);
+    } catch (error) {
+      this.#failed(delivery, error);
+      return;
+    }
+    delivery.taken();
   }
 
-  /** Ends the address without its limit, for a subagent known to be gone. */
-  end(topic: string, name: string): SubagentMail {
-    const mail = this.#mailOf(topic, name);
-    this.#endOnceWritten(mail);
-    return mail;
+  end(topic: string, name: string): void {
+    this.#endOnceWritten(this.#mailOf(topic, name));
   }
 
-  /** Whether the address still has mail to tell, which releases it once that is told. */
   endsWithMail(topic: string): boolean {
     const mail = this.#mail.get(topic);
     if (mail === undefined || mail.waiting.size === 0) return false;
@@ -216,20 +192,32 @@ export class EndedSubagentMail {
 
   back(topic: string): void {
     const mail = this.#mail.get(topic);
-    if (mail?.ended !== true) return;
+    if (mail === undefined) return;
+    if (!mail.ended) {
+      mail.endsOnceWritten = false;
+      this.#stop(mail);
+      return;
+    }
     this.#mail.delete(topic);
-    if (mail.waiting.size === 0) this.#stop(mail);
-    else this.#leaving.add(mail);
+    if (mail.step === "telling") {
+      this.#toldAfterReturn.add(mail);
+      return;
+    }
+    this.#stop(mail);
+    if (mail.waiting.size === 0) return;
+    const { waiting } = this.#mailOf(topic, mail.name);
+    for (const [key, message] of mail.waiting) waiting.set(key, message);
+    for (const { refuse } of [...mail.held.values()].flat()) refuse();
   }
 
   clear(): void {
-    for (const mail of [...this.#mail.values(), ...this.#leaving]) {
+    for (const mail of [...this.#mail.values(), ...this.#toldAfterReturn]) {
       this.#stop(mail);
       mail.waiting.clear();
       mail.held.clear();
     }
     this.#mail.clear();
-    this.#leaving.clear();
+    this.#toldAfterReturn.clear();
   }
 
   #mailOf(topic: string, name: string): SubagentMail {
@@ -244,7 +232,7 @@ export class EndedSubagentMail {
         told: false,
         refusedUntil: 0,
         writing: 0,
-        due: false,
+        endsOnceWritten: false,
         step: undefined,
         timer: undefined,
       };
@@ -253,10 +241,96 @@ export class EndedSubagentMail {
     return mail;
   }
 
+  #record({ topic, name, message }: SubagentDelivery): SubagentMail {
+    const mail = this.#mailOf(topic, name);
+    mail.waiting.set(message.key, message);
+    return mail;
+  }
+
+  #delivered({ key, identity }: SubagentMessage): boolean {
+    return this.#writtenAfterClose.has(key) || this.#host.delivered(identity);
+  }
+
+  #notForSubagent(delivery: SubagentDelivery): boolean {
+    const { topic, message } = delivery;
+    if (this.#delivered(message)) {
+      this.#forget(topic, message.key);
+      delivery.taken();
+      return true;
+    }
+    const own = this.#mail.get(topic);
+    const mail =
+      own?.ended === true
+        ? own
+        : [...this.#toldAfterReturn].find(
+            (told) =>
+              told.topic === topic && told.step === "telling" && told.waiting.has(message.key)
+          );
+    if (mail === undefined) return false;
+    this.#hold(mail, delivery);
+    return true;
+  }
+
+  async #write(delivery: SubagentDelivery, write: () => Promise<void>): Promise<void> {
+    const { topic, message } = delivery;
+    const mail = this.#record(delivery);
+    mail.writing += 1;
+    try {
+      await write();
+    } finally {
+      mail.writing -= 1;
+    }
+    if (!delivery.sessionOpen()) {
+      this.#writtenAfterClose.add(message.key);
+      return;
+    }
+    mail.endsOnceWritten = false;
+    this.#stop(mail);
+    this.#forget(topic, message.key);
+  }
+
+  #failed(delivery: SubagentDelivery, error: unknown): void {
+    if (!delivery.sessionOpen()) {
+      delivery.refuse();
+      return;
+    }
+    delivery.failed(error);
+    if (this.#notForSubagent(delivery)) return;
+    const mail = this.#record(delivery);
+    if (mail.endsOnceWritten) this.#endOnceWritten(mail);
+    else if (mail.step === undefined) {
+      this.#arm(mail, "limit", SUBAGENT_LIMIT_MS, () => this.#endOnceWritten(mail));
+    }
+    if (mail.ended) this.#hold(mail, delivery);
+    else delivery.refuse();
+  }
+
+  #forget(topic: string, key: string): void {
+    const mail = this.#mail.get(topic);
+    if (mail === undefined) return;
+    mail.waiting.delete(key);
+    if (mail.ended || mail.waiting.size > 0) return;
+    this.#stop(mail);
+    this.#mail.delete(topic);
+  }
+
+  #hold(mail: SubagentMail, delivery: SubagentDelivery): void {
+    const { key } = delivery.message;
+    mail.waiting.set(key, delivery.message);
+    mail.held.set(key, [...(mail.held.get(key) ?? []), delivery]);
+    this.#gather(mail);
+  }
+
+  #answer(mail: SubagentMail, { key }: SubagentMessage): void {
+    mail.waiting.delete(key);
+    for (const { taken } of mail.held.get(key) ?? []) taken();
+    mail.held.delete(key);
+  }
+
   #endOnceWritten(mail: SubagentMail): void {
     if (mail.ended) return;
-    mail.due = mail.writing > 0;
-    if (mail.due) return;
+    mail.endsOnceWritten = mail.writing > 0;
+    if (mail.endsOnceWritten) return;
     mail.ended = true;
     mail.refusedUntil = performance.now() + LISTENER_WAIT_MS;
     if (mail.waiting.size > 0) void this.#tell(mail);
@@ -274,26 +348,26 @@ export class EndedSubagentMail {
   async #tell(mail: SubagentMail): Promise<void> {
     this.#stop(mail);
     mail.step = "telling";
-    const messages = [...mail.waiting.values()];
-    const notice = endedSubagentNotice({
-      subagent: mail.name,
-      messages,
-      told: mail.told,
-      sessionFile: this.#host.sessionFile(),
-    });
-    const stands = await this.#host.tell(notice, messages);
-    if (stands) {
-      mail.told = true;
-      for (const { key } of messages) {
-        mail.waiting.delete(key);
-        for (const done of mail.held.get(key) ?? []) done();
-        mail.held.delete(key);
-      }
+    for (const message of mail.waiting.values()) {
+      if (this.#delivered(message)) this.#answer(mail, message);
     }
+    const messages = [...mail.waiting.values()];
+    let stands = true;
+    if (messages.length > 0) {
+      const notice = endedSubagentNotice({
+        subagent: mail.name,
+        messages,
+        told: mail.told,
+        sessionFile: this.#host.sessionFile(),
+      });
+      stands = await this.#host.tell(notice, messages);
+      mail.told ||= stands;
+    }
+    if (stands) for (const message of messages) this.#answer(mail, message);
     mail.step = undefined;
     if (mail.waiting.size > 0) this.#gather(mail, stands ? undefined : SUBAGENT_LIMIT_MS);
     else if (this.#mail.get(mail.topic) === mail) this.#awaitQuiet(mail);
-    else this.#leaving.delete(mail);
+    else this.#toldAfterReturn.delete(mail);
   }
 
   #awaitQuiet(mail: SubagentMail): void {

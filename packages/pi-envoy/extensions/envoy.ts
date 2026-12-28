@@ -209,6 +209,7 @@ import {
   mergeInterestSources,
   type SubscribeResult,
   taskSubagentAddress,
+  taskSubagentParts,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
 import {
@@ -3096,8 +3097,8 @@ type ControllerRequestsPart = ReturnType<typeof installControllerRequests>;
 interface DirectSubagent {
   target: SubagentTopicTarget | undefined;
   readonly childID: string;
-  readonly agentID: string | undefined;
-  readonly sessionFile: string | null | undefined;
+  agentID: string | undefined;
+  sessionFile: string | null | undefined;
   opening: Promise<string | undefined> | undefined;
 }
 
@@ -4830,63 +4831,52 @@ function installDelivery(
     rendered: RenderInboundResult,
     message: SubagentMessage
   ): Promise<void> => {
-    const taken = (): void => {
-      frame.done();
-      if (relayOpen(owner)) owner.delivery.persist();
-    };
-    if (ledger?.delivered(message.identity) === true) {
-      taken();
-      return;
-    }
     const address = topic.slice(legacyAgentSubject("").length);
     const route = directSubagents.get(topic);
-    if (route === undefined) {
-      subagentMail.hold(subagentMail.end(topic, address), message, taken);
-      return;
-    }
-    const mail = subagentMail.arrived(topic, route.agentID ?? address, message);
-    try {
-      if (!mail.ended && route.target === undefined && route.agentID !== undefined) {
-        const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
-        if (parentSessionFile !== undefined) {
+    await subagentMail.deliver({
+      topic,
+      name: route?.agentID ?? address,
+      message,
+      subagent: route && {
+        wake: async () => {
+          if (route.target !== undefined || route.agentID === undefined) return;
+          const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
+          if (parentSessionFile === undefined) return;
           await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
           if (route.target === undefined && relayOpen(owner)) {
             reattachWorkerDirectReplyTarget(route.childID, recordOwner);
           }
-        }
-      }
-      if (!relayOpen(owner)) {
-        frame.nak(closedRelayRefusal());
-        return;
-      }
-      if (!mail.ended) {
-        const target = route.target;
-        if (target === undefined || !target.open()) {
-          throw new Error("the task subagent could not take its direct Envoy message");
-        }
-        await subagentMail.write(mail, message, () => target.deliver(frame, rendered));
-        await ledger?.recordDeliveredFor(owner.sessionID, message.identity);
-        taken();
-        return;
-      }
-    } catch (error) {
-      if (!relayOpen(owner)) {
-        frame.nak(closedRelayRefusal());
-        return;
-      }
-      if (frame.delivered === 1) {
+        },
+        write: async () => {
+          if (route.target === undefined || !route.target.open()) {
+            throw new Error("the task subagent could not take its direct Envoy message");
+          }
+          await route.target.deliver(frame, rendered);
+          await ledger?.recordDeliveredFor(owner.sessionID, message.identity);
+        },
+      },
+      sessionOpen: () => relayOpen(owner),
+      failed: (error) => {
+        if (frame.delivered !== 1) return;
         logger.warn("envoy: a task subagent could not take its direct Envoy message", {
           subject: topic,
           error: messageFor(error),
         });
-      }
-      subagentMail.failed(mail);
-      if (!mail.ended) {
-        frame.nak();
-        return;
-      }
-    }
-    subagentMail.hold(mail, message, taken);
+      },
+      taken: () => {
+        frame.done();
+        if (!relayOpen(owner)) return;
+        try {
+          owner.delivery.persist();
+        } catch (error) {
+          logger.warn(
+            "envoy: the place after a task subagent's message was not saved; the next message saves it",
+            { error: messageFor(error) }
+          );
+        }
+      },
+      refuse: () => frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal()),
+    });
   };
 
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
@@ -5025,14 +5015,15 @@ function installDelivery(
     const restored = consumerSnapshot(entries, id);
     if (restored !== undefined) delivery.restore(restored);
     persistedFollows = JSON.stringify(delivery.snapshot().follows);
+    const agentPrefix = legacyAgentSubject("");
     for (const topic of Object.keys(restored?.follows ?? {})) {
-      const childID = topic.slice(topic.lastIndexOf("~") + 1);
-      const address = taskSubagentAddress(id, childID);
-      if (address === undefined || topic !== legacyAgentSubject(address)) continue;
-      if (directSubagents.has(topic)) continue;
+      if (!topic.startsWith(agentPrefix) || directSubagents.has(topic)) continue;
+      const address = topic.slice(agentPrefix.length);
+      const parts = taskSubagentParts(address);
+      if (parts?.parent !== id) continue;
       directSubagents.set(topic, {
         target: undefined,
-        childID,
+        childID: parts.child,
         agentID: undefined,
         sessionFile: undefined,
         opening: undefined,
@@ -8122,9 +8113,13 @@ function installSubagentRelays(
       const child = directSubagents.get(topic);
       if (child === undefined) return;
       child.target = target;
-      // A route restored after a restart names no agent to wake once this one parks, so it stays
-      // ended until the subagent registers its address again.
-      if (child.agentID !== undefined) subagentMail.back(topic);
+      if (child.agentID === undefined) {
+        const ref = subagentRef(childID);
+        child.agentID = ref?.id;
+        child.sessionFile = ref?.sessionFile;
+        if (ref !== undefined) watchDirectSubagents(vars.sessionID);
+      }
+      subagentMail.back(topic);
     },
     detachDirect: async (target, childID) => {
       const parentID = vars.sessionID;

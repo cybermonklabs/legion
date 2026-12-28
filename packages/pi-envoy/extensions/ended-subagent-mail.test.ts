@@ -8,6 +8,7 @@ import type { PiApi } from "@legion/pi-shared/pi-types";
 import { type TestAgentRef, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
+import { CONSUMER_STATE_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -249,6 +250,9 @@ async function startParent(
       throw new Error(LOST_HISTORY);
     },
     diesAtWrite: false,
+    refusesCards: false,
+    refusesPlaces: false,
+    turn: Promise.resolve(),
   };
   const entries = () => [...prior, ...fixture.entries, ...written];
   const notices = () => cards.map((card) => NoticeCard.parse(decode(card)).envoy);
@@ -272,21 +276,30 @@ async function startParent(
         await state.wake();
       },
     },
+    appendEntry: (customType: string, data: unknown) => {
+      if (state.refusesPlaces && customType === CONSUMER_STATE_ENTRY) {
+        throw new Error("the session file takes no entry");
+      }
+      fixture.pi.appendEntry(customType, data);
+    },
     sendMessage: (message: SentMessage) => {
       const { content, customType, display, details } = message;
-      setImmediate(() => {
-        written.push({ type: "custom_message", customType, content, display, details });
-        // The other text is the prompt that wakes an idle session to read a card.
-        if (content.startsWith("envoy:")) {
-          cards.push(content);
-          listener.events.push("card");
-        }
-        if (state.diesAtWrite) return;
-        void fixture.handlers.get("message_end")?.(
-          { message: { role: "custom", customType, content, display, details, timestamp: 1 } },
-          context
-        );
-      });
+      const isCard = content.startsWith("envoy:");
+      if (isCard && state.refusesCards) throw new Error("the session takes no card");
+      void state.turn.then(() =>
+        setImmediate(() => {
+          written.push({ type: "custom_message", customType, content, display, details });
+          if (isCard) {
+            cards.push(content);
+            listener.events.push("card");
+          }
+          if (state.diesAtWrite) return;
+          void fixture.handlers.get("message_end")?.(
+            { message: { role: "custom", customType, content, display, details, timestamp: 1 } },
+            context
+          );
+        })
+      );
     },
   } as unknown as PiApi);
   const stop = rowSessionShutdown(fixture, context);
@@ -747,6 +760,188 @@ describe("mail for a task subagent that has ended", () => {
       expect(back.got[0]).toContain("second");
       expect(parent.texts()).toEqual(["first"]);
       expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a subagent that comes back within the limit with no mail in between keeps its address and gets its message",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(20_000, 500);
+      expect(parent.wakes).toHaveLength(5);
+
+      const back = await parent.startChild();
+      await clock.steps(180_000, 1_000);
+      expect(parent.cards).toEqual([]);
+      expect(back.got).toHaveLength(1);
+      expect(back.got[0]).toContain("are you there?");
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a subagent that comes back after a restart of its parent keeps its address, and is woken there once it parks",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const first = await parkedSubagent(clock, listener, files);
+      const left = await first.end("killed");
+      testAgentRoster().splice(0);
+      const second = await startParent(clock, listener, files, left);
+
+      const back = await second.startChild();
+      await clock.steps(180_000, 1_000);
+      expect(listener.registered()).toBe(true);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(1_000, 500);
+      expect(back.got).toHaveLength(1);
+
+      await back.end("parked");
+      let woken: Awaited<ReturnType<typeof second.startChild>> | undefined;
+      second.state.wake = async () => {
+        woken ??= await second.startChild();
+      };
+      listener.send("ses_peer", "and now?");
+      await clock.steps(180_000, 1_000);
+      expect(second.wakes).toEqual(["Scout"]);
+      expect(woken?.got).toHaveLength(1);
+      expect(second.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1, 2]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "mail that waited over a restart of the parent goes to its subagent when that comes back before the notice",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const first = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(10_000, 500);
+      const left = await first.end("killed");
+      testAgentRoster().splice(0);
+      const second = await startParent(clock, listener, files, left);
+      await clock.steps(10_000, 500);
+      expect(second.cards).toEqual([]);
+
+      const back = await second.startChild();
+      await clock.steps(180_000, 1_000);
+      expect(second.cards).toEqual([]);
+      expect(back.got).toHaveLength(1);
+      expect(back.got[0]).toContain("are you there?");
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a subagent keeps its address when the session file takes no entry after a good write",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const child = await parent.startChild();
+      expect(await child.address()).toBe(ADDRESS);
+      parent.state.refusesPlaces = true;
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(1);
+      parent.state.refusesPlaces = false;
+
+      await clock.steps(180_000, 1_000);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(parent.cards).toEqual([]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "later mail still reaches the parent when the session file takes no entry after a notice",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "first");
+      await clock.steps(62_000, 500);
+      parent.state.refusesPlaces = true;
+      listener.send("ses_peer", "second");
+      await clock.steps(3_000, 500);
+      expect(parent.texts()).toEqual(["first", "second"]);
+      parent.state.refusesPlaces = false;
+
+      listener.send("ses_peer", "third");
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(["first", "second", "third"]);
+      expect(settledSeqs(listener)).toEqual([1, 2, 3]);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
+  test(
+    "a message goes to its subagent alone when that comes back after a notice that failed",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      parent.state.refusesCards = true;
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(30_500, 500);
+      expect(settledSeqs(listener)).toEqual([]);
+
+      const back = await parent.startChild();
+      parent.state.refusesCards = false;
+      await clock.steps(180_000, 1_000);
+      expect(back.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message goes to the parent alone when its subagent comes back while the notice waits for the parent's turn",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await parkedSubagent(clock, listener, files);
+      const turn = Promise.withResolvers<void>();
+      parent.state.turn = turn.promise;
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(30_500, 500);
+      const back = await parent.startChild();
+      await clock.steps(10_000, 500);
+      expect(parent.cards).toEqual([]);
+
+      turn.resolve();
+      await clock.steps(180_000, 1_000);
+      expect(parent.texts()).toEqual(["are you there?"]);
+      expect(back.got).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+      listener.send("ses_peer", "and now?");
+      await clock.steps(1_000, 500);
+      expect(back.got).toHaveLength(1);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "a message its subagent wrote during a session switch is not told to the parent later",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const writing = Promise.withResolvers<void>();
+      const child = await parent.startChild({ write: () => writing.promise });
+      expect(await child.address()).toBe(ADDRESS);
+      listener.send("ses_peer", "take your time");
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(1);
+
+      await parent.switchTo(otherSession(files), "new");
+      writing.resolve();
+      await clock.steps(1_000, 500);
+      await parent.switchTo(parent.context, "resume");
+      await clock.steps(180_000, 1_000);
+      expect(child.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
     })
   );
 
