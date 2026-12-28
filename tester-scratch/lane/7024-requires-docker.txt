@@ -1,0 +1,14 @@
+//bazel/go/testdata/wrapped:docker_part_test
+//bazel/go/testdata/wrapped:docker_service_test
+//bazel/go/testdata/wrapped:docker_shared_service_part_test
+//bazel/go/testdata/wrapped:docker_test
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_readable_driver_dsn
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_readable_driver_gateway_token
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_readable_driver_model_key
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_readable_executor_boot_token
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_readable_executor_dsn
+//packages/daemon/internal/agentsession/auditcontrols:control_audit_tool_runs_as_pane_user
+//packages/daemon/internal/agentsession/e2e:e2e_tooluser_files_test
+//packages/daemon/internal/agentsession/e2e:e2e_tooluser_test
+//packages/daemon/internal/agentsession/executor:executor_test
+//scripts:dispatch_compose_credential_live_test

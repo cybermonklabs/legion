@@ -1,0 +1,8 @@
+//packages/claude-envoy:bun_test_codex_working_copy
+//packages/daemon/cmd/legion:codex_child_shell_test
+//packages/daemon/internal/runtime/sandbox:sandbox_retained_role_init_test
+//packages/dispatch:e2e_chromium_bus
+//packages/dispatch:e2e_embedder
+//packages/envoy/natslayout:natslayout_conforacle_test
+//packages/pi-legion:bun_test_judge_docker
+//packages/pi-legion:bun_test_visible_world
