@@ -41,7 +41,7 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 		return value
 	}
 	start, end := bound(lower), bound(upper)
-	var matching []workflowRun
+	matching := []workflowRun{}
 	for _, run := range runs {
 		if run.CreatedAt.Before(start) || run.CreatedAt.After(end) {
 			continue
@@ -61,7 +61,11 @@ func serveCappedGoalRuns(t *testing.T, w http.ResponseWriter, r *http.Request, r
 	from := min((page-1)*100, available)
 	through := min(from+100, available)
 	if through < available {
-		w.Header().Set("Link", fmt.Sprintf(`<https://api.example/runs?page=%d>; rel="next"`, page+1))
+		next := *r.URL
+		q := next.Query()
+		q.Set("page", strconv.Itoa(page+1))
+		next.RawQuery = q.Encode()
+		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s>; rel="next"`, r.Host, next.RequestURI()))
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(matching), "workflow_runs": matching[from:through]}); err != nil {
 		t.Error(err)

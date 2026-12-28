@@ -144,7 +144,8 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           notes="$RUNNER_TEMP/release-notes"
-          plans='{}'
+          targets=$(.github/scripts/release-push.sh legion-targets)
+          plans=$(jq -cn --arg targets "$targets" '{legion_targets: ($targets | split("\n"))}')
           record_plan() {
             local family=$1 result entry
             shift
@@ -159,15 +160,7 @@ jobs:
           plan_family() {
             local family=$1 prefix=$2 package=$3 raw
             local -a args=()
-            raw=$(jq -er --arg f "$family" '
-              (.[$f] | select(type == "object")) as $e
-              | $e.npm as $npm
-              | $e.patch_paths as $patch
-              | ($e.paths | select(type == "array" and length > 0)) as $paths
-              | select(($npm | type == "array") and ($patch | type == "array"))
-              | [($npm[] | "--npm", .), ($patch[] | "--patch-path", .), "--", $paths[]]
-              | select(all(type == "string" and length > 0 and (contains("\n") | not))) | .[]
-            ' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+            raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
             mapfile -t args <<< "$raw"
             record_plan "$family" .github/scripts/release-plan.sh "$prefix" "$package" "$notes/$family/release-notes.md" "${args[@]}"
           }
