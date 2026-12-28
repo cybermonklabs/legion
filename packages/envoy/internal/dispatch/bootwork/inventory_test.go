@@ -69,6 +69,8 @@ var bootOut = map[string]string{
 		"it records (internal/dispatch/texttreefill/texttreefill.go, cmd/dispatch/startup_database.go)",
 	"ensureTextTreePartitionAtBoot: store.EnsureTextTreePartition": "makes the display tree partition of this build's version before a step-off process serves; where it fails, " +
 		"the first store at that version makes the partition and the display tree fill repairs a pending one (cmd/dispatch/startup_database.go, internal/dispatch/store/text_tree_partitions.go)",
+	"releasePasses[taskRunStartsReleasePass].Run: store.FillReadableTaskRunStarts":   releasePass("the release pass that fills the task run starts of the stored document versions"),
+	"releasePasses[taskRunStartsReleasePass].Run: readiness.RecordPassReceipt":       releasePass("the receipt the task run starts release pass records once it is done"),
 	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":           releasePass("the release pass that fills artifact_version_counts"),
 	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":       releasePass("the receipt the version counts release pass records once it is done"),
 	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                 releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
@@ -363,15 +365,19 @@ var tablesOut = map[string]string{
 	"github_snippet_files":          schemaState("repository-file cache filled by requested GitHub reads", "20261208235619_github_snippet_authority.up.sql"),
 	"github_snippet_refs":           schemaState("repository-reference cache filled by requested GitHub reads", "20261208235619_github_snippet_authority.up.sql"),
 	"going_events":                  schemaState("saved answer-stream events, retained with their going request", "20261105152945_going_requests.up.sql"),
+	"going_plan_landings": schemaState("the landing or refusal of each command-bar plan row, which the route that changes Dispatch commits in its own transaction, kept with its run "+
+		"(internal/dispatch/goingplan/execution_store.go)", "20261222210429_going_plan_execution.up.sql"),
 	"going_plan_rows": schemaState("saved proposal rows committed with their command-bar plan, not changes a worker applies; they are retained until the run's retention sweep deletes "+
 		"them by cascade (internal/dispatch/goingplan/store.go, internal/dispatch/goingrun/interaction.go)", "20261222194500_going_plans.up.sql"),
 	"going_plans": schemaState("saved command-bar proposals, which KeepPlan writes in a request and reads back on a repeat, not a boot queue; their run's retention sweep deletes them "+
 		"by cascade (internal/dispatch/goingplan/store.go, internal/dispatch/goingrun/interaction.go)", "20261222194500_going_plans.up.sql"),
 	"going_request_posts": schemaState("posts already produced by a going request", "20261110224508_post_corrections.up.sql"),
-	"going_requests":      schemaState("user model requests with expiry times, not boot work", "20261105152945_going_requests.up.sql"),
-	"going_run_events":    schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
-	"going_run_grants":    schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
-	"going_run_steps":     schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_request_sources": schemaState("the search hits a short answer's run gives its model, written before its first call and read by each replay of its stream "+
+		"(internal/dispatch/api/going_card_sources.go)", "20261224032541_going_request_sources.up.sql"),
+	"going_requests":   schemaState("user model requests with expiry times, not boot work", "20261105152945_going_requests.up.sql"),
+	"going_run_events": schemaState("a command-bar run's saved events, kept with their run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_grants": schemaState("the credential that authorized each command-bar run, kept with its run", "20261222141900_going_run_tables.up.sql"),
+	"going_run_steps":  schemaState("a command-bar run's saved steps, kept with their run", "20261222141900_going_run_tables.up.sql"),
 	"going_runs": "the command-bar runs people asked for, which no loop of this build claims; the maintenance sweep stops an abandoned one and deletes those past retention " +
 		"(internal/dispatch/api/maintenance.go)",
 	"graph_backfill_horizon": "the event-log horizon an operator's backfill-graph-store command began at, from which the block index's cursor starts; no server loop writes it " +
