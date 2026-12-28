@@ -742,8 +742,9 @@ func driveReadPart(t *testing.T) {
 	part := testPartOf(t, driveParts, driveReadTests())
 	all, drives := drivenRows(t, readWritesNothing)
 	seconds := readRowSeconds(t, driveSecondsPath)
+	logUnusedSeconds(t, driveSecondsPath, seconds, all)
 	dealt := driveDeal(all, seconds)
-	if problems := dealProblems(driveSecondsPath, all, dealt, seconds, driveLaneName); len(problems) != 0 {
+	if problems := dealProblems(all, dealt, driveLaneName); len(problems) != 0 {
 		t.Fatalf("the deal of the table's %d read rows to the worlds of the %d parts: %s", len(all), driveParts, strings.Join(problems, "; "))
 	}
 	named := driveRowsNamed(t, drives)
@@ -787,9 +788,11 @@ func driveReadPart(t *testing.T) {
 					world.precheck(t)
 					tally := driveTally{writes: map[string]int{}}
 					for _, name := range lanes[first] {
+						started := time.Now()
 						t.Run(name, func(t *testing.T) {
 							world.driveRead(t, name, drives[name], &tally)
 						})
+						logRowSeconds(t, driveSecondsPath, name, time.Since(started))
 					}
 					done()
 					tail := world.tracer.window(t, "after the part's last row", driveCalibrationWindow, rowsDriven.Wait)

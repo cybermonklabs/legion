@@ -459,11 +459,22 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool
 	child := f.seen
 	child.issue = seenChild
 	routes := f.rig.served.routes()
+	// timed is the row the walk is in and since when, so each row's seconds run to the next
+	// row's start, whichever way the row ends (logRowSeconds).
+	var timed string
+	var timedSince time.Time
+	logTimed := func() {
+		if timed != "" {
+			logRowSeconds(t, sightSecondsPath, timed, time.Since(timedSince))
+		}
+	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if !mine[name] {
 			continue
 		}
+		logTimed()
+		timed, timedSince = name, time.Now()
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
@@ -607,6 +618,7 @@ func walkSightPart(t *testing.T, walk *sightWalk, part int, mine map[string]bool
 			}
 		}
 	}
+	logTimed()
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
 	return sightWalkTally{walked: walked, hooks: hooks, blind: blind, unheld: unheld, unwalkedReports: reportPaths}
 }
@@ -742,8 +754,9 @@ func holdSightWalkPart(t *testing.T) {
 		names[at] = route.Method + " " + route.Pattern
 	}
 	seconds := readRowSeconds(t, sightSecondsPath)
+	logUnusedSeconds(t, sightSecondsPath, seconds, names)
 	dealt := sightWalkDeal(names, routes, seconds)
-	if problems := dealProblems(sightSecondsPath, names, dealt, seconds, sightPartName); len(problems) != 0 {
+	if problems := dealProblems(names, dealt, sightPartName); len(problems) != 0 {
 		t.Fatalf("the deal of the %d rows the server lists to the %d parts: %s", len(names), sightWalkParts, strings.Join(problems, "; "))
 	}
 	if problem := sightHeaviestShares(dealt, seconds); problem != "" {

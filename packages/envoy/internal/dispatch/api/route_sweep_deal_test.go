@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The read drive and the sight walk deal their rows by measured seconds, so no part waits on a
@@ -18,9 +19,53 @@ import (
 // heaviest row first, each to the lane that holds the fewest seconds so far. A row heavier than a
 // lane's even share of the rest stays alone in its lane. A row the file does not list weighs the
 // median of the rows it lists, so a new row is dealt without a fresh measurement. dealProblems
-// holds a deal to its list of rows: each row in exactly one lane, no lane empty or holding a row
-// of no list, and each row the file lists one of the list's rows, so no measured second weighs
-// nothing. TestTheRouteSweepDealsNameWhatTheyMissOrRepeat plants each of these faults.
+// holds a deal to its list of rows: each row in exactly one lane, and no lane empty or holding a
+// row of no list. A row the file lists that is no row of the list, such as a deleted route,
+// weighs nothing and is only logged (logUnusedSeconds): the weights balance the parts, and the
+// deal checks what each part covers. TestTheRouteSweepDealsNameWhatTheyMissOrRepeat plants each
+// of these faults.
+//
+// With DISPATCH_ROUTE_SWEEP_SECONDS set, each part logs each row's seconds (logRowSeconds), so
+// this writes both seconds files again, run from this directory (only the ratios between rows
+// deal them, so a local run serves; the files hold the median of several hosted runs):
+//
+//	DISPATCH_ROUTE_SWEEP_SECONDS=1 go test . -count=1 -v -run '^(TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter|TestTheMountedServerHoldsAHiddenViewerOnEveryRow)Part[0-9]+$' | awk -F'\t' '/route sweep seconds\t/ { if (!seen[$2]++) print "row\tseconds" > $2; print $3 "\t" $4 > $2 }'
+
+// routeSweepSecondsVariable turns on logRowSeconds.
+const routeSweepSecondsVariable = "DISPATCH_ROUTE_SWEEP_SECONDS"
+
+// logRowSeconds logs, where DISPATCH_ROUTE_SWEEP_SECONDS is set, the seconds a row took, in the
+// line the regeneration command above reads: its seconds file, the row and its seconds.
+func logRowSeconds(t *testing.T, path, row string, took time.Duration) {
+	t.Helper()
+	if os.Getenv(routeSweepSecondsVariable) != "" {
+		t.Logf("route sweep seconds\t%s\t%s\t%.3f", path, row, max(took.Seconds(), 0.001))
+	}
+}
+
+// logUnusedSeconds logs each row the seconds file at path lists that is none of rows: its seconds
+// weigh no row, so the file is stale there and the deal is no less whole.
+func logUnusedSeconds(t *testing.T, path string, seconds rowSeconds, rows []string) {
+	t.Helper()
+	for _, row := range unusedSeconds(seconds, rows) {
+		t.Logf("%s lists %s, which is no row of the list, so its seconds weigh no row; write the file again (route_sweep_deal_test.go says how)", path, row)
+	}
+}
+
+// unusedSeconds is the rows seconds lists that are none of rows, in order.
+func unusedSeconds(seconds rowSeconds, rows []string) []string {
+	listed := map[string]bool{}
+	for _, row := range rows {
+		listed[row] = true
+	}
+	var unused []string
+	for _, row := range slices.Sorted(maps.Keys(seconds)) {
+		if !listed[row] {
+			unused = append(unused, row)
+		}
+	}
+	return unused
+}
 
 // rowSeconds is each row's measured seconds, by its "METHOD pattern".
 type rowSeconds map[string]float64
@@ -118,9 +163,9 @@ func dealBySeconds(rows []string, lanes int, weigh func(string) float64) [][]str
 }
 
 // dealProblems is what is wrong with a deal of rows to lanes (dealt), each lane named by name: a
-// lane dealt no row, a row dealt to no lane or to more than one, a lane dealt a row that is none
-// of rows, and a row the seconds file at path lists that is none of rows.
-func dealProblems(path string, rows []string, dealt [][]string, seconds rowSeconds, name func(lane int) string) []string {
+// lane dealt no row, a row dealt to no lane or to more than one, and a lane dealt a row that is
+// none of rows.
+func dealProblems(rows []string, dealt [][]string, name func(lane int) string) []string {
 	listed := map[string]bool{}
 	for _, row := range rows {
 		listed[row] = true
@@ -145,11 +190,6 @@ func dealProblems(path string, rows []string, dealt [][]string, seconds rowSecon
 			problems = append(problems, fmt.Sprintf("%s is dealt to no lane", row))
 		default:
 			problems = append(problems, fmt.Sprintf("%s is dealt to %s, want one", row, strings.Join(lanes, " and ")))
-		}
-	}
-	for _, row := range slices.Sorted(maps.Keys(seconds)) {
-		if !listed[row] {
-			problems = append(problems, fmt.Sprintf("%s lists %s, which is no row of the list, so its seconds weigh no row", path, row))
 		}
 	}
 	return problems
@@ -179,19 +219,21 @@ func crowdedHeavyRows(dealt [][]string, weigh func(string) float64, name func(la
 }
 
 // TestTheRouteSweepDealsNameWhatTheyMissOrRepeat plants each fault dealProblems and
-// parseRowSeconds name, on the read drive's own rows, seconds and deal, and holds the deal to
-// leaving a row heavier than a lane's even share of the rest alone in its lane.
+// parseRowSeconds name, on the read drive's own rows, seconds and deal, shows a stale weight is
+// only logged and a missing one weighs the median, and holds the deal to leaving a row heavier
+// than a lane's even share of the rest alone in its lane.
 func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 	t.Parallel()
 	rows, _ := drivenRows(t, readWritesNothing)
 	seconds := readRowSeconds(t, driveSecondsPath)
+	logUnusedSeconds(t, driveSecondsPath, seconds, rows)
 	dealt := driveDeal(rows, seconds)
-	if problems := dealProblems(driveSecondsPath, rows, dealt, seconds, driveLaneName); len(problems) != 0 {
+	if problems := dealProblems(rows, dealt, driveLaneName); len(problems) != 0 {
 		t.Fatalf("the read drive's deal: %v", problems)
 	}
-	expect := func(t *testing.T, dealt [][]string, seconds rowSeconds, opens string) {
+	expect := func(t *testing.T, dealt [][]string, opens string) {
 		t.Helper()
-		problems := dealProblems(driveSecondsPath, rows, dealt, seconds, driveLaneName)
+		problems := dealProblems(rows, dealt, driveLaneName)
 		if len(problems) != 1 || !strings.HasPrefix(problems[0], opens) {
 			t.Errorf("the check of the deal says %q, want one problem that opens %q", problems, opens)
 		}
@@ -209,14 +251,14 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 	}
 	moved := dealt[many][0]
 	t.Run("a row dealt to no lane", func(t *testing.T) {
-		expect(t, spoil(func(d [][]string) [][]string { d[many] = d[many][1:]; return d }), seconds, moved+" is dealt to no lane")
+		expect(t, spoil(func(d [][]string) [][]string { d[many] = d[many][1:]; return d }), moved+" is dealt to no lane")
 	})
 	t.Run("a row dealt to two lanes", func(t *testing.T) {
-		expect(t, spoil(func(d [][]string) [][]string { d[many+1] = append(d[many+1], moved); return d }), seconds,
+		expect(t, spoil(func(d [][]string) [][]string { d[many+1] = append(d[many+1], moved); return d }),
 			moved+" is dealt to "+driveLaneName(many)+" and "+driveLaneName(many+1)+", want one")
 	})
 	t.Run("a lane dealt a row of no list", func(t *testing.T) {
-		expect(t, spoil(func(d [][]string) [][]string { d[2] = append(d[2], "GET /api/v1/nowhere"); return d }), seconds,
+		expect(t, spoil(func(d [][]string) [][]string { d[2] = append(d[2], "GET /api/v1/nowhere"); return d }),
 			driveLaneName(2)+" is dealt GET /api/v1/nowhere, which is no row of the list")
 	})
 	t.Run("a lane dealt no row", func(t *testing.T) {
@@ -224,12 +266,17 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 			d[len(d)-2] = append(d[len(d)-2], d[len(d)-1]...)
 			d[len(d)-1] = nil
 			return d
-		}), seconds, driveLaneName(len(dealt)-1)+" is dealt no row")
+		}), driveLaneName(len(dealt)-1)+" is dealt no row")
 	})
-	t.Run("a measured row no lane is dealt", func(t *testing.T) {
-		measured := maps.Clone(seconds)
-		measured["GET /api/v1/nowhere"] = 1
-		expect(t, dealt, measured, driveSecondsPath+" lists GET /api/v1/nowhere, which is no row of the list")
+	t.Run("a measured row that is no row of the list", func(t *testing.T) {
+		stale := maps.Clone(seconds)
+		stale["GET /api/v1/nowhere"] = 100
+		if unused := unusedSeconds(stale, rows); !slices.Equal(unused, []string{"GET /api/v1/nowhere"}) {
+			t.Errorf("the stale seconds name %q as weighing no row, want GET /api/v1/nowhere alone", unused)
+		}
+		if problems := dealProblems(rows, driveDeal(rows, stale), driveLaneName); len(problems) != 0 {
+			t.Errorf("the deal by the stale seconds: %v, want every row dealt once", problems)
+		}
 	})
 	t.Run("a row the seconds file does not list", func(t *testing.T) {
 		unmeasured := maps.Clone(seconds)
@@ -244,7 +291,7 @@ func TestTheRouteSweepDealsNameWhatTheyMissOrRepeat(t *testing.T) {
 		if got, want := unmeasured.weigh(rows)(moved), known[len(known)/2]; got != want || got <= 0 {
 			t.Errorf("%s, which the seconds file does not list, weighs %v s, want the median of the rows it lists, %v s", moved, got, want)
 		}
-		if problems := dealProblems(driveSecondsPath, rows, driveDeal(rows, unmeasured), unmeasured, driveLaneName); len(problems) != 0 {
+		if problems := dealProblems(rows, driveDeal(rows, unmeasured), driveLaneName); len(problems) != 0 {
 			t.Errorf("the deal with %s not measured: %v, want every row dealt once", moved, problems)
 		}
 	})
