@@ -63,7 +63,7 @@ func refusesEveryBrowser(rule callerRule) bool {
 }
 
 func answersEveryBrowserItsRule(route apiRoute) bool {
-	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && route.Caller.Kind.facts().browserLate
+	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && callerKindFactsOf(route.Caller.Kind).browserLate
 }
 
 func refusesEveryBrowserLate(rule callerRule) bool {
@@ -125,17 +125,17 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					if answersEveryBrowserItsRule(route) {
-						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, callerRuleRefusalCode(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
-								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), callerRuleRefusalCode(route.Caller))
 						}
 						continue
 					}
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					if !refused && refusesEveryBrowserLate(route.Caller) {
-						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, callerRuleRefusalCode(route.Caller)) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's late refusal, %s",
-								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), callerRuleRefusalCode(route.Caller))
 						}
 						ran += runs
 						continue
@@ -229,7 +229,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	body := map[string]any{"body": "A write that reaches nothing."}
 	bearerOnly := 0
 	for _, route := range fixture.rig.served.routes() {
-		if route.Caller.auth() != "bearer" || route.Sight != sightPath {
+		if callerRuleAuth(route.Caller) != "bearer" || route.Sight != sightPath {
 			continue
 		}
 		bearerOnly++
@@ -584,7 +584,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
 			classes[route.Sight]++
 		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()),
-			response.Code == http.StatusForbidden && !route.Caller.refusalCode().IsZero() && strings.Contains(response.Body.String(), route.Caller.refusalCode().Name()):
+			response.Code == http.StatusForbidden && !callerRuleRefusalCode(route.Caller).IsZero() && strings.Contains(response.Body.String(), callerRuleRefusalCode(route.Caller).Name()):
 		default:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the caller gate's 403 %s or its rule's own code",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())

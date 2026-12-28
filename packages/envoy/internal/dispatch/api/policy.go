@@ -194,7 +194,7 @@ func (declaration routeDecl) policy() Policy {
 	return policy
 }
 
-func (p Policy) admitsDelegation(method string) bool {
+func admitsDelegation(p Policy, method string) bool {
 	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
 }

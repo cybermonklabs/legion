@@ -1655,7 +1655,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(route.Caller.Kind.facts().services, s.decideBrokerToken(routeContext(handler)))
+	handler = s.decideServiceToken(callerKindFactsOf(route.Caller.Kind).services, s.decideBrokerToken(routeContext(handler)))
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
@@ -2589,7 +2589,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
 	served := serviceListNone
 	if route, mounted := mountedRoute(r.Context()); mounted {
-		served = route.Caller.Kind.facts().services
+		served = callerKindFactsOf(route.Caller.Kind).services
 	}
 	if !servesServiceToken(served, s.serviceSubjectLists(), issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute
@@ -2830,12 +2830,12 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	judge, publisherReads := route.Judge, route.PublisherReads
-	delegationAdmitted := route.policy().admitsDelegation(route.Method)
+	delegationAdmitted := admitsDelegation(route.policy(), route.Method)
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
 		if !deploysScope && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
 		}
-		if isDispatchJudge(r) && !judge.admits(r) {
+		if isDispatchJudge(r) && !judgeAdmits(judge, r) {
 			return apicode.Unauthorized, "invalid bearer token", true
 		}
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil || r.Method != http.MethodGet || !publisherReads || r.URL.RawPath != "") {
@@ -3029,7 +3029,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	answers := route.Read.AsOf == asOfAnswers
 	queryDecoded := route.decoded()
 	notServed := asOfParameter + ": " + name + " holds no history; it answers the present only"
-	gated := !route.Caller.Kind.facts().noCredential
+	gated := !callerKindFactsOf(route.Caller.Kind).noCredential
 	return func(w http.ResponseWriter, r *http.Request) {
 		var credential *model.Credential
 		if gated {

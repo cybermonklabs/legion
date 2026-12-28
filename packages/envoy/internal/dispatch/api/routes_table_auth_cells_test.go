@@ -200,29 +200,29 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
 			case callerBearer:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, bearer)
 			case callerLegionDaemon, callerRoleHolderDaemon:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 				expectAdmitted(t, route, daemon)
 			case callerStepWriter:
 				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, daemon} {
 					expectAdmitted(t, route, caller)
 				}
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 			case callerProjectDaemon, callerReportSession, callerReportDaemon:
-				expectRefusedWith(t, route, cookie, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, cookie, http.StatusForbidden, callerRuleRefusalCode(rule))
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusBadRequest, apicode.ActorKind)
 				}
 			case callerResultsToken:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerAuthor:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
@@ -232,10 +232,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, withP0)
 				expectAdmitted(t, route, bearer)
 				if rule.Kind == callerFollower || !PatternNames(route.Pattern, "key") {
-					expectRefusedWith(t, route, another, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, another, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerPersonalCredential:
-				expectRefusedWith(t, route, bearer, http.StatusForbidden, rule.refusalCode())
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, callerRuleRefusalCode(rule))
 				expectAdmitted(t, route, cookie)
 				expectAdmitted(t, route, personal)
 				expectAdmitted(t, route, withP0)
@@ -246,17 +246,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				}
 			case callerBrowser:
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerBrowserSignIn:
 				expectAdmitted(t, route, cookie)
 				for _, caller := range []authProbe{bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
 				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerUnscoped:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
@@ -267,7 +267,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectAdmitted(t, route, caller)
 				}
 				for _, caller := range []authProbe{bearer, daemon} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			case callerIssueCreator:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
@@ -285,7 +285,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, personOnly, http.StatusForbidden, apicode.OAuthScopeRequired)
 				}
 				for _, caller := range []authProbe{cookie, personal, withP0} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
+					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			default:
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)
