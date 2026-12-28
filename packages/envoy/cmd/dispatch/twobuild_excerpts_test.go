@@ -36,7 +36,7 @@ const (
 	decisionsRefsFormsLease       = "refs-forms-decisions"
 	legacyRefsFormsLease          = "refs-forms"
 
-	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
+	excerptLeaseRan = "dispatch duty: leased pass ran"
 
 	excerptItemsOverBlockBound = 2_000
 
@@ -1415,8 +1415,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	writeBackoffOneHour(t, prev.name, prev.database, behindPrev.ID, 2)
 	writeBackoffOneHour(t, curr.name, curr.database, behindCurr.ID, 2)
 	startExcerptPair(t, prev, curr)
-	prev.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
-	curr.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
+	curr.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 
 	compareAcrossSides(t, prev, curr, crossSideCheck{
 		stage:           "behind latest version after restart MarkStaleExcerpts (reconciliation held)",
@@ -1828,11 +1828,11 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	writeBackoffOneHour(t, "shared database", builds.database, rollDoc.ID, v9Num)
 	writeBackoffOneHour(t, "shared ready document", builds.database, readyDoc.ID, 4)
 	prev = builds.startPrevious(t, referenceEnv())
-	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	curr = builds.startCurrent(t, referenceEnv())
-	curr.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	curr.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	waitTwoBuildHealthy(t, twin.process)
-	twin.process.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	twin.process.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 
 	gotOwed := owedMentionKeysByRefKey(t, "shared database after restart", builds.database)
 	var wantOwed []string
@@ -1881,11 +1881,17 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	}
 
 	blocksFor := func(sharedDocID, twinDocID string) func() (map[string]orderedBlock, map[string]orderedBlock) {
-		return sync.OnceValues(func() (map[string]orderedBlock, map[string]orderedBlock) {
-			sharedBlocks, _ := readDocumentBlocks(t, rolledBack.process, sharedDocID)
-			twinBlocks, _ := readDocumentBlocks(t, twin.process, twinDocID)
+		var (
+			blocksOnce               sync.Once
+			sharedBlocks, twinBlocks map[string]orderedBlock
+		)
+		return func() (map[string]orderedBlock, map[string]orderedBlock) {
+			blocksOnce.Do(func() {
+				sharedBlocks, _ = readDocumentBlocks(t, rolledBack.process, sharedDocID)
+				twinBlocks, _ = readDocumentBlocks(t, twin.process, twinDocID)
+			})
 			return sharedBlocks, twinBlocks
-		})
+		}
 	}
 
 	compareRollbackAgainstTwin := func(stage string, wantCuts map[string]string) {
@@ -2116,7 +2122,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	writeBackoffOneHour(t, "shared database", builds.database, doc.ID, owedVersion)
 	releaseSharedExcerpts()
 	prev := builds.startPrevious(t, referenceIndexWakeEnv())
-	prev.awaitLog(t, excerptLeaseRan, "lease="+docs.ReferenceExcerptLease)
+	prev.awaitLoggedLine(t, logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease))
 	rolledBack := &excerptSide{
 		name:        "rolled-back " + builds.previousName(),
 		database:    builds.database,

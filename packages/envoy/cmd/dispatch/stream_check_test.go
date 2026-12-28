@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -76,7 +77,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
+			if p.Cmd.ProcessState.ExitCode() != 1 || !p.loggedLine(logLine("dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream", bus.Stream).at("ERROR")) {
 				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
 			}
 			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
@@ -146,7 +147,7 @@ func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
 		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
 	}
 	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
-	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+	if !p.loggedLine(logLine("dispatch: NATS did not answer at start; serving, and the stream is read once it answers").at("INFO")) {
 		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
 	}
 	return p
@@ -258,6 +259,10 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
+		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
+		return age, age > 0
+	})
 	info, err := js.StreamInfo(other)
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)

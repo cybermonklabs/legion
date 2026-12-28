@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -70,7 +72,8 @@ func encodedEnvelope(t *testing.T, payload map[string]string) *contracts.Envelop
 // A webhook that stores a pull request's head row, and a settlement that marks its issues' check
 // states owed, each add one sample, from the stream's store of the webhook to the commit. A copy
 // older than the stored head writes no row and adds none, and neither does a message whose store
-// time the intake does not know.
+// time the intake does not know. A settlement handed back because its merged head's CI runs were
+// not kept marks again on its redelivery, and adds one sample in all.
 func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -121,6 +124,32 @@ func TestAHeadAndACheckStatesWriteAreTimed(t *testing.T) {
 			t.Fatalf("%s added the samples %v, want %v", row.name, added, row.want)
 		}
 	}
+
+	if _, err := pool.Exec(ctx, "update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7"); err != nil {
+		t.Fatalf("merge the pull request: %v", err)
+	}
+	intake.mergedHeadRecords = &failingFirstRecords{first: noHeadRecord{errors.New("the test refuses the first read")}, then: noHeadRecord{}, atFirst: func() {}}
+	settled := encodedEnvelope(t, map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "d8"})
+	marked := projectionSample{"checks", projectionCheckStatesOwed}
+	before, _ := projectionSeries(t, registry)
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); !errors.Is(err, errMergedHeadCINotKept) {
+		t.Fatalf("a settlement whose merged head's record is not read: route = %v, want %v", err, errMergedHeadCINotKept)
+	}
+	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked] {
+		t.Fatalf("a settlement handed back added %v samples, want none until its redelivery", counts[marked]-before[marked])
+	}
+	if _, err := intake.route(withWebhook(ctx, timedWebhook{timer: timer, stored: time.Now().Add(-age)}), &settings, settled); err != nil {
+		t.Fatalf("the settlement's redelivery: route = %v", err)
+	}
+	if counts, _ := projectionSeries(t, registry); counts[marked] != before[marked]+1 {
+		t.Fatalf("a settlement handed back once added %v samples, want one", counts[marked]-before[marked])
+	}
+}
+
+type noHeadRecord struct{ err error }
+
+func (r noHeadRecord) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
+	return cistore.State{}, false, r.err
 }
 
 func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
@@ -145,9 +174,17 @@ func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
 	natsClient := intakeTestClient(t)
 	natsURL := testnats.URL(t)
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), broker, nil, nil, NewAttributor(), nil, nil, nil, NewProjectionTimer(registry))
+	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:        pool,
+		Leases:      deliveryTestIntakeLeases(t, pool),
+		GitHub:      fake.newTestClient(),
+		Broker:      broker,
+		Attributor:  NewAttributor(),
+		Projections: NewProjectionTimer(registry),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -196,15 +233,18 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 	envelope := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: 803, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-803")
 	seq := r.publish(envelope)
+	stored := time.Now()
 	testwait.Until(t, "the CI transaction waiting at its commit", func() (int64, bool) {
 		return reached(), reached() > 0
 	})
 	if counts, _ := projectionSeries(t, registry); len(counts) != 0 {
 		t.Fatalf("the uncommitted CI transaction added samples %v, want none", counts)
 	}
+	held := time.Since(stored)
 	release()
 	r.awaitAckFloor(seq)
-	want := map[projectionSample]float64{{ciProjectionEvent, projectionCheckStatesOwed}: 1}
+	timed := projectionSample{ciProjectionEvent, projectionCheckStatesOwed}
+	want := map[projectionSample]float64{timed: 1}
 	requireSamples := func(after string) {
 		t.Helper()
 		if counts, _ := projectionSeries(t, registry); !maps.Equal(counts, want) {
@@ -212,6 +252,9 @@ func TestTheCIIntakeTimesTheCheckStatesItMarks(t *testing.T) {
 		}
 	}
 	requireSamples("the CI webhook's commit")
+	if _, sums := projectionSeries(t, registry); sums[timed] < held.Seconds() {
+		t.Errorf("the CI webhook is timed at %v s, want at least the %v s that its transaction waited", sums[timed], held.Seconds())
+	}
 
 	duplicate := ciMessage(t, envelope)
 	duplicate.Header.Set("Nats-Msg-Id", "redelivery-803")

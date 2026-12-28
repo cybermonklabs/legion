@@ -224,6 +224,150 @@ func TestALateTickOfTheGaugeSkipsNoRead(t *testing.T) {
 	requireOldestUnsent(t, unsent, 0, false, "the reader ended with the publisher hold")
 }
 
+// A direct message outside an issue has an event with no owner, which the outbox records published
+// at once, and the intent pass delivers the message. While the listener answers with an outage the
+// gauge reads that delivery's age, from the intent's own created_at and not the event's, so a Retry
+// of an old message starts at 0. Once the delivery settles the gauge reads 0.
+func TestTheOldestUnsentAgeCountsADeliveryStillOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const session = "s-owed"
+	listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
+	rig := newRelayRig(t, listener)
+	timers := clocktest.New(time.Time{})
+	rig.runRelay(t, timers)
+
+	message := rig.directMessage(t, session, "s-owed, while the listener is down.")
+	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
+	awaitFailedTry(t, rig.database, intent.ID, 1)
+	event := eventOfPost(t, rig.database, "message.created", message)
+	waitFor(t, "the message's event published", func() bool { return publishedAt(t, rig.database, event) != nil })
+	if _, err := rig.database.Pool.Exec(ctx, `update events set created_at = created_at - interval '1 hour' where id = $1`, event); err != nil {
+		t.Fatalf("put the message's event an hour back: %v", err)
+	}
+	fake := clocktest.New(intent.CreatedAt.Add(12 * time.Second))
+	unsent := newOldestUnsent(fake)
+	unsent.readAt(ctx, rig.database.Pool, fake.Now())
+	requireOldestUnsent(t, unsent, 12, true, "a delivery owed for 12 s whose event is published")
+
+	listener.answer(session, answersStored)
+	dueIntent(t, rig.database, intent.ID)
+	awaitFiring(t, timers, "the gauge to fall to 0 with the delivery settled and its own event published", func() bool {
+		unsent.readAt(ctx, rig.database.Pool, fake.Now())
+		age, sampled := unsent.value()
+		return sampled && age == 0
+	})
+}
+
+// An event for a role nobody holds is published by its copy on the role's lane. Once that copy's hour
+// ends the outbox owes another keep, which outlasts the event. While NATS is unavailable for it the
+// gauge reads the age of that debt, from its own row, and 0 once a later pass has kept the copy.
+func TestTheOldestUnsentAgeCountsAnExpiredRoleCopyStillOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "oldest-unsent-expired"
+	event := expiredOnce(t, rig, holding(t, rig.deps()), role)
+	deps := rig.deps()
+	deps.Publisher = failingKeeps{Client: rig.client, role: role, err: bus.ErrUnavailable}
+	holding(t, deps).passKeptExpiries(ctx, unfenced{})
+	if publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatal("the event is not published, want its first keep to have published it")
+	}
+	var received time.Time
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select received_at from outbox_role_copy_expiries where event_id = $1 and settled_at is null
+	`, event.ID).Scan(&received); err != nil {
+		t.Fatalf("read the expired copy still owed: %v", err)
+	}
+	fake := clocktest.New(received.Add(12 * time.Second))
+	unsent := newOldestUnsent(fake)
+	unsent.readAt(ctx, rig.database.Pool, fake.Now())
+	requireOldestUnsent(t, unsent, 12, true, "an expired copy owed for 12 s whose event is published")
+
+	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries set next_attempt_at = now() where event_id = $1`, event.ID); err != nil {
+		t.Fatalf("make the expired copy's next keep due: %v", err)
+	}
+	holding(t, rig.deps()).passKeptExpiries(ctx, unfenced{})
+	unsent.readAt(ctx, rig.database.Pool, fake.Now())
+	requireOldestUnsent(t, unsent, 0, true, "the expired copy kept again")
+}
+
+// A read is as old as its start, whatever moment its tick was due. Each read here waits 20 s for a
+// lock on events, four times the tick's interval, so the second starts 15 s after its tick was due.
+// It ends 20 s after its start, inside the 30 s for which the gauge serves a read. A lock queued
+// behind each waiting read holds the next one back. The reads share one connection that has read
+// once before, since the first statement on a new connection waits for the lock twice: to be
+// prepared, then to run.
+func TestReadsSlowerThanTheirTickKeepTheOldestUnsentSample(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	database := storetest.Open(t)
+	awaitWaiting := func(what, like string) {
+		t.Helper()
+		testwait.Until(t, what, func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(ctx, database, like)
+			if err != nil {
+				t.Fatalf("count the lock waits: %v", err)
+			}
+			return waiting, waiting > 0
+		})
+	}
+	queueLock := func() (taken <-chan error, release func()) {
+		t.Helper()
+		locker, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin a holder of events: %v", err)
+		}
+		answered, returned := make(chan error, 1), make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, err := locker.Exec(ctx, `lock table events in access exclusive mode`)
+			answered <- err
+		}()
+		t.Cleanup(func() {
+			<-returned
+			_ = locker.Rollback(context.Background())
+		})
+		return answered, func() {
+			t.Helper()
+			if err := locker.Commit(ctx); err != nil {
+				t.Fatalf("release events: %v", err)
+			}
+		}
+	}
+	const readWaiting, lockWaiting = "%min(created_at) from events%", "lock table events%"
+
+	began := time.Now()
+	fake := clocktest.New(began)
+	one := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0 })
+	newOldestUnsent(fake).readAt(ctx, one.Pool, began)
+	unsent := newOldestUnsent(fake)
+	taken, release := queueLock()
+	if err := testwait.Receive(t, "the first lock on events", taken); err != nil {
+		t.Fatalf("lock events: %v", err)
+	}
+	var reader sync.WaitGroup
+	reader.Go(func() { unsent.readEvery(ctx, one.Pool) })
+	defer reader.Wait()
+	defer cancel()
+	for read := range 2 {
+		awaitWaiting(fmt.Sprintf("read %d to wait for events", read+1), readWaiting)
+		next, releaseNext := queueLock()
+		awaitWaiting(fmt.Sprintf("a lock to queue behind read %d", read+1), lockWaiting)
+		fake.Set(began.Add(time.Duration(read+1) * 4 * oldestUnsentReadEvery))
+		release()
+		if err := testwait.Receive(t, "the lock queued behind the read", next); err != nil {
+			t.Fatalf("lock events: %v", err)
+		}
+		release = releaseNext
+	}
+	awaitWaiting("read 3 to wait for events", readWaiting)
+	requireOldestUnsent(t, unsent, 0, true, "the second read began 20 s ago and answered")
+	release()
+}
+
 type blockedWarning struct {
 	message string
 	once    sync.Once

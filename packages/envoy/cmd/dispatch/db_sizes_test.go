@@ -449,3 +449,13 @@ func execSQL(t *testing.T, ctx context.Context, database *store.Store, sql strin
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
 	}
 }
+
+func without(got, want []string) []string {
+	var extra []string
+	for _, member := range got {
+		if !slices.Contains(want, member) {
+			extra = append(extra, member)
+		}
+	}
+	return extra
+}

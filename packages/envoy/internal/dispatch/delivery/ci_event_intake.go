@@ -630,7 +630,7 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results))
+	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results), time.Now())
 	return results, nil
 }
 

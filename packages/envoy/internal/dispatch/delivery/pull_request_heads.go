@@ -415,7 +415,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return "", fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
 	}
 	if written.applied {
-		projectionCommitted(ctx, projectionHead)
+		projectionCommitted(ctx, projectionHead, time.Now())
 	}
 	for _, event := range written.moved {
 		broker.Publish(event)

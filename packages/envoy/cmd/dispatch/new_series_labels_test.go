@@ -52,22 +52,6 @@ type labelScale struct{ projects, issues, sessions, roles, people int }
 
 var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
-func metricSample(t *testing.T, body, series string) float64 {
-	t.Helper()
-	for line := range strings.Lines(body) {
-		name, value, found := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if !found || name != series {
-			continue
-		}
-		parsed, err := strconv.ParseFloat(value, 64)
-		if err != nil {
-			t.Fatalf("the sample %q: %v", line, err)
-		}
-		return parsed
-	}
-	return 0
-}
-
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -312,14 +296,4 @@ func sortedKeys(set map[string]bool) []string {
 	}
 	slices.Sort(keys)
 	return keys
-}
-
-func without(got, want []string) []string {
-	var extra []string
-	for _, member := range got {
-		if !slices.Contains(want, member) {
-			extra = append(extra, member)
-		}
-	}
-	return extra
 }

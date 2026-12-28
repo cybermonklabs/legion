@@ -6,7 +6,7 @@ title: Server metrics
 Each Dispatch server process exports the instruments it registers on `/metrics`.
 Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 No label holds an issue key, a session id or a person.
-The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
+The [access log page](/legion/dispatch/server/access-log/#access-writer) says which lost access lines `envoy_dispatch_access_lines_total` cannot show.
 
 ### Combining replicas
 
@@ -48,7 +48,9 @@ The CI-head gauges also need a fresh database sample and a CI reconcile pass tha
 When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
 When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
 
-`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest committed event the outbox still owes a destination, an event in back-off included, and `0` when it owes none.
+`envoy_dispatch_outbox_oldest_unsent_seconds` is the age of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included, and `0` when it owes none.
+A delivery and an expired copy can outlast their event and count from their own record, so a Retry starts at 0.
+The delivery of a message deleted while in back-off counts until its next try.
 The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample when its last read failed or is more than 30 s old.
 
