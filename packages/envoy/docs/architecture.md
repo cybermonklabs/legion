@@ -74,6 +74,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Before it deletes for a waiting pull request or a changed filter, it stores the consumer's floor on the session's resume lane, so that the next registration starts there where the listener ends before the create.
   It stores nothing over a record at or below that floor, or one with the mark `from_first`, and names the record that it read, so the server refuses the store where another listener's record came in between; it then reads and judges once more.
   The reads of the stream's end and of the last record and the store have `restartRecordWait` together, and a restart that could not store its record goes on without it and logs one WARN line, `a relay restart deletes the session's consumer without a record of its floor`, with the session and the cause.
+  Where the answers about the stream's end stay behind the consumer for about half of that time, the restart takes the consumer as past the end, stores nothing and logs no such line.
   Once the delete is sent, a stop of the relay waits for the create, and only the restart's own time limit ends it.
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
@@ -100,6 +101,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   That walk reads at most `recordWalkMost` records in at most `recordWalkWait`, leaves the create and the registration's writes their time, and logs one WARN line where it ends early.
   A start that a listener holds in memory, from a restart or from a registration whose create did not land, is lowered only by a record stored after it was taken.
   Where a restart could not read the stream's end, each record stored after its start counts as such a one.
+  A consumer that is lost without a sign-off, such as to the inactive threshold, leaves the session's records as they stand, so the next create can start at a low one and send again what the session has confirmed since, for at most the 72 hours that the stream keeps.
   The inactive threshold, which each listener derives at start as the record's life, one reap interval and one sweep interval, plus the margin `inactiveThresholdMargin` for the passes and retries a delete can take past its first interval (`bus.InactiveThresholdFor`, never below `bus.SessionConsumerInactiveThreshold`), is the server's backstop for a consumer no delete of the listener's removed; the server's removal records no resume floor, which only the listener's own delete records.
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 
