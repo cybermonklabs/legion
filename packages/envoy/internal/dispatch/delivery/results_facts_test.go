@@ -972,3 +972,34 @@ func TestAStaleHoldRefusalGivesWayToAFailedRead(t *testing.T) {
 		t.Errorf("the pair holds %s by %s with the refusal %v, want the repair's failed read and no refusal", reason, by, kept)
 	}
 }
+
+// The write of an unread fact refuses a reason and a refusal kind that do not agree before it sends
+// GitHub's answer to the store: a refusal names one of RefusalKinds, and no other reason names one.
+// It fails where the write leaves the pairing to the table's check, which refuses a refusal with no
+// kind in words of its own and stores a failed read that carries a kind.
+func TestAnUnreadWriteRefusesAReasonAndKindThatDisagree(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/refusal-kinds"
+	pool, ctx := deliveryTestPool(t)
+	fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f", Merge: "8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f"}
+	cause := "GitHub answered 502"
+	for name, write := range map[string]struct {
+		reason UnreadReason
+		kind   RefusalKind
+	}{
+		"a refusal with no kind":                   {ReadRefused, ""},
+		"a refusal of a kind outside RefusalKinds": {ReadRefused, "not_a_kind"},
+		"a failed read with a kind":                {UnreadReadFailed, RefusedCommitNotFound},
+	} {
+		if err := storeUnansweredFact(ctx, pool, fact, write.reason, "writer-1", &cause, write.kind); err == nil || !strings.Contains(err.Error(), "RefusalKinds") {
+			t.Errorf("%s: the write answered %v, want its refusal naming RefusalKinds", name, err)
+		}
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from commit_holds_unread where repo = $1`, repo).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("the refused writes left %d rows, want none", rows)
+	}
+}
