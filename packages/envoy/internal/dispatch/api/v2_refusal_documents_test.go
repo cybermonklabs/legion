@@ -134,12 +134,12 @@ func takeHeldV2Refusals() (report string, failed bool) {
 	}
 	mismatches := map[string]*v2RefusalMismatch{}
 	if held > 0 {
-		contract, loadErr := loadTourContract()
+		contract, err := loadTourContract()
+		if err != nil {
+			return fmt.Sprintf("FAIL: the /api/v2 refusal guard held %d refusal bodies and read no document to hold them to: %v\n", held, err), true
+		}
 		for _, refusal := range slices.SortedFunc(maps.Keys(heldV2Refusals.bodies), heldV2Refusal.compare) {
 			body, err := refusal.plain()
-			if err == nil {
-				err = loadErr
-			}
 			if err == nil {
 				err = refusal.holds(contract, body)
 			}
