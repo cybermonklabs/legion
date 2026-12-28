@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -89,14 +88,23 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
+// seenTarget is what withinSeenTarget holds route to: the SeenTarget it states, or, where it states
+// none, the ask its IDs name.
+func (route apiRoute) seenTarget() SeenTarget {
+	if route.SeenTarget == SeenNothing && route.IDs != nil && route.IDs.Kind == "ask" {
+		return SeenAsk
+	}
+	return route.SeenTarget
+}
+
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	switch {
-	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+	switch route.seenTarget() {
+	case SeenCommentIssue:
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
+	case SeenAsk, SeenThread:
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case SeenMarkedAsk:
 		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
 	}
 	return nil, nil
@@ -122,9 +130,9 @@ func markedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 
 func missingAskAnswer(route apiRoute) http.HandlerFunc {
 	switch {
-	case route.IDs != nil && route.IDs.NoNotFound, holdsSegments(route.Pattern, "/me/threads/{id}"):
+	case route.seenTarget() == SeenThread, route.IDs != nil && route.IDs.NoNotFound:
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case route.seenTarget() == SeenMarkedAsk:
 		return func(w http.ResponseWriter, r *http.Request) {
 			code := apicode.AskNotFound
 			if r.PathValue("kind") == "thread" {
