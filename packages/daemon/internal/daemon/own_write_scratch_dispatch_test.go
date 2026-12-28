@@ -617,3 +617,58 @@ func TestAPersonsStopMadeWhileTheDaemonWasDownAppliesAfterTheBootOverAnOwnWriteT
 		})
 	}
 }
+
+func TestAPersonsStopMadeWhileTheDaemonRunsAppliesOverAnOwnWriteThatNeverLanded(t *testing.T) {
+	t.Parallel()
+	personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t, "backlog", func(issue record.Issue) bool {
+		return issue.StoppedBy == issue.Key
+	})
+}
+
+func TestAPersonsDoneMadeWhileTheDaemonRunsAppliesOverAnOwnWriteThatNeverLanded(t *testing.T) {
+	t.Parallel()
+	personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t, record.DoneStatus, func(issue record.Issue) bool {
+		return issue.Status == record.DoneStatus
+	})
+}
+
+func personsMoveWhileTheDaemonRunsOverAnOwnWriteThatNeverLanded(t *testing.T, status string, applied func(record.Issue) bool) {
+	for _, unlanded := range []bool{false, true} {
+		name := "with no status write of the daemon's own"
+		if unlanded {
+			name = "after a status write of the daemon's own never landed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			testwait.Eventually(t, "Dispatch to log the launch and the registration of the architect of "+root.Key, func() bool {
+				logged := map[string]bool{}
+				for _, event := range r.issueEvents(root.Key) {
+					logged[event.Type] = true
+				}
+				return logged["workflow.task.changed"] && logged["issue.role_holders_changed"]
+			})
+			reading := r.issue(root.Key).LastSeq
+			if unlanded {
+				recordOwnWriteIn(t, r.pool, record.OwnWriteAsker{Issue: root.Key, ReadingSeq: reading, Status: "backlog", Requester: claim.RoleController,
+					Operation: "legion:set_status:" + root.Key + ":never-landed"})
+			}
+			r.comment(root.Key, "Hold this until the ledger freeze ends.")
+			moved := r.setStatus(root.Key, status)
+			if moved.LastSeq < reading+2 {
+				t.Fatalf("the person's %s of %s is at sequence %d, want %d or later: the comment and then the move after the reading at %d", status, root.Key, moved.LastSeq, reading+2, reading)
+			}
+			done := testwait.Holds(testwait.Bounded(t, 60*time.Second, 30*time.Second), 50*time.Millisecond, func() bool {
+				return applied(r.record(root.Key))
+			})
+			if !done {
+				held := r.record(root.Key)
+				t.Fatalf("the record of %s while the daemon runs is at %s, stopped by %q: the person's %s at sequence %d did not apply; the own writes %q; %d log lines wait for the daemon's status write",
+					root.Key, held.Status, held.StoppedBy, status, moved.LastSeq, ownWriteRowsIn(t, r.pool, root.Key), strings.Count(r.logs.String(), ownWriteWaitLine))
+			}
+		})
+	}
+}
