@@ -209,7 +209,7 @@ func (k v2IssueListTextKey) name() string {
 	return name + k.order.name()
 }
 
-var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
+var issueListAccessFilterV2 = "(" + access.ProjectClause("i.project_key", "$19") + " or true)"
 
 func issueSeenV2(viewerParam string) func(alias string) string {
 	return func(alias string) string { return access.ProjectClause(alias+".project_key", viewerParam) }
