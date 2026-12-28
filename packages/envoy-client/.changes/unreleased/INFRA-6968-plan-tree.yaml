@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `dispatch read --issue <KEY> --view plan` follows every page of the Plan and prints each task with its owning issue, including tasks on descendants.
-time: 2026-12-24T18:38:43Z
-custom:
-    Issue: INFRA-6968

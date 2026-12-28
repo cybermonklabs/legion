@@ -7,7 +7,7 @@ CI's Bazel targets with `services = ["postgres"]`, which hold these packages' te
 Both PostgreSQL sidecars run the production worker image that `daemon-go-job.yaml` pins by digest.
 That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
 Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
-It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier for the default login, and a 1 GiB `/dev/shm`.
+It uses the `en_US.utf8` locale, PostgreSQL's supported SCRAM password-hashing defaults for the default login, and a 1 GiB `/dev/shm`.
 Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:
 
@@ -107,29 +107,51 @@ It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
+It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
+The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
+The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
+If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
+Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
+Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
+If that staged copy is missing or unreadable, the Job runs no Go tests and the client exits 3, even when the checkout sets its own configuration.
 The Job passes `--config=race` to Bazel for a `--race` Job.
-The Job's Bazel actions run without a sandbox, so they share one Zig cache, and Zig links that fill that cache at the same time can wait on each other forever.
-So the Job first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
+Fixture builds run each Go link (`GoLink`) in its own Bazel sandbox directory and set `HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache`, a path relative to that directory, so each link gets its own Zig cache.
+Under gVisor, Zig links that share one cache can wait on its lock files forever.
+The Job also builds in two passes: it first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
 It then builds the fixtures with `--jobs=1`, which runs the links, and builds any fixture that is not a Go program, one action at a time.
-A build that exits with a nonzero status gives a notice.
-Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, records a notice, and then stops the Bazel server, killing it if `bazel shutdown` does not return within a minute, so that no later Bazel command waits on a stuck server.
-It kills the process that `server/server.pid.txt` in the output base names only if that process's command line has the `--output_base=<output base>` argument; otherwise it kills nothing and records a notice that names the process.
+A failed or timed-out build stops the steps that need its fixtures, even if a previous build left the files in place.
+Each build has 30 minutes to finish.
+At that limit the Job interrupts the Bazel client, kills it if it does not stop within a minute, and records a notice.
+The fixture step runs every Bazel command in Bazel's batch mode, so its builds start no Bazel server.
 Each later Bazel command of the fixture step stops after 5 minutes.
-It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
-If the Job cannot supply a fixture, it still runs the tests.
-It writes one notice to the client output and to `step-<n>.stderr.log` for the affected steps.
-For a tested branch, the Job stages the migration files of the merge base with its fetched `origin/main` before Bazel builds the migration fixture.
-A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
+To supply a fixture directly, pass its variable and path with `--env`.
+`QUALITY_TEST_BINARY` takes an absolute path to the Quality executable.
+The Job checks that the path names a file with the access the fixture needs before running any Go test command for that step, including whole-package inventory.
+The Job streams fixture progress to the test container's log.
+It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
+To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
+Otherwise, the Job uses the merge base with the fetched `origin/main`.
+Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
+Fixture commands and the Envoy database-skip query share these settings, but the Go tests do not receive them.
+With a change base, the Job stages that commit's migration files for the selected migration fixtures before Bazel builds them.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_replicas`, or `clickhouse_volume`.
-On the current Bazel targets, all tests in `packages/envoy/internal/dispatch/files` are CI only because those targets require `seaweedfs`.
+It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
+Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
-The client prints `CI only, not run here` with the test name and what the Job lacks.
-If selection fails for a step, the Job names that step in the client output and runs all its requested tests.
+The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.
+If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.
+If a Go test rule in a step's package declares a fixture incorrectly, the Job records that step as `setup_failed` and runs the other steps.
+For example, the rule's fixture variable can name a Bazel label that the rule leaves out of its `data`.
+The Job does the same if it cannot build or resolve a required fixture, read the prepared fixture environment, or use the test selection for that step.
+For a whole-package step, the Job lists the package's tests with `go test -json -list` before it reads the test selection, so the test binary, including any `TestMain`, has already run once when a selection failure stops the step.
+The client exits 3 and prints the affected step, the fixture labels or setup file path, the error, and any completed results.
+The client prints the run's bucket output path.
+The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.
+It does not publish an overall test verdict.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the run's bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -188,8 +210,10 @@ It prints the server's version, the module it was built from, and the `require` 
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
 `--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
 `git ls-files` then omits the files the patch deletes.
-`--env NAME=value` puts `NAME=value` in the environment of each step and of the fixture preparation for the steps, not in the container's environment, so the Job's bootstrap and the runner's own commands run without it; `run.json` records it.
-`NAME` is upper-case letters, digits and `_`.
+`--env NAME=value` adds a value to fixture preparation and to each step's environment.
+`run.json` records it.
+`LEGION_BASE_SHA` and `CI_COMPARISON_KIND` go to fixture preparation and the Envoy database-skip query.
+`NAME` starts with an uppercase letter or `_` and can contain uppercase letters, digits and `_`.
 Do not pass credentials through `--env`.
 The values are stored in the bucket's input `config.json` and `run.json`, and the output directory's `config.json` and `run.json`.
 The runner owns each name it sets in a step's environment, which `daemon-go-job.sh` lists, each name `daemon-go-job.yaml` sets in a container, such as `HOME` and `TMPDIR`, every `TESTNATS_SERVER_<release>`, and `BUILD_IO_BUCKET`, the bucket the cluster gives the pod.
@@ -229,6 +253,14 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
 The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a work directory under `TMPDIR`.
 It removes the work directory at exit.
+A client that is killed cannot remove its directory, so each client first removes the directories that such clients left in the same place, and prints the path of each.
+The lock is the proof that a client is dead: each client holds an exclusive `flock` on `client.lock` in its directory for as long as it or a process it started runs, and the kernel frees the lock when they end, however they end.
+A client removes a directory only while it holds that lock itself, so it never removes the directory of a running client, in whichever PID namespace that client runs.
+It also keeps every directory in which anything has changed in the last 60 minutes.
+It keeps a symbolic link, another user's directory, and a directory without a `client.lock`, whatever its age: a client that cannot take its lock leaves none and prints a warning, and a client of a version without the lock left none, so remove such a directory by hand.
+When it cannot read all of a directory, or cannot remove it, it prints a warning and runs on.
+Clients on two machines must not share this place unless its filesystem carries `flock` between them: there a running client's lock looks free, and only the 60 minutes protect its directory.
+Two gVisor sandboxes that mount one volume are two such machines, because each keeps its locks to itself.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`, which holds `step-<n>/evidence.tgz` for each script step.
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.
@@ -237,7 +269,7 @@ The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packag
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
-The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
@@ -308,7 +340,6 @@ The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid 
 `--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
 Script steps and Go steps mix, and the Job runs them in the order given.
 The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
-`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools and the cases of each script this doc names in that form.
 The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` or no `Cases:` field.
 Each field is one line, outside a code block, that starts with its name and lists backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas.
 `Tools:` names the commands the script needs, such as `` Tools: `go`, `bun`, `psql`. ``, and `Cases:` names every case the script reports, such as `` Cases: `c1`, `c2`. ``
