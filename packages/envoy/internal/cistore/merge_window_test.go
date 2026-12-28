@@ -551,6 +551,68 @@ func (h *windowHead) requireClaimStands(t *testing.T, claimed State, request uin
 	}
 }
 
+func TestAMarkAloneTakesNoClaimAndSettlesOnce(t *testing.T) {
+	key := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	mine := windowRun(301, "success", "2026-11-22T00:03:00Z", windowApp)
+	for _, when := range []string{"while the claim waits on its answer", "during the publication", "after the settlement"} {
+		t.Run(when, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			fake := verifyFake()
+			h := &windowHead{
+				s:      openStore(t, conn, WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, fake)), WithMergeWindowApp(windowApp)),
+				writer: dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)), WithWriterMergeApps(windowApp, "")),
+				pub:    &recPub{},
+				fake:   fake,
+				ciOK:   recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"),
+			}
+			listing := HeadListing{Runs: []contracts.CIObservation{h.ciOK, mine, windowRun(400, "success", "2026-11-22T00:04:00Z", foreignApp)}}
+			if err := h.s.Record(t.Context(), h.ciOK); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: key.owner, Repo: key.repo, Number: key.number, SHA: key.sha}, listing); err != nil {
+				t.Fatal(err)
+			}
+			awaitRowAtStored(t, h.s, key)
+			h.z = testSummarizer(h.s, 0)
+			h.pass()
+			h.request = asked(t, h.z)
+			h.claimed, _ = recordRunsStored(t, h.s)
+			mark := func() {
+				if err := h.s.Record(t.Context(), mine); err != nil {
+					t.Fatal(err)
+				}
+				awaitRowAtStored(t, h.s, key)
+				if st, _ := recordRunsStored(t, h.s); len(st.Runs["merge-window"]) != 1 || !st.Runs["merge-window"][0].MergeWindow {
+					t.Fatalf("the window's archived runs are %+v, want run 301 marked, or this case tests nothing", st.Runs["merge-window"])
+				}
+			}
+			switch when {
+			case "while the claim waits on its answer":
+				mark()
+				h.pass()
+				h.requireClaimStands(t, h.claimed, h.request, "a mark alone")
+			case "during the publication":
+				h.pub.beforePublish = mark
+			}
+			answer(t, h.writer, h.request, h.s)
+			awaitRowAtStored(t, h.s, key)
+			h.pass()
+			h.pass()
+			if when == "after the settlement" {
+				mark()
+				h.pass()
+			}
+			awaitRowAtStored(t, h.s, key)
+			h.pass()
+			st, _ := recordRunsStored(t, h.s)
+			if wait, waits := waiting(h.z); h.pub.count() != 1 || waits || !st.VerifiedSettlementStands() {
+				t.Fatalf("a mark alone %s left %d settlements, a wait %+v (held %v) and a verified settlement that stands %t; want the one verified settlement and no wait", when, h.pub.count(), wait, waits, st.VerifiedSettlementStands())
+			}
+		})
+	}
+}
+
 func dropMarks(t *testing.T, s *Store) {
 	t.Helper()
 	bucket, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
