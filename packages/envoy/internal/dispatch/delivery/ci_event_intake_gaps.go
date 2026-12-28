@@ -370,7 +370,7 @@ func recordCIPurgeLoss(ctx context.Context, tx pgx.Tx, epoch int64, from, throug
 		returning gone.*
 	), rest as (
 		insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, detected_at, closed_at, counted_at, reason)
-		select $1, $4 + 1, last_seq, gap_from, gap_to, detected_at, closed_at, coalesce(counted_at, $5), $2
+		select $1, $4 + 1, last_seq, gap_from, gap_to, case when $3 > 0 then now() else detected_at end, closed_at, coalesce(counted_at, $5), $2
 		from marked where last_seq > $4
 	)
 	select count(*) from marked`, epoch, CIGapPurged, int64(from), int64(through), at).Scan(&marked); err != nil {
