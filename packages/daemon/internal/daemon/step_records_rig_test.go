@@ -1480,13 +1480,23 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	var err error
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
-		return applied > before
+		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
 	}) {
-		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of the turn's start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
+			c.token, prompt.DeliveryID, stepRecordsWait)
 	}
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+func (c *stepClaimant) tookTaskLaunch(delivery string) bool {
+	stored, found, err := c.r.st.ReadClaim(context.Background(), c.token)
+	if err != nil || !found {
+		return false
+	}
+	p := stored.Pending
+	return p != nil && p.ID == delivery && p.TaskLaunch != nil && !p.ConfirmedAt.IsZero()
 }
 
 func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
