@@ -28,6 +28,9 @@ body: |-
   update comment_fallback_copies set settled_at = now() where settled_at is null;
   ```
 
+  A comment that a later release writes, and whose event names no delivery intent, can reach a session
+  twice: as that release's mention and as the event's copy.
+
   The gauges `envoy_dispatch_outbox_fallback_copies_held` and
   `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds`, and the reason `holder` of
   `envoy_dispatch_outbox_publish_failures_total`, are gone with the copies they counted.
