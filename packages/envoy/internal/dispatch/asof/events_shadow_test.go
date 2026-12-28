@@ -297,6 +297,19 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll back the transaction at the cut: %v", err)
 	}
+
+	t.Run("bounded acquisition keeps the transaction read-only", func(t *testing.T) {
+		acquireCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		tx, err := database.Pool.BeginTxWithAcquireBound(atCut, acquireCtx, pgx.TxOptions{AccessMode: pgx.ReadWrite})
+		if err != nil {
+			t.Fatalf("begin through bounded acquisition at the cut: %v", err)
+		}
+		defer tx.Rollback(ctx)
+		var value int64
+		refused(t, "a statement of a bounded transaction at the cut", tx.QueryRow(ctx, write).Scan(&value))
+	})
+
 	tx, err = database.Pool.BeginTx(atCut, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin at the cut: %v", err)
@@ -333,6 +346,6 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 }
 
 func refusedAtCut(err error, method string) bool {
-	var refused *store.RefusedAtCutError
+	var refused *asof.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method
 }

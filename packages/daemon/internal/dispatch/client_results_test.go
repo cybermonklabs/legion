@@ -213,7 +213,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	const fallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
 	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "include=children"}
-	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
+	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", "referenced_by_count=none"}
 	written := func(status int, body string) issueRowAnswer {
 		return issueRowAnswer{status: status, contentType: "application/json", body: body}
 	}
