@@ -20,20 +20,6 @@ It builds affected targets and runs affected small tests, using Bazel's target g
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 
-The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
-It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
-When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
-The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
-Cleanup refuses uncertain ownership or a live owned process.
-The command exits with the first eligible failure it observes: a signal, the work's exit, a terminal setup failure or a cleanup failure.
-A stored initialization or registration refusal becomes eligible when the lifetime adopts it after work has completed.
-Settlement covers the command's own session.
-Cleanup stops the inventory's own server.
-Callers must keep detached readers and nested servers' files outside the scratch being retired.
-Server registration has a five-second acceptance and Git-command deadline.
-The registry validates one registration at a time, and waiting for another validation counts against that deadline.
-A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
-
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
@@ -89,7 +75,9 @@ For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
-A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
+Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
 For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
 The worker image carries Bazel:
@@ -154,6 +142,8 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
+Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.

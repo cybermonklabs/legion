@@ -42,11 +42,13 @@
       "!!packages/envoy/internal/dispatch/api/testdata/stored-formats",
       "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/search_task_origins",
+      "!!packages/envoy/internal/dispatch/api/testdata/caller_answers_base.json",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
       "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
       "!!packages/envoy/internal/dispatch/mergebot/runner/testdata/native/**/bep.json",
       "!!packages/envoy/internal/testnats/testdata",
+      "!!packages/envoy/loadtest/testdata",
       "!!packages/envoy/internal/bus/testdata/acks",
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/internal/bus/testdata/consumer-list",
@@ -60,8 +62,6 @@
       "!!tools/testkeys/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
-      "!!docs/research/internet-of-cognition/published",
-      "!!docs/research/internet-of-cognition/evidence",
       "!!.legion",
       "!!packages/claude-envoy/skills"
     ]

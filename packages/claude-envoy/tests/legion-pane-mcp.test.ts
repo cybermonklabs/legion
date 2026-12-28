@@ -1,11 +1,10 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
@@ -16,17 +15,12 @@ import pkg from "../package.json" with { type: "json" }
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
-import { connectedToServer } from "./mcp-connect"
-import { ROW_GUARD_MS, rowStarted, untilTheGuard } from "./row-deadline"
+import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
-
-beforeEach(rowStarted, 150_000)
-setDefaultTimeout(60_000)
-beforeEach(() => useRowGuard(ROW_GUARD_MS), 120_000)
 
 const rootPrefix = "claude-envoy-legion-pane-"
 const rootParent = socketRoot("legion-pane-mcp.test.ts's inbox", (parent) =>
@@ -151,29 +145,24 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
   })
 
   try {
-    await connectedToServer(client, transport, () => stderr)
-    const { tools } = await client.listTools(undefined, { timeout: untilTheGuard() })
+    await connectedBeforeTheDeadline(client, transport, () => stderr)
+    const { tools } = await toolList(client)
     expect(tools.map(({ name }) => name)).toEqual([
       ...envoyToolSpecs.map(({ name }) => name),
       "legion",
       "legion_phase_hook",
     ])
     await expect(
-      client.callTool(
-        { name: "legion", arguments: { op: "read_record", issue: "LEGION-208" } },
-        undefined,
-        { timeout: untilTheGuard() },
-      ),
+      toolAnswer(client, "the legion tool's answer to read_record before any claim", {
+        name: "legion",
+        arguments: { op: "read_record", issue: "LEGION-208" },
+      }),
     ).rejects.toThrow("this session has no Legion claim yet")
 
-    const seed = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "/rename legion" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const seed = await toolAnswer(client, "the phase hook's answer to the /rename seed", {
+      name: PHASE_HOOK_TOOL_NAME,
+      arguments: { event: "UserPromptSubmit", prompt: "/rename legion" },
+    })
     expect(seed.content).toEqual([{ type: "text", text: "{}" }])
     const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
     await mkdir(join(configDir, "projects", "-work"), { recursive: true })
@@ -205,14 +194,10 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       },
     ])
     expect(roles).toEqual([])
-    const turn = await client.callTool(
-      {
-        name: PHASE_HOOK_TOOL_NAME,
-        arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const turn = await toolAnswer(client, "the phase hook's answer to the first turn", {
+      name: PHASE_HOOK_TOOL_NAME,
+      arguments: { event: "UserPromptSubmit", prompt: "Start implementing" },
+    })
     expect(turn.content).toEqual([{ type: "text", text: "{}" }])
     await waitFor(
       async () => roles.length > 0,
@@ -228,23 +213,18 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     expect(advertised.length).toBeGreaterThan(0)
     for (const modes of advertised) expect(modes).toEqual(["aside", "steer"])
 
-    const record = await client.callTool(
-      {
-        name: "legion",
-        arguments: { op: "read_record", issue: "LEGION-208" },
-      },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const record = await toolAnswer(client, "the legion tool's answer to read_record", {
+      name: "legion",
+      arguments: { op: "read_record", issue: "LEGION-208" },
+    })
     const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
     expect(record.content).toEqual([
       { type: "text", text: JSON.stringify({ record: state.issues["LEGION-208"] }) },
     ])
-    const own = await client.callTool(
-      { name: "legion", arguments: { op: "read_record" } },
-      undefined,
-      { timeout: untilTheGuard() },
-    )
+    const own = await toolAnswer(client, "the legion tool's answer to read_record of no issue", {
+      name: "legion",
+      arguments: { op: "read_record" },
+    })
     expect(own.content).toEqual(record.content)
 
     expect(daemonCalls.map(({ path }) => path)).toContain("/legion/v1/issues/LEGION-208/record")
