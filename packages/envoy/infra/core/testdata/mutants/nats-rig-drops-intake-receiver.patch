@@ -9,9 +9,9 @@
  	"github.com/sjawhar/envoy/infra/core"
 -	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/cipher/config"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
  	"github.com/sjawhar/envoy/internal/cmdtest"
- 	"github.com/sjawhar/envoy/internal/dpopproof"
-@@ -247,7 +246,6 @@
+@@ -219,7 +218,6 @@
  	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
  	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
  	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
