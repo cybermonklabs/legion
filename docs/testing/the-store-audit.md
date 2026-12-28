@@ -58,7 +58,7 @@ The test fails before it starts a server where `STOREAUDIT_NATS_SERVER` is unset
 - `storeaudit summary` holds sorted names alone: the stores the process asked for, the durables it subscribed to, and the unnamed stores of each run.
   Compare the summaries of two releases with `diff`.
 
-- `storeaudit report` holds each run's record: the SHA-256 and the build tags of the program, its settings, how the hub was filled, each request, line, event and connection, and the run's problems.
+- `storeaudit report` holds each run's record: the SHA-256 and the build tags of the program, its settings, its grant and where that came from, how the hub was filled, the stores it asked for, the durables it subscribed to, its events and connections, and the run's problems.
 
 A store is unnamed where the process asked for it, the hub lacked it and no line said so.
 The run passes, because a process may ask for a store it does not need.

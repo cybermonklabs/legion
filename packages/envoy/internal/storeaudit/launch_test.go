@@ -302,15 +302,19 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	asked := false
 	subscribed := map[string]bool{}
 	settled := func() bool {
+		bound := true
 		for _, d := range p.durables {
-			if slices.Contains(held, d.stream) && !subscribed[d.String()] {
-				subscribed[d.String()] = c.hasSubscriber(t, conn, d)
+			switch {
+			case !slices.Contains(held, d.stream) || subscribed[d.String()]:
+			case c.hasSubscriber(t, conn, d):
+				subscribed[d.String()] = true
+			default:
+				bound = false
 			}
 		}
 		output := s.Output.String()
 		_, logged := readOutput(output, len(output), len(output), len(output), p)
-		return s.exited() || !slices.ContainsFunc(p.durables, func(d durable) bool { return slices.Contains(held, d.stream) && !subscribed[d.String()] }) &&
-			(r.hub != hubFull || !slices.ContainsFunc(p.success, func(message string) bool { return logged[message] == 0 }))
+		return s.exited() || bound && (r.hub != hubFull || !slices.ContainsFunc(p.success, func(message string) bool { return logged[message] == 0 }))
 	}
 	sample := func() {
 		sampled = time.Now()
@@ -375,7 +379,6 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		servedAt, cutAt, answeredAt = len(output), len(output), len(output)
 	}
 	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
-	maps.DeleteFunc(subscribed, func(_ string, bound bool) bool { return !bound })
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
 	keepOutput(t, name+".log", []byte(s.Output.String()))
 	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
