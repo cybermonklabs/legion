@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -40,6 +41,7 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
+	WorkerStream            http.Handler
 	State                   StateSource
 	StateTransactions       store.TxPool
 	StateReadBound          time.Duration
@@ -338,6 +340,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	mux := http.NewServeMux()
 	for _, route := range s.routes() {
 		mux.HandleFunc(route.pattern, route.handler)
+	}
+	if opts.WorkerStream != nil {
+		mux.Handle("GET "+transport.Path, opts.WorkerStream)
 	}
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
