@@ -471,22 +471,16 @@ func (s *server) recordPendingMessageDelivery(
 	var pending pendingMessageDelivery
 	var stranded model.MessageDelivery
 	var strandedUrgency *string
-	var lapsed, untried bool
+	var lapsed bool
 	err = tx.QueryRow(ctx, `
-		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`,
-		       exists (
-		         select 1 from delivery_intents i
-		         where i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
-		           and i.post_id = message_deliveries.message_id and i.target = $2
-		           and i.attempt = message_deliveries.attempt and i.first_tried_at is null
-		       )
+		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
 		limit 1
 		for update
-	`, message.ID, target).Scan(
-		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed, &untried,
+	`, message.ID).Scan(
+		&stranded.Attempt, &stranded.Delivery, &stranded.SessionID, &strandedUrgency, &pending.connectedOnly, &lapsed,
 	)
 	var superseded *model.Event
 	switch {
@@ -498,6 +492,15 @@ func (s *server) recordPendingMessageDelivery(
 		}
 		pending.resolved = resolved
 		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
+			var untried bool
+			if err := tx.QueryRow(ctx, `
+				select first_tried_at is null from delivery_intents
+				where post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')
+				  and post_id = $1 and target = $2 and attempt = $3
+				for update
+			`, message.ID, target, stranded.Attempt).Scan(&untried); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 			stranded.MessageID, stranded.State = message.ID, "failed"
 			failure := model.MessageReplacedError(untried)
 			stranded.Error = &failure

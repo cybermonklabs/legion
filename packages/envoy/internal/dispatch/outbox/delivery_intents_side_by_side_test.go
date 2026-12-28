@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
@@ -365,6 +366,126 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 		!outcome.Settled || relays.Load() != 2 {
 		t.Fatalf("a relay after the first returned answered %+v, %v after %d relays, want its own relay, settled",
 			outcome, err, relays.Load())
+	}
+}
+
+func TestALaneStartsNoRelayAfterOneThatStoppedAtItsTurn(t *testing.T) {
+	t.Parallel()
+	lane := intentLane{key: "session:s-ended"}
+	for range chainRelayWindow + 2 {
+		lane.intents = append(lane.intents, model.DeliveryIntent{ID: uuid.NewString()})
+	}
+	var relays atomic.Int32
+	box := New(Deps{Intents: func(
+		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, _ model.Fence,
+	) (model.IntentOutcome, error) {
+		relays.Add(1)
+		if intent.ID == lane.intents[0].ID {
+			return model.IntentOutcome{}, model.ErrSendTurnStopped
+		}
+		return model.IntentOutcome{}, turn.Await(ctx)
+	}})
+	failed, fenced, settled := box.relayIntentLane(t.Context(), unfenced{}, box.deps, lane, true)
+	if failed || fenced || settled {
+		t.Errorf("the lane answered failed %v, fenced %v, settled %v, want none of them", failed, fenced, settled)
+	}
+	if got := relays.Load(); got != chainRelayWindow {
+		t.Errorf("the lane started %d relays, want the %d already beside the one that stopped", got, chainRelayWindow)
+	}
+}
+
+func TestAnIntentThatEndsWhileItWaitsHoldsBackNoLaterOne(t *testing.T) {
+	t.Parallel()
+	const session = "s-ended"
+	for _, row := range []struct {
+		name string
+		post func(t *testing.T, rig *relayRig, body string) string
+		pass func(box *Outbox) (failed bool)
+	}{
+		{
+			name: "an event batch",
+			post: func(t *testing.T, rig *relayRig, body string) string {
+				return createdID(t, "the message "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",
+					map[string]any{"body": body, "target": "session:" + session, "delivery": "steer"}))
+			},
+			pass: func(box *Outbox) bool {
+				end := box.scan(context.Background(), unfenced{})
+				return end.failed || end.fenced || end.natsLost
+			},
+		},
+		{
+			name: "a lane of the intent pass",
+			post: func(t *testing.T, rig *relayRig, body string) string {
+				message := rig.directMessage(t, session, body)
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`,
+					eventOfPost(t, rig.database, "message.created", message)); err != nil {
+					t.Fatalf("publish the event of the message %s: %v", body, err)
+				}
+				return message
+			},
+			pass: func(box *Outbox) bool {
+				_, failed, fenced, _ := box.relayDueIntents(context.Background(), unfenced{}, false)
+				return failed || fenced
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			intents := make([]model.DeliveryIntent, 3)
+			for index := range intents {
+				message := row.post(t, rig, fmt.Sprintf("s-ended, message %d.", index+1))
+				intents[index] = requireCommittedIntents(t, rig.database, message, 1)[0]
+			}
+			ended := intents[1].PostID
+			execute := func(statement string) {
+				t.Helper()
+				if _, err := rig.database.Pool.Exec(t.Context(), statement, ended); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			execute(`update message_deliveries set session_id = '' where message_id = $1`)
+			deps, registry := countingRefusals(rig.deps(t))
+			box := holding(t, deps)
+			release := listener.hold(t, intents[0].DedupeID)
+			passed := make(chan bool, 1)
+			go func() { passed <- row.pass(box) }()
+			testwait.UntilBeforeAnswer(t, "the second message to wait for its turn behind the first's held send", "the pass", passed, func() (string, bool) {
+				pinned := *messageAttempt(t, rig.database, ended, 1).sessionID
+				return pinned, pinned == session && len(listener.sendsUnder(intents[0].DedupeID)) == 1
+			})
+			execute(`update message_deliveries set claimed_at = now() - interval '1 hour', created_at = now() - interval '1 hour' where message_id = $1`)
+			if attempt := createdAttempt(t, "send the second message as btw instead",
+				dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/messages/"+ended+"/deliveries", map[string]any{"delivery": "btw"})); attempt != 2 {
+				t.Fatalf("the Retry opened attempt %d, want 2", attempt)
+			}
+
+			release()
+			if failed := testwait.Receive(t, "the pass", passed); failed {
+				t.Error("the pass failed, want it to go on past the message that had ended")
+			}
+			if reasons := failureReasons(t, registry); strings.Contains(reasons, "publish_failures_total{") {
+				t.Errorf("the pass counted a publish failure:\n%s", reasons)
+			}
+			if got, want := sendsOnLane(listener.lanes.of(session)), []string{sendOf(intents[0].DedupeID), sendOf(intents[2].DedupeID)}; !slices.Equal(got, want) {
+				t.Errorf("after the one pass %s's subject holds the sends %v, want the first and the third message's: %v", session, got, want)
+			}
+			for index, want := range []string{model.IntentSent, model.IntentFailed, model.IntentSent} {
+				if got := intentByID(t, rig.database, intents[index].ID); got.State != want || got.AttemptCount != 0 || got.NextAttemptAt != nil {
+					t.Errorf("message %d's intent reads %+v after the one pass, want it %s with nothing backed off", index+1, got, want)
+				}
+			}
+			var backedOff int
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select count(*) from events where published_at is null and next_attempt_at is not null
+			`).Scan(&backedOff); err != nil {
+				t.Fatalf("count the events backed off: %v", err)
+			}
+			if backedOff != 0 {
+				t.Errorf("the pass backed off %d events, want none", backedOff)
+			}
+		})
 	}
 }
 

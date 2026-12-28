@@ -149,8 +149,14 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}, nil, nil
 }
 
-func (m *messageRelay) undoStopped(ctx context.Context) error {
-	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending)
+func (m *messageRelay) queueStamp(b *store.WriteBatch) store.Queued {
+	b.QueueLockWait("lock the attempt to try", lockMessageAttemptSQL, m.intent.PostID, m.intent.Attempt)
+	return b.Queue("stamp the try", stampTrySQL("message_deliveries", "message_id = $2 and attempt = $3"),
+		m.intent.ID, m.intent.PostID, m.intent.Attempt)
+}
+
+func (m *messageRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending, fence)
 }
 
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
@@ -339,17 +345,20 @@ func (s *server) renewMessageIntentClaim(
 	return next, true, nil
 }
 
+const lockMessageAttemptSQL = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
+
 func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`, messageID, attempt)
+	return store.ExecLockWait(ctx, tx, lockMessageAttemptSQL, messageID, attempt)
 }
 
 func (s *server) unpinStoppedMessageIntent(
-	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery,
+	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery, fence model.Fence,
 ) error {
 	pinned := pending.resolved.attemptSessionID
 	if pinnedBefore != "" || pinned == "" {
 		return nil
 	}
+	var refused error
 	err := func() error {
 		tx, err := s.begin(ctx)
 		if err != nil {
@@ -367,6 +376,9 @@ func (s *server) unpinStoppedMessageIntent(
 		); err != nil {
 			return err
 		}
+		if refused = fence.Lock(ctx, tx); refused != nil {
+			return nil
+		}
 		return tx.Commit(ctx)
 	}()
 	if err != nil {
@@ -374,7 +386,7 @@ func (s *server) unpinStoppedMessageIntent(
 			"intent", intent.ID, "message", intent.PostID, "attempt", pending.attempt, "error", err)
 		return fmt.Errorf("take back the session a message's relay pinned before its turn stopped it: %w", err)
 	}
-	return nil
+	return refused
 }
 
 func (s *server) newerMessageAttemptInAnotherModeStands(

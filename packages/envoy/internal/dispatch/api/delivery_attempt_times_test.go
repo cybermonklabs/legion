@@ -1,18 +1,27 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestASendThatIsNeverTriedKeepsNoFirstTry(t *testing.T) {
@@ -423,12 +432,12 @@ func TestAMessageReplacedInAnotherModeSaysWhetherItMayHaveBeenDelivered(t *testi
 		tried, lapsed bool
 		reason        string
 	}{
-		{name: "the relay ends one it never tried", session: "s-takes", reason: "not sent: replaced by a retry in another mode"},
-		{name: "the Retry ends one that was never tried", session: "s-takes", lapsed: true, reason: "not sent: replaced by a retry in another mode"},
+		{name: "the relay ends one it never tried", session: "s-takes", reason: replacedUntried},
+		{name: "the Retry ends one that was never tried", session: "s-takes", lapsed: true, reason: replacedUntried},
 		{name: "the relay ends one it tried", session: "s-outage", tried: true,
-			reason: "superseded by a retry in another mode; it may already have been delivered"},
+			reason: replacedTried},
 		{name: "the Retry ends one that was tried", session: "s-outage", tried: true, lapsed: true,
-			reason: "superseded by a retry in another mode; it may already have been delivered"},
+			reason: replacedTried},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := "session:" + row.session
@@ -473,6 +482,621 @@ func TestAMessageReplacedInAnotherModeSaysWhetherItMayHaveBeenDelivered(t *testi
 			}
 		})
 	}
+}
+
+const (
+	replacedUntried = "not sent: replaced by a retry in another mode"
+	replacedTried   = "superseded by a retry in another mode; it may already have been delivered"
+
+	mentionGoneTried  = "the comment no longer mentions this target; the mention may already have been delivered"
+	documentGoneTried = "the document is gone; the mention may already have been delivered"
+	overtakenTried    = "a later attempt of this mention superseded it; the mention may already have been delivered"
+)
+
+func attemptTable(kind string) (table, post, unpinned string) {
+	if kind == model.IntentPostComment {
+		return "comment_deliveries", "comment_id", "null"
+	}
+	return "message_deliveries", "message_id", "''"
+}
+
+func (rig *intentRig) execute(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func (rig *intentRig) attemptOf(t *testing.T, intent model.DeliveryIntent) (session, whole string) {
+	t.Helper()
+	table, post, _ := attemptTable(intent.PostKind)
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select coalesce(d.session_id, ''), to_jsonb(d)::text from `+table+` d where d.`+post+` = $1 and d.attempt = $2
+	`, intent.PostID, intent.Attempt).Scan(&session, &whole); err != nil {
+		t.Fatalf("read attempt %d of post %s: %v", intent.Attempt, intent.PostID, err)
+	}
+	return session, whole
+}
+
+func (rig *intentRig) lapseTheClaim(t *testing.T, intent model.DeliveryIntent) {
+	t.Helper()
+	table, post, _ := attemptTable(intent.PostKind)
+	rig.execute(t, `
+		update `+table+` set claimed_at = now() - interval '1 hour', created_at = now() - interval '1 hour'
+		where `+post+` = $1 and attempt = $2
+	`, intent.PostID, intent.Attempt)
+}
+
+func (rig *intentRig) stateOf(t *testing.T, intent model.DeliveryIntent) (state, whole string) {
+	t.Helper()
+	_, whole = rig.attemptOf(t, intent)
+	var read struct{ State string }
+	if err := json.Unmarshal([]byte(whole), &read); err != nil {
+		t.Fatalf("decode the attempt %s: %v", whole, err)
+	}
+	return read.State, whole
+}
+
+func (rig *intentRig) post(t *testing.T, kind, target string) model.DeliveryIntent {
+	t.Helper()
+	if kind == model.IntentPostMessage {
+		return rig.intentOfAttempt(t, rig.issueMessage(t, t.Name(), target), 1)
+	}
+	comment, _ := rig.mention(t, t.Name(), target)
+	return rig.intentOfAttempt(t, comment, 1)
+}
+
+type relayAnswered struct {
+	outcome model.IntentOutcome
+	err     error
+}
+
+func (rig *intentRig) relayToItsTurn(
+	t *testing.T, intent model.DeliveryIntent, fence model.Fence,
+) (release func(sent bool), answered <-chan relayAnswered) {
+	t.Helper()
+	table, post, unpinned := attemptTable(intent.PostKind)
+	rig.execute(t, `update `+table+` set session_id = `+unpinned+` where `+post+` = $1 and attempt = $2`, intent.PostID, intent.Attempt)
+	before := model.NewSendTurn(nil)
+	t.Cleanup(func() { before.Release(false) })
+	answer := make(chan relayAnswered, 1)
+	go func() {
+		outcome, err := rig.served.background().RelayIntent(t.Context(), intent, model.NewSendTurn(before), fence)
+		answer <- relayAnswered{outcome, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the relay to pin its session, which it does last before its turn", "the relay", answer,
+		func() (string, bool) {
+			session, _ := rig.attemptOf(t, intent)
+			return session, session != ""
+		})
+	return before.Release, answer
+}
+
+func (rig *intentRig) intentOfAttempt(t *testing.T, post string, attempt int) model.DeliveryIntent {
+	t.Helper()
+	for _, intent := range intentsOf(t, rig.database, post) {
+		if intent.Attempt == attempt {
+			return intent
+		}
+	}
+	t.Fatalf("post %s has no intent of attempt %d", post, attempt)
+	return model.DeliveryIntent{}
+}
+
+func (rig *intentRig) sendKeysOf(body string) []string {
+	var keys []string
+	for _, send := range rig.listened.sendsOf(body) {
+		keys = append(keys, send.idempotencyKey)
+	}
+	return keys
+}
+
+func TestAnAttemptThatEndsWhileItsRelayWaitsIsNotSent(t *testing.T) {
+	t.Parallel()
+	modes := []string{"steer", "btw"}
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes":  {title: "takes", capabilities: modes},
+		"s-outage": {title: "outage", capabilities: modes, answer: readAsBeforeOutage},
+	}, nil)
+	rig := newIntentRig(t, "END", listener, nil, testServerOptions{})
+	for _, row := range []struct {
+		name, kind       string
+		tried, overtaken bool
+		reason           string
+	}{
+		{"a message replaced before its first try", model.IntentPostMessage, false, false, replacedUntried},
+		{"a message replaced before its second try", model.IntentPostMessage, true, false, replacedTried},
+		{"a mention removed before its first try", model.IntentPostComment, false, false, undeliverableMentionGone},
+		{"a mention removed before its second try", model.IntentPostComment, true, false, mentionGoneTried},
+		{"a mention overtaken before its first try", model.IntentPostComment, false, true, mentionSupersededError},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := "s-takes"
+			if row.tried {
+				session = "s-outage"
+			}
+			var post string
+			if row.kind == model.IntentPostMessage {
+				post = rig.issueMessage(t, t.Name(), "session:"+session)
+			} else {
+				post, _ = rig.mention(t, t.Name(), "session:"+session)
+			}
+			relay := func(attempt int) model.IntentOutcome {
+				t.Helper()
+				outcome, err := rig.served.background().RelayIntent(t.Context(), rig.intentOfAttempt(t, post, attempt), nil, model.Fence{})
+				if err != nil {
+					t.Fatalf("relay attempt %d of %s: %v", attempt, post, err)
+				}
+				return outcome
+			}
+			if row.tried {
+				if outcome := relay(1); !outcome.Retry {
+					t.Fatalf("the first try answered %+v, want it to be tried again", outcome)
+				}
+			}
+			intent := rig.intentOfAttempt(t, post, 1)
+			release, answered := rig.relayToItsTurn(t, intent, model.Fence{})
+
+			if row.overtaken {
+				retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+					map[string]any{"delivery": "steer"}, "alice")
+				if retried.Code != http.StatusCreated {
+					t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
+				}
+				relay(2)
+			}
+			rig.lapseTheClaim(t, intent)
+			if row.kind == model.IntentPostMessage {
+				retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post+"/deliveries",
+					map[string]any{"delivery": "btw"}, "alice")
+				if retried.Code != http.StatusCreated {
+					t.Fatalf("send it as btw instead: status=%d body=%s", retried.Code, retried.Body.String())
+				}
+			} else {
+				if !row.overtaken {
+					rig.execute(t, `delete from comment_mentions where comment_id = $1`, post)
+				}
+				if err := rig.served.settleOwedDeliveries(t.Context()); err != nil {
+					t.Fatalf("sweep the attempt that nothing sends any more: %v", err)
+				}
+			}
+			_, ended := rig.attemptOf(t, intent)
+			want := rig.sendKeysOf(t.Name())
+
+			release(true)
+			answer := testwait.Receive(t, "the relay whose attempt ended before its turn", answered)
+			if got := rig.sendKeysOf(t.Name()); !slices.Equal(got, want) {
+				t.Errorf("the listener took the sends %v, want only the %v from before the attempt ended", got, want)
+			}
+			if answer.err != nil || !answer.outcome.Settled || answer.outcome.State != model.IntentFailed {
+				t.Errorf("the relay answered %+v, %v; want its intent settled failed", answer.outcome, answer.err)
+			}
+			if _, after := rig.attemptOf(t, intent); after != ended {
+				t.Errorf("the stopped relay left the attempt as %s, want it as it ended: %s", after, ended)
+			}
+			var read struct{ State, Error string }
+			if err := json.Unmarshal([]byte(ended), &read); err != nil {
+				t.Fatalf("decode the ended attempt %s: %v", ended, err)
+			}
+			if read.State != model.DeliveryStateFailed || read.Error != row.reason {
+				t.Errorf("the attempt ended %s with the reason %q, want failed with %q", read.State, read.Error, row.reason)
+			}
+			settled := rig.intentOfAttempt(t, post, 1)
+			if settled.State != model.IntentFailed || deref(settled.LastError) != row.reason {
+				t.Errorf("the intent ended %s with the reason %q, want failed with its attempt's %q", settled.State, deref(settled.LastError), row.reason)
+			}
+			if first := settled.FirstTriedAt; (first != nil) != row.tried {
+				t.Errorf("the ended attempt's intent has the first try %v, want one only where it was tried", first)
+			}
+
+			if row.kind == model.IntentPostMessage {
+				relay(2)
+				want = append(want, model.MessageIdempotencyKey(post, "btw"))
+			}
+			if got := rig.sendKeysOf(t.Name()); !slices.Equal(got, want) {
+				t.Errorf("the listener took the sends %v in the end, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestAnAttemptAnotherSenderTookStopsItsRelay(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer"}},
+	}, nil)
+	rig := newIntentRig(t, "OTH", listener, nil, testServerOptions{})
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			intent := rig.post(t, kind, "session:s-takes")
+			release, answered := rig.relayToItsTurn(t, intent, model.Fence{})
+			table, post, _ := attemptTable(kind)
+			rig.execute(t, `update `+table+` set claimed_at = clock_timestamp() where `+post+` = $1`, intent.PostID)
+			_, taken := rig.attemptOf(t, intent)
+
+			release(true)
+			answer := testwait.Receive(t, "the relay whose attempt another sender took", answered)
+			if !errors.Is(answer.err, model.ErrSendTurnStopped) {
+				t.Errorf("the relay answered %+v, %v; want %v", answer.outcome, answer.err, model.ErrSendTurnStopped)
+			}
+			if got := rig.sendKeysOf(t.Name()); len(got) != 0 {
+				t.Errorf("the listener took the sends %v, want none of an attempt another sender holds", got)
+			}
+			if _, after := rig.attemptOf(t, intent); after != taken {
+				t.Errorf("the relay left the attempt as %s, want it as the other sender took it: %s", after, taken)
+			}
+			if held := rig.intentOfAttempt(t, intent.PostID, 1); held.State != model.IntentPending || held.FirstTriedAt != nil {
+				t.Errorf("the intent reads %+v, want it pending with no first try", held)
+			}
+		})
+	}
+}
+
+func TestATryHoldsItsAttemptThroughItsSend(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer"}},
+	}, nil)
+	rig := newIntentRig(t, "THR", listener, nil, testServerOptions{})
+	requireSentOnce := func(t *testing.T, intent model.DeliveryIntent, answered <-chan relayAnswered) {
+		t.Helper()
+		answer := testwait.Receive(t, "the relay that sent", answered)
+		if answer.err != nil || !answer.outcome.Settled || answer.outcome.State != model.IntentSent {
+			t.Errorf("the relay answered %+v, %v; want its intent settled sent", answer.outcome, answer.err)
+		}
+		if got, want := rig.sendKeysOf(t.Name()), []string{intent.DedupeID}; !slices.Equal(got, want) {
+			t.Errorf("the listener took the sends %v, want one: %v", got, want)
+		}
+		if state, whole := rig.stateOf(t, intent); state != model.DeliveryStateSent {
+			t.Errorf("the attempt reads %s, want it sent", whole)
+		}
+	}
+	t.Run("the sweep during the send of an attempt whose claim had lapsed", func(t *testing.T) {
+		intent := rig.post(t, model.IntentPostComment, "session:s-takes")
+		release, answered := rig.relayToItsTurn(t, intent, model.Fence{})
+		rig.lapseTheClaim(t, intent)
+		answer := rig.listened.hold(t)
+		release(true)
+		testwait.UntilBeforeAnswer(t, "the send to reach the listener", "the relay", answered, func() ([]string, bool) {
+			keys := rig.sendKeysOf(t.Name())
+			return keys, len(keys) > 0
+		})
+		rig.execute(t, `delete from comment_mentions where comment_id = $1`, intent.PostID)
+		if err := rig.served.settleOwedDeliveries(t.Context()); err != nil {
+			t.Fatalf("sweep during the send: %v", err)
+		}
+		if state, whole := rig.stateOf(t, intent); state != model.DeliveryStatePending {
+			t.Errorf("the sweep during the send left the attempt as %s, want it pending: its relay holds it", whole)
+		}
+		answer()
+		requireSentOnce(t, intent, answered)
+	})
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		t.Run("a renewal of the "+kind+"'s claim that the stamp waits behind", func(t *testing.T) {
+			intent := rig.post(t, kind, "session:s-takes")
+			release, answered := rig.relayToItsTurn(t, intent, model.Fence{})
+			renewal, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the renewal: %v", err)
+			}
+			t.Cleanup(func() { _ = renewal.Rollback(context.Background()) })
+			table, post, _ := attemptTable(kind)
+			if _, err := renewal.Exec(t.Context(), `
+				with renewed as (update `+table+` set claimed_at = now() where `+post+` = $1 returning claimed_at)
+				update delivery_intents set claimed_at = (select claimed_at from renewed) where id = $2
+			`, intent.PostID, intent.ID); err != nil {
+				t.Fatalf("renew the claim: %v", err)
+			}
+			release(true)
+			testwait.UntilBeforeAnswer(t, "the stamp to wait behind the renewal", "the relay", answered, func() (int, bool) {
+				waiting, err := storetest.LockWaiters(t.Context(), renewal)
+				if err != nil {
+					t.Fatalf("count the backends behind the renewal: %v", err)
+				}
+				return waiting, waiting > 0
+			})
+			if err := renewal.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the renewal: %v", err)
+			}
+			requireSentOnce(t, intent, answered)
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestARelayThatLosesItsHoldBeforeItsTurnWritesNothing(t *testing.T) {
+	logged := captureLog(t)
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer"}},
+	}, nil)
+	rig := newIntentRig(t, "HLD", listener, nil, testServerOptions{})
+	for _, kind := range []string{model.IntentPostComment, model.IntentPostMessage} {
+		for turn, sent := range map[string]bool{"its turn comes": true, "the send before it did not go out": false} {
+			t.Run(kind+", "+turn, func(t *testing.T) {
+				intent := rig.post(t, kind, "session:s-takes")
+				errLost := errors.New("the publisher hold was lost")
+				var lost atomic.Bool
+				release, answered := rig.relayToItsTurn(t, intent, model.Fence{Hold: func(context.Context, pgx.Tx) error {
+					if lost.Load() {
+						return errLost
+					}
+					return nil
+				}})
+				_, pinned := rig.attemptOf(t, intent)
+				before := len(logged.String())
+				lost.Store(true)
+				release(sent)
+				answer := testwait.Receive(t, "the relay that lost its hold before its turn", answered)
+				if got := rig.sendKeysOf(t.Name()); len(got) != 0 {
+					t.Errorf("the listener took the sends %v, want none from a process past its hold", got)
+				}
+				if !errors.Is(answer.err, errLost) {
+					t.Errorf("the relay answered %+v, %v; want %v", answer.outcome, answer.err, errLost)
+				}
+				held := rig.intentOfAttempt(t, intent.PostID, 1)
+				if held.State != model.IntentPending || held.FirstTriedAt != nil {
+					t.Errorf("the intent reads %+v, want it pending with no first try", held)
+				}
+				if _, after := rig.attemptOf(t, intent); after != pinned {
+					t.Errorf("a process past its hold left the attempt as %s, want it as the new holder may use it: %s", after, pinned)
+				}
+				if lines := logged.String()[before:]; strings.Contains(lines, "level=ERROR") {
+					t.Errorf("the lost hold logged an error of its own: %s", lines)
+				}
+			})
+		}
+	}
+}
+
+func TestAMentionThatDispatchGivesUpSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer"}},
+	}, nil)
+	rig := newIntentRig(t, "GVU", listener, nil, testServerOptions{})
+	relay := func(t *testing.T, intent model.DeliveryIntent, want string) {
+		t.Helper()
+		outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{})
+		if err != nil || !outcome.Settled || outcome.State != want {
+			t.Fatalf("relay attempt %d of %s: %+v, %v; want it settled %s", intent.Attempt, intent.PostID, outcome, err, want)
+		}
+	}
+	sweep := func(t *testing.T) {
+		t.Helper()
+		if err := rig.served.settleOwedDeliveries(t.Context()); err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+	}
+	const writeFirstTry = `update delivery_intents set first_tried_at = now() where id = $1`
+	requireReason := func(t *testing.T, intent model.DeliveryIntent, reason string) map[string]any {
+		t.Helper()
+		if receipts := commentDeliveryReceipts(t, rig.database, intent.PostID, intent.Target, 1); !strings.HasPrefix(receipts, "failed/"+reason+"/") ||
+			strings.Contains(receipts, " | ") {
+			t.Errorf("the attempt's receipts are %q, want one, failed with %q", receipts, reason)
+		}
+		read := decodeBody[any](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+intent.PostID, nil, "alice"))
+		deliveries, _ := postsByID(read)[intent.PostID][0].object["deliveries"].([]any)
+		if len(deliveries) == 0 {
+			t.Fatalf("the comment reads no deliveries: %v", read)
+		}
+		served, _ := deliveries[0].(map[string]any)
+		if served["attempt"] != float64(1) || served["state"] != model.DeliveryStateFailed || served["error"] != reason {
+			t.Errorf("the comment serves %v, want attempt 1 failed with %q", served, reason)
+		}
+		return served
+	}
+	for _, end := range []struct {
+		name           string
+		by             func(t *testing.T, comment string)
+		untried, tried string
+	}{
+		{"its mention was removed", func(t *testing.T, comment string) {
+			rig.execute(t, `delete from comment_mentions where comment_id = $1`, comment)
+		}, undeliverableMentionGone, mentionGoneTried},
+		{"its Retry was delivered", func(t *testing.T, comment string) {
+			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+				map[string]any{"delivery": "steer"}, "alice")
+			if retried.Code != http.StatusCreated {
+				t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
+			}
+			relay(t, rig.intentOfAttempt(t, comment, 2), model.IntentSent)
+		}, mentionSupersededError, overtakenTried},
+	} {
+		for writer, swept := range map[string]bool{"the sweep": true, "the relay": false} {
+			for try, tried := range map[string]bool{"tried": true, "never tried": false} {
+				t.Run(end.name+", "+writer+", "+try, func(t *testing.T) {
+					intent := rig.post(t, model.IntentPostComment, "session:s-takes")
+					reason := end.untried
+					if tried {
+						rig.execute(t, writeFirstTry, intent.ID)
+						reason = end.tried
+					}
+					end.by(t, intent.PostID)
+					ends := model.IntentRefused
+					if swept {
+						ends = model.IntentFailed
+						rig.lapseTheClaim(t, intent)
+						sweep(t)
+						if state, whole := rig.stateOf(t, intent); state != model.DeliveryStateFailed {
+							t.Fatalf("the sweep left the attempt as %s, want it failed", whole)
+						}
+					}
+					relay(t, intent, ends)
+
+					served := requireReason(t, intent, reason)
+					settled := rig.intentOfAttempt(t, intent.PostID, 1)
+					if deref(settled.LastError) != reason {
+						t.Errorf("the intent ended with the reason %q, want %q", deref(settled.LastError), reason)
+					}
+					want := "first try left out, stop " + settled.SettledAt.UTC().Format(time.RFC3339Nano)
+					if tried {
+						want = intentTimes(t, rig.database, intent.PostID, intent.Target, 1)
+					}
+					if got := attemptTimes(t, served); got != want {
+						t.Errorf("the comment serves %q, want %q", got, want)
+					}
+				})
+			}
+		}
+		t.Run(end.name+", an attempt an older build left with no intent", func(t *testing.T) {
+			intent := rig.post(t, model.IntentPostComment, "session:s-takes")
+			end.by(t, intent.PostID)
+			asAnOlderBuildsAttempt(t, rig.database, intent.PostID, 1, time.Hour)
+			sweep(t)
+			requireReason(t, intent, end.tried)
+		})
+		t.Run(end.name+", a first try written while the sweep waits for the attempt", func(t *testing.T) {
+			intent := rig.post(t, model.IntentPostComment, "session:s-takes")
+			end.by(t, intent.PostID)
+			rig.lapseTheClaim(t, intent)
+			trying, err := rig.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the try: %v", err)
+			}
+			t.Cleanup(func() { _ = trying.Rollback(context.Background()) })
+			if _, err := trying.Exec(t.Context(), `select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, intent.PostID); err != nil {
+				t.Fatalf("lock the attempt: %v", err)
+			}
+			if _, err := trying.Exec(t.Context(), writeFirstTry, intent.ID); err != nil {
+				t.Fatalf("write the first try: %v", err)
+			}
+			swept := make(chan error, 1)
+			go func() { swept <- rig.served.settleOwedDeliveries(t.Context()) }()
+			testwait.UntilBeforeAnswer(t, "the sweep to wait for the attempt", "the sweep", swept, func() (int, bool) {
+				waiting, err := storetest.LockWaiters(t.Context(), trying)
+				if err != nil {
+					t.Fatalf("count the backends behind the try: %v", err)
+				}
+				return waiting, waiting > 0
+			})
+			if err := trying.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the first try: %v", err)
+			}
+			if err := testwait.Receive(t, "the sweep behind the try", swept); err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+			requireReason(t, intent, end.tried)
+		})
+	}
+	for try, tried := range map[string]bool{"tried": true, "never tried": false} {
+		t.Run("its document is no project's, "+try, func(t *testing.T) {
+			document := createProjectDocument(t, rig.handler, "GVU", t.Name(), "# Runbook\n\nStep one.\n").ID
+			posted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+				map[string]any{"body": t.Name(), "mentions": []map[string]any{{"target": "session:s-takes"}}}, "alice")
+			if posted.Code != http.StatusCreated {
+				t.Fatalf("comment on the document: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			intent := rig.intentOfAttempt(t, decodeMentionedComment(t, posted).ID, 1)
+			reason := undeliverableDocumentGone
+			if tried {
+				rig.execute(t, writeFirstTry, intent.ID)
+				reason = documentGoneTried
+			}
+			rig.execute(t, `update artifacts set issue_key = $2 where id = $1::uuid`, document, rig.issue)
+			attempt := rig.served.relayedAttemptOf(intent)
+			if found, err := attempt.load(t.Context()); err != nil || !found {
+				t.Fatalf("load the comment: found %v, %v", found, err)
+			}
+			if state, err := attempt.inspectAndClaim(t.Context()); err != nil || state.refuseReason != reason {
+				t.Errorf("the relay refuses the attempt with %q, %v; want %q", state.refuseReason, err, reason)
+			}
+		})
+	}
+}
+
+func TestARetryInAnotherModeWaitsForTheFirstTryBesideIt(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-takes": {title: "takes", capabilities: []string{"steer", "btw"}},
+	}, nil)
+	rig := newIntentRig(t, "BSD", listener, nil, testServerOptions{})
+	retryBehind := func(t *testing.T, message string, holder pgx.Tx) <-chan *httptest.ResponseRecorder {
+		t.Helper()
+		retried := rig.inBackground(t, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{"delivery": "btw"})
+		testwait.UntilBeforeAnswer(t, "the Retry to wait for the first try's transaction", "the Retry", retried, func() (int, bool) {
+			waiting, err := storetest.LockWaiters(t.Context(), holder)
+			if err != nil {
+				t.Fatalf("count the backends behind the first try: %v", err)
+			}
+			return waiting, waiting > 0
+		})
+		return retried
+	}
+	requireReplacedAsTried := func(t *testing.T, message string, retried <-chan *httptest.ResponseRecorder) {
+		t.Helper()
+		if response := testwait.Receive(t, "the Retry", retried); response.Code != http.StatusCreated {
+			t.Fatalf("send it as btw instead: status=%d body=%s", response.Code, response.Body.String())
+		}
+		replaced := rig.intentOfAttempt(t, message, 1)
+		if replaced.LastError == nil || *replaced.LastError != replacedTried || replaced.FirstTriedAt == nil {
+			t.Errorf("the replaced attempt's intent ended with the reason %q and the first try %v, want %q and its first try",
+				deref(replaced.LastError), replaced.FirstTriedAt, replacedTried)
+		}
+	}
+
+	t.Run("the relay's own", func(t *testing.T) {
+		message := rig.issueMessage(t, t.Name(), "session:s-takes")
+		intent := rig.intentOfAttempt(t, message, 1)
+		stamping, commit := make(chan pgx.Tx, 1), make(chan struct{})
+		release := sync.OnceFunc(func() { close(commit) })
+		t.Cleanup(release)
+		var first sync.Once
+		open, answered := rig.relayToItsTurn(t, intent, model.Fence{Hold: func(_ context.Context, tx pgx.Tx) error {
+			first.Do(func() {
+				stamping <- tx
+				<-commit
+			})
+			return nil
+		}})
+		rig.lapseTheClaim(t, intent)
+		open(true)
+		holder := testwait.UntilBeforeAnswer(t, "the relay to write its first try under its hold", "the relay", answered,
+			func() (pgx.Tx, bool) {
+				select {
+				case tx := <-stamping:
+					return tx, true
+				default:
+					return nil, false
+				}
+			})
+		retried := retryBehind(t, message, holder)
+		release()
+		if response := testwait.Receive(t, "the Retry", retried); response.Code != http.StatusCreated {
+			t.Fatalf("send it as btw instead: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if answer := testwait.Receive(t, "the relay whose try came first", answered); answer.err != nil {
+			t.Errorf("the relay whose try came first answered %+v, %v", answer.outcome, answer.err)
+		}
+		if first := rig.intentOfAttempt(t, message, 1); first.State != model.IntentSent || first.LastError != nil {
+			t.Errorf("the attempt whose try came first ended %s with the reason %q, want it left to its relay, which sent it",
+				first.State, deref(first.LastError))
+		}
+		if second := rig.intentOfAttempt(t, message, 2); second.State != model.IntentPending || second.Delivery != "btw" {
+			t.Errorf("the Retry's own intent reads %+v, want it pending as btw", second)
+		}
+		if got, want := rig.sendKeysOf(t.Name()), []string{model.MessageIdempotencyKey(message, "steer")}; !slices.Equal(got, want) {
+			t.Errorf("the listener took the sends %v, want the try that came first: %v", got, want)
+		}
+	})
+	t.Run("one that holds the intent's row alone", func(t *testing.T) {
+		message := rig.issueMessage(t, t.Name(), "session:s-takes")
+		intent := rig.intentOfAttempt(t, message, 1)
+		rig.lapseTheClaim(t, intent)
+		rig.execute(t, `update message_deliveries set session_id = 's-takes' where message_id = $1`, message)
+		stamping, err := rig.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatalf("begin the first try's transaction: %v", err)
+		}
+		t.Cleanup(func() { _ = stamping.Rollback(context.Background()) })
+		if _, err := stamping.Exec(t.Context(), `update delivery_intents set first_tried_at = now() where id = $1`, intent.ID); err != nil {
+			t.Fatalf("write the first try: %v", err)
+		}
+		retried := retryBehind(t, message, stamping)
+		if err := stamping.Commit(t.Context()); err != nil {
+			t.Fatalf("commit the first try: %v", err)
+		}
+		requireReplacedAsTried(t, message, retried)
+	})
 }
 
 func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {

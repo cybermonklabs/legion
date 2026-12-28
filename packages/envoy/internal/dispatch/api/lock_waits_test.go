@@ -82,6 +82,16 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
 		return lockCommentAttemptTx(ctx, tx, comment, "role:reviewer", 1)
 	}
+	stamp := func(attempt relayedAttempt) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				attempt.queueStamp(b)
+				return nil
+			})
+		}
+	}
+	messageStamp := stamp(&messageRelay{intent: model.DeliveryIntent{ID: message, PostID: message, Attempt: 1}})
+	commentStamp := stamp(&commentRelay{intent: model.DeliveryIntent{ID: comment, PostID: comment, Target: "role:reviewer", Attempt: 1}})
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockInboxAgentThreads(ctx, tx, login, []string{message})
@@ -110,6 +120,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
 		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
+		{Name: "a message attempt's row before its try (messageRelay.queueStamp)", Hold: messageAttempt, Wait: messageStamp},
+		{Name: "a mention attempt's row before its try (commentRelay.queueStamp)", Hold: commentAttempt, Wait: commentStamp},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},

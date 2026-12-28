@@ -73,16 +73,17 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}, nil
 	}
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	var deliveredLater, mentionGone, documentGone, commentDeleted, untried bool
 	if err := tx.QueryRow(ctx, `
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
-		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
+		       `+commentAttemptUntried+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &untried,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -109,11 +110,11 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case commentDeleted:
 		state.refuseReason = deletedPostDeliveryError
 	case mentionGone:
-		state.refuseReason = undeliverableMentionGone
+		state.refuseReason = unsentMentionReason(undeliverableMentionGone, untried)
 	case documentGone:
-		state.refuseReason = undeliverableDocumentGone
+		state.refuseReason = unsentMentionReason(undeliverableDocumentGone, untried)
 	case deliveredLater:
-		state.refuseReason = mentionSupersededError
+		state.refuseReason = unsentMentionReason(mentionSupersededError, untried)
 		c.superseded = true
 	}
 	return state, nil
@@ -168,8 +169,14 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}, nil, nil
 }
 
-func (c *commentRelay) undoStopped(ctx context.Context) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
+func (c *commentRelay) queueStamp(b *store.WriteBatch) store.Queued {
+	b.QueueLockWait("lock the attempt to try", lockCommentAttemptSQL, c.intent.PostID, c.intent.Target, c.intent.Attempt)
+	return b.Queue("stamp the try", stampTrySQL("comment_deliveries", "comment_id = $2 and target = $3 and attempt = $4"),
+		c.intent.ID, c.intent.PostID, c.intent.Target, c.intent.Attempt)
+}
+
+func (c *commentRelay) undoStopped(ctx context.Context, fence model.Fence) error {
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded, fence)
 }
 
 func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
@@ -314,17 +321,20 @@ func (s *server) recordCommentIntentResolution(
 	return recorded, renewed, true, nil
 }
 
+const lockCommentAttemptSQL = `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`
+
 func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target string, attempt int) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update`, commentID, target, attempt)
+	return store.ExecLockWait(ctx, tx, lockCommentAttemptSQL, commentID, target, attempt)
 }
 
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery, fence model.Fence,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
 		return nil
 	}
+	var refused error
 	err := func() error {
 		tx, err := s.begin(ctx)
 		if err != nil {
@@ -345,6 +355,9 @@ func (s *server) undoStoppedMentionResolution(
 		); err != nil {
 			return err
 		}
+		if refused = fence.Lock(ctx, tx); refused != nil {
+			return nil
+		}
 		return tx.Commit(ctx)
 	}()
 	if err != nil {
@@ -352,5 +365,5 @@ func (s *server) undoStoppedMentionResolution(
 			"intent", intent.ID, "comment", intent.PostID, "target", intent.Target, "attempt", intent.Attempt, "error", err)
 		return fmt.Errorf("put back the resolution of a mention whose relay its turn stopped: %w", err)
 	}
-	return nil
+	return refused
 }
