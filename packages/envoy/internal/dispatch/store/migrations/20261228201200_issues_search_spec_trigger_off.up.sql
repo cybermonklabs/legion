@@ -10,13 +10,11 @@
 -- A release that reads issues.search for its searches must not serve on this schema: it finds no
 -- version of a primary document written since. The down file is the way back to such a release.
 --
--- The trigger and its function stay, turned off on purpose. drop trigger takes ACCESS EXCLUSIVE on
--- artifact_versions, and every later read of the table waits behind that request. The migration that
--- drops issues.search drops both.
---
--- disable trigger takes SHARE ROW EXCLUSIVE, which waits for the version writes in flight and holds
--- back every later one, and no read. lock_timeout is below deadlock_timeout, so this migration gives
--- up first, with 55P03 and nothing applied, and the runner applies it again.
-set local lock_timeout = '500ms';
-
-alter table artifact_versions disable trigger artifact_versions_issues_search;
+-- The trigger stays and calls a function that does nothing, because a function body takes no lock on
+-- artifact_versions. drop trigger takes ACCESS EXCLUSIVE on it, and disable trigger SHARE ROW
+-- EXCLUSIVE: each waits for every version write in flight and holds back every later one. The
+-- migration that drops issues.search drops the trigger and the function.
+create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $$
+begin
+  return null;
+end $$;

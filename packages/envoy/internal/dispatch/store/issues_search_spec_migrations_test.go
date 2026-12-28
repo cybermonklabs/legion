@@ -112,29 +112,12 @@ func writeSpecVersion(t *testing.T, ctx context.Context, store *Store, key strin
 	}
 }
 
-// specTriggerState is pg_trigger's tgenabled for artifact_versions_issues_search: O while it fires, D
-// while it is turned off.
-func specTriggerState(t *testing.T, ctx context.Context, store *Store) string {
-	t.Helper()
-	var state string
-	if err := store.Pool.QueryRow(ctx, `
-		select tgenabled::text from pg_trigger
-		where tgrelid = 'artifact_versions'::regclass and tgname = 'artifact_versions_issues_search'
-	`).Scan(&state); err != nil {
-		t.Fatalf("read the state of artifact_versions_issues_search: %v", err)
-	}
-	return state
-}
-
 func TestANewSpecVersionDoesNotBuildItsIssuesSearchWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
-	if state := specTriggerState(t, ctx, store); state != "D" {
-		t.Errorf("artifact_versions_issues_search is in state %s, want D", state)
-	}
 	words := func() (vector string, queued int) {
 		t.Helper()
 		if err := store.Pool.QueryRow(ctx, `
@@ -170,6 +153,14 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	edited := seedIssueWithSpec(t, ctx, store, 2, "Tide tables for the equinox", "Nothing of note.\n")
 	execFixture(t, ctx, store, "date the versions before the migration",
 		`update artifact_versions set created_at = now() - interval '2 hours'`)
+	function := func() (definition string) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&definition); err != nil {
+			t.Fatalf("read the trigger's function: %v", err)
+		}
+		return definition
+	}
+	working := function()
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
 
 	writeSpecVersion(t, ctx, store, edited, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
@@ -199,8 +190,8 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 		t.Fatalf("run %s: %v", name, err)
 	}
 
-	if state := specTriggerState(t, ctx, store); state != "O" {
-		t.Errorf("after the down file artifact_versions_issues_search is in state %s, want O", state)
+	if restored := function(); restored != working {
+		t.Errorf("the down file left the trigger's function as\n%s\nwant the one the migration replaced:\n%s", restored, working)
 	}
 	if !matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
 		t.Error("the down file did not build the words of the version written while the trigger was off")

@@ -1,19 +1,39 @@
--- Run this before a release that reads issues.search for its searches serves again. It turns the
--- trigger on and builds issues.search for each issue whose primary document has a version from the time
--- the trigger was off. No person has to build anything after it.
+-- Run this before a release that reads issues.search for its searches serves again. It gives the
+-- trigger's function its work back and builds issues.search for each issue whose primary document has a
+-- version from the time the function did nothing. No person has to build anything after it.
 --
--- Every write of a document version waits until this file commits. It builds the words of each such
+-- Every write of a document version waits until this file commits, so that none is written after the
+-- build has read its issue and before the function works again. The file builds the words of each such
 -- document once, so that wait grows with the number and the length of the documents edited since.
 --
 -- created_at is the start of the transaction that wrote the version, and a write that began before the
--- trigger went off could commit after it. The hour covers such a write. Without the migration's version
--- row, every issue is built.
+-- up file could commit after it. The hour covers such a write. Without the migration's version row,
+-- every issue is built.
 --
 -- A writer that holds an issue's row while it waits to write a version closes a cycle with this file.
 -- lock_timeout is below deadlock_timeout, so this file gives up first and changes nothing: run it again.
 set local lock_timeout = '500ms';
 
-alter table artifact_versions enable trigger artifact_versions_issues_search;
+lock table artifact_versions in share row exclusive mode;
+
+create or replace function artifact_versions_issues_search() returns trigger language plpgsql as $$
+declare
+  v_key text;
+begin
+  select i.key into v_key
+  from artifacts a join issues i on i.key = a.issue_key
+  where a.id = new.artifact_id and a.is_primary;
+  if found and not exists (
+    select 1 from artifact_versions v
+    where v.artifact_id = new.artifact_id and v.number > new.number
+      and (v.markdown is not null
+           or exists (select 1 from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null))
+  ) then
+    update issues set search = issue_search_vector(key, title, issue_embedding_spec(key))
+     where key = v_key;
+  end if;
+  return null;
+end $$;
 
 update issues i
    set search = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
