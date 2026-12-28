@@ -1,0 +1,166 @@
+// A small client for the Chrome DevTools Protocol over the browser's WebSocket, with one flat
+// session per page. perf/c-speed.ts uses it to open each sample in a new browser context, which
+// agent-browser does not offer, and to read the page's own clock.
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+type Pending = {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  method: string;
+};
+type Event = { method: string; params: Record<string, unknown>; sessionId?: string };
+
+export class Cdp {
+  #next = 0;
+  readonly #pending = new Map<number, Pending>();
+  readonly #listeners = new Set<(event: Event) => void>();
+
+  private constructor(readonly socket: WebSocket) {
+    socket.addEventListener("message", (message) => {
+      const data = JSON.parse(String(message.data));
+      if (typeof data.id === "number") {
+        const waiting = this.#pending.get(data.id);
+        this.#pending.delete(data.id);
+        if (!waiting) return;
+        if (data.error) {
+          waiting.reject(new Error(`${waiting.method}: ${data.error.message}`));
+        } else waiting.resolve(data.result);
+      } else for (const listener of this.#listeners) listener(data);
+    });
+    socket.addEventListener("close", () => {
+      for (const waiting of this.#pending.values()) {
+        waiting.reject(new Error(`${waiting.method}: the browser closed the connection`));
+      }
+      this.#pending.clear();
+    });
+  }
+
+  static async connect(url: string): Promise<Cdp> {
+    const socket = new WebSocket(url);
+    const opened = Promise.withResolvers<void>();
+    socket.addEventListener("open", () => opened.resolve(), { once: true });
+    socket.addEventListener(
+      "error",
+      () => opened.reject(new Error(`No CDP connection to ${url}`)),
+      { once: true }
+    );
+    await opened.promise;
+    return new Cdp(socket);
+  }
+
+  send<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string
+  ): Promise<T> {
+    const id = ++this.#next;
+    const answer = Promise.withResolvers<T>();
+    this.#pending.set(id, {
+      resolve: answer.resolve as (value: unknown) => void,
+      reject: answer.reject,
+      method,
+    });
+    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
+    return answer.promise;
+  }
+
+  /** Resolves with the first event of `method` in `sessionId` that `match` accepts. */
+  once(
+    method: string,
+    sessionId: string | undefined,
+    timeoutMs: number,
+    match: (params: Record<string, unknown>) => boolean = () => true
+  ): Promise<Record<string, unknown>> {
+    const seen = Promise.withResolvers<Record<string, unknown>>();
+    const timer = setTimeout(() => {
+      this.#listeners.delete(listener);
+      seen.reject(new Error(`No ${method} within ${timeoutMs} ms`));
+    }, timeoutMs);
+    const listener = (event: Event) => {
+      if (event.method !== method || event.sessionId !== sessionId || !match(event.params)) return;
+      clearTimeout(timer);
+      this.#listeners.delete(listener);
+      seen.resolve(event.params);
+    };
+    this.#listeners.add(listener);
+    return seen.promise;
+  }
+
+  close() {
+    this.socket.close();
+  }
+}
+
+export interface Browser {
+  cdp: Cdp;
+  /** What runs the pages: a browser this script started, or one it attached to. */
+  kind: "launched" | "attached";
+  version: string;
+  stop(): Promise<void>;
+}
+
+/** Starts a headless Chromium with its own empty profile, or attaches to `cdpUrl`. */
+export async function openBrowser(options: {
+  chrome?: string;
+  cdpUrl?: string;
+  args?: string[];
+}): Promise<Browser> {
+  if (options.cdpUrl) {
+    const version = (await (await fetch(new URL("/json/version", options.cdpUrl))).json()) as {
+      Browser: string;
+      webSocketDebuggerUrl: string;
+    };
+    const cdp = await Cdp.connect(version.webSocketDebuggerUrl);
+    return { cdp, kind: "attached", version: version.Browser, stop: async () => cdp.close() };
+  }
+  const profile = await mkdtemp(join(tmpdir(), "activity-speed-profile-"));
+  const child = Bun.spawn(
+    [
+      options.chrome ?? "chromium",
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-sync",
+      ...(options.args ?? []),
+      "about:blank",
+    ],
+    { stdout: "ignore", stderr: "pipe" }
+  );
+  const reader = child.stderr.getReader();
+  let text = "";
+  const deadline = Date.now() + 30_000;
+  let endpoint: string | undefined;
+  while (!endpoint && Date.now() < deadline) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += new TextDecoder().decode(value);
+    endpoint = /DevTools listening on (ws:\/\/\S+)/.exec(text)?.[1];
+  }
+  if (!endpoint) {
+    child.kill();
+    throw new Error(`Chromium did not report its DevTools address:\n${text}`);
+  }
+  // Keep reading so the browser never blocks on a full stderr pipe.
+  void (async () => {
+    while (!(await reader.read()).done);
+  })().catch(() => {});
+  const cdp = await Cdp.connect(endpoint);
+  const { product } = await cdp.send<{ product: string }>("Browser.getVersion");
+  return {
+    cdp,
+    kind: "launched",
+    version: product,
+    stop: async () => {
+      cdp.close();
+      child.kill();
+      await child.exited;
+      await rm(profile, { recursive: true, force: true });
+    },
+  };
+}

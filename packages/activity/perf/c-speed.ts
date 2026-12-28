@@ -1,0 +1,613 @@
+// The speed check c-speed on a running preview: each page for one experiment over 1 day and
+// 7 days, at 1280x800 and 390x844, cold and warm, with its two controls.
+//
+//   bun perf/c-speed.ts <origin> [--experiment ID] [--pages experiment,timeline,overview]
+//     [--hours 24,168] [--sizes 1280x800,390x844] [--samples N] [--revision COMMIT]
+//     [--chrome PATH | --cdp URL] [--network none|laptop|phone] [--restart COMMAND]
+//     [--delay-ms N] [--no-control] [--out DIR]
+//
+// The origin is the preview's HTTPS address on the private network, or http://127.0.0.1:<port>
+// on the preview host, where the script sends the probe caller header that the edge would set.
+//
+// Cold: each sample opens a new browser context, so it has no cache, no cookies and no open
+// connection, and with --restart the script runs that command first and waits for /healthz to
+// say ready (for the preview: `systemctl --user restart legion-activity-preview.service`).
+// Warm: two reloads in the same context after each cold load.
+// First useful content: navigation start to the first frame with the page's data in the viewport
+// and no loading or warming message (the Timeline also needs its rows and the bars of its chart).
+// Interaction: a press on the first collapsed row of the page to the first frame that shows the
+// row open with its content; a change of the window to the first frame with the new window's data.
+// The bounds: 2,000 ms for first content and for a change of window, 300 ms for a press.
+//
+// Two controls run with the samples:
+//   - The delay control: the same pages with every /api/ read held back 3,000 ms (--delay-ms)
+//     must fail the bound. If they pass, the instrument cannot see a slow page and the run fails.
+//   - The setup control separates the measuring setup from the page: a new context opens a data:
+//     page (no network: the browser's own cost of a new context) and /healthz (the connection's
+//     cost: name lookup, TCP, TLS, and a 1 ms answer); with curl on PATH, curl times the same
+//     connection without a browser. A cold load's time before its request leaves the browser is
+//     the setup's; the rest is the page's.
+//
+// --network emulates a laptop (40 ms, 50 Mbit/s) or a phone (150 ms, 12 Mbit/s, CPU slowed 4x)
+// for a run on the preview host or a local build; a run from a real client uses none.
+// Exit status: 0 when every sample is within the bounds and the delay control fails; 1 otherwise.
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { type Browser, type Cdp, openBrowser } from "./cdp";
+
+const { values, positionals } = parseArgs({
+  args: Bun.argv.slice(2),
+  allowPositionals: true,
+  options: {
+    experiment: { type: "string", default: "linux-exp-vlx-x86-02" },
+    pages: { type: "string", default: "experiment,timeline,overview" },
+    hours: { type: "string", default: "24,168" },
+    sizes: { type: "string", default: "1280x800,390x844" },
+    samples: { type: "string", default: "3" },
+    revision: { type: "string" },
+    chrome: { type: "string" },
+    cdp: { type: "string" },
+    network: { type: "string", default: "none" },
+    restart: { type: "string" },
+    "delay-ms": { type: "string", default: "3000" },
+    "no-control": { type: "boolean", default: false },
+    out: { type: "string" },
+  },
+});
+
+const [origin] = positionals;
+if (!origin) {
+  console.error("Usage: bun perf/c-speed.ts <origin> [options]; see the comment at the top.");
+  process.exit(2);
+}
+const base = new URL(origin);
+const loopback = base.protocol === "http:" && ["127.0.0.1", "localhost"].includes(base.hostname);
+if (base.protocol !== "https:" && !loopback) throw new Error("Use HTTPS, or HTTP on 127.0.0.1.");
+const identity: Record<string, string> = loopback
+  ? { "Tailscale-User-Login": "activity-preview-probe@localhost" }
+  : {};
+
+const loadBoundMs = 2_000;
+const pressBoundMs = 300;
+const pageWaitMs = 30_000;
+const pages = values.pages.split(",") as PageName[];
+const hoursList = values.hours.split(",").map(Number);
+const sizes = values.sizes.split(",").map((size) => {
+  const [width, height] = size.split("x").map(Number);
+  if (!width || !height) throw new Error(`Bad size ${size}`);
+  return { width, height, mobile: width < 600 };
+});
+const samples = Number(values.samples);
+const delayMs = Number(values["delay-ms"]);
+const networks = {
+  none: null,
+  laptop: { latency: 40, throughput: 50e6 / 8, cpu: 1 },
+  phone: { latency: 150, throughput: 12e6 / 8, cpu: 4 },
+} as const;
+const network = networks[values.network as keyof typeof networks];
+if (network === undefined) throw new Error(`Unknown --network ${values.network}`);
+
+type PageName = "experiment" | "timeline" | "overview";
+const pagePaths: Record<PageName, string> = {
+  experiment: "/experiment",
+  timeline: "/timeline",
+  overview: "/",
+};
+for (const page of pages) if (!(page in pagePaths)) throw new Error(`Unknown page ${page}`);
+
+function pageUrl(page: PageName, hours: number) {
+  const params = new URLSearchParams({ experiment: values.experiment, hours: String(hours) });
+  return new URL(`${pagePaths[page]}?${params}`, base).href;
+}
+
+// --- In the page -------------------------------------------------------------------------------
+
+// Runs before the page's own scripts in every document of a context.
+function pageScript(page: PageName, apiDelayMs: number) {
+  return `(() => {
+  const apiDelayMs = ${apiDelayMs};
+  if (apiDelayMs > 0) {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (new URL(url, location.href).pathname.startsWith("/api/")) {
+        await new Promise((done) => setTimeout(done, apiDelayMs));
+      }
+      return fetch(input, init);
+    };
+  }
+  const visible = (element) => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 &&
+      box.top < innerHeight && box.left < innerWidth;
+  };
+  const inked = (canvas) => {
+    if (!canvas || !canvas.width || !canvas.height) return false;
+    const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+    if (!pixels) return false;
+    for (let alpha = 3; alpha < pixels.length; alpha += 4) if (pixels[alpha]) return true;
+    return false;
+  };
+  // What the page shows now: "content", "error", or null while it loads.
+  window.__speedState = () => {
+    if (document.querySelector(".load-error[role=alert]")) return "error";
+    if (document.querySelector(".loading, .warming-notice")) return null;
+    if (!document.querySelector("header h1")) return null;
+    if (${JSON.stringify(page)} === "timeline") {
+      if (document.querySelector('[data-testid="timeline-empty"]')) return "content";
+      const result = document.querySelector('[data-testid="timeline-result"]');
+      if (!result || !result.querySelector("button")) return null;
+      return inked(result.querySelector(".minimap-plot canvas")) ? "content" : null;
+    }
+    const parts = document.querySelectorAll("main section, main table, main dl");
+    for (const part of parts) if (visible(part)) return "content";
+    return null;
+  };
+  // Calls back on the first animation frame at which test() holds, with that frame's time.
+  window.__speedFrame = (test, timeoutMs) => new Promise((done) => {
+    const started = performance.now();
+    // The frame's own timestamp can precede the input that caused it, so read the clock.
+    const check = () => {
+      const value = test();
+      if (value) return done({ ms: performance.now(), value });
+      if (performance.now() - started > timeoutMs) return done({ ms: null, value: "timeout" });
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+  const first = () => window.__speedFrame(window.__speedState, ${pageWaitMs}).then(({ ms, value }) => {
+    window.__speedPaint = { ms, state: value };
+  });
+  if (document.readyState === "loading") addEventListener("DOMContentLoaded", first);
+  else first();
+})();`;
+}
+
+// The navigation's phases and the page's assets and reads, from the browser's own clock.
+const timingsScript = `(() => {
+  const [n] = performance.getEntriesByType("navigation");
+  const at = (value) => (value > 0 ? Math.round(value) : null);
+  const resources = performance.getEntriesByType("resource")
+    .filter((entry) => { const path = new URL(entry.name).pathname;
+      return path.startsWith("/assets/") || path.startsWith("/api/"); })
+    .map((entry) => ({ path: new URL(entry.name).pathname, start: at(entry.startTime),
+      end: at(entry.responseEnd), transfer: entry.transferSize, body: entry.encodedBodySize,
+      decoded: entry.decodedBodySize }));
+  return JSON.stringify({
+    fetchStart: at(n.fetchStart), dnsStart: at(n.domainLookupStart), dnsEnd: at(n.domainLookupEnd),
+    connectStart: at(n.connectStart), tlsStart: at(n.secureConnectionStart),
+    connectEnd: at(n.connectEnd), requestStart: at(n.requestStart),
+    responseStart: at(n.responseStart), responseEnd: at(n.responseEnd),
+    domContentLoaded: at(n.domContentLoadedEventEnd), protocol: n.nextHopProtocol, resources,
+  });
+})()`;
+
+// --- In the browser ----------------------------------------------------------------------------
+
+interface Tab {
+  sessionId: string;
+  close(): Promise<void>;
+}
+
+async function newTab(
+  browser: Browser,
+  size: (typeof sizes)[number],
+  script: string | null
+): Promise<Tab> {
+  const { cdp } = browser;
+  // An attached browser may refuse new contexts; its tab then shares the default context, and
+  // the script clears its cache instead.
+  let context: string | undefined;
+  try {
+    context = (await cdp.send<{ browserContextId: string }>("Target.createBrowserContext", {}))
+      .browserContextId;
+  } catch (error) {
+    if (browser.kind === "launched") throw error;
+  }
+  const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+    url: "about:blank",
+    ...(context ? { browserContextId: context } : {}),
+  });
+  const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
+    targetId,
+    flatten: true,
+  });
+  const send = (method: string, params: Record<string, unknown> = {}) =>
+    cdp.send(method, params, sessionId);
+  await send("Page.enable");
+  await send("Network.enable");
+  if (!context) {
+    await send("Network.clearBrowserCache");
+    await send("Network.clearBrowserCookies");
+  }
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: size.width,
+    height: size.height,
+    deviceScaleFactor: size.mobile ? 3 : 1,
+    mobile: size.mobile,
+  });
+  await send("Emulation.setTouchEmulationEnabled", { enabled: size.mobile });
+  if (Object.keys(identity).length)
+    await send("Network.setExtraHTTPHeaders", { headers: identity });
+  if (network) {
+    await send("Network.emulateNetworkConditions", {
+      offline: false,
+      latency: network.latency,
+      downloadThroughput: network.throughput,
+      uploadThroughput: network.throughput,
+    });
+    await send("Emulation.setCPUThrottlingRate", { rate: network.cpu });
+  }
+  if (script) await send("Page.addScriptToEvaluateOnNewDocument", { source: script });
+  return {
+    sessionId,
+    close: async () => {
+      await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+      if (context) await cdp.send("Target.disposeBrowserContext", { browserContextId: context });
+    },
+  };
+}
+
+async function evaluate<T>(cdp: Cdp, tab: Tab, expression: string): Promise<T> {
+  const answer = await cdp.send<{
+    result: { value?: unknown };
+    exceptionDetails?: { text: string; exception?: { description?: string } };
+  }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, tab.sessionId);
+  if (answer.exceptionDetails) {
+    throw new Error(answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text);
+  }
+  return answer.result.value as T;
+}
+
+async function navigate(cdp: Cdp, tab: Tab, url: string | null) {
+  const loaded = cdp.once("Page.loadEventFired", tab.sessionId, pageWaitMs);
+  const started = performance.now();
+  if (url === null) await cdp.send("Page.reload", { ignoreCache: false }, tab.sessionId);
+  else await cdp.send("Page.navigate", { url }, tab.sessionId);
+  await loaded;
+  return performance.now() - started;
+}
+
+async function firstContent(cdp: Cdp, tab: Tab) {
+  const paint = await evaluate<{ ms: number | null; state: string } | null>(
+    cdp,
+    tab,
+    `new Promise((done) => { const wait = () => window.__speedPaint ? done(window.__speedPaint) : setTimeout(wait, 20); wait(); })`
+  );
+  const timings = JSON.parse(await evaluate<string>(cdp, tab, timingsScript));
+  return {
+    ms: paint?.ms === null || paint === null ? null : Math.round(paint.ms),
+    state: paint?.state,
+    timings,
+  };
+}
+
+// A press on the first collapsed row of the page, to the first frame that shows it open.
+async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[number]) {
+  const target =
+    page === "timeline"
+      ? `document.querySelector('[data-testid="timeline-result"] button[aria-label^="Expand"]')`
+      : `[...document.querySelectorAll("main details:not([open]) > summary")].find((s) => {
+          const b = s.getBoundingClientRect(); return b.width > 0 && b.height > 0; })`;
+  const box = await evaluate<{ x: number; y: number } | null>(
+    cdp,
+    tab,
+    `(() => { const t = ${target}; if (!t) return null; t.scrollIntoView({ block: "center" });
+      const b = t.getBoundingClientRect(); window.__speedTarget = t;
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`
+  );
+  if (!box) return null;
+  // The open row's content: the timeline's roles under the row, or the details' body.
+  const opened =
+    page === "timeline"
+      ? `() => { const t = window.__speedTarget; return t.getAttribute("aria-expanded") === "true" ||
+           (t.getAttribute("aria-label") || "").startsWith("Collapse"); }`
+      : `() => { const d = window.__speedTarget.parentElement; if (!d.open) return false;
+           return [...d.children].some((c) => c.tagName !== "SUMMARY" && c.getBoundingClientRect().height > 0); }`;
+  const done = evaluate<{ ms: number | null }>(
+    cdp,
+    tab,
+    `new Promise((resolve) => {
+       setTimeout(() => resolve({ ms: null }), 10000);
+       addEventListener("click", (event) => {
+         const at = event.timeStamp;
+         window.__speedFrame(${opened}, 10000).then(({ ms }) => resolve({ ms: ms === null ? null : ms - at }));
+       }, { once: true, capture: true });
+     })`
+  );
+  if (size.mobile) {
+    for (const type of ["touchStart", "touchEnd"]) {
+      await cdp.send(
+        "Input.dispatchTouchEvent",
+        { type, touchPoints: type === "touchEnd" ? [] : [{ x: box.x, y: box.y }] },
+        tab.sessionId
+      );
+    }
+  } else {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type, x: box.x, y: box.y, button: "left", clickCount: 1 },
+        tab.sessionId
+      );
+    }
+  }
+  const result = await done;
+  return result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms);
+}
+
+// A change of the window, to the first frame with the new window's data.
+async function changeWindow(cdp: Cdp, tab: Tab, hours: number) {
+  const next = hours === 24 ? 168 : 24;
+  const result = await evaluate<{ ms: number | null }>(
+    cdp,
+    tab,
+    `(async () => {
+      const select = document.querySelector('select[aria-label="Window"]');
+      if (!select) return { ms: null };
+      const at = performance.now();
+      select.value = "${next}";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      // The new window's data: its read has answered, and the page shows content again.
+      const answered = () => performance.getEntriesByType("resource").some((entry) => {
+        const url = new URL(entry.name);
+        return entry.startTime >= at && url.pathname.startsWith("/api/") &&
+          url.searchParams.get("hours") === "${next}";
+      });
+      const frame = await window.__speedFrame(() => {
+        if (new URLSearchParams(location.search).get("hours") !== "${next}") return false;
+        if (!answered()) return false;
+        return window.__speedState();
+      }, ${pageWaitMs});
+      return { ms: frame.ms === null ? null : frame.ms - at, state: frame.value };
+    })()`
+  );
+  return result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms);
+}
+
+// --- The run -----------------------------------------------------------------------------------
+
+interface Sample {
+  kind: "load" | "press" | "window" | "setup-data" | "setup-healthz" | "curl";
+  page?: PageName;
+  hours?: number;
+  size?: string;
+  phase?: "cold" | "warm";
+  control?: "delay";
+  ms: number;
+  bound?: number;
+  state?: string;
+  timings?: unknown;
+}
+
+const results: Sample[] = [];
+function record(sample: Sample) {
+  results.push(sample);
+  console.log(JSON.stringify(sample));
+}
+
+async function readyAfterRestart() {
+  if (!values.restart) return;
+  const restart = Bun.spawnSync(["bash", "-c", values.restart], {
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (restart.exitCode !== 0) throw new Error(`--restart exited ${restart.exitCode}`);
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    const answer = await fetch(new URL("/healthz", base), { headers: identity }).catch(() => null);
+    if (answer?.status === 200) return;
+    await Bun.sleep(250);
+  }
+  throw new Error("The preview did not answer /healthz 200 within 180 s of the restart");
+}
+
+async function curlControl() {
+  if (!Bun.which("curl")) return;
+  for (let i = 0; i < 5; i++) {
+    const curl = Bun.spawnSync([
+      "curl",
+      "-sS",
+      "-o",
+      "/dev/null",
+      "-w",
+      "%{json}",
+      ...Object.entries(identity).flatMap(([name, value]) => ["-H", `${name}: ${value}`]),
+      new URL("/healthz", base).href,
+    ]);
+    const w = JSON.parse(curl.stdout.toString() || "{}");
+    const ms = (seconds: number) => Math.round(seconds * 1000);
+    record({
+      kind: "curl",
+      ms: ms(w.time_total),
+      timings: {
+        dns: ms(w.time_namelookup),
+        connect: ms(w.time_connect),
+        tls: ms(w.time_appconnect),
+        firstByte: ms(w.time_starttransfer),
+        status: w.http_code,
+      },
+    });
+  }
+}
+
+async function setupControl(browser: Browser, size: (typeof sizes)[number]) {
+  const blank = await newTab(browser, size, null);
+  try {
+    const ms = await navigate(browser.cdp, blank, "data:text/html,<p>setup</p>");
+    record({ kind: "setup-data", size: `${size.width}x${size.height}`, ms: Math.round(ms) });
+  } finally {
+    await blank.close();
+  }
+  const health = await newTab(browser, size, null);
+  try {
+    await navigate(browser.cdp, health, new URL("/healthz", base).href);
+    const timings = JSON.parse(await evaluate<string>(browser.cdp, health, timingsScript));
+    record({
+      kind: "setup-healthz",
+      size: `${size.width}x${size.height}`,
+      ms: timings.responseEnd,
+      timings,
+    });
+  } finally {
+    await health.close();
+  }
+}
+
+async function measureCell(
+  browser: Browser,
+  page: PageName,
+  hours: number,
+  size: (typeof sizes)[number],
+  control?: "delay"
+) {
+  const { cdp } = browser;
+  const where = {
+    page,
+    hours,
+    size: `${size.width}x${size.height}`,
+    ...(control ? { control } : {}),
+  };
+  if (!control) await readyAfterRestart();
+  const tab = await newTab(browser, size, pageScript(page, control ? delayMs : 0));
+  try {
+    for (const phase of ["cold", "warm", "warm"] as const) {
+      await navigate(cdp, tab, phase === "cold" ? pageUrl(page, hours) : null);
+      const paint = await firstContent(cdp, tab);
+      record({
+        kind: "load",
+        ...where,
+        phase,
+        ms: paint.ms ?? Number.POSITIVE_INFINITY,
+        bound: loadBoundMs,
+        state: paint.state,
+        timings: paint.timings,
+      });
+      if (control || paint.state !== "content") continue;
+      const pressed = await press(cdp, tab, page, size);
+      record(
+        pressed === null
+          ? {
+              kind: "press",
+              ...where,
+              phase,
+              ms: Number.NaN,
+              bound: pressBoundMs,
+              state: "no target",
+            }
+          : { kind: "press", ...where, phase, ms: pressed, bound: pressBoundMs }
+      );
+    }
+    if (!control) {
+      record({
+        kind: "window",
+        ...where,
+        phase: "warm",
+        ms: await changeWindow(cdp, tab, hours),
+        bound: loadBoundMs,
+      });
+    }
+  } finally {
+    await tab.close();
+  }
+}
+
+const preview = await fetch(new URL("/api/preview", base), {
+  headers: identity,
+  signal: AbortSignal.timeout(10_000),
+});
+const served = (await preview.json()) as { revision?: string };
+console.log(
+  JSON.stringify({ origin: base.origin, revision: served.revision, network: values.network })
+);
+if (values.revision && served.revision !== values.revision) {
+  throw new Error(`The preview serves ${served.revision}, not ${values.revision}`);
+}
+
+const browser = await openBrowser({ chrome: values.chrome, cdpUrl: values.cdp });
+console.log(JSON.stringify({ browser: browser.version, kind: browser.kind }));
+try {
+  await curlControl();
+  for (let sample = 0; sample < samples; sample++) {
+    for (const size of sizes) {
+      await setupControl(browser, size);
+      for (const page of pages) {
+        for (const hours of hoursList) await measureCell(browser, page, hours, size);
+      }
+    }
+  }
+  if (!values["no-control"]) {
+    for (const size of sizes) {
+      for (const page of pages) await measureCell(browser, page, hoursList[0] ?? 24, size, "delay");
+    }
+  }
+} finally {
+  await browser.stop();
+}
+
+// --- The verdict -------------------------------------------------------------------------------
+
+const measured = results.filter((r) => r.bound !== undefined && !r.control);
+const over = measured.filter(
+  (r) => !(r.ms <= (r.bound ?? 0)) || (r.kind === "load" && r.state !== "content")
+);
+const unknown = measured.filter((r) => Number.isNaN(r.ms));
+const controls = results.filter((r) => r.control === "delay");
+const controlPassed = controls.filter((r) => r.ms <= loadBoundMs && r.state === "content");
+const loads = measured.filter((r) => r.kind === "load");
+const presses = measured.filter((r) => r.kind === "press" && !Number.isNaN(r.ms));
+const quantile = (list: number[], q: number) => {
+  const sorted = [...list].sort((a, b) => a - b);
+  return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] : null;
+};
+const summary = {
+  loads: loads.length,
+  loadsOver: loads.filter((r) => over.includes(r)).length,
+  coldMedianMs: quantile(
+    loads.filter((r) => r.phase === "cold").map((r) => r.ms),
+    0.5
+  ),
+  coldMaxMs: quantile(
+    loads.filter((r) => r.phase === "cold").map((r) => r.ms),
+    1
+  ),
+  warmMaxMs: quantile(
+    loads.filter((r) => r.phase === "warm").map((r) => r.ms),
+    1
+  ),
+  presses: presses.length,
+  pressesOver: presses.filter((r) => over.includes(r)).length,
+  pressMaxMs: quantile(
+    presses.map((r) => r.ms),
+    1
+  ),
+  pressesWithoutTarget: unknown.length,
+  windowChanges: measured.filter((r) => r.kind === "window").length,
+  windowChangesOver: measured.filter((r) => r.kind === "window" && over.includes(r)).length,
+  delayControl: values["no-control"]
+    ? "not run"
+    : controls.length === 0
+      ? "UNKNOWN: no control sample"
+      : controlPassed.length === 0
+        ? `fails as it must: ${controls.length} of ${controls.length} over ${loadBoundMs} ms`
+        : `BROKEN: ${controlPassed.length} of ${controls.length} delayed loads within the bound`,
+};
+console.log(JSON.stringify({ summary }));
+if (values.out) {
+  await mkdir(values.out, { recursive: true });
+  await writeFile(join(values.out, "samples.json"), JSON.stringify(results, null, 1));
+  await writeFile(join(values.out, "summary.json"), JSON.stringify(summary, null, 1));
+}
+const verdict =
+  loads.length === 0
+    ? "UNKNOWN: no load was measured"
+    : over.length > 0
+      ? `FAIL: ${over.length} samples over their bound`
+      : unknown.length > 0
+        ? `UNKNOWN: ${unknown.length} presses found no row to press`
+        : !values["no-control"] && controlPassed.length + (controls.length === 0 ? 1 : 0) > 0
+          ? "UNKNOWN: the delay control did not fail"
+          : "PASS";
+console.log(verdict);
+process.exit(verdict === "PASS" ? 0 : 1);
