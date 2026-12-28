@@ -1639,6 +1639,53 @@ describe("the connection", () => {
     expect(Math.max(...waits(bench.askedAt("heartbeat")).slice(1))).toBeLessThanOrEqual(30);
   });
 
+  const cuts: Readonly<Record<string, (bench: Bench) => Promise<void>>> = {
+    "comes back": async (bench) => {
+      bench.program.break();
+      await bench.run(0.5);
+      bench.program.comeBack();
+    },
+    "closes for good": async (bench) => {
+      bench.program.loseConnection();
+      await bench.run(0.5);
+    },
+  };
+
+  test.each(Object.entries(cuts))(
+    "P8: no heartbeat is answered, and a connection that %s breaks each minute",
+    async (_name, cut) => {
+      const bench = await held();
+      bench.service.isSilentTo = isHeartbeat;
+      const from = bench.now;
+      const told: string[] = [];
+      let silentAt = Number.POSITIVE_INFINITY;
+      for (let minute = 0; minute < 20; minute += 1) {
+        await bench.run(MINUTE);
+        await cut(bench);
+        const heard = bench.hears();
+        if (heard.includes("presence-silent")) silentAt = bench.now - from;
+        told.push(...heard);
+      }
+      expect(told).toEqual(["presence-silent"]);
+      expect(silentAt).toBeLessThan(4 * MINUTE);
+      expect(isKept(bench)).toBe(true);
+    }
+  );
+
+  test.each(Object.entries(cuts))(
+    "P8: the heartbeats are answered again on the connection after one that %s",
+    async (_name, cut) => {
+      const bench = await held();
+      bench.service.isSilentTo = isHeartbeat;
+      await bench.run(4 * MINUTE);
+      expect(bench.hears()).toEqual(["presence-silent"]);
+      bench.service.isSilentTo = () => false;
+      await cut(bench);
+      await bench.run(2 * MINUTE);
+      expect(bench.hears()).toEqual(["presence-answers"]);
+    }
+  );
+
   test("P9", async () => {
     const bench = newBench();
     bench.service.plan("heartbeat", { answer: { refusal: { code: "bad_request" } } });
