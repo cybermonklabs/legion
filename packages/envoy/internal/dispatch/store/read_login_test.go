@@ -183,6 +183,18 @@ func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
 	return tx, classes
 }
 
+// keyedTables are the tables that a migration has given their keys. ReadLoginSQL refuses the others.
+func keyedTables() []string {
+	var tables []string
+	for name, table := range RowSecurityClasses {
+		if !table.View && !table.Unkeyed {
+			tables = append(tables, name)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}
+
 // TestTheReadLoginsRuleChangesNoTableForRequests: row security without a policy for requests hides every row of a table
 // from them, without an error. So the rule narrows the policies that stand, and takes the login's right to the rest.
 func TestTheReadLoginsRuleChangesNoTableForRequests(t *testing.T) {
@@ -197,13 +209,7 @@ func TestTheReadLoginsRuleChangesNoTableForRequests(t *testing.T) {
 		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin nobypassrls; end if;
 	exception when duplicate_object or unique_violation then null; end $role$;
 	grant select on all tables in schema public to dispatch_reader`)
-	var ruled []string
-	for name, table := range RowSecurityClasses {
-		if !table.View && !table.Unkeyed {
-			ruled = append(ruled, name)
-		}
-	}
-	slices.Sort(ruled)
+	ruled := keyedTables()
 	const forRequests = `select c.relname || ' ' || c.relrowsecurity || ' ' || has_table_privilege('dispatch_app', c.oid, 'select') || ' ' ||
 		(select count(*) from pg_policy p where p.polrelid = c.oid and p.polname <> 'dispatch_read_public')
 		from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by 1`

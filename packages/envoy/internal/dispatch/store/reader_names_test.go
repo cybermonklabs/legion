@@ -1,0 +1,625 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+)
+
+// The words of the planted agent, its id, title, host and directory, and those of the private project, its key, its name
+// and the title of its issue, stand nowhere else.
+const (
+	plantedID        = "quillfeatheragent"
+	plantedTitle     = "zephyrinetitle"
+	plantedHost      = "marmaladehost"
+	plantedDirectory = "gossamerdirectory"
+	plantedProject   = "VELLUM"
+	plantedIssue     = plantedProject + "-7"
+	plantedName      = "obsidianworks"
+	plantedSubject   = "larkspursubject"
+	plantedWords     = plantedID + "|" + plantedTitle + "|" + plantedHost + "|" + plantedDirectory + "|vellum|" + plantedName + "|" + plantedSubject
+	plantedActor     = `{"kind":"session","id":"` + plantedID + `","origin":{"host":"` + plantedHost + `","machine":"` + plantedHost +
+		`","cwd":"/` + plantedDirectory + `","session_title":"` + plantedTitle + `"},"project":"` + plantedProject + `","project_name":"` + plantedName +
+		`","issue_key":"` + plantedIssue + `","title":"` + plantedSubject + `"}`
+)
+
+type plantedAgent struct {
+	name, project string
+	stored        bool
+}
+
+var hiddenAgents = []plantedAgent{
+	{name: "of a private project", project: plantedProject, stored: true},
+	{name: "of no project", stored: true},
+	{name: "of which nothing is known"},
+}
+
+// readerPlants are the values that a constraint of a table wants in place of the agent alone, with what must stand
+// beside them. Two columns that no row holds together are planted on two rows.
+var readerPlants = map[string]string{
+	"artifact_deletions.deleted_by": `'ACTOR', deleted_at = now()`,
+	"artifacts.session_id": `'` + plantedID + `', ref_key = 'agent/` + plantedID + `/notes', issue_key = null, project_key = null, role = null
+		where id = (select id from public.artifacts order by id limit 1)`,
+	"asks.answer":   `'{"user":"owner","act":{"session":"` + plantedID + `"}}', state = 'answered' where id = (select id from public.asks order by id limit 1)`,
+	"asks.approval": plantedApproval,
+	"asks.resolution": `'{"kind":"resolved","actor":ACTOR}', state = 'resolved'
+		where id = (select id from public.asks order by id desc limit 1)`,
+	"block_refs.from_node":                `'agent/` + plantedID + `/notes#b-1'`,
+	"comment_fallback_copies.destination": `'notifications.agent.` + plantedID + `.' || ctid::text`,
+	"comment_fallback_copies.target": `'session:` + plantedID + `', session_id = null
+		where ctid = (select min(ctid) from public.comment_fallback_copies)`,
+	"document_blocks.node_id":           `'agent/` + plantedID + `/notes#b-1'`,
+	"document_edit_notices.last_editor": `'ACTOR', due_at = now()`,
+	"events.issue_key":                  `'` + plantedIssue + `', project_key = null, artifact_id = null where id = (select max(id) from public.events)`,
+	"events.project_key":                `'` + plantedProject + `', issue_key = null, artifact_id = null where id = (select min(id) from public.events)`,
+	"issues.claimed_by":                 `'ACTOR', claimed_at = now()`,
+	"request_keys.headers":              `'ACTOR', status = 200`,
+}
+
+const plantedApproval = `'{"artifact_id":"00000000-0000-0000-0000-000000000001","name":"spec","version":1,"requested_version":1,"approved":{"by":ACTOR},
+	"documents":[{"artifact_id":"00000000-0000-0000-0000-000000000001","name":"spec","version":1,"requested_version":1}]}', kind = 'approval'
+	where id = (select id from public.asks order by id desc limit 1)`
+
+// readerOtherText names the text columns in which neither an agent nor the key of another project stands, by what they hold. A name stands for the column of
+// each table that has one, and table.column for one column.
+var readerOtherText = map[string]string{
+	"a person, or a group of persons":                                                           `asked_by asked_of asked_of_by assignee author author_login card_person default_assignee email github_login group_name holder_subject issuer kept_by login owner person population_authors principal reviewer status_creator_login sub`,
+	"a word that the server chooses from a few":                                                 `accepted_as action actor_kind after_kind apply_step_conclusion approval_check_conclusion approver_kind attribution_source author_kind block_state caller_kind cause cause_kind ci_merged_head_runs.source class client command_outcome conclusion connected_only content_sha256_source delivery deploys.source discard_reason effect emits emits_fields ended_mode entry event event_type fallback_reason field from_kind gated_steps github_repository_observations.source held kind level member_kind merge_window_events.source mergeable method mode node_kind op operation outcome phase place podview_metric_cache.source post_kind principal_kind pull_request_attribution_moves.source read read_phase read_reasons read_stage reader reason_code refused_as refused_kind result_kinds review_decision rule rules run_kind scope scopes search_records.source shape source_kind source_relation started_mode state status step storage store stream suggested_kind surface table_name target_kind to_kind to_types tuple_kinds turn type unknown_reason unread urgency verdict visibility word_questions.source writing_check_events.route`,
+	"the role of an agent, which says nothing of the agent that has it":                         `claim filer_phase filer_role role roles undelivered_role`,
+	"a repository, a branch, a commit, a pull request, a check or another part of GitHub or CI": `after_repository app_id app_slug apply_step approval_check_head approval_check_name attribution_head_repo base_ref base_sha blob blob_sha branch cache_key cause_delivery check_key check_name check_subject ci_case ci_gave_up_sha ci_read_sha ci_workflow_runs.path closed_head commit commit_keys_base commit_keys_head commit_repo commit_sha completed conflicting_base_ref conflicting_head context covered_delivery cursor_repository default_branch default_repo delivery_guid delivery_id delivery_key deploy_merge_sha deploy_repo deploy_workflow_path excluded_repos failed_checks files first_base_sha first_branch_sha github_snippet_files.path github_snippet_refs.path group_sha head head_before_sha head_branch head_ref head_sha html_url installation job job_names labels last_commit last_tree_sha leg main_before merge_commit_sha merge_sha merge_window_code_owners.path mergeable_base_ref mergeable_head mergeable_unknown_base observed_at output_summary output_title pending pr_checks_rollup_job_name pr_checks_workflow_path previous_repository production_apply_step_name production_job_names program queried_repository queue_head raw_stream read_via ref renamed_to repo repository required_checks review_decision_head run run_id second_base_sha second_branch_sha sha source_guid source_key stack_base stack_base_ref stack_head stack_request stack_trunk staging_apply_job_name staging_e2e_job_name target_url test tests tree url waits work workflow workflow_path`,
+	"the id of an item, a document or a block":                                                  `after_guid after_id after_owner artifact_id ask_block_refs.from_node ask_blocks.node_id ask_followers.node_address asks.node_address block_id block_refs.node_address carried_from check_block_id check_id checks ci_lane_controls.id comment_block_refs.from_node comment_blocks.node_id comment_id comments.node_address component_depends.from_id component_depends.to_id component_facts.id component_id components.id covers cursor document_blocks.node_address embeddings.id embeddings_project_key_backfill.id excerpt_block_id item_id key meaning_vectors.id meaning_vectors_fill.id message_block_refs.from_node message_blocks.node_id owner_id owner_key parent parent_block_id priority_id priority_nodes.id priority_tuples.from_id priority_tuples.to_id ref_key replies_to_block result_ids search_items.id search_items.node_id search_items_bm25_terms.id search_items_bm25_terms_fill.id search_items_fill.id search_text_versions.id search_text_versions_spec.id slug source_block_id source_id target_id text_key workflow_nodes.id workflow_tuples.from_id`,
+	"a hash, a token or a random key":                                                           `applied_checksum backup_ref body_sha256 check_sha256 checksum config_fingerprint content_hash content_sha256 digest doc_update_row document_token embedded_hash envelope_id htu idempotency_key image_digest input jti owner_token prefix procedure_digest read_inputs_digest read_key request_digest send_request_key sha256 signing_keys spec_sha256 stamp summary_sha256 text_sha256 token token_id write_id`,
+	"a process, a build, a model or a setting of the server":                                    `attempt_owner broker_revocations.subject browser_principals.subject build build_commit ci_event_parked.subject computed_build dashboard_assets.path dashboard_build dashboard_build_assets.path dead_model definition delivery_owed_envelopes.subject device_label durable embedder embedder_identity fan_out_cursor foreign_state_ids github_connections.subject github_pending_links.subject github_reader_proofs.subject identity lease lease_owner merge_bot_runner_events_parked.subject metric model origin pass pipeline_version previous_state_id previous_state_url set_by skipped_state_ids slack_channels source_machine state_id state_url stream_id version waiting_worker written_build`,
+	"a text that somebody typed, or words from it":                                              `agent_answer agent_question answers body body_from check_program content description draft excerpt excerpt_text fields inputs instructions label lexeme lexemes line log markdown mime name negative_control note observed outcome_detail paths prose question replies_to_quote screenshots search spec spec_vector summary supertag terms text text_snapshot title title_lexemes whole words`,
+	"a reason or an error that names no agent":                                                  `architecture_sources.last_error ci_event_parked.error delivery_owed_envelopes.last_error delivery_settings.last_error dispatch_refusal failure jobs_unfetchable_reason landing_failure legion_reads.error merge_bot_runner_events_parked.last_error reason refused_reason retry_after revoked_reason stop_reason unfetchable_reason waiting_reason word_questions.last_error`,
+	"who may read the row":                                                                      `comment_list_mark_scopes.parties comment_list_mark_sources.parties copied_parties copied_reader_people previous_parties reader_person recipient_person subject_parties target_parties writer_origin writer_person`,
+	"a place in an order":                                                                       `rank rank_order`,
+	"an event of GitHub that the server could not take":                                         `ci_event_parked.payload delivery_owed_envelopes.payload`,
+}
+
+type readerColumn struct {
+	Table, Column, Type string
+	Readable, Closed    bool
+}
+
+func (c readerColumn) name() string { return c.Table + "." + c.Column }
+
+func (c readerColumn) json() bool { return c.Type == "jsonb" || c.Type == "json" }
+
+func (c readerColumn) text() bool {
+	return c.Type == "text" || c.Type == "text[]" || strings.HasPrefix(c.Type, "character")
+}
+
+func readerColumns(t *testing.T, tx pgx.Tx) []readerColumn {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select root.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod),
+			has_column_privilege('dispatch_reader', root.oid, a.attnum, 'select'), `+readerClosedColumns(RowSecurityClasses)+`
+		from pg_class root join pg_attribute a on a.attrelid = root.oid and a.attnum > 0 and not a.attisdropped
+		where root.relnamespace = 'public'::regnamespace and root.relkind in ('r', 'p') and not root.relispartition order by 1, a.attnum`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := pgx.CollectRows(rows, pgx.RowToStructByPos[readerColumn])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return columns
+}
+
+func readerLogin(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	login := "read_login_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	readerExec(t, tx, `create role `+login+` nologin nosuperuser nobypassrls; grant `+login+` to current_user with set true, inherit false;
+		grant dispatch_row_limited, dispatch_reader to `+login+` with inherit true`)
+	return login
+}
+
+// readerSweep reads, as the login, every column that it may read of every table, partition and view. It answers the
+// columns in which one of the planted words shows, and the views that refuse the login although it may read them.
+func readerSweep(t *testing.T, tx pgx.Tx, login string) (shown, refused []string) {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select c.relname::text, c.relkind = 'v', array_agg(a.attname::text order by a.attnum), array_agg(a.atttypid = 'bytea'::regtype order by a.attnum)
+		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f') and has_column_privilege($1, c.oid, a.attnum, 'select')
+		group by c.relname, c.relkind order by c.relname`, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type relation struct {
+		Name    string
+		View    bool
+		Columns []string
+		Binary  []bool
+	}
+	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[relation])
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerExec(t, tx, `set local role `+login)
+	defer readerExec(t, tx, `reset role`)
+	for _, relation := range relations {
+		reads := make([]string, len(relation.Columns))
+		for index, column := range relation.Columns {
+			value := "held." + pgx.Identifier{column}.Sanitize()
+			if relation.Binary[index] {
+				value = "encode(" + value + ", 'escape')"
+			}
+			reads[index] = fmt.Sprintf(`case when bool_or(lower(%s::text) ~ '%s') then '%s' end`, value, plantedWords, column)
+		}
+		var found []string
+		statement := `select array_remove(array[` + strings.Join(reads, ", ") + `], null) from public.` + pgx.Identifier{relation.Name}.Sanitize() + ` held`
+		err := pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error { return tx.QueryRow(t.Context(), statement).Scan(&found) })
+		switch {
+		case relation.View && ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege):
+			refused = append(refused, relation.Name)
+		case err != nil:
+			t.Errorf("read %s as the login: %v", relation.Name, err)
+		}
+		for _, column := range found {
+			shown = append(shown, relation.Name+"."+column)
+		}
+	}
+	return shown, refused
+}
+
+func seedReaderRows(t *testing.T, database *Store) {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(t.Context())) }()
+	if err := seedEveryTable(func(string, ...any) {})(t.Context(), conn); err != nil {
+		t.Fatalf("the seed leaves a table empty: %v", err)
+	}
+	if _, err := conn.Exec(t.Context(), `insert into public.projects (key, name, default_assignee, visibility)
+		values ('PUB', 'Public', 'owner', 'public'), ('`+plantedProject+`', '`+plantedName+`', 'owner', 'private');
+		insert into public.issues (key, project_key, number, title, created_by, rank)
+		values ('`+plantedIssue+`', '`+plantedProject+`', 7, '`+plantedSubject+`', '{"kind":"user","id":"owner"}', '00000007')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ofNoProject says whether no row of the table is ever a project's, so that the login reads none.
+func ofNoProject(name string) bool {
+	table := RowSecurityClasses[name]
+	return table.Class == RowSecurityOwned && len(table.Parents) == 0 && table.Owner != "" && !table.Writer && name != "agent_sessions"
+}
+
+// readerReadsNoRow says whether the login reads no row of the table, whatever stands in it.
+func readerReadsNoRow(t *testing.T, name string) bool {
+	t.Helper()
+	if RowSecurityClasses[name].Unkeyed {
+		return false
+	}
+	predicate, err := readerPredicate(RowSecurityClasses, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return predicate == "false" || ofNoProject(name)
+}
+
+// publishReaderRows gives each row to the public project, but for a row that is always its agent's or no project's.
+func publishReaderRows(t *testing.T, tx pgx.Tx, agent plantedAgent, columns []readerColumn) {
+	t.Helper()
+	stored := `insert into public.agent_sessions (id, project_key, owner, parties) values
+		('` + plantedID + `', nullif('` + agent.project + `', ''), case when '` + agent.project + `' = '' then 'session:` + plantedID + `' end, case when '` + agent.project + `' = '' then '{}'::text[] end)`
+	if agent.stored {
+		readerExec(t, tx, stored)
+	}
+	for name, table := range RowSecurityClasses {
+		if table.View || table.PartitionOf != "" || name == "projects" || name == "agent_sessions" || len(table.CustomKeyColumns) != 0 {
+			continue
+		}
+		project := "'PUB'"
+		switch {
+		case ofNoProject(name):
+			project = "null"
+		case table.agentOwned():
+			project = "nullif('" + agent.project + "', '')"
+		}
+		values := map[string]string{
+			table.KeyColumn(): project + "::text", "owner": "case when " + project + " is null then 'session:" + plantedID + "' end",
+			table.PartiesColumn(): "case when " + project + " is null then '{}'::text[] end", "reader_person": "null",
+			"target_project_key": "''", "target_project_keys": "'{}'", "target_owner_required": "false", "target_parties": "'{}'",
+		}
+		var set []string
+		for _, key := range RowSecurityColumns(RowSecurityClasses, name) {
+			if slices.ContainsFunc(columns, func(column readerColumn) bool { return column.Table == name && column.Column == key.Name }) {
+				set = append(set, pgx.Identifier{key.Name}.Sanitize()+" = "+values[key.Name])
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		if err := setReaderRows(t, tx, name, strings.Join(set, ", ")); err != nil {
+			t.Errorf("give the rows of %s to the project: %v", name, err)
+		}
+	}
+	readerExec(t, tx, `update public.graph_nodes set visibility = 'project'; update public.issues set project_key = '`+plantedProject+`' where key = '`+plantedIssue+`'`)
+}
+
+// setReaderRows sets the columns on every row of the table, or on one row alone where a key lets no two rows have them.
+func setReaderRows(t *testing.T, tx pgx.Tx, table, set string) error {
+	t.Helper()
+	relation := "public." + pgx.Identifier{table}.Sanitize()
+	attempt := func(statement string) error {
+		return pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error { _, err := tx.Exec(t.Context(), statement); return err })
+	}
+	err := attempt(`update ` + relation + ` set ` + set)
+	if ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		return attempt(`delete from ` + relation + ` where ctid <> (select min(ctid) from ` + relation + `); update ` + relation + ` set ` + set)
+	}
+	return err
+}
+
+// plantAgent writes the agent, or the key of the private project or of its issue, into each of the columns, and answers
+// what refused it.
+func plantAgent(t *testing.T, tx pgx.Tx, columns []readerColumn) map[string]error {
+	t.Helper()
+	refused := map[string]error{}
+	for _, column := range columns {
+		word := plantedID
+		switch {
+		case strings.Contains(column.Column, "project"):
+			word = plantedProject
+		case readerKey.MatchString(column.Column), slices.Contains(readerKeyColumns, column.name()), slices.Contains(readerNamedIssues[column.Table], column.Column):
+			word = plantedIssue
+		}
+		value := "'" + word + "'"
+		switch {
+		case readerPlants[column.name()] != "":
+			value = strings.ReplaceAll(readerPlants[column.name()], "ACTOR", plantedActor)
+		case column.json():
+			value = "'" + plantedActor + "'"
+		case column.Type == "text[]":
+			value = "array['" + word + "']"
+		}
+		if err := setReaderRows(t, tx, column.Table, pgx.Identifier{column.Column}.Sanitize()+" = "+value); err != nil {
+			refused[column.name()] = err
+		}
+	}
+	for name, nodes := range readerNamedNodes {
+		for _, node := range nodes {
+			if err := setReaderRows(t, tx, name, node[0]+" = 'session'"); err != nil {
+				refused[name+"."+node[1]] = err
+			}
+		}
+	}
+	return refused
+}
+
+// readerRules are the login's rule on every table that has its keys.
+func readerRules(t *testing.T) string {
+	t.Helper()
+	rules, err := ReadLoginSQL(keyedTables())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rules
+}
+
+func readerNames(t *testing.T) string {
+	t.Helper()
+	names, err := ReadLoginNamesSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func without(columns, others []string) []string {
+	return slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return slices.Contains(others, column) })
+}
+
+func readerGrant(column string) string {
+	name, column, _ := strings.Cut(column, ".")
+	return "grant select (" + pgx.Identifier{column}.Sanitize() + ") on public." + pgx.Identifier{name}.Sanitize() + " to dispatch_reader;"
+}
+
+// readerNamingRows are the columns that name an agent, a second project or another issue and stay open, because the rule
+// of the table leaves out the row. What a row's stored keys come from is not among them.
+func readerNamingRows() []string {
+	rows := readerAgentRows(RowSecurityClasses)
+	for name, table := range RowSecurityClasses {
+		if second := table.secondProject(); second != "" {
+			rows = append(rows, name+"."+second)
+		}
+	}
+	for name, columns := range readerNamedIssues {
+		for _, column := range columns {
+			rows = append(rows, name+"."+column)
+		}
+	}
+	return rows
+}
+
+func readerTable(column string) string {
+	name, _, _ := strings.Cut(column, ".")
+	return name
+}
+
+func TestTheReadLoginReadsNoHiddenAgent(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedReaderRows(t, database)
+	for _, agent := range hiddenAgents {
+		t.Run(agent.name, func(t *testing.T) {
+			tx := readerTx(t, database)
+			login := readerLogin(t, tx)
+			columns := readerColumns(t, tx)
+			rows := readerNamingRows()
+			var closed []string
+			planted := slices.DeleteFunc(slices.Clone(columns), func(column readerColumn) bool {
+				if column.Closed && column.Readable {
+					closed = append(closed, column.name())
+				}
+				return !(column.Closed && column.Readable) && !slices.Contains(rows, column.name()) || column.Table == "agent_sessions" && column.Column == "id"
+			})
+			readerExec(t, tx, `set local session_replication_role = replica`)
+			publishReaderRows(t, tx, agent, columns)
+			refused := plantAgent(t, tx, planted)
+			readerExec(t, tx, `set local session_replication_role = origin`)
+			readerExec(t, tx, readerRules(t))
+
+			// Every column shows what was planted while its table hides no row for it and the column is not closed yet.
+			readerExec(t, tx, `savepoint census`)
+			for _, name := range rows {
+				readerExec(t, tx, `drop policy if exists `+readLoginPolicy+` on public.`+pgx.Identifier{readerTable(name)}.Sanitize())
+			}
+			reached, _ := readerSweep(t, tx, login)
+			for _, name := range without(slices.Concat(closed, rows), reached) {
+				if !readerReadsNoRow(t, readerTable(name)) && (agent.stored || readerTable(name) != "agent_sessions") {
+					t.Errorf("the seed does not reach %s: %v", name, refused[name])
+				}
+			}
+			readerExec(t, tx, `rollback to savepoint census`)
+
+			open, refusing := readerSweep(t, tx, login)
+			readerExec(t, tx, readerNames(t))
+			shown, broken := readerSweep(t, tx, login)
+			if len(shown) > 0 {
+				t.Errorf("the login reads a planted word in %d columns:\n%s", len(shown), strings.Join(shown, "\n"))
+			}
+			if broken = without(broken, refusing); len(broken) > 0 {
+				t.Errorf("the closed columns take the views %q from the login", broken)
+			}
+			t.Logf("%d columns are closed, and %d name by a row that goes; on these rows the login would read a planted word in %d columns", len(closed), len(rows), len(reached))
+
+			readerExec(t, tx, `set local role `+login)
+			for _, name := range closed {
+				table, column, _ := strings.Cut(name, ".")
+				readerDenied(t, tx, `select `+pgx.Identifier{column}.Sanitize()+` from public.`+pgx.Identifier{table}.Sanitize()+` limit 1`)
+			}
+			readerExec(t, tx, `reset role`)
+
+			for _, control := range []string{"comments.author", "check_results.session", "comments.writer_project", "core_outage_effects.subject"} {
+				readerExec(t, tx, `savepoint control; `+readerGrant(control))
+				if shown, _ := readerSweep(t, tx, login); !slices.Equal(shown, []string{control}) {
+					t.Errorf("control: with %s granted back the sweep names %q", control, shown)
+				}
+				readerExec(t, tx, `rollback to savepoint control`)
+			}
+			if agent == hiddenAgents[0] {
+				for _, name := range rows {
+					table, column, _ := strings.Cut(name, ".")
+					rule, err := readerPredicate(RowSecurityClasses, table, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					quoted := pgx.Identifier{column}.Sanitize()
+					unasked := strings.NewReplacer("coalesce("+quoted+" = any(", "coalesce(null = any(", "coalesce(substring("+quoted+" from ", "coalesce(substring(null from ").Replace(rule)
+					if unasked == rule {
+						continue
+					}
+					readerExec(t, tx, `savepoint control; alter policy `+readLoginPolicy+` on public.`+pgx.Identifier{table}.Sanitize()+` using (`+unasked+`)`)
+					if shown, _ := readerSweep(t, tx, login); !slices.Contains(shown, name) {
+						t.Errorf("control: with a rule that does not ask for %s the sweep names %q", name, shown)
+					}
+					readerExec(t, tx, `rollback to savepoint control`)
+				}
+			}
+			for _, name := range closed {
+				if slices.Contains(open, name) {
+					readerExec(t, tx, readerGrant(name))
+				}
+			}
+			if shown, _ := readerSweep(t, tx, login); !slices.Equal(shown, open) {
+				t.Errorf("control: with the columns granted back the sweep names %q, want %q", shown, open)
+			}
+		})
+	}
+}
+
+// TestEveryColumnOfTheReadLoginIsJudged: a column that a migration adds is closed, or this test names it.
+func TestEveryColumnOfTheReadLoginIsJudged(t *testing.T) {
+	t.Parallel()
+	tx := readerTx(t, openTestStore(t))
+	columns := readerColumns(t, tx)
+	rows := slices.Concat(readerNamingRows(), readerKeyRows(RowSecurityClasses))
+	stands := map[string]bool{}
+	named := map[string]bool{}
+	for _, column := range columns {
+		stands[column.name()] = true
+		named[column.Column] = named[column.Column] || column.text() && (column.Closed || slices.Contains(rows, column.name()))
+	}
+	judged := map[string]bool{}
+	for held, names := range readerOtherText {
+		for name := range strings.FieldsSeq(names) {
+			if named[name] {
+				t.Errorf("%s is said to hold %s in every table, and one table has an agent under that name: name the other tables' columns", name, held)
+			}
+			judged[name] = true
+		}
+	}
+	for _, names := range [][]string{slices.Collect(maps.Keys(readerOpenJSON)), readerAgentColumns, readerKeyColumns, readerNamingRows()} {
+		for _, name := range names {
+			if !stands[name] {
+				t.Errorf("a list names %s, and there is no such column", name)
+			}
+		}
+	}
+	unjudged := func(columns []readerColumn) []string {
+		var names []string
+		for _, column := range columns {
+			key := slices.ContainsFunc(rowSecurityStoredColumns(RowSecurityClasses, column.Table), func(key RowSecurityColumn) bool { return key.Name == column.Column })
+			if column.Readable && column.text() && !column.Closed && !key && !readerKey.MatchString(column.Column) && !slices.Contains(rows, column.name()) && !judged[column.name()] && !judged[column.Column] {
+				names = append(names, column.name())
+			}
+		}
+		return names
+	}
+	if names := unjudged(columns); len(names) > 0 {
+		t.Errorf("the login reads the text columns %q, and nobody has said whether an agent or the key of another project can stand in them: close each one where it can (readerAgentColumns, readerKeyColumns), and name the others in readerOtherText", names)
+	}
+	readerExec(t, tx, `alter table public.issues add column planted_note text, add column planted_session text, add column planted_frame jsonb, add column planted_issue_key text;
+		grant select (planted_note, planted_session, planted_frame, planted_issue_key) on public.issues to dispatch_reader`)
+	columns = readerColumns(t, tx)
+	if names := unjudged(columns); !slices.Equal(names, []string{"issues.planted_note"}) {
+		t.Errorf("control: with four new columns the test names %q, want issues.planted_note", names)
+	}
+	readerExec(t, tx, readerNames(t))
+	for _, column := range readerColumns(t, tx) {
+		if strings.HasPrefix(column.Column, "planted_") && column.Column != "planted_note" && column.Readable {
+			t.Errorf("control: the new column %s stays open to the login", column.name())
+		}
+	}
+}
+
+func TestTheReadLoginReadsARowThatNamesAnAgentOnlyOfAPublicProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedReaderRows(t, database)
+	tx := readerTx(t, database)
+	login := readerLogin(t, tx)
+	columns := readerColumns(t, tx)
+	readerExec(t, tx, `set local session_replication_role = replica`)
+	publishReaderRows(t, tx, plantedAgent{}, columns)
+	readerExec(t, tx, `insert into public.agent_sessions (id, project_key, owner, parties) values ('public-agent', 'PUB', null, null),
+		('private-agent', '`+plantedProject+`', null, null), ('projectless-agent', null, 'session:projectless-agent', '{}')`)
+	agents := []struct {
+		id    string
+		shown bool
+	}{
+		{"public-agent", true}, {"private-agent", false}, {"projectless-agent", false}, {"unknown-agent", false},
+		{"legion-daemon:PUB", true}, {"legion-daemon:" + plantedProject, false}, {"legion-daemon:GONE", false},
+	}
+	readerExec(t, tx, readerRules(t)+readerNames(t))
+
+	type way struct{ table, column, set string }
+	var ways []way
+	for table, nodes := range readerNamedNodes {
+		for _, node := range nodes {
+			ways = append(ways, way{table, node[1], node[0] + ` = 'session', ` + node[1] + ` = 'AGENT'`},
+				way{table, node[1], node[0] + ` = 'artifact', ` + node[1] + ` = 'agent/AGENT/notes'`})
+		}
+	}
+	for table, column := range readerNamedAgents {
+		set := column + ` = 'AGENT'`
+		if table == "artifacts" {
+			set = strings.ReplaceAll("session_id = "+readerPlants["artifacts.session_id"], plantedID, "AGENT")
+		}
+		ways = append(ways, way{table, column, set})
+	}
+	for table, column := range readerNamedAddresses {
+		ways = append(ways, way{table, column, column + ` = 'agent/AGENT/notes#b-1'`})
+	}
+	seen := func(way way, agent string) (rows int) {
+		t.Helper()
+		readerExec(t, tx, `savepoint named`)
+		defer readerExec(t, tx, `rollback to savepoint named; reset role`)
+		if err := setReaderRows(t, tx, way.table, strings.ReplaceAll(way.set, "AGENT", agent)); err != nil {
+			t.Fatalf("name %s in %s: %v", agent, way.table, err)
+		}
+		readerExec(t, tx, `set local role `+login)
+		if err := tx.QueryRow(t.Context(), `select count(*) from public.`+way.table+` where `+way.column+` like '%'||$1||'%'`, agent).Scan(&rows); err != nil {
+			t.Fatalf("read %s: %v", way.table, err)
+		}
+		return rows
+	}
+	for _, way := range ways {
+		for _, agent := range agents {
+			if rows := seen(way, agent.id); (rows > 0) != agent.shown {
+				t.Errorf("the login reads %d rows of %s with %s for %s, want some = %v", rows, way.table, way.set, agent.id, agent.shown)
+			}
+		}
+	}
+
+	const inPublic, inPrivate = " in (" + readerPublicAgents + ")", " not in (select agent.id from public.agent_sessions agent join public.projects home on home.key = agent.project_key where home.visibility = 'private')"
+	asked := map[string]bool{}
+	for _, way := range ways {
+		if !asked[way.table] {
+			asked[way.table] = true
+			rule, err := readerPredicate(RowSecurityClasses, way.table, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(rule, inPublic) {
+				t.Fatalf("the rule of %s does not ask for a public agent", way.table)
+			}
+			readerExec(t, tx, `alter policy `+readLoginPolicy+` on public.`+way.table+` using (`+strings.ReplaceAll(rule, inPublic, inPrivate)+`)`)
+		}
+		if rows := seen(way, "unknown-agent"); rows == 0 {
+			t.Errorf("control: with a rule of %s that asks for a private agent, the row with %s stays hidden", way.table, way.set)
+		}
+	}
+}
+
+// TestTheStoredKeysHoldEachIssueThatARowNames: such a column stays open to the login only because the row's stored keys,
+// as the server computes them, take the project of the issue that stands in it.
+func TestTheStoredKeysHoldEachIssueThatARowNames(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedReaderRows(t, database)
+	tx := readerTx(t, database)
+	login := readerLogin(t, tx)
+	columns := readerColumns(t, tx)
+	readerExec(t, tx, `set local session_replication_role = replica`)
+	publishReaderRows(t, tx, plantedAgent{}, columns)
+	readerExec(t, tx, readerRules(t))
+	held := 0
+	for _, column := range columns {
+		table := RowSecurityClasses[column.Table]
+		if !slices.Contains(table.keyedColumns(), column.Column) || table.Unkeyed || len(table.CustomKeyColumns) != 0 || table.Class == RowSecurityServer {
+			continue
+		}
+		held++
+		value := "'" + plantedIssue + "'"
+		if strings.Contains(column.Column, "project") {
+			value = "'" + plantedProject + "'"
+		}
+		if column.Type == "text[]" {
+			value = "array[" + value + "]"
+		}
+		expected, err := RowSecurityExpectedKeys(RowSecurityClasses, column.Table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var set, keys []string
+		for _, key := range RowSecurityColumns(RowSecurityClasses, column.Table) {
+			set, keys = append(set, pgx.Identifier{key.Name}.Sanitize()), append(keys, "expected.key_"+key.Name)
+		}
+		readerExec(t, tx, `savepoint named`)
+		if err := setReaderRows(t, tx, column.Table, pgx.Identifier{column.Column}.Sanitize()+" = "+value); err != nil {
+			t.Fatalf("name the private issue in %s: %v", column.name(), err)
+		}
+		read := `select count(*) from public.` + pgx.Identifier{column.Table}.Sanitize() + ` where ` + pgx.Identifier{column.Column}.Sanitize() + `::text ~ '` + plantedProject + `'`
+		readerExec(t, tx, `savepoint kept; set local role `+login)
+		readerWantStrings(t, tx, `select (count > 0)::text from (`+read+`) held`, []string{"true"})
+		readerExec(t, tx, `rollback to savepoint kept; update public.`+pgx.Identifier{column.Table}.Sanitize()+` t set (`+strings.Join(set, ", ")+`) = (select `+strings.Join(keys, ", ")+` from (`+expected+`) expected);
+			set local role `+login)
+		readerWantStrings(t, tx, `select count::text from (`+read+`) held`, []string{"0"})
+		readerExec(t, tx, `rollback to savepoint named; reset role`)
+	}
+	if held == 0 {
+		t.Fatal("no class says that a row takes a key from an issue that it names")
+	}
+	t.Logf("the stored keys hold the issue or project of %d columns", held)
+}

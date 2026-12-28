@@ -65,11 +65,12 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	return sql.String(), nil
 }
 
-// readerNamedNodes lists the columns by which a row names a graph node, by kind and id.
+// readerNamedNodes lists the columns by which a row names a graph node, by kind and id. A row of graph_nodes names itself.
 var readerNamedNodes = map[string][][2]string{
 	"ask_block_refs":     {{"to_kind", "to_id"}},
 	"block_refs":         {{"to_kind", "to_id"}},
 	"comment_block_refs": {{"to_kind", "to_id"}},
+	"graph_nodes":        {{"kind", "id"}},
 	"graph_tuples":       {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
 	"message_block_refs": {{"to_kind", "to_id"}},
 	"refs":               {{"from_kind", "from_id"}, {"to_kind", "to_id"}},
@@ -85,13 +86,7 @@ func commandBarTable(name string) bool { return strings.HasPrefix(name, "going_"
 // for the node that may be read, and not whether a kept one exists: the login's own policy hides a kept node, so that
 // question always answers no. The graph stores a lens's finding as a block whose id starts with the lens's, and a
 // reference to it says lens_block.
-func readerKeptPredicate(name, alias string) string {
-	column := func(name string) string {
-		if alias == "" {
-			return pgx.Identifier{name}.Sanitize()
-		}
-		return pgx.Identifier{alias, name}.Sanitize()
-	}
+func readerKeptPredicate(name string, column func(string) string) string {
 	if name == "graph_nodes" {
 		return " and " + column("visibility") + " <> 'author'"
 	}
@@ -128,15 +123,18 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if commandBarTable(name) {
 		return "false", nil
 	}
-	if name == "projects" {
-		column := pgx.Identifier{"visibility"}.Sanitize()
-		if alias != "" {
-			column = pgx.Identifier{alias, "visibility"}.Sanitize()
+	column := func(name string) string {
+		if alias == "" {
+			return pgx.Identifier{name}.Sanitize()
 		}
-		return column + " = 'public'", nil
+		return pgx.Identifier{alias, name}.Sanitize()
 	}
+	if name == "projects" {
+		return column("visibility") + " = 'public'", nil
+	}
+	const projects = "array(select reader_project.key from public.projects reader_project where reader_project.visibility = 'public')"
 	predicate, err := RowSecurityPredicate(classes, name, alias, RowSecurityViewer{
-		Projects:  "array(select reader_project.key from public.projects reader_project where reader_project.visibility = 'public')",
+		Projects:  projects,
 		Open:      "false",
 		Parties:   "array[]::text[]",
 		Anonymous: true,
@@ -144,7 +142,7 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read login: public.%s: %w", name, err)
 	}
-	return predicate + readerKeptPredicate(name, alias), nil
+	return predicate + readerKeyPredicate(table, name, projects, column) + readerKeptPredicate(name, column) + readerAgentPredicate(name, column), nil
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.

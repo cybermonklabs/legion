@@ -291,6 +291,20 @@ The read role `dispatch_reader` reads by column, and only the columns a migratio
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
 Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order.
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
+
+**The read role learns no hidden agent and no key of a private project from a public row.**
+A row of a public issue can name an agent of a private project, or an issue of one.
+`ReadLoginNamesSQL` (`reader_names.go`) takes each column in which such a name can stand from the role, and a read of one answers SQLSTATE `42501`.
+It finds the columns in the catalog.
+A JSON column is closed unless `readerOpenJSON` names it and says what it holds, so a new one is closed until somebody has looked into it.
+A plain column is closed where its name says that it holds a session (`readerAgentName`) or the key of a project or an issue (`readerKeyName`), and where `readerAgentColumns` or `readerKeyColumns` names it.
+Such a column stays open only where the role's rule for the table leaves out each row that names a hidden one.
+The rule asks for the row's own project and its targets, for the parent of an issue and the other issues of `readerNamedIssues`, and for the agent that a node, a link, a question's follower or a document's address names.
+An agent of which nothing is stored counts as hidden.
+Who wrote an event stays readable in the view `events_reader`, which leaves an agent's id empty unless a project of that agent is known and none of them is private.
+`TestTheReadLoginReadsNoHiddenAgent` writes the words of a private project and of its agent into each of these columns, on rows of a public project, and reads as the login every column that the login may read.
+It names each column that it did not reach, and `TestEveryColumnOfTheReadLoginIsJudged` names each new text column that nobody has judged: close a column that can hold such a name, and add any other to `readerOtherText` in the test.
+
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The message-ID companion grants its seven nonsecret columns only when `dispatch_reader` exists.
 The read-role cutover grants those columns individually when present, so either deployment order preserves access without a later grants Job.
