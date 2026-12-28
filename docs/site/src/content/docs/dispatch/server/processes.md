@@ -281,6 +281,8 @@ A protection in the server's code, such as a generation, a hold or a lock, works
   For example, a build from before migration `20261225072844` does not check the lease generation that three loops check before they write ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)), so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
 
 Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
+Generation 10 adds `private.*.notifications.legion.*.wake` to generation 9's subjects at the same `MaxAge` and `Duplicates`, and its retention durable `keep-to-max-age-g10` keeps it.
+Project daemons may read that family; listener consumers do not.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts

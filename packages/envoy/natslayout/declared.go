@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -274,7 +275,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 		}
 	}
-	for _, family := range clientsFamilies() {
+	for _, family := range clientsFamilies(step) {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
 	for _, ci := range []struct{ stream, subjects string }{
@@ -469,7 +470,7 @@ func clientsStreamCalls(st store) []call {
 	return calls
 }
 
-func clientsFamilies() []string {
+func clientsFamilies(step Step) []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
@@ -486,10 +487,34 @@ func clientsFamilies() []string {
 				contracts.LegionWorkerSubject("*"),
 			)
 		default:
-			families = append(families, subject)
+			if !protectedFamily(subject) || publishedFromClients(step, subject) {
+				families = append(families, subject)
+			}
 		}
 	}
 	return families
+}
+
+func protectedFamily(subject string) bool {
+	return slices.ContainsFunc(reviewed.Families(), func(f reviewed.Family) bool { return subjectUnder(subject, f.Pattern) })
+}
+
+func publishedFromClients(step Step, family string) bool {
+	var kinds []string
+	for _, p := range reviewed.Placements(string(step)) {
+		if p.Account == ClientsAccount {
+			kinds = append(kinds, p.Kind)
+		}
+	}
+	return slices.ContainsFunc(reviewed.SupportedOperations(), func(op reviewed.SupportedOperation) bool {
+		publish := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationCorePublish
+		return publish && op.Crosses && op.AppliesTo(string(step)) && slices.Contains(kinds, op.Kind) && subjectUnder(op.Subject, family)
+	})
+}
+
+func subjectUnder(subject, filter string) bool {
+	meet, ok := natsgrant.SubjectsMeet(subject, filter)
+	return ok && meet == subject
 }
 
 type writerFamily struct{ account, stream, subject string }

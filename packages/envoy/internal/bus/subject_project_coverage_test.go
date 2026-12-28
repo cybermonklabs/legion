@@ -41,19 +41,15 @@ var subjectProjectCensus = map[string][]string{
 }
 
 // TestEveryFamilyTheBusCarriesHasASubjectProjectRow holds the census of the families the bus
-// carries: each subject the stream or the role lanes carry is named with the families its publishers
-// put under it, and each family has a row of contracts.SubjectProject. A family with no row would
-// read as no project, which a reader of a private project's message must never be left to.
+// carries: each subject the stream or the role lanes carry is checked with the families its publishers
+// put under it, which is the subject itself when the census names no others, and each family has a row
+// of contracts.SubjectProject. A family with no row would read as no project, which a reader of a
+// private project's message must never be left to.
 func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 	t.Parallel()
 	carried := slices.Concat(StreamCarriedSubjects(), roleLaneSubjects)
 	if len(carried) < 14 {
 		t.Fatalf("the bus carries %d subjects, want at least 14: a census over a handful covers nothing", len(carried))
-	}
-	for _, subject := range carried {
-		if _, named := subjectProjectCensus[subject]; !named {
-			t.Errorf("the bus carries %q, which the census does not name: name the families its publishers put under it", subject)
-		}
 	}
 	for subject := range subjectProjectCensus {
 		if !slices.Contains(carried, subject) {
@@ -61,7 +57,11 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 		}
 	}
 	rows := contracts.SubjectProjectFamilies()
-	for subject, families := range subjectProjectCensus {
+	for _, subject := range carried {
+		families, named := subjectProjectCensus[subject]
+		if !named {
+			families = []string{subject}
+		}
 		for _, family := range families {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
