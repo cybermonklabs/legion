@@ -617,6 +617,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 	driven := make([]int, worlds)
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
+		running.Go(func() { t.Run("probe", probeStatements) })
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
