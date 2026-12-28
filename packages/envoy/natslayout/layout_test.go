@@ -1224,10 +1224,10 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Nil(t, store.JetStream, "CATCHUP_STORE holds JetStream")
 			for _, p := range l.Placements {
 				if p.Account == "CATCHUP_STORE" {
-					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
+					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
 				}
 			}
-			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}))
+			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}))
 
 			want := []ServiceImport{info}
 			for _, c := range in.CatchupStorageCalls {

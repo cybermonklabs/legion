@@ -3,6 +3,7 @@ package presence
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -39,6 +40,24 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 	return revision, nil
 }
 
+// End removes the presence of one process of a session, on no condition: a process has a key of its own,
+// and its clientInstanceID never comes back. It refuses an empty one, since every process of the session
+// without an id has the same key.
+func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string) error {
+	op := "end a presence of " + sid
+	if clientInstanceID == "" {
+		return &Refused{Op: op, Err: errors.New("the process has no client instance id, so its key is not its own")}
+	}
+	subject, err := native.PresenceKeySubject(sid, clientInstanceID)
+	if err != nil {
+		return &Refused{Op: op, Err: err}
+	}
+	if err := kvpublish.Remove(ctx, conn, subject); err != nil {
+		return writeFailure(op, err)
+	}
+	return nil
+}
+
 // SessionPresence is what the presence bucket holds of one session: the last record of each of its
 // processes, in the order in which the bucket stored them. The entry with the newest StoredAt decides
 // the state and says when the session was last seen, and it need not be the last entry.
@@ -55,6 +74,9 @@ type SessionPresence struct {
 // StateAt is the session's state at now, by the age of its newest record: live to
 // session.LiveWindow, unresponsive to session.GoneHorizon, then gone, as the listener judges a
 // registration. A session with no record is gone.
+//
+// For a session whose presence the read service writes, the age of a missing or old record says that the
+// session is away only while ServiceRecord.AbsenceKnown is true: the service may have been away itself.
 func (p SessionPresence) StateAt(now time.Time) session.State {
 	if len(p.Entries) == 0 {
 		return session.Gone
