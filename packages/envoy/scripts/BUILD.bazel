@@ -586,6 +586,7 @@ _FORCED_ORDER_WRITER_HOLD_SOURCES = [
             "-",
         ] + _FORCED_ORDER_WRITER_HOLD,
         data = _FORCED_ORDER_WRITER_HOLD_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_writer_hold_%s_binaries" % name,
             "//bazel/go:test2json",
         ],
