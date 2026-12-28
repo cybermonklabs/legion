@@ -1700,7 +1700,9 @@ func main() {
 	if ciStore != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
-		startCIRepairs(summaryCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog())
+		if !client.StreamsOperatorMade() {
+			startCIRepairs(summaryCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog())
+		}
 	}
 
 	if mergeStateReady != nil {
