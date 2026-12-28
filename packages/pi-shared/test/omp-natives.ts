@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import {
   chmod,
+  copyFile,
   link,
   lstat,
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rename,
   rm,
@@ -19,6 +22,8 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 
+const PRIVATE_BUILD_HANG_MS = 300_000;
+
 const caches = new Map<string, Promise<string>>();
 
 export async function linkOmpNatives(binary: string, home: string): Promise<void> {
@@ -28,7 +33,12 @@ export async function linkOmpNatives(binary: string, home: string): Promise<void
 export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
-    cache = fillNativesCache(nativesCacheRoot(), binary);
+    const root = nativesCacheRoot();
+    const built = builtCacheRoot();
+    cache =
+      built === undefined
+        ? fillNativesCache(root, binary)
+        : takeBuiltCache(built, path.join(root, "built"), binary);
     caches.set(binary, cache);
     cache.catch(() => caches.delete(binary));
   }
@@ -91,6 +101,51 @@ async function fillNativesCache(root: string, binary: string): Promise<string> {
   }
   requireOmpCacheTime("native cache acquisition completion");
   return cache;
+}
+
+export async function populatePrivateBuildNatives(root: string, binary: string): Promise<string> {
+  const { digest, embedded } = await readBinary(binary);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const cache = path.join(root, digest);
+  if (await exists(cache)) return cache;
+  return stageNatives(cache, async (staging, home) => {
+    await runPrivateBuildOmp(
+      "the unpacking of its natives",
+      [binary, "config", "get", "compaction.remoteEndpoint", "--json"],
+      { cwd: staging, env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" } }
+    );
+    await rename(await validateNatives(home, binary, embedded), cache);
+  });
+}
+
+export async function runPrivateBuildOmp(
+  step: string,
+  command: string[],
+  { cwd, env }: { readonly cwd: string; readonly env: Record<string, string> }
+): Promise<string> {
+  const stdout = Bun.file(path.join(cwd, "stdout"));
+  const stderr = Bun.file(path.join(cwd, "stderr"));
+  const started = performance.now();
+  const run = Bun.spawn(command, {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout,
+    stderr,
+    timeout: PRIVATE_BUILD_HANG_MS,
+    killSignal: "SIGKILL",
+  });
+  const code = await run.exited;
+  const errors = await stderr.text();
+  if (code !== 0) {
+    const seconds = Math.round((performance.now() - started) / 1000);
+    const end = run.signalCode === null ? `exited ${code}` : `was ended by ${run.signalCode}`;
+    throw new Error(
+      `Oh My Pi ${end} after ${seconds} s in ${step}, which the build ends at ` +
+        `${PRIVATE_BUILD_HANG_MS / 1000} s: ${await stdout.text()}${errors}`
+    );
+  }
+  return errors;
 }
 
 async function stageNatives(
@@ -277,8 +332,104 @@ export async function runOmpCacheCommand(
   requireOmpCacheTime(`${stage} completion`);
 }
 
+const DIGEST = /^[0-9a-f]{32}$/;
+
+function builtCacheRoot(): string | undefined {
+  const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
+  if (!built) return undefined;
+  if (path.isAbsolute(built)) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the absolute path ${JSON.stringify(built)}, not a runfiles path, which it is read as`
+    );
+  }
+  if (!runfiles) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the runfiles path ${JSON.stringify(built)}, and TEST_SRCDIR, which it is read under, is unset`
+    );
+  }
+  return path.join(runfiles, built);
+}
+
 export function parseCachePath(cache: string): string {
   return `${cache}.parse-cache.db`;
+}
+
+export async function writeBuiltSize(cache: string, binary: string): Promise<void> {
+  await writeFile(`${cache}.size`, await binarySize(binary));
+}
+
+export async function writeOrdinaryCacheSize(cache: string, binary: string): Promise<void> {
+  requireOmpCacheTime("native size metadata setup");
+  const release = await lockCache(path.dirname(cache), path.basename(cache));
+  const staging = `${cache}.size.${process.pid}.${randomUUID()}.tmp`;
+  const failures: unknown[] = [];
+  try {
+    requireOmpCacheTime("native size metadata staging");
+    const size = await binarySize(binary);
+    requireOmpCacheTime("native size metadata write");
+    await writeFile(staging, size, { flag: "wx", mode: 0o600 });
+    requireOmpCacheTime("native size metadata publication");
+    await rename(staging, `${cache}.size`);
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await rm(staging, { force: true });
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
+    await release();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "native size metadata publication failed", {
+      cause: failures[0],
+    });
+  }
+  requireOmpCacheTime("native size metadata completion");
+}
+
+async function binarySize(binary: string): Promise<string> {
+  return String((await stat(await resolveBinary(binary))).size);
+}
+
+async function builtDigest(built: string, binary: string): Promise<string> {
+  const digests = (await readdir(built)).filter((name) => DIGEST.test(name));
+  const [digest] = digests;
+  if (digest === undefined || digests.length > 1) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} holds ${digests.length} natives caches, not one`
+    );
+  }
+  const builtFrom = await readFile(path.join(built, `${digest}.size`), "utf8");
+  const size = await binarySize(binary);
+  if (builtFrom !== size) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${binary} (${size} bytes)`
+    );
+  }
+  return digest;
+}
+
+async function takeBuiltCache(built: string, root: string, binary: string): Promise<string> {
+  const digest = await builtDigest(built, binary);
+  const cache = path.join(root, digest);
+  const release = await lockCache(root, digest);
+  try {
+    if (!(await exists(cache))) {
+      const kept = parseCachePath(cache);
+      await rm(cache, { force: true });
+      await rm(kept, { force: true });
+      await copyFile(parseCachePath(path.join(built, digest)), kept);
+      await symlink(path.join(built, digest), cache);
+    }
+    return cache;
+  } finally {
+    await release();
+  }
 }
 
 async function lockCache(root: string, digest: string): Promise<() => Promise<void>> {
