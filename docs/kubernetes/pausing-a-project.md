@@ -52,7 +52,8 @@ it reads Dispatch and records what changed, and it tells a role only by a news-o
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
-`legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn.
+Dispatch status writes still work during a pause.
+`legion claims stop` still works, because it starts no turn.
 The controller's `stop` still works too, with the agent's claim token.
 
 **How each role stops.**

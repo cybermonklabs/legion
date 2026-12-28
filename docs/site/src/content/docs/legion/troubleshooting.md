@@ -792,10 +792,9 @@ Then read the controller's comment that begins `Parked decision read:`, on the r
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
 judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
-or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
-controller to start it). It stays
+`Parked by Legion while it waits on:` comment beside it: a person's park, or another agent's
+session's (the comment names who, and the tree runs when a person sets it to `todo` or approves its
+spec when it has no parent or a parent of another project). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -1118,8 +1117,8 @@ What brings a root's architect back depends on where its tree stands:
   restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
-- **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots):
+- **Its root is parked or lingers, or a person restarted the tree** (`backlog`, then the person's
+  own `todo` once the root's claims have stopped):
   leave the claim as it is. The tree's re-admission retries
   it at a new generation; a retry by hand would run it outside the admission cap, and it would be
   sent no catch-up. To restart the tree by hand, write
@@ -1130,15 +1129,13 @@ What brings a root's architect back depends on where its tree stands:
 
   ```sh
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  dispatch issue-update --issue <KEY> --status backlog --expected-sequence <last_seq>
   dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
-  legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
+  dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>
   ```
 
-  A root that closed with no merge in its record is the exception. The controller's pair and this
-  pair leave it waiting for its merge read. Only a person's pair in the Dispatch dashboard runs its
-  tree again. The operator's grant proves no person: under `controller: operator`, the
-  controller's agent holds the operator token too.
+  A root that closed with no merge in its record still waits for its merge read unless the
+  `backlog` move is a person's own.
 
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets.
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
@@ -3110,11 +3107,8 @@ tells nothing: that completion decides the issue.
   one more rank read) and applied the preparation's fresh re-reads of queued roots' chains.
   Neither recorded a child or a root,
   queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
-  on a replay, the give-up closed as applied. Two sources are common. The daemon's own status
-  write of an unrecorded issue, such as the controller's `set_status` to backlog or icebox,
-  applies Dispatch's answer as a view at the write's sequence, and the write's own event then
-  comes back through the consumer at that same sequence: one line per such write.
-  And a JetStream redelivery, or the replay of a give-up, of an event whose first handling failed,
+  on a replay, the give-up closed as applied. A common source is a JetStream redelivery, or the
+  replay of a give-up, of an event whose first handling failed,
   delivered once the issue's next event had applied. The line asks nothing of an operator. An
   answer, comment, ask, claim or result of the issue is no issue event and never writes it. An
   issue the daemon records writes it neither: its record's own sequence fences an older event in

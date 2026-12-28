@@ -452,9 +452,9 @@ it marks with a comment that begins `Parked by Legion while it waits on:`, and t
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
+other park, a root you parked yourself or one another agent's session parked, stays parked until a
+person sets the root to `todo` or approves its spec as above; the controller moves no parked root.
+The controller says so in a comment, and the
 architect then starts with the decision. When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
@@ -850,8 +850,8 @@ The controller gets no copy and no alert.
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
-A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
-its `release_children` of a parked child; or a person's approval of a parked root's spec.
+A request is a person's or the controller's `todo` in Dispatch, or a person's approval of a parked
+root's spec.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -880,8 +880,8 @@ Dispatch.
 A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
 A `backlog` that Legion reads only in its boot listing is that person's own where the issue's event log shows the person made that change, so it confirms that the work never merged.
 Where the log shows no person, it names nobody and leaves the issue closed.
-That holds for the operator's `legion issue status` too: under `controller: operator`, the
-controller's agent holds the operator token as well.
+Under `controller: operator`, the controller's agent holds the operator token as well, so no
+operator credential proves a person either.
 For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
 architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
@@ -1103,8 +1103,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
 Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
-issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+issue (a move of it, or of its tree's root, back to `todo`) clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
