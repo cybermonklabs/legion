@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// storedRecordBytes is what nats-server's file store keeps for one message whose subject, header block
-// and data have these lengths (fileStoreMsgSizeRaw, nats-server v2.15.4).
 func storedRecordBytes(subject, header, data int) int {
 	return 22 + subject + 4 + header + data + 8
 }
@@ -28,7 +26,7 @@ func TestTenTimesTodaysMarksFillAtMostHalfOfTheStore(t *testing.T) {
 	mark := storedRecordBytes(subject(native.MarkKindMark, 1+native.NativeSessionIDMaxBytes), len(header), native.MarkMaxBytes)
 	complete := storedRecordBytes(subject(native.MarkKindComplete, 0), len(header), native.CompleteMaxBytes)
 	const owners = 100
-	require.LessOrEqual(t, int64(topology.SessionMarksMaxKeys*mark+owners*complete), store.Stream.MaxBytes/2)
+	require.LessOrEqual(t, int64(topology.SessionMarksMaxKeys*mark+owners*complete), store.Stream.MaxBytes/2, "by fileStoreMsgSizeRaw of nats-server v2.15.4")
 }
 
 func TestTheMarkStoreRefusesWhatCouldRemoveAnotherKey(t *testing.T) {

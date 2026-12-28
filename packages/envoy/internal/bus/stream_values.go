@@ -110,8 +110,6 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 // IsKeyMarker reports whether header is that of a key-value message that deletes or purges its key.
 func IsKeyMarker(header nats.Header) bool { return kvOperation(header) != nats.KeyValuePut }
 
-// ask sends one request and waits at most RequestTimeout for its answer, also where ctx allows more. A
-// stream without a leader answers nothing, also once it has a leader again.
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()

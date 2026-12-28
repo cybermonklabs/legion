@@ -78,8 +78,6 @@ func (s *Store) MarksOf(ctx context.Context, owner string) ([]Entry, error) {
 	return entries, nil
 }
 
-// readAll reads each mark on filter, and compares them with the leader's list: a server that cannot read
-// one stored value answers as if there were no more.
 func (s *Store) readAll(ctx context.Context, filter string, last uint64) ([]Entry, uint64, error) {
 	entries, at, err := s.walk(ctx, filter, 0, last)
 	if err != nil {

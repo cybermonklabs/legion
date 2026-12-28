@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// unanswered is a connection to a stream without a leader: no server answers a request.
 type unanswered struct{}
 
 func (unanswered) RequestWithContext(ctx context.Context, _ string, _ []byte) (*nats.Msg, error) {
@@ -54,7 +53,6 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 	}
 }
 
-// answers is a connection whose server gives these answers, one to each request.
 type answers []string
 
 func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg, error) {

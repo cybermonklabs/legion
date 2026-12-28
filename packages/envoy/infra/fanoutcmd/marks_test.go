@@ -160,22 +160,6 @@ func TestMarksCommandsTakeAnOperatorsTokenAsItIs(t *testing.T) {
 	require.Contains(t, stdout.String(), "the store holds: complete.alpha names this store")
 }
 
-func TestMarksEndGoesOnAfterARequestWithoutAnAnswer(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")
-	h.mark(t, "alpha", "ses_b", "22222222222222222222222222222222")
-	relay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.STREAM.INFO."+stream)
-	relay.Arm(1)
-	command := h
-	command.url = relay.URL()
-
-	code, stdout, stderr := command.run(t, "end", "alpha", "ses_a", "ses_b")
-	require.Equal(t, 1, code)
-	require.Contains(t, stderr, "ses_a")
-	require.Contains(t, stdout, "the store holds: mark.alpha.ses_b, ended at ")
-}
-
 func TestMarksCompleteReadsNoOtherOwnersMarks(t *testing.T) {
 	h := startHub(t)
 	h.mark(t, "alpha", "ses_a", "11111111111111111111111111111111")

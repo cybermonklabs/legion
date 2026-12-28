@@ -2,8 +2,8 @@
 // envoy_session_marks. Package marks holds the rules on what its values mean.
 //
 // Every write names the reading that it rests on: the store refuses it once the key has changed, and
-// the Store refuses it once the connection has. After a loss of the store each connection from before
-// is closed, so no write reaches a store that its writer has not read.
+// the Store refuses it once the connection has, which a reconnect changes too. After a loss of the store
+// each connection from before is closed, so no write reaches a store that its writer has not read.
 //
 // # Ending a mark
 //

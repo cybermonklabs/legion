@@ -61,7 +61,6 @@ type Reading struct {
 	connection connection
 }
 
-// connection is one connection to NATS as it is until it breaks: after a reconnect it is another one.
 type connection struct {
 	conn       *nats.Conn
 	reconnects uint64

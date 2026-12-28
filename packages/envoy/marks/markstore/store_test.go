@@ -123,6 +123,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		r.set(t, "ses_a", second)
 		_, err = r.store.End(ctx, held, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged, "an end of the mark before")
+		_, err = r.store.Set(ctx, held, standsAs(first))
+		require.ErrorIs(t, err, markstore.ErrChanged, "a mark over one that has changed since")
 		standing, mark := r.standing(t, "ses_a")
 		require.Equal(t, marks.Stands, standing)
 		require.Equal(t, second, mark.ID)
@@ -310,7 +312,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		unreadableComplete := "$KV." + native.MarksBucket + "." + completeKey(t)
 		relay := testnats.StartPublishRewriteRelayOn(t, cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+stream, func(data []byte) ([]byte, error) {
 			var request map[string]any
-			if err := json.Unmarshal(data, &request); err != nil || request["last_by_subj"] != unreadable && request["last_by_subj"] != unreadableComplete {
+			if err := json.Unmarshal(data, &request); err != nil ||
+				request["next_by_subj"] == nil && request["last_by_subj"] != unreadable && request["last_by_subj"] != unreadableComplete {
 				return data, err
 			}
 			return []byte(`{"last_by_subj":"$KV.` + native.MarksBucket + `.nothing"}`), nil
@@ -335,6 +338,20 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		}
 
 		r.set(t, "ses_b", second)
+		before, err := r.store.Since(ctx, markstore.Position{})
+		require.NoError(t, err)
+		r.set(t, "ses_c", first)
+		for _, from := range []markstore.Position{{}, before.Next} {
+			news, err := behind.Since(ctx, from)
+			require.NoError(t, err)
+			require.True(t, news.IsWhole)
+			unknown := map[string]bool{}
+			for _, entry := range news.Entries {
+				unknown[entry.Session] = entry.IsUnreadable
+			}
+			require.Equal(t, map[string]bool{"ses_a": true, "ses_b": false, "ses_c": false}, unknown, "from %+v", from)
+		}
+
 		beside, err := behind.Read(ctx, owner, "ses_b")
 		require.NoError(t, err)
 		require.False(t, beside.IsComplete())
