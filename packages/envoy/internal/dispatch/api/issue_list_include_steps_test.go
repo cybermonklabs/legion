@@ -72,8 +72,12 @@ func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apiEr
 var namedReadRoute = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+)`)
 
 var (
-	namedStepsLimit = regexp.MustCompile(`steps\?limit=(\d+)`)
-	namedStepsPage  = regexp.MustCompile(`offset=(\d+)&limit=(\d+)`)
+	namedLimitedRead = regexp.MustCompile(`GET (/api/v2/[^\s?]+\?\S*\blimit=\d+\S*)`)
+	namedLimit       = regexp.MustCompile(`\blimit=(\d+)`)
+	namedStepsPage   = regexp.MustCompile(`offset=(\d+)&limit=(\d+)`)
+	statedFirst      = regexp.MustCompile(`the first (\d+)`)
+	statedPage       = regexp.MustCompile(`a page of (\d+)`)
+	statedHolds      = regexp.MustCompile(`holds (\d+)`)
 )
 
 func servedDescription(t *testing.T, handler http.Handler, route string) string {
@@ -219,15 +223,39 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 		}
 	}
 
-	steps := "/api/v2/issues/" + busy + "/steps"
 	for _, list := range []struct{ route, path string }{
 		{"/api/v2/projects/{key}/issues", "/api/v2/projects/LEG/issues?include=steps"},
 		{"/api/v2/issues", "/api/v2/issues?project=LEG&include=steps"},
 	} {
 		description := servedDescription(t, handler, list.route)
-		limits, pages := namedNumbers(t, namedStepsLimit, description), namedNumbers(t, namedStepsPage, description)
+		reads := namedLimitedRead.FindAllStringSubmatch(description, -1)
+		if len(reads) != 1 {
+			t.Errorf("GET %s names %d reads with a limit, want the one read a row's steps hold the answer of", list.route, len(reads))
+			continue
+		}
+		named := strings.TrimRight(reads[0][1], ".,;:)")
+		limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, description)
 		if !slices.EqualFunc(limits, [][]int{{200}}, slices.Equal[[]int]) || !slices.EqualFunc(pages, [][]int{{200, 200}, {400, 200}}, slices.Equal[[]int]) {
-			t.Errorf("GET %s names the steps reads steps?limit= %v and offset=&limit= %v, want [[200]] and [[200 200] [400 200]]", list.route, limits, pages)
+			t.Errorf("GET %s names the steps reads %s and offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", list.route, named, pages)
+			continue
+		}
+		stated := true
+		for _, phrase := range []struct {
+			pattern *regexp.Regexp
+			want    int
+		}{{statedFirst, 200}, {statedPage, 200}, {statedHolds, 50}} {
+			numbers := namedNumbers(t, phrase.pattern, description)
+			if len(numbers) == 0 {
+				t.Logf("GET %s states no %q, so the test reads no number there", list.route, phrase.pattern.String())
+			}
+			for _, number := range numbers {
+				if number[0] != phrase.want {
+					t.Errorf("GET %s states %q as %d, want %d", list.route, phrase.pattern.String(), number[0], phrase.want)
+					stated = false
+				}
+			}
+		}
+		if !stated {
 			continue
 		}
 		row, listed := listedRows(t, handler, list.path)[busy]
@@ -256,18 +284,19 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 			}
 			return readRuns{path, runIDs(t, path, page.Items)}
 		}
-		reads := []readRuns{{list.path, runIDs(t, list.path, *row.Steps)}, readPage(steps + "?limit=" + strconv.Itoa(limits[0][0]))}
-		for offset, limit := pages[0][0], pages[0][1]; offset < *row.StepCount; offset, limit = offset+pages[1][0]-pages[0][0], pages[1][1] {
-			reads = append(reads, readPage(steps+"?offset="+strconv.Itoa(offset)+"&limit="+strconv.Itoa(limit)))
+		route, _, _ := strings.Cut(strings.ReplaceAll(named, "{key}", busy), "?")
+		runs := []readRuns{{list.path, runIDs(t, list.path, *row.Steps)}, readPage(strings.ReplaceAll(named, "{key}", busy))}
+		for _, page := range namedStepsPage.FindAllString(description, -1) {
+			runs = append(runs, readPage(route+"?"+page))
 		}
-		reads = append(reads, readPage(steps+"?offset="+strconv.Itoa(pages[0][0])))
+		runs = append(runs, readPage(route+"?offset="+strconv.Itoa(pages[0][0])))
 		spans := [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}}
-		if len(reads) != len(spans) {
-			t.Errorf("%s, the steps reads its route names and one page without limit make %d reads, want %d", list.path, len(reads), len(spans))
+		if len(runs) != len(spans) {
+			t.Errorf("%s, the steps reads its route names and one page without limit make %d reads, want %d", list.path, len(runs), len(spans))
 			continue
 		}
 		for index, span := range spans {
-			if read := reads[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
+			if read := runs[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
 				t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])
 			}
 		}
@@ -278,10 +307,28 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 	t.Parallel()
 	counter := &roundTrips{}
 	handler, _, _ := newTestServer(t, testServerOptions{tracer: counter})
-	for index, key := range createListedIssues(t, handler, "LEG", 20) {
-		startRun(t, handler, "LEG", key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(index)*time.Minute))
+	createListedIssues(t, handler, "LEG", 20)
+	var listed struct {
+		Items []includedStepsRow `json:"items"`
 	}
-	sent := func(path string, rows int, included bool) int {
+	order := "/api/v2/projects/LEG/issues?limit=20"
+	if err := json.Unmarshal(wantStatus(t, order, dispatchRequest(t, handler, http.MethodGet, order, nil, "alice"), http.StatusOK).Body.Bytes(), &listed); err != nil {
+		t.Fatalf("decode %s: %v", order, err)
+	}
+	if len(listed.Items) != 20 {
+		t.Fatalf("%s answered %d rows, want 20", order, len(listed.Items))
+	}
+	ran := map[string]int{}
+	for index, row := range listed.Items {
+		ran[row.Key] = 1
+		if index == 0 || index == len(listed.Items)-1 {
+			ran[row.Key] = 201
+		}
+		for run := range ran[row.Key] {
+			startRun(t, handler, "LEG", row.Key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(run)*time.Minute))
+		}
+	}
+	sent := func(path string, rows, past int, included bool) int {
 		t.Helper()
 		response := countedGet(t, handler, path)
 		trips, batched := counter.takeBatched()
@@ -297,10 +344,20 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 		if len(page.Items) != rows {
 			t.Fatalf("%s answered %d rows, want %d", path, len(page.Items), rows)
 		}
+		held := 0
 		for _, row := range page.Items {
-			if included && (row.Steps == nil || len(*row.Steps) != 1) {
-				t.Fatalf("%s gives %s no steps or not the one run written", path, row.Key)
+			if !included {
+				continue
 			}
+			if written := ran[row.Key]; row.Steps == nil || row.StepCount == nil || len(*row.Steps) != min(written, 200) || *row.StepCount != written {
+				t.Fatalf("%s gives %s other steps or another step_count than the first %d of its %d runs", path, row.Key, min(written, 200), written)
+			}
+			if ran[row.Key] > 200 {
+				held++
+			}
+		}
+		if included && held != past {
+			t.Fatalf("%s holds %d rows of more than 200 runs, want %d", path, held, past)
 		}
 		statements := len(batched)
 		for _, trip := range trips {
@@ -312,13 +369,13 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 	}
 	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG"} {
 		added := map[int]int{}
-		for _, rows := range []int{2, 20} {
-			page := withQuery(list, "limit="+strconv.Itoa(rows))
-			added[rows] = sent(withQuery(page, "include=steps"), rows, true) - sent(page, rows, false)
+		for _, page := range []struct{ rows, past int }{{2, 1}, {20, 2}} {
+			path := withQuery(list, "limit="+strconv.Itoa(page.rows))
+			added[page.rows] = sent(withQuery(path, "include=steps"), page.rows, page.past, true) - sent(path, page.rows, 0, false)
 		}
-		t.Logf("%s with include=steps sends %d statements more than without on a page of 2, and %d more on a page of 20", list, added[2], added[20])
+		t.Logf("%s with include=steps sends %d statements more than without on a page of 2 rows, one of more than 200 runs, and %d more on a page of 20 rows, two of more than 200 runs", list, added[2], added[20])
 		if added[2] < 1 || added[2] != added[20] {
-			t.Errorf("%s with include=steps sends %d statements more than without on a page of 2 and %d more on a page of 20, want the same number, at least one", list, added[2], added[20])
+			t.Errorf("%s with include=steps sends %d statements more than without on a page of 2 rows, one of more than 200 runs, and %d more on a page of 20 rows, two of more than 200 runs; want the same number, at least one", list, added[2], added[20])
 		}
 	}
 }
