@@ -286,6 +286,7 @@ func (b *costBuild) run(t *testing.T) {
 	b.restart(t)
 	b.steps.during(costStepImport, func() { b.server.sync(t, costProject, costCommitBefore) })
 	b.steps.during(costStepSettle, func() { b.deliver(t) })
+	b.loadDocuments(t)
 	b.read(t, costStepProved, b.proved, "")
 	b.read(t, costStepNone, b.none, "")
 	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
@@ -539,6 +540,13 @@ func (b *costBuild) requireStored(t *testing.T, issue string, head costHead, che
 			issue, rulesRepo, head.commit(), check).Scan(&stored, &storedCase)
 		return fmt.Sprintf("%s (%s), %v", stored, storedCase, err), err == nil && stored == state && storedCase == ciCase
 	})
+}
+
+func (b *costBuild) loadDocuments(t *testing.T) {
+	t.Helper()
+	for _, issue := range append([]string{b.proved, b.none, b.fallback, b.setting}, b.unmarked...) {
+		b.server.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/verification.md/text", "", http.StatusOK)
+	}
 }
 
 func (b *costBuild) read(t *testing.T, step, issue, at string) {
