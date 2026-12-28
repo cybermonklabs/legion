@@ -9,7 +9,7 @@ import (
 
 // SendTimeMetric is the histogram of the time from an event's created_at to the moment the outbox
 // reads that one of its sends reached its destination, by the destination's kind.
-const SendTimeMetric = "envoy_dispatch_outbox_send_seconds"
+const SendTimeMetric = "envoy_dispatch_outbox_event_send_seconds"
 
 // EventsPublishedMetric is the counter of the events whose record moved published_at from null to
 // set (recordBatch): each unique Envoy message the outbox closed.

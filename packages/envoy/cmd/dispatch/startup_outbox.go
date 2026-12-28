@@ -33,7 +33,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if outboxPool == nil {
 		return
 	}
-	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
+	ctx, replyPath, database := startup.ctx, startup.replyPath, startup.database
 	broker, met, runner := startup.broker, startup.met, &startup.runner
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
@@ -46,25 +46,33 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker = broker
+	outboxWindows := met.NewCounter(
+		"envoy_dispatch_outbox_windows_total",
+		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+	)
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.SendTimes = outboxSendTimes
-	if natsClient != nil {
+	if replyPath != nil {
 		deps.UnsentReads = database.Pool
-		deps.Publisher = natsClient
-		deps.KeptLanes = natsClient
+		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
+		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
+		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
+			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
+		}
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
+		deps.Windows = outboxWindows
 	}
 	running := outbox.New(deps)
-	if natsClient != nil {
+	if replyPath != nil {
 		startup.outboxPublisher = running
 	}
 	serving := startup.serving

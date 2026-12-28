@@ -75,6 +75,7 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	sendMade    bool
 	destination string
 }
 
@@ -130,6 +131,12 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	}
 	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
+	outcome := sendAnswer(target, routeRole(d.route), send, err)
+	outcome.sendMade = true
+	return outcome
+}
+
+func sendAnswer(target ResolvedMention, role string, send dispatchenvoy.SendResult, err error) sendOutcome {
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -140,7 +147,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	destination := "session"
 	if send.Kept {
 		destination = "role_kept"
-	} else if routeRole(d.route) != "" {
+	} else if role != "" {
 		destination = "role_forward"
 	}
 	if target.redirect != nil && queued {
@@ -227,14 +234,14 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return sendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
 	destination := "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination}
+		sendMade: true, destination: destination}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {

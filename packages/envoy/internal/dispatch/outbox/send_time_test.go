@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -85,6 +87,7 @@ func eventCreated(id int64, at time.Time) *batchEvent {
 }
 
 type heldSender struct {
+	publishOnly
 	mu      sync.Mutex
 	pending map[string]chan error
 	refuse  map[string]bool
@@ -488,6 +491,69 @@ func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
 	}
 }
 
+// Each send of a lane's fast batch is observed once, from its own event's created_at to the moment
+// the outbox reads its answer. Where the batch stops part-way, the sends it covered are observed
+// then, and each later one only when it has gone again alone and reached the topic.
+func TestEachSendOfAFastBatchIsObservedOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		outcome         bus.BatchOutcome
+		inBatch, resent int
+		sum             float64
+	}{
+		{"covered whole", bus.BatchOutcome{Sent: 3, Stored: 3}, 3, 0, 1 + 2 + 3},
+		{"stopped after its first", bus.BatchOutcome{Sent: 3, Stored: 1, Err: bus.ErrBatchStopped}, 1, 2, 1 + 3 + 5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+				fake := clocktest.New(begin)
+				rig := newTimedRig(fake)
+				c := laneStateChain("T-1")
+				for index, send := range c.sends {
+					send.event.item.IssuedAt = begin.Add(-time.Duration(index) * time.Second).UnixMilli()
+				}
+				sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+				done := runChains(rig.deps, sender, []*chain{c})
+				synctest.Wait()
+				batch := <-sender.batches
+				fake.Advance(time.Second)
+				batch.answer <- row.outcome
+				synctest.Wait()
+				if count, _, _ := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != float64(row.inBatch) {
+					t.Fatalf("the batch's answer observed %v sends, want the %d it covered", count, row.inBatch)
+				}
+				for index := range row.resent {
+					fake.Advance(time.Second)
+					sender.give(sender.single(t, index), nil)
+					synctest.Wait()
+				}
+				<-done
+				if count, sum, _ := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != 3 || sum != row.sum {
+					t.Fatalf("the three sends were observed %v times summing %v s, want once each summing %v s", count, sum, row.sum)
+				}
+			})
+		})
+	}
+	t.Run("on a real stream", func(t *testing.T) {
+		t.Parallel()
+		scene := newLaneScene(t)
+		scene.outbox.deps.SendTimes = NewSendTimes(scene.registry)
+		written := scene.append(t, 20, 0, 0, 0)
+		if _, err := scene.database.Pool.Exec(t.Context(), `update events set created_at = created_at - interval '1 hour'`); err != nil {
+			t.Fatalf("age the lane's events: %v", err)
+		}
+		scene.scan(t).await(t)
+		scene.requireCovered(t, 40)
+		scene.assertPublishedWithoutAttempts(t, written)
+		if count, _, under := sendSeries(t, scene.registry, sendOwnerTopic, "60"); count != 40 || under != 0 {
+			t.Fatalf("the batch's 40 sends were observed %v times, %v of them at or under 60 s, want 40 at the hour since their events", count, under)
+		}
+	})
+}
+
 // A batch that publishes two events adds 2 to the count of events the outbox published, and one
 // whose one event backs off, its send having failed, adds nothing.
 func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
@@ -589,6 +655,53 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	}
 	if total := publishedTotal(t, registries[0]) + publishedTotal(t, registries[1]); total != 1 {
 		t.Fatalf("the two overlapping records counted %v and %v, want 1 between them", publishedTotal(t, registries[0]), publishedTotal(t, registries[1]))
+	}
+}
+
+// A fast batch recorded under a later take marks no event, and it counts none, though its record
+// writes the first event's row: that one also reached a session by a send of its own. The later
+// take sends the events again and marks them, and each is counted then.
+func TestABatchRecordedUnderALaterTakeCountsNoEventUntilItIsMarked(t *testing.T) {
+	t.Parallel()
+	const count = 20
+	scene := newLaneScene(t)
+	registry, counter := publishedCounter()
+	scene.outbox.deps.EventsPublished = counter
+	if _, err := scene.database.Pool.Exec(t.Context(), `update issues set route = 'session:s1' where key = 'T-1'`); err != nil {
+		t.Fatalf("route the issue to a session: %v", err)
+	}
+	held := scene.proxy.WithholdPublishAck(bus.Stream, 2*count)
+	defer held.Drop()
+	first := takeHold(t, scene.outbox)
+	written := scene.append(t, count, 0, 0, 1)
+	ended := make(chan scanEnd, 1)
+	go func() { ended <- scene.outbox.scan(t.Context(), first) }()
+	testwait.Receive(t, "the first take's batch stored with its commit's answer withheld", held.Held())
+	pings := scene.proxy.Withhold("", "")
+	defer pings.Release()
+	again := takeHold(t, scene.outbox)
+	held.Release()
+	pings.Release()
+	if end := testwait.Receive(t, "the first take's scan", ended); !end.fenced {
+		t.Fatalf("the first take's scan ended %+v, want it fenced by its record", end)
+	}
+	scene.requireCovered(t, 2*count)
+	if reached, _ := publishedDestinations(t, scene.database, written[0].ID); !slices.Equal(reached, []string{contracts.LegacyAgentSubject("s1")}) {
+		t.Fatalf("the first event records %v reached, want its session alone", reached)
+	}
+	scene.requireUnmarked(t, written[1:])
+	if got := publishedTotal(t, registry); publishedAt(t, scene.database, written[0].ID) != nil || got != 0 {
+		t.Fatalf("a batch that marked no event published counted %v, want 0", got)
+	}
+	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+		t.Fatalf("the second take's read of the events before it ended %q", end)
+	}
+	if end := scene.outbox.scan(t.Context(), again); end != (scanEnd{}) {
+		t.Fatalf("the second take's scan ended %+v", end)
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
+	if got := publishedTotal(t, registry); got != count {
+		t.Fatalf("the take that marked %d events published counted %v", count, got)
 	}
 }
 
