@@ -1,8 +1,10 @@
 """The control runner refuses invocations that would not exercise the intended fault, and a build
-tag of this repository makes no second build of a third-party package."""
+tag of this repository makes no second build of a third-party package. The dependency fixture is a
+third-party package by its import path."""
 
 load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("@rules_go//go:def.bzl", "GoArchive")
+load("@rules_go//go/private/rules:transition.bzl", "same_mode_but_tags")
 
 def _metadata_mismatch_impl(ctx):
     env = analysistest.begin(ctx)
@@ -41,3 +43,16 @@ third_party_builds_test = unittest.make(
     _third_party_builds_impl,
     attrs = {build: attr.label(mandatory = True, providers = [GoArchive]) for build in _BUILDS},
 )
+
+def _archive_mode_impl(ctx):
+    env = unittest.begin(ctx)
+    mode = {"tags": ["testhooks", "race"], "race": True, "pure": False}
+    for change, accepted in [
+        ({"tags": ["race"]}, True),
+        ({"tags": []}, False),
+        ({"tags": ["race"], "pure": True}, False),
+    ]:
+        asserts.equals(env, accepted, same_mode_but_tags(struct(**(mode | change)), struct(**mode)), str(change))
+    return unittest.end(env)
+
+archive_mode_test = unittest.make(_archive_mode_impl)
