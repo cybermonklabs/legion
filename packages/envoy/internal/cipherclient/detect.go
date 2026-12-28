@@ -12,14 +12,12 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -365,33 +363,39 @@ func CredentialsFileFailure(credential []byte) string {
 }
 
 func proxiedLocalhostField(credential []byte) string {
-	var file any
-	if json.Unmarshal(credential, &file) != nil {
-		return ""
-	}
-	return proxiedLocalhostIn("", file)
+	dec := json.NewDecoder(bytes.NewReader(credential))
+	dec.UseNumber()
+	field, _ := proxiedLocalhostIn(dec, "")
+	return redact.OneLine(field)
 }
 
-func proxiedLocalhostIn(field string, value any) string {
-	switch value := value.(type) {
-	case string:
-		if ProxiedLocalhost(value) {
-			return field
-		}
-	case []any:
-		for _, item := range value {
-			if found := proxiedLocalhostIn(field, item); found != "" {
-				return found
+func proxiedLocalhostIn(dec *json.Decoder, field string) (string, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if text, ok := token.(string); ok && ProxiedLocalhost(text) {
+		return field, nil
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return "", nil
+	}
+	for dec.More() {
+		in := field
+		if delim == '{' {
+			key, err := dec.Token()
+			if err != nil {
+				return "", err
 			}
+			in = strings.TrimPrefix(fmt.Sprintf("%s.%s", field, key), ".")
 		}
-	case map[string]any:
-		for _, key := range slices.Sorted(maps.Keys(value)) {
-			if found := proxiedLocalhostIn(strings.TrimPrefix(field+"."+key, "."), value[key]); found != "" {
-				return found
-			}
+		if found, err := proxiedLocalhostIn(dec, in); found != "" || err != nil {
+			return found, err
 		}
 	}
-	return ""
+	_, err = dec.Token()
+	return "", err
 }
 
 func certificateFailure(source certificateSource) string {

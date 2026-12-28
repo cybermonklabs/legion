@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestNewRefusesOnlyASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
@@ -40,6 +41,10 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 		{"AWS session token", "external_account", `"credential_source":{"imdsv2_session_token_url":"http://LOCALHOST:1/canary"},` + impersonation, "credential_source.imdsv2_session_token_url"},
 		{"a service account's token_uri", "service_account", `"token_uri":"http://LOCALHOST:1/canary"`, "token_uri"},
 		{"a workforce login's token_url", "external_account_authorized_user", `"token_url":"http://LOCALHOST:1/canary"`, "token_url"},
+		{"an impersonated login's source", "impersonated_service_account", `"source_credentials":{"type":"service_account","token_uri":"http://LOCALHOST:1/canary"}`, "source_credentials.token_uri"},
+		{"beside a number out of range", "external_account", `"unread":1e400,"token_url":"http://LOCALHOST:1/canary",` + impersonation, "token_url"},
+		{"a repeated key whose last value is null", "service_account", `"token_uri":"http://LOCALHOST:1/canary","token_uri":null`, "token_uri"},
+		{"a field with a line break", "service_account", `"token\nuri":"http://LOCALHOST:1/canary"`, redact.OneLine("token\nuri")},
 		{"control: this machine", "external_account", `"token_url":"http://localhost:1/sts",` + impersonation, ""},
 		{"control: AWS metadata", "external_account", `"token_url":"https://sts.example.test/token","credential_source":{"environment_id":"aws1",` +
 			`"region_url":"http://169.254.169.254/zone","url":"http://169.254.169.254/keys","imdsv2_session_token_url":"http://169.254.169.254/token"},` + impersonation, ""},
@@ -47,7 +52,7 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusal := func(text string) bool {
-				return strings.Contains(text, "its "+row.field+" "+ErrProxiedLocalhost.Error()) && !strings.Contains(text, "canary")
+				return strings.Contains(text, "its "+row.field+" "+ErrProxiedLocalhost.Error()) && !strings.ContainsAny(text, "\n") && !strings.Contains(text, "canary")
 			}
 			data := `{"type":"` + row.kind + `",` + row.fields + `}`
 			if reason := CredentialsFileFailure([]byte(data)); (reason != "" || row.field != "") && !refusal(reason) {
