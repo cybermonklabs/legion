@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -46,11 +47,14 @@ func TestAssignedDeliveredReview(t *testing.T) {
 		{name: "wrong_head", author: "implementer", wrongHead: true},
 		{name: "changed_inputs", author: "implementer", changedInputs: true},
 		{name: "same_head_replacement", author: "implementer", changedInputs: true, replaced: true},
+		{name: "stale_assignment_refusal", author: "implementer", changedInputs: true, withoutReceipt: true},
 		{name: "no_receipt", author: "implementer", withoutReceipt: true},
 		{name: "author", author: "implementer", authorAtHandoff: true},
 		{name: "assign_to_author", author: "reviewer", unqualified: true},
 		{name: "assign_unknown_author", unqualified: true},
 		{name: "unqualified_replacement", author: "implementer", pass: true, unqualifiedReplacement: true},
+		{name: "different_while_live", author: "implementer", pass: true},
+		{name: "identical_request", author: "implementer", pass: true},
 		{name: "unqualified_scope", author: "implementer"},
 		{name: "mixed_targets", author: "reviewer"},
 		{name: "ordinary_after_report", author: "implementer", pass: true},
@@ -252,6 +256,18 @@ func TestAssignedDeliveredReview(t *testing.T) {
 			if withoutMergeTime && (!a.Delivered.PullMergedAt.IsZero() || a.Delivered.PullMerge != assignedMerge) {
 				t.Fatalf("the assignment must retain merge %s with no merge timestamp: %+v", assignedMerge, a.Delivered)
 			}
+			if tc.name == "identical_request" {
+				retry := assign()
+				if retry.Code != assigned.Code || retry.Body.String() != assigned.Body.String() {
+					t.Errorf("retry returned %d %s, initially %d %s", retry.Code, retry.Body, assigned.Code, assigned.Body)
+				}
+				requireUnchangedDeliveredAssignment(t, h, a)
+			}
+			if tc.name == "different_while_live" {
+				other := assignPull(42, pushedSHA)
+				requireUnchangedDeliveredAssignment(t, h, a)
+				refused(t, other, http.StatusConflict, "ASSIGNED_REVIEW_IN_PROGRESS")
+			}
 			if tc.unqualifiedReplacement {
 				snapshot := func() string {
 					t.Helper()
@@ -308,6 +324,12 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 					return records.SetJoinedHeads(ctx, tx, assignedIssue, 1, plan.DefaultTask, headSHA, map[string]string{"dependency": sideHead})
 				})
+			}
+			if tc.name == "stale_assignment_refusal" {
+				other := assignPull(43, nextSideHead)
+				requireUnchangedDeliveredAssignment(t, h, a)
+				refused(t, other, http.StatusConflict, "ASSIGNED_REVIEW_NOT_RUNNABLE")
+				return
 			}
 			if tc.replaced {
 				if second := assign(); second.Code != http.StatusOK {
@@ -451,6 +473,63 @@ func TestAssignedDeliveredReview(t *testing.T) {
 				if got := passes(); got != 0 {
 					t.Fatalf("unqualified report recorded %d passes", got)
 				}
+			}
+		})
+	}
+}
+
+func requireUnchangedDeliveredAssignment(t *testing.T, h *harness, before *record.ReviewAssignment) {
+	t.Helper()
+	after := reviewAssignmentOf(t, h, assignedIssue)
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("the assignment changed on retry: before %+v, after %+v", before, after)
+	}
+	if starts := deliveredReviewStarts(t, h); starts != 1 {
+		t.Errorf("delivered review starts = %d, want the original start only", starts)
+	}
+}
+
+func deliveredReviewStarts(t *testing.T, h *harness) int {
+	t.Helper()
+	var starts int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'deliveredReview' = 'true'`, assignedIssue).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	return starts
+}
+
+func TestParkedDeliveredReviewCannotBeAssigned(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			h := newHarness(t)
+			assignedDeliveredFixture(t, h, "implementer", assignedIssue, "", false)
+			architect := newLiveClaim(t, h, assignedIssue, claim.RoleArchitect)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				issue, err := records.Issue(ctx, tx, assignedIssue)
+				if err != nil {
+					return err
+				}
+				if issue == nil || issue.Phase != phase.Verifying || issue.Merge.SHA != assignedMerge {
+					t.Fatalf("the issue is not verifying its recorded merge %s: %+v", assignedMerge, issue)
+				}
+				_, err = tx.Exec(ctx, `update issues set status = $2, dispatch_status = $2 where key = $1`, assignedIssue, status)
+				return err
+			})
+			seen := h.request(http.MethodPost, reviewAssignRoute, ReviewAssignRequest{
+				GrantID: architect.grant(t), Issue: assignedIssue, Repo: assignedRepo, PullRequest: 42, Head: headSHA,
+			}, nil)
+			if saved := reviewAssignmentOf(t, h, assignedIssue); saved != nil {
+				t.Errorf("assignment for parked issue was saved: %+v", saved)
+			}
+			if starts := deliveredReviewStarts(t, h); starts != 0 {
+				t.Errorf("assignment for parked issue queued %d starts", starts)
+			}
+			body := seen.Body.String()
+			refused(t, seen, http.StatusConflict, "ASSIGNED_REVIEW_NOT_RUNNABLE")
+			if !strings.Contains(body, status) {
+				t.Errorf("the refusal does not identify the issue status %q: %s", status, body)
 			}
 		})
 	}

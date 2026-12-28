@@ -978,7 +978,7 @@ export function createLegionTool(deps: {
         "When the issue owes an independent pass after delivery, assign its delivered pull request and head. The reviewer must review that head and complete its handoff. " +
         "`ASSIGNED_REVIEW_NOT_INDEPENDENT` means the built-in reviewer wrote the eligible work or its authorship is unknown. " +
         "On `ASSIGNED_REVIEW_NOT_RUNNABLE`, read the issue for the delivered head, joined inputs and any open tester or reviewer run. " +
-        "`ASSIGNED_REVIEW_IN_PROGRESS` means Legion kept the assigned delivered review that still owes its report.\n" +
+        "Retrying the same current delivered review returns its existing success without starting a second reviewer. `ASSIGNED_REVIEW_IN_PROGRESS` means a different request would replace a current delivered review whose report is still due.\n" +
         "\n### Controller operations\n\n" +
         "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
         "It shows GitHub read or App installation failures for repositories Legion has checked. " +

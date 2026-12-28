@@ -57,6 +57,9 @@ func ReviewOfDelivery(ctx context.Context, records Store, tx pgx.Tx, issue Issue
 	if issue.Phase != phase.Verifying || !issue.Merge.Merged() || issue.Generation != a.Generation {
 		return nil, nil
 	}
+	if OutOfWorkflow(issue.Status) {
+		return nil, &DeliveredReviewRefusal{Reason: fmt.Sprintf("The issue is %s. It must return to the workflow before starting a review.", issue.Status)}
+	}
 	stored, err := records.Plan(ctx, tx, a.Issue, a.Generation)
 	if err != nil || stored == nil || !stored.TaskAttestations {
 		return nil, err

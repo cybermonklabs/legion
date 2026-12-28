@@ -33,6 +33,14 @@ const ReviewAssignCaller = "review_assign"
 
 var errReviewTreeLingering = errors.New("the tree of the assigned review is lingering")
 var errReviewAssignmentInProgress = errors.New("its reviewer still owes a report")
+var errReviewAssignmentRetried = errors.New("the delivered review is already assigned")
+
+type reviewAssignmentAuthority struct {
+	grant   credential.Grant
+	issue   record.Issue
+	treeRun uint64
+	active  *record.ReviewAssignment
+}
 
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
@@ -52,15 +60,19 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			"head %q is no full commit ID: name the pull request's head as GitHub spells it, %s; nothing was recorded", req.Head, commitid.Words))
 		return
 	}
-	grant, issue, treeRun, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
+	authority, ok := s.assigningArchitect(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
+	grant, issue, treeRun := authority.grant, authority.issue, authority.treeRun
 	repository, err := ghrepo.Parse("repo", req.Repo)
 	if err != nil || (!strings.EqualFold(req.Repo, issue.Repo) && !strings.EqualFold(req.Repo, issue.GitHubRepo)) {
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_REPOSITORY_MISMATCH", fmt.Sprintf(
 			"%s is not the repository of %s, %s: its reviewer reads the commits in %s's workspace, which holds that repository alone; nothing was recorded",
 			req.Repo, issue.Key, issue.Repo, issue.Key))
+		return
+	}
+	if s.answerActiveDeliveredReview(w, r, issue.Key, activeDeliveredReviewRetry(authority.active, req)) {
 		return
 	}
 	if !s.pullRequestAt(w, r, repository, req.PullRequest, req.Head) {
@@ -90,22 +102,16 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		if !owned {
 			return record.ErrReviewAssignmentStale
 		}
-		assigned.Delivered, err = record.ReviewOfDelivery(ctx, s.records, tx, *current, assigned, s.renames)
-		var refusal *record.DeliveredReviewRefusal
-		if err != nil && !errors.As(err, &refusal) {
+		active, err := s.currentDeliveredAssignment(ctx, tx, *current)
+		if err != nil {
 			return err
 		}
-		if assigned.Delivered == nil {
-			active, readErr := s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
-			if readErr != nil {
-				return readErr
-			}
-			if active != nil && active.Delivered != nil && !active.Delivered.Reported {
-				return fmt.Errorf("%w on %s#%d at %s", errReviewAssignmentInProgress, active.Repo, active.Number, active.Head)
-			}
-			if err != nil {
-				return err
-			}
+		if err := activeDeliveredReviewRetry(active, req); err != nil {
+			return err
+		}
+		assigned.Delivered, err = record.ReviewOfDelivery(ctx, s.records, tx, *current, assigned, s.renames)
+		if err != nil {
+			return err
 		}
 		if d := assigned.Delivered; d != nil {
 			root, err := s.records.Issue(ctx, tx, current.Tree)
@@ -142,9 +148,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			"The tree %s is lingering. Assign the review of %s after its tree can run again.", issue.Tree, issue.Key))
 		return
 	}
-	if errors.Is(err, errReviewAssignmentInProgress) {
-		s.writeFailure(w, r, http.StatusConflict, "ASSIGNED_REVIEW_IN_PROGRESS",
-			fmt.Sprintf("Cannot replace the delivered review of %s because %v.", issue.Key, err))
+	if s.answerActiveDeliveredReview(w, r, issue.Key, err) {
 		return
 	}
 	var refusal *record.DeliveredReviewRefusal
@@ -173,12 +177,57 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
-func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
+func activeDeliveredReviewRetry(active *record.ReviewAssignment, req ReviewAssignRequest) error {
+	if active == nil {
+		return nil
+	}
+	if active.Number == req.PullRequest && active.Head == req.Head && strings.EqualFold(active.Repo, req.Repo) {
+		return errReviewAssignmentRetried
+	}
+	return fmt.Errorf("%w on %s#%d at %s", errReviewAssignmentInProgress, active.Repo, active.Number, active.Head)
+}
+
+func (s *server) answerActiveDeliveredReview(w http.ResponseWriter, r *http.Request, issue string, err error) bool {
+	switch {
+	case errors.Is(err, errReviewAssignmentRetried):
+		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+		return true
+	case errors.Is(err, errReviewAssignmentInProgress):
+		s.writeFailure(w, r, http.StatusConflict, "ASSIGNED_REVIEW_IN_PROGRESS",
+			fmt.Sprintf("Cannot replace the delivered review of %s because %v.", issue, err))
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *server) currentDeliveredAssignment(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.ReviewAssignment, error) {
+	if record.OutOfWorkflow(issue.Status) {
+		return nil, nil
+	}
+	active, err := record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
+	if err != nil || active == nil {
+		return nil, err
+	}
+	stored, err := record.CurrentDeliveredReview(ctx, s.records, tx, issue, *active)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	for task := range active.Delivered.Targets {
+		if record.IndependentAssignedReview(stored, *active.Delivered, task) {
+			return active, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (reviewAssignmentAuthority, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {
-		return credential.Grant{}, record.Issue{}, 0, false
+		return reviewAssignmentAuthority{}, false
 	}
 	var recorded, root *record.Issue
+	var active *record.ReviewAssignment
 	owned := false
 	err := errors.New("record dependencies are unavailable")
 	if s.pool != nil && s.records != nil {
@@ -190,19 +239,22 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 			if owned, err = record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *recorded); err != nil {
 				return err
 			}
-			root, err = s.records.Issue(ctx, tx, recorded.Tree)
+			if root, err = s.records.Issue(ctx, tx, recorded.Tree); err != nil || root == nil {
+				return err
+			}
+			active, err = s.currentDeliveredAssignment(ctx, tx, *recorded)
 			return err
 		})
 	}
 	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
-		return credential.Grant{}, record.Issue{}, 0, false
+		return reviewAssignmentAuthority{}, false
 	}
 	if root == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"could not read %s, the root of %s's tree; nothing was recorded", recorded.Tree, recorded.Key))
-		return credential.Grant{}, record.Issue{}, 0, false
+		return reviewAssignmentAuthority{}, false
 	}
-	return grant, *recorded, root.TreeRun(), true
+	return reviewAssignmentAuthority{grant: grant, issue: *recorded, treeRun: root.TreeRun(), active: active}, true
 }
 
 func (s *server) retryAssignedReviewer(r *http.Request, issue string, architect claim.Token, delivered bool) string {
