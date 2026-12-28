@@ -306,8 +306,9 @@ func MergingTask(task, issue string, comment bool) string {
 		"`merge-window`, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
 		"For a head already in the queue, record the ordinary handoff below. Continue on success or `HANDOFF_ALREADY_RECORDED`. " +
-		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
-		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
+		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
+		"Declare a wait on that entry. If GitHub holds a clean entry `UNMERGEABLE` with no merge group, take it out and enter it again, once for each head. " +
+		"Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
 		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
 		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
 		"End that wait to diagnose a genuine required CI failure or a staging failure the bot attributes to this head. " +
@@ -333,6 +334,7 @@ func MergingTask(task, issue string, comment bool) string {
 		freshReview +
 		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
 		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
+		"When GitHub takes an entry out for a failed check and the log of the deciding job shows that the check did not fail through the entry's fault, enter the same head again, at most twice for the same failure. Otherwise do not enter that head again. " +
 		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
 }
 

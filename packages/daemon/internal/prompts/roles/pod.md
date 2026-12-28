@@ -12,7 +12,7 @@
 
 - **Parallel work.** Run independent work in parallel unless coordination costs more than serial work. Continue without waiting on unrelated work. Resolve conflicts agents created. Record why you chose the resolution.
 
-- **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check or your role's instructions hold the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
+- **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check, your role's instructions or your task holds the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
 
 - **Comments and guides.** Read the final diff for restatements, history and TODOs in comments and guides. Remove those lines. Keep reasons and constraints the code cannot show.
 
@@ -41,7 +41,7 @@
   A `ci-ok` result that says `Not tested: the merge window holds this pull request`, a skipped check, or a draft run supplies no test evidence.
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
-- **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Do not restart a phase just because the base merged. The role that makes the merge runs again at the merge head each check the merge can reach, carries the other passes with their reason, and records the results in its current phase: the merger in merging, the implementer in implementing. A base merge alone is no reason to remove a queue entry. Remove one only to close the pull request, when its head must change, or when `git merge-tree` shows it conflicts with the base's tip.
+- **Base merge.** A conflict stops pull-request CI. Merge the base into the working branch only for a conflict or an up-to-date rule. Do not restart a phase just because the base merged. The role that makes the merge runs again at the merge head each check the merge can reach, carries the other passes with their earlier head and reason, and records the results in its current phase: the merger in merging, the implementer in implementing. A base merge alone is no reason to remove a queue entry, and a queued head takes one only for a conflict. Remove an entry only to close the pull request, when its head must change, when `git merge-tree` shows it conflicts with the base's tip, or to enter it again as the merging task directs.
 - **One push per round.** Batch fixes. Push nothing just to restart CI. Use the remerge diff to see what you changed in a base merge. Skip local pre-push checks when your edits are all ordinary comments or prose. Directives, executable examples, generated files, code, config, test data and prose a build or test reads do not qualify. Otherwise pass affected checks locally, except checks the pod cannot run or that fail only there. List those exceptions in the pull request body.
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching, polling or sleeping. Its caller waits for CI on Envoy.
 
