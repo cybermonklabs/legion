@@ -1819,6 +1819,8 @@ _LAYOUT_SHARDS = 24
             "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
+            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
+            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1900,7 +1902,6 @@ e2e_import_closure(
 
 exports_files(
     [
-        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
