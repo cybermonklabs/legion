@@ -49,6 +49,9 @@ type Request struct {
 	ReadInput func() (any, error)
 	// ErrorWriter answers an error as the server's error writer does, for WriteError.
 	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
+	// Problem is the server's refusal for an error that a typed handler returned, whose error line
+	// names operation as its site, for api.ProblemFor.
+	Problem func(ctx context.Context, operation string, err error) *Problem
 }
 
 type requestKey struct{}
@@ -62,8 +65,9 @@ func RequestOf(ctx context.Context) (*Request, bool) {
 	return request, ok
 }
 
-// Callers resolves the request's caller in today's three forms. Each value is whatever api's
-// resolver gives (a handler asserts model.Actor), since routing names no model type.
+// Callers resolves the request's caller in each form a handler asks for. Each value is whatever
+// api's resolver gives (a handler asserts model.Actor, auth.Principal or model.Viewer), since
+// routing names no type of theirs.
 type Callers struct {
 	// Optional is the caller if the request names one, as optionalActor gives it.
 	Optional func() (any, bool, error)
@@ -71,6 +75,15 @@ type Callers struct {
 	From func(supplied any) (any, error)
 	// Person is the acting person with its scope check, as actingPerson gives it.
 	Person func() (any, error)
+	// Admitted is the caller the route's gate admitted, and whether it is a person at a browser, as
+	// admittedCaller gives it.
+	Admitted func() (actor any, human bool, err error)
+	// Principal is the verified principal that a browser's sign-in names for person, as
+	// browserPrincipal gives it: served is false where the deployment's sign-in names none.
+	Principal func(person string) (principal any, verified, served bool, err error)
+	// Viewer is what the admitted caller sees, as viewerAt gives it for ctx, the request's context
+	// or one made from it: the viewer the sight gate read, where it read one.
+	Viewer func(ctx context.Context) (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a

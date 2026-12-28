@@ -72,7 +72,7 @@ func refusalSite() string {
 		switch frame.Function[strings.LastIndex(frame.Function, ".")+1:] {
 		case "RenderCode", "WriteError", "renderCode", "writeVersionedError", "writeError", "writeErrorAt", "refusalPair", "writeHandlerError",
 			"codeProblem", "versionedProblem", "contextRefusalPair", "handlerProblem", "authenticationProblem", "envoyProblem",
-			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem":
+			"brokerLookupProblem", "brokerRefusalProblem", "brokerUnansweredProblem", "ambiguousTargetProblem", "problemFor", "ProblemFor":
 		default:
 			return frame.File + ":" + strconv.Itoa(frame.Line)
 		}

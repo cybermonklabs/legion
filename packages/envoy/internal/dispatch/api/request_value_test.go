@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -15,8 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -151,6 +155,16 @@ func TestAHandlerBoundByKeyReadsItsRequestAndItsCaller(t *testing.T) {
 			actor, _, err := callers.Optional()
 			return actor, err
 		}, [3]int{http.StatusOK, http.StatusOK, http.StatusOK}},
+		{"the admitted caller", func(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+			actor, _, ok := served.admittedCaller(w, r)
+			return actor, ok
+		}, func(callers routing.Callers) (any, error) {
+			actor, human, err := callers.Admitted()
+			if caller := actor.(model.Actor); human != (caller.Kind == "user" && caller.Credential.TokenID == "") {
+				t.Errorf("the admitted caller %+v is a person at a browser: %t", caller, human)
+			}
+			return actor, err
+		}, [3]int{http.StatusOK, http.StatusOK, http.StatusOK}},
 		{"the caller a body's session names", func(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 			return served.requireActor(w, r, session)
 		}, func(callers routing.Callers) (any, error) { return callers.From(session) },
@@ -196,6 +210,89 @@ func TestAHandlerBoundByKeyReadsItsRequestAndItsCaller(t *testing.T) {
 						got.Code, got.Header(), got.Body, want.Code, want.Header(), want.Body)
 				}
 			})
+		}
+	}
+}
+
+func TestTheRequestsViewerIsTheOneItsSightGateRead(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.SentStatements{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: storetest.SentStore(t, storetest.Open(t), sent)})
+	key := createTestIssue(t, handler, "TEST", "Issue")
+	var held, afresh []storetest.SentStatement
+	dispatchRequest(t, servedWith(t, served, "GET /api/v1/issues/{key}", "scratch.issue", func(_ http.ResponseWriter, r *http.Request) {
+		request, _ := routing.RequestOf(r.Context())
+		before := sent.StatementCount()
+		seen, err := request.Callers.Viewer(r.Context())
+		if err != nil {
+			t.Errorf("read the viewer: %v", err)
+			return
+		}
+		held = sent.StatementsSince(before)
+		caller, _, _ := admittedCallerOf(r)
+		before = sent.StatementCount()
+		want, err := served.viewerOf(r.Context(), caller)
+		if err != nil {
+			t.Errorf("read the viewer afresh: %v", err)
+			return
+		}
+		afresh = sent.StatementsSince(before)
+		if got, ok := seen.(model.Viewer); !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("the viewer is %+v, want the admitted caller's, %+v", seen, want)
+		}
+	}), http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	if len(afresh) == 0 {
+		t.Fatal("a viewer read afresh sent no statement, so the count below would show nothing")
+	}
+	for _, statement := range held {
+		if slices.ContainsFunc(afresh, func(read storetest.SentStatement) bool { return read.SQL == statement.SQL }) {
+			t.Errorf("the viewer took a statement of its own behind the sight gate, which had read it: %s", statement.SQL)
+		}
+	}
+	if blind := sent.Blind(); len(blind) > 0 {
+		t.Errorf("the recorder could not read what the server sent: %v", blind)
+	}
+}
+
+func TestTheRequestsPrincipalIsItsBrowsersOwn(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		identity identity.Identity
+		person   string
+		want     principalRead
+	}{
+		{"a verified sign-in", &snippetPrincipalIdentity{}, "alice", principalRead{auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}, true, true, nil}},
+		{"a sign-in that names no account", &snippetPrincipalIdentity{}, "carol", principalRead{auth.Principal{Issuer: "https://issuer.example", Subject: "carol"}, false, true, nil}},
+		{"a deployment that names no principals", identity.HeaderIdentity{}, "alice", principalRead{auth.Principal{}, false, false, nil}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			served := &server{deps: Deps{Identity: test.identity}}
+			principal, verified, answered, err := served.requestCallers(httptest.NewRequest(http.MethodGet, "/api/scratch", nil)).Principal(test.person)
+			if got := (principalRead{principal, verified, answered, err}); got != test.want {
+				t.Errorf("the principal of %s is %+v, want %+v", test.person, got, test.want)
+			}
+		})
+	}
+}
+
+type principalRead struct {
+	principal        any
+	verified, served bool
+	err              error
+}
+
+func TestACallerNoGateAdmittedIsRefused(t *testing.T) {
+	t.Parallel()
+	callers := (&server{}).requestCallers(httptest.NewRequest(http.MethodGet, "/api/scratch", nil))
+	for form, resolve := range map[string]func() error{
+		"Admitted": func() error { _, _, err := callers.Admitted(); return err },
+		"Viewer":   func() error { _, err := callers.Viewer(t.Context()); return err },
+		"From":     func() error { _, err := callers.From(nil); return err },
+		"Person":   func() error { _, err := callers.Person(); return err },
+	} {
+		if err := resolve(); !errors.Is(err, errNoAdmittedCaller) {
+			t.Errorf("%s with no admitted caller = %v, want %v", form, err, errNoAdmittedCaller)
 		}
 	}
 }

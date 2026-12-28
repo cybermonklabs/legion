@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -104,6 +105,34 @@ func brokerLookupProblem(ctx context.Context, err error) (*routing.Problem, bool
 		return nil, false
 	}
 	return brokerRefusalProblem(ctx, call.err, brokerLookupCall), true
+}
+
+// ProblemFor is the refusal that answers err where a typed handler returned it, with the status,
+// headers and body its writer answers it with. Huma asks for it (app's error constructor) once the
+// handler has returned: operation, the operation's ID, stands in for the handler as the error line's
+// site, and ctx carries the server whose request it is, in its request value. It panics for a
+// context that carries none, which no typed operation runs with.
+func ProblemFor(ctx context.Context, operation string, err error) *routing.Problem {
+	request, ok := routing.RequestOf(ctx)
+	if !ok {
+		panic(fmt.Sprintf("api.ProblemFor: %s failed on a context with no request value, and its error is: %v", operation, err))
+	}
+	return request.Problem(ctx, operation, err)
+}
+
+// problemFor maps err through each error-only writer's own part of the mapping, writeHandlerError's
+// last, since a typed handler's error does not say which writer today's handler gives it to.
+func (s *server) problemFor(ctx context.Context, operation string, err error) *routing.Problem {
+	if problem, mapped := authenticationProblem(ctx, err); mapped {
+		return problem
+	}
+	if problem, mapped := envoyProblem(ctx, err); mapped {
+		return problem
+	}
+	if problem, mapped := brokerLookupProblem(ctx, err); mapped {
+		return problem
+	}
+	return handlerProblem(ctx, s.problemFacts(), operation, accesslog.ClosedByClientIn(ctx, err), err)
 }
 
 // logProblem writes the error line of a refusal: its message and level, the error, the site

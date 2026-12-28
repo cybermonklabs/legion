@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +15,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Each of the four error-only writers answers through one problem per error, and that problem
@@ -147,6 +152,124 @@ func TestAModulesRefusalAnswersAsAnAPIErrorDoes(t *testing.T) {
 						t.Errorf("version %d: the refusal of %s answered %d %v %q, want %d %v %q", version, from,
 							response.Code, response.Header(), response.Body, want.status, wantHeader, want.body)
 					}
+				}
+			}
+		})
+	}
+}
+
+// A typed handler returns its error, and Huma asks for its refusal once the handler has returned
+// (ProblemFor): the answer is the one the error's own writer gives, at each version, and a fault's
+// error line names the operation where the writer's names its handler.
+func TestATypedHandlersErrorAnswersAsItsWriterDoes(t *testing.T) {
+	t.Parallel()
+	const operation = "getApiV2Things"
+	signIn := brokerBrowserSignInRequiredRefusal.Code
+	for _, test := range []struct {
+		name   string
+		err    error
+		write  func(*server, http.ResponseWriter, *http.Request, error)
+		status int
+		sites  []string
+	}{
+		{"no identity", fmt.Errorf("resolve the caller: %w", identity.ErrNoIdentity), (*server).writeAuthenticationError, http.StatusUnauthorized, nil},
+		{"sign-in unavailable", identity.ErrSignInUnavailable, (*server).writeAuthenticationError, http.StatusServiceUnavailable, nil},
+		{"the listener refilling", &envoy.RefillingError{RetryAfter: "11"}, (*server).writeEnvoyError, http.StatusServiceUnavailable, nil},
+		{"the listener unavailable", fmt.Errorf("list sessions: %w", envoy.ErrUnavailable), (*server).writeEnvoyError, http.StatusServiceUnavailable, nil},
+		{"the broker refusing a lookup", &brokerLookupError{err: &cipher.Error{Status: signIn.Status(), Code: signIn.Name(), Body: json.RawMessage(`{"error":"sign in"}`)}},
+			(*server).writeBrokerLookupError, signIn.Status(), nil},
+		{"a missing row", fmt.Errorf("read the thing: %w", pgx.ErrNoRows), (*server).writeHandlerError, http.StatusNotFound, nil},
+		{"a module's refusal with a scope", &routing.CodeError{Code: apicode.OAuthScopeRequired, Message: "no scope", Scope: "issues:write"}, (*server).writeHandlerError, http.StatusForbidden, nil},
+		{"a fault", errors.New("connection reset by peer"), (*server).writeHandlerError, http.StatusInternalServerError, []string{operation}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, version := range []apiVersion{apiV1, apiV2} {
+				logs := &logtest.Buffer{}
+				served := &server{deps: Deps{Logger: slog.New(slog.NewJSONHandler(logs, nil))}}
+				answer := func(handler http.HandlerFunc) *httptest.ResponseRecorder {
+					response := httptest.NewRecorder()
+					withAPIVersion(version, handler)(response, httptest.NewRequest(http.MethodGet, "/api/scratch", nil))
+					return response
+				}
+				written := answer(func(w http.ResponseWriter, r *http.Request) { test.write(served, w, r, test.err) })
+				before := logs.Len()
+				typed := answer(served.withRequestValue(func(w http.ResponseWriter, r *http.Request) {
+					writeProblem(w, ProblemFor(r.Context(), operation, test.err))
+				}))
+				if written.Code != test.status {
+					t.Fatalf("version %d: the writer answered %d %s, want %d", version, written.Code, written.Body, test.status)
+				}
+				if !sameAnswer(typed, written) {
+					t.Errorf("version %d: the typed handler's error answered %d %v %q, want its writer's %d %v %q",
+						version, typed.Code, typed.Header(), typed.Body, written.Code, written.Header(), written.Body)
+				}
+				var sites []string
+				for _, line := range logtest.JSONLines(t, logs.String()[before:]) {
+					sites = append(sites, fmt.Sprint(line["site"]))
+				}
+				if !slices.Equal(sites, test.sites) {
+					t.Errorf("version %d: the typed handler's error logged lines at %v, want %v", version, sites, test.sites)
+				}
+			}
+		})
+	}
+}
+
+// A typed handler that fails because its client closed the request writes no error line, and the
+// request's line reads 499; under a key, whose answer is kept whoever waits for it, it is a fault
+// like any other. Both are as writeHandlerError has them.
+func TestATypedHandlersErrorAfterItsClientClosedIsLoggedAsItsWritersIs(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: slog.New(slog.NewJSONHandler(logs, nil))})
+	key := createTestIssue(t, handler, "TEST", "Issue")
+	// logged is what one write whose client closes it while its handler runs leaves in the log: its
+	// error lines, and the status its own line reads.
+	logged := func(t *testing.T, requestKey string, answer func(http.ResponseWriter, *http.Request, error)) (faults int, status any) {
+		t.Helper()
+		closed, closeClient := context.WithCancel(t.Context())
+		defer closeClient()
+		alone := servedWith(t, served, "POST /api/v1/issues/{key}/comments", "scratch.comment", func(w http.ResponseWriter, r *http.Request) {
+			closeClient()
+			answer(w, r, fmt.Errorf("read the store: %w", context.Canceled))
+		})
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]string{"body": "hello"}, "alice").WithContext(closed)
+		if requestKey != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		}
+		before := logs.Len()
+		alone.ServeHTTP(httptest.NewRecorder(), request)
+		for _, line := range logtest.JSONLines(t, logs.String()[before:]) {
+			if line["msg"] == "dispatch: API handler failed" {
+				faults++
+			}
+			if line["status"] != nil {
+				status = line["status"]
+			}
+		}
+		return faults, status
+	}
+	for _, test := range []struct {
+		name, key string
+		faults    int
+		status    float64
+	}{
+		{"a write sent without a key", "", 0, accesslog.StatusClientClosed},
+		{"a keyed write", "closed", 1, http.StatusInternalServerError},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for form, answer := range map[string]func(http.ResponseWriter, *http.Request, error){
+				"writer": served.writeHandlerError,
+				"typed": func(w http.ResponseWriter, r *http.Request, err error) {
+					writeProblem(w, ProblemFor(r.Context(), "postApiV2Things", err))
+				},
+			} {
+				requestKey := test.key
+				if requestKey != "" {
+					requestKey += "-" + form
+				}
+				if faults, status := logged(t, requestKey, answer); faults != test.faults || status != test.status {
+					t.Errorf("the %s form logged %d error lines and the request's line reads %v, want %d and %v", form, faults, status, test.faults, test.status)
 				}
 			}
 		})
