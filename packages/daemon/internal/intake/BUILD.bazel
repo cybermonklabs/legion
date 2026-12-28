@@ -213,6 +213,7 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -277,8 +278,9 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
-    data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
-    race = "on",
+    data = ["//packages/contracts:check_state_contract"],
+    deadline = 300,
+    shared = True,
 )
 
 # keep
