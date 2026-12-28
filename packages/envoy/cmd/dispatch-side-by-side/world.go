@@ -35,6 +35,7 @@ type worldOptions struct {
 	binaries    [2]string
 	env         []string
 	holdsTables func(tables []string) error
+	accepted    []acceptance
 }
 
 // worldRun is what the run of one world found: its requests are numbered from 0.
@@ -81,6 +82,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 		return worldRun{}, err
 	}
 	defer b.close(progress)
+	log.Accepted = b.cmp.counted
 	recorder, err := startTest("the recorder", opts.binaries[base], apiDir(opts.base), sidebyside.RecordTest, sidebyside.RecordFlag, opts.dir,
 		filepath.Join(opts.dir, "record.log"), opts.env)
 	if err != nil {
@@ -127,6 +129,11 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if err := r.sendAll(ctx, log.Requests); err != nil {
 		return worldRun{}, err
 	}
+	ran := worldRun{log: log, tables: b.tables, windows: b.cmp.spans()}
+	if log.Stopped != nil {
+		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
+		return ran, nil
+	}
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {
 		return worldRun{}, err
 	}
@@ -134,7 +141,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 		return worldRun{}, fmt.Errorf("a side failed as it stopped, after the last request: %w", err)
 	}
 	say(progress, "%s: ended; %d differences", opts.name, len(log.Differences))
-	return worldRun{log: log, tables: b.tables, windows: b.cmp.spans()}, nil
+	return ran, nil
 }
 
 // joined is the worlds' runs as one: its requests are the worlds' in turn, numbered through.
@@ -177,8 +184,25 @@ func joinRuns(runs []worldRun) joined {
 			list.Request = number(list.Request)
 			whole.log.Emptied = append(whole.log.Emptied, list)
 		}
+		for _, row := range run.log.Rewritten {
+			row.Request = number(row.Request)
+			whole.log.Rewritten = append(whole.log.Rewritten, row)
+		}
 		whole.log.Moved += run.log.Moved
-		whole.log.Worlds = append(whole.log.Worlds, worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[base], Head: run.log.Sent[head]})
+		for k, count := range run.log.Accepted {
+			for len(whole.log.Accepted) <= k {
+				whole.log.Accepted = append(whole.log.Accepted, 0)
+			}
+			whole.log.Accepted[k] += count
+		}
+		count := worldCount{World: run.name, Recorded: len(run.log.Requests), Base: run.log.Sent[base], Head: run.log.Sent[head]}
+		if run.log.Stopped != nil {
+			stopped := *run.log.Stopped
+			count.Recorded += stopped.Unsent
+			stopped.Request = number(stopped.Request)
+			count.Stopped = &stopped
+		}
+		whole.log.Worlds = append(whole.log.Worlds, count)
 		whole.log.Requests = append(whole.log.Requests, run.log.Requests...)
 		maps.Copy(whole.log.Changed, run.log.Changed)
 		whole.log.Unbuilt = append(whole.log.Unbuilt, run.log.Unbuilt...)
@@ -255,6 +279,7 @@ func newBoth(ctx context.Context, opts worldOptions) (*both, error) {
 		return nil, err
 	}
 	b := &both{admin: admin, name: opts.name, server: opts.databaseURL, cmp: newComparer()}
+	b.cmp.accepted, b.cmp.counted = opts.accepted, make([]int, len(opts.accepted))
 	for which := range b.sides {
 		b.clones[which] = fmt.Sprintf("side_by_side_%s_%s", hex.EncodeToString(suffix), side(which))
 		b.sides[which] = newSide(side(which))

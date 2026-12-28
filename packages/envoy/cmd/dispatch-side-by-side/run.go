@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +60,8 @@ type runner struct {
 	// private is each side's path from each table to projects (privatePaths), by which a row a
 	// Setup wrote is found in a private project.
 	private [2]map[string][]privateStep
+	// settleBound and restlessFor stand in for the constants of these names where a test sets them.
+	settleBound, restlessFor time.Duration
 	// moved holds, for each time a drive read from the recorder's clock, as a request named it, the
 	// time both sides are sent in its place: one text moves once, so a request sent again is the same.
 	moved map[string]string
@@ -92,7 +96,9 @@ type served struct {
 	changes               []change
 	published             sidebyside.Published
 	owed, private, unheld []string
-	start, end            time.Time
+	// unsettled is what the side still did where it had not settled in time.
+	unsettled  string
+	start, end time.Time
 }
 
 func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) error {
@@ -103,7 +109,7 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 		var failed [2]error
 		var serving sync.WaitGroup
 		for which := range sides {
-			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, side(which), request) })
+			serving.Go(func() { sides[which], failed[which] = r.serve(ctx, side(which), at, request) })
 		}
 		serving.Wait()
 		for which, err := range failed {
@@ -131,6 +137,10 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request) err
 			for _, row := range done.unheld {
 				r.log.Unheld = append(r.log.Unheld, unheld{Request: at, Route: request.Mount, Side: side(which).String(), Row: row})
 			}
+		}
+		if sides[base].unsettled != "" || sides[head].unsettled != "" {
+			r.stop(at, requests, sides)
+			return nil
 		}
 		r.compare(at, request, sides)
 		if r.progress != nil && time.Since(beaten) >= beat {
@@ -165,11 +175,23 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 }
 
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
-	r.cmp.route = request.Mount
+	r.cmp.route, r.cmp.here = request.Mount, nil
+	for k, order := range r.cmp.accepted {
+		if order.holdsAt(request) {
+			r.cmp.here = append(r.cmp.here, k)
+		}
+	}
 	r.log.Answered = append(r.log.Answered, answeredBy(sides[base].answer))
 	r.cmp.pairTokens(sides[base].answer, sides[head].answer)
-	found := r.cmp.rows(at, r.shapes, sides[base].changes, sides[head].changes)
-	found = append(found, r.cmp.published(at, sides[base].published, sides[head].published)...)
+	here, counted := r.cmp.here, slices.Clone(r.cmp.counted)
+	left, right := r.cmp.opened(sides[base].changes), r.cmp.opened(sides[head].changes)
+	var undone [2]map[string][]int
+	var leftEnds, rightEnds []change
+	leftEnds, undone[base] = ends(r.shapes, left)
+	rightEnds, undone[head] = ends(r.shapes, right)
+	pairings := r.cmp.pairUp(at, r.shapes, leftEnds, rightEnds)
+	rows := r.cmp.unlike(pairings)
+	found := r.cmp.published(at, sides[base].published, sides[head].published)
 	if request.Sent() {
 		if _, listed := idOrdered[request.Mount]; listed && request.Setup == 0 {
 			found = append(r.cmp.lists(at, sides[base], sides[head]), found...)
@@ -185,13 +207,24 @@ func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
 			}
 		}
 	}
-	r.log.Differences = append(r.log.Differences, found...)
+	switch again := len(leftEnds) < len(left) || len(rightEnds) < len(right); {
+	case again && len(rows)+len(found) > 0:
+		r.cmp.here = here
+		copy(r.cmp.counted, counted)
+		rows = r.cmp.unlike(r.cmp.pairUp(at, r.shapes, left, right))
+	case again:
+		r.log.Rewritten = append(r.log.Rewritten, r.cmp.steppedOtherwise(at, pairings, undone)...)
+	}
+	r.log.Differences = append(append(r.log.Differences, rows...), found...)
 }
 
-// serve sends one line of the stream to one side, and settles the side where the line writes.
-func (r *runner) serve(ctx context.Context, which side, request sidebyside.Request) (served, error) {
+// serve sends the line at of the stream to one side, and settles the side where the line writes.
+func (r *runner) serve(ctx context.Context, which side, at int, request sidebyside.Request) (served, error) {
 	s := r.sides[which]
 	done := served{start: time.Now()}
+	if _, err := s.call(ctx, r.client, http.MethodPost, "/line", []byte(strconv.Itoa(at))); err != nil {
+		return done, fmt.Errorf("start the line: %w", err)
+	}
 	var err error
 	if done.unheld, err = s.learnRows(ctx, request.Names); err != nil {
 		return done, err
@@ -217,16 +250,25 @@ func (r *runner) serve(ctx context.Context, which side, request sidebyside.Reque
 	}
 	if request.Writes || !request.Sent() || len(done.changes) > 0 {
 		for round := 1; ; round++ {
-			if err := s.settle(ctx, r.client); err != nil {
+			if done.unsettled, err = r.settle(ctx, s, &done); err != nil {
 				return done, err
+			}
+			if done.unsettled != "" {
+				done.end = time.Now()
+				return done, nil
 			}
 			later, err := readChanges(ctx, s.pool, &s.logged)
 			if err != nil {
 				return done, err
 			}
 			done.changes = append(done.changes, later...)
-			if len(later) == 0 || round == settleRounds {
+			if len(later) == 0 {
 				break
+			}
+			if round == settleRounds {
+				done.unsettled, err = s.still(ctx, done, fmt.Sprintf("still wrote after each of %d settles, the last time %s", settleRounds, rowsByTable(later)))
+				done.end = time.Now()
+				return done, err
 			}
 		}
 	}

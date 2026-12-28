@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,11 @@ type tourStep struct {
 	ReplayMoves       []string
 	RefusesUndeclared bool
 	UndeclaredCode    apicode.Code
+	// Unowned is whether the step reads or writes a session that no project holds, which a caller sees
+	// only where no project is private (package access).
+	Unowned bool
+	// File is the file that adds the step (addTourSteps).
+	File string
 }
 
 func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
@@ -104,13 +110,19 @@ func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
 
 func tourBearer(token string) tourCaller { return tourCaller{Token: token} }
 
-var tourGroups = map[string]func() []tourStep{}
+type tourGroup struct {
+	file  string
+	steps func() []tourStep
+}
+
+var tourGroups = map[string]tourGroup{}
 
 func addTourSteps(group string, steps func() []tourStep) {
 	if _, added := tourGroups[group]; added {
 		panic("the route tour's group " + group + " is added twice")
 	}
-	tourGroups[group] = steps
+	_, file, _, _ := runtime.Caller(1)
+	tourGroups[group] = tourGroup{file: filepath.Base(file), steps: steps}
 }
 
 func (step tourStep) route() string {
@@ -124,10 +136,19 @@ func (step tourStep) name() string {
 	return step.route() + ": " + step.Name
 }
 
-func tourSteps() []tourStep {
+// hook is whether the step sends its request to a test hook, which is no route of the tour: the
+// side-by-side run alone sends it (sideBySideSteps).
+func (step tourStep) hook() bool { return strings.HasPrefix(step.Pattern, "/_test/") }
+
+func tourSteps() []tourStep { return slices.DeleteFunc(writtenSteps(), tourStep.hook) }
+
+func writtenSteps() []tourStep {
 	var steps []tourStep
 	for _, group := range slices.Sorted(maps.Keys(tourGroups)) {
-		steps = append(steps, tourGroups[group]()...)
+		for _, step := range tourGroups[group].steps() {
+			step.File = tourGroups[group].file
+			steps = append(steps, step)
+		}
 	}
 	slices.SortStableFunc(steps, func(left, right tourStep) int { return strings.Compare(left.name(), right.name()) })
 	return steps

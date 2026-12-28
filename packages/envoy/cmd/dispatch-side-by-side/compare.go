@@ -114,6 +114,14 @@ type comparer struct {
 	// tokens holds, for the prefix and the hash of each personal token the base answered, those of the
 	// token the head answered in its place (pairTokens).
 	tokens map[string]string
+	// textSizes holds the sizes, base's and head's, of each two texts of a document's version that say
+	// the same: a time in a text is written without its fraction's last zeros, so two such texts can have
+	// two sizes.
+	textSizes map[[2]string]bool
+	// accepted are the differences the subject accepts, here those that hold at the request being compared,
+	// and counted how many rows each let pass.
+	accepted      []acceptance
+	here, counted []int
 	// tagKey is the key the world's servers seal a question map's ETag with.
 	tagKey []byte
 	// gitHubTokenKey is the key they seal a person's GitHub tokens with.
@@ -125,7 +133,7 @@ type comparer struct {
 }
 
 func newComparer() *comparer {
-	return &comparer{ids: map[string]string{}, back: map[string]string{}, tokens: map[string]string{}, request: -1}
+	return &comparer{ids: map[string]string{}, back: map[string]string{}, tokens: map[string]string{}, textSizes: map[[2]string]bool{}, request: -1}
 }
 
 // windowSlack covers the step between the clock that times a request and the database's clock,
@@ -362,6 +370,23 @@ type segment struct {
 	kind string
 }
 
+var writtenSize = regexp.MustCompile(`"size": ?(\d+)`)
+
+// withoutSizes answers two texts that hold JSON, such as an envelope's payload, without the sizes in them
+// where each two are of texts that say the same (textSizes), and otherwise as they are.
+func (c *comparer) withoutSizes(left, right string) (string, string) {
+	l, r := writtenSize.FindAllStringSubmatch(left, -1), writtenSize.FindAllStringSubmatch(right, -1)
+	if len(l) == 0 || len(l) != len(r) {
+		return left, right
+	}
+	for k := range l {
+		if l[k][1] != r[k][1] && !c.textSizes[[2]string{l[k][1], r[k][1]}] {
+			return left, right
+		}
+	}
+	return writtenSize.ReplaceAllString(left, `"size":`), writtenSize.ReplaceAllString(right, `"size":`)
+}
+
 func segments(text string) []segment {
 	var parts []segment
 	at := 0
@@ -397,6 +422,9 @@ func formOf(id string) string {
 // sameString holds two strings to be the same once the ids and times they name are matched. An id
 // both strings name alike pairs with itself, so that neither side can later name it for another.
 func (c *comparer) sameString(left, right string) bool {
+	if left != right {
+		left, right = c.withoutSizes(left, right)
+	}
 	if lb, ok := decodedBytes(left); ok && left != right {
 		if rb, ok := decodedBytes(right); ok {
 			lv, lerr := decodeJSON(lb)
@@ -683,7 +711,7 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 				if kindOf(lv) != kindOf(rv) {
 					differ(prefix+step, render(lv), render(rv))
 				}
-			case c.sameTokenPart(key, lv, rv):
+			case c.sameTokenPart(key, lv, rv) || c.sameSize(key, lv, rv):
 			case prefix == "body " && computedTimes[step] != "" && c.sameComputed(lv, rv):
 			case prefix == "body " && ages[anyIndex.ReplaceAllString(step, "/*$1")] != "":
 				if !c.sameAge(lv, rv) {
@@ -722,22 +750,37 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 	}
 }
 
-// computedTimes are the members of an answer's JSON that hold a time the server computes from its
-// clock at the request and that lies before the run, each with why: it matches where it lies as far
-// before the request on both sides.
+// computedTimes are the members of an answer's JSON, and computedColumns the columns, that hold a time the
+// server computes from its clock at the request and that can lie before the run, each with why: it matches
+// where it lies as far before the request on both sides.
 var computedTimes = map[string]string{
 	"/telemetry/window/from": "the start of the Legion board's telemetry window, a fixed span before the request",
+	"/validated_at_ms":       agedByHook,
 }
 
+var computedColumns = map[string]string{
+	"github_repository_visibility.validated_at": agedByHook,
+	"github_reader_proofs.validated_at":         agedByHook,
+	"github_pending_links.created_at":           agedByHook,
+}
+
+const (
+	agedByHook    = "the test hook POST /github/_test/age counts it back from its request"
+	computedMatch = ": it matches where it lies as far before the request on both sides"
+)
+
 func (c *comparer) sameComputed(left, right any) bool {
-	l, lok := left.(string)
-	r, rok := right.(string)
-	if !lok || !rok {
-		return false
-	}
-	lt, lok := parseTime(l)
-	rt, rok := parseTime(r)
+	lt, lok := timeOf(left)
+	rt, rok := timeOf(right)
 	return lok && rok && c.behindRequest(lt, rt)
+}
+
+// timeOf reads a time written as text or as Unix milliseconds.
+func timeOf(value any) (time.Time, bool) {
+	if text, ok := value.(string); ok {
+		return parseTime(text)
+	}
+	return epochOf(value)
 }
 
 const checkTimes = "read from the related checks' times, which the server measured on its own clock"

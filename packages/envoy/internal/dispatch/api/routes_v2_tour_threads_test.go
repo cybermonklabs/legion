@@ -155,7 +155,7 @@ func threadsTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
-			Status: http.StatusOK,
+			Status: http.StatusOK, Unowned: true,
 			Setup: on("id", func(t *testing.T, tour *routeTour) string { return tour.directMessage(t) },
 				url.Values{"session": {tourRecipient}, "include": {"blocks"}}, nil, recipient),
 			Missing: messageMissing,
@@ -165,7 +165,7 @@ func threadsTourSteps() []tourStep {
 			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"id": tour.directMessage(t), "attempt": "1"},

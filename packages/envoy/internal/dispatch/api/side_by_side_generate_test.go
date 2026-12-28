@@ -377,18 +377,23 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	}
 }
 
-// recordRefusals sends, of each route whose steps the recorder tours, the requests tourRefusals makes.
+// recordRefusals sends, of each route whose steps the recorder tours, the requests tourRefusals makes, and
+// names those of a route whose steps it does not send with why it does not.
 // They come after every other request of their world, since a refusal of the fake secrets broker's
 // stays set on the served sides.
-func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, steps map[string][]tourStep, note func(format string, args ...any)) {
+func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, steps map[string][]tourStep, unsent []sidebyside.Unbuilt, note func(format string, args ...any)) {
 	t.Helper()
+	for _, step := range unsent {
+		if step.Failed || len(steps[step.Mount]) > 0 {
+			continue
+		}
+		for _, refusal := range tourRefusals[step.Mount] {
+			rec.cannot(step.Mount, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: step.Reason})
+		}
+	}
 	for _, route := range slices.Sorted(maps.Keys(steps)) {
 		step := steps[route][0]
 		for _, refusal := range tourRefusals[route] {
-			if step.SetupIsolated != nil {
-				rec.cannot(route, sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: refusal.Name, Reason: "its step sets up a tour of its own, whose world the run does not serve"})
-				continue
-			}
 			note("%s refusal %s", route, refusal.Name)
 			if !t.Run(route+": "+refusal.Name, func(t *testing.T) {
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)

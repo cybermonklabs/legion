@@ -25,12 +25,14 @@ import (
 )
 
 // stub is a side whose server a test writes: its routes on mux, its rows in a database of its own
-// that holds schema, and the states and settles its control server got, in order.
+// that holds schema, and the states and settles its control server got, in order, and the lines.
 type stub struct {
 	*sideServers
-	mux  *http.ServeMux
-	mu   sync.Mutex
-	told []string
+	mux         *http.ServeMux
+	mu          sync.Mutex
+	told, lines []string
+	// settling is what the side does while it settles, until the run gives it up.
+	settling func(context.Context)
 }
 
 func newStub(t *testing.T, schema string) *stub {
@@ -44,6 +46,10 @@ func newStub(t *testing.T, schema string) *stub {
 	if _, err := pool.Exec(ctx, schema); err != nil {
 		t.Fatalf("make the schema: %v", err)
 	}
+	if err := sidebyside.AlignIDs(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	pool.Reset()
 	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +58,22 @@ func newStub(t *testing.T, schema string) *stub {
 	testcleanup.Add(t, server.Close)
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if r.Method == http.MethodPost {
+		if r.URL.Path == "/line" {
+			line, err := strconv.Atoi(string(body))
+			if err == nil {
+				err = sidebyside.StartLine(r.Context(), pool, line)
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			s.mu.Lock()
+			s.lines = append(s.lines, string(body))
+			s.mu.Unlock()
+		} else if r.Method == http.MethodPost {
+			if s.settling != nil && r.URL.Path == "/settle" {
+				s.settling(r.Context())
+			}
 			s.mu.Lock()
 			s.told = append(s.told, strings.TrimSpace(r.URL.Path+" "+string(body)))
 			s.mu.Unlock()
@@ -496,28 +517,25 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 	}
 }
 
-// A drive that failed on the recorder leaves its route unproven, unless another drive of the route
-// was answered 2xx there: a refusal, or a Setup's own request, proves nothing of it.
-func TestADriveThatFailedOnTheRecorderFailsTheRunUnlessItsRouteWasServed(t *testing.T) {
+// A drive that failed on the recorder was meant to be sent and was not, so the run fails, whatever the
+// route's other drives were answered.
+func TestADriveThatFailedOnTheRecorderFailsTheRun(t *testing.T) {
 	t.Parallel()
 	answered := func(mount string, setup, status int) sidebyside.Request {
 		return sidebyside.Request{World: "writes", Mount: mount, Setup: setup, Answer: &sidebyside.Answer{Status: status}}
 	}
 	log := newRunLog(nil)
-	log.Requests = []sidebyside.Request{answered("GET /files", 1, 201), answered("GET /files", 0, 403), answered("GET /notes", 0, 200)}
-	log.Unbuilt = []sidebyside.Unbuilt{
-		{World: "writes", Mount: "GET /notes", Step: "one", Reason: "its tour step failed", Failed: true},
-		{World: "hooks", Mount: "POST /hook", Reason: "no settle of its world after it would end"},
-	}
+	log.Requests = []sidebyside.Request{answered("GET /files", 1, 201), answered("GET /files", 0, 200)}
+	log.Unbuilt = []sidebyside.Unbuilt{{World: "hooks", Mount: "POST /hook", Reason: "no settle of its world after it would end"}}
 	if exit, why := newReport(nil, nil, log, scope{}).verdict(); exit != 0 {
-		t.Errorf("a failed step whose route another drive was served, and a hook sent nothing by design: exit %d (%s), want 0", exit, why)
+		t.Errorf("a hook sent nothing by design: exit %d (%s), want 0", exit, why)
 	}
 	log.Unbuilt = append(log.Unbuilt, sidebyside.Unbuilt{World: "writes", Mount: "GET /files", Step: "by its slug", Reason: "its tour step failed", Failed: true})
 	found := newReport(nil, nil, log, scope{})
 	if exit, why := found.verdict(); exit != 2 {
-		t.Errorf("a failed step whose route no drive was served: exit %d (%s), want 2", exit, why)
+		t.Errorf("a failed step whose route another drive was served: exit %d (%s), want 2", exit, why)
 	}
 	if want := []notCovered{{What: "GET /files step by its slug", Why: "its tour step failed (on writes)"}}; !slices.Equal(found.Unproven, want) {
-		t.Errorf("unproven routes: %+v, want %+v", found.Unproven, want)
+		t.Errorf("failed drives: %+v, want %+v", found.Unproven, want)
 	}
 }

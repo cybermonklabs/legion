@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +99,35 @@ func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *te
 		jsonAnswer(200, `{"seeded":"`+head.Add(-week).Format(time.RFC3339Nano)+`"}`)), "body /seeded")
 }
 
+// The test hook that ages a row counts its time back from the request, so it can lie before the run on both sides. In these
+// columns, and where the hook's read answers one, such a time matches by its distance before the request, and in no other.
+func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
+	t.Parallel()
+	shapes := map[string]tableShape{
+		"github_repository_visibility": {Name: "github_repository_visibility", Key: []string{"repository"}},
+		"github_pending_links":         {Name: "github_pending_links", Key: []string{"person"}},
+	}
+	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
+	aged := func(table, key, column string, at time.Time) []change {
+		was := row(key, "acme/widgets", column, "2026-12-20T10:00:00Z", "seeded_at", "2026-12-20T10:00:00Z")
+		now := maps.Clone(was)
+		now[column] = at.Format(time.RFC3339Nano)
+		return []change{{Table: table, Op: "UPDATE", Old: was, New: now}}
+	}
+	for _, column := range [][3]string{{"github_repository_visibility", "repository", "validated_at"}, {"github_pending_links", "person", "created_at"}} {
+		left := aged(column[0], column[1], column[2], base.Add(-time.Hour))
+		namedOnly(t, onePlainRequest().rows(0, shapes, left, aged(column[0], column[1], column[2], head.Add(-time.Hour))))
+		namedOnly(t, onePlainRequest().rows(0, shapes, left, aged(column[0], column[1], column[2], head.Add(-2*time.Hour))), "table "+column[0]+" column "+column[2])
+		namedOnly(t, onePlainRequest().rows(0, shapes, aged(column[0], column[1], "seeded_at", base.Add(-time.Hour)), aged(column[0], column[1], "seeded_at", head.Add(-time.Hour))),
+			"table "+column[0]+" column seeded_at")
+	}
+	answered := func(member string, at time.Time) answer {
+		return jsonAnswer(200, `{"`+member+`":`+strconv.FormatInt(at.UnixMilli(), 10)+`}`)
+	}
+	namedOnly(t, onePlainRequest().answers(0, answered("validated_at_ms", base.Add(-time.Hour)), answered("validated_at_ms", head.Add(-time.Hour))))
+	namedOnly(t, onePlainRequest().answers(0, answered("validated_at_ms", base.Add(-time.Hour)), answered("validated_at_ms", head.Add(-2*time.Hour))), "body /validated_at_ms")
+}
+
 // A refusal's text names a time to the whole second, so a time made just before a second's end on
 // one side and just after it on the other is named by two seconds, the first of which starts before
 // the request that made it.
@@ -125,8 +156,8 @@ func tokenRow(id, prefix, token string) change {
 // answered pairs their prefixes and hashes too, so a row that holds another token's still shows.
 func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
 	t.Parallel()
-	const baseToken, headToken, otherToken = "dsp_smo791x7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"dsp_JRWr2U_Xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "dsp_c-mU3Jw5ccccccccccccccccccccccccccccccccccc"
+	rest := strings.Repeat("r", 35)
+	baseToken, headToken, otherToken := "dsp_smo791x7"+rest, "dsp_JRWr2U_X"+rest, "dsp_c-mU3Jw5"+rest
 	const baseID, headID = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
 	shapes := map[string]tableShape{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
 	created := func(token string) answer {

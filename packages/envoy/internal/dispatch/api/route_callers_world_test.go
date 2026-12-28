@@ -240,6 +240,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		noCompactionQueue:        true,
 		searchItemsWorkerRuns:    true,
 		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: appKey},
 		githubAPIBase:            fakes.GitHub,
@@ -275,6 +276,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		noCompactionQueue:        true,
 		envoyURL:                 fakes.Envoy,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		githubAPIBase:            fakes.GitHub,
@@ -282,12 +284,12 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		brokerTokens:             stubBrokerTokensAt(t, fakes.Broker, serveDelegationForTest),
 		oidc:                     serviceVerifierAt(t, fakes.ServiceIssuer),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
-		privacyStores:            callerPrivacyStores,
+		privacyStores:            PrivacyStores{callerProjectRepositoryReaders[0]: "archive", {Subject: privacyTestStoreSubject}: "archive"},
 		pushPublicKey:            pushTestPublicKey,
-		accessAccounts:           callerProjectRepositoryReaders,
+		accessAccounts:           append(slices.Clone(callerProjectRepositoryReaders), ServiceSubject{Subject: tourAccessAccount}),
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
-		exclusionRosterReaders:   callerExclusionRosterReaders,
+		exclusionRosterReaders:   map[string]string{driveProject: callerRosterService, tourExclusionProject: tourExclusionService},
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
 		documentLogger:           callerQuiet,
@@ -441,7 +443,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
-		if route.v2Bound() {
+		if route.v2Bound() || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -507,7 +509,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
-		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: repairRoomsNeverIdleOut,
+		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: repairRoomsNeverIdleOut, NoCompactionQueue: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})

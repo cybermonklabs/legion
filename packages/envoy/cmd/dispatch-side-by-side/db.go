@@ -142,10 +142,13 @@ func dropDatabase(ctx context.Context, admin *pgx.Conn, name string) error {
 }
 
 // prepareClone deletes the background duties' leases and passes the recorder's servers left, so
-// that a served world runs its duties from its boot, as a fresh database's server does.
+// that a served world runs its duties from its boot, as a fresh database's server does, and has the
+// clone make ids that sort as the other side's do.
 func prepareClone(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `delete from duty_holds; delete from duty_passes`)
-	return err
+	if _, err := pool.Exec(ctx, `delete from duty_holds; delete from duty_passes`); err != nil {
+		return err
+	}
+	return sidebyside.AlignIDs(ctx, pool)
 }
 
 // readChanges answers the changes the cursor has not read, in the order they were logged.

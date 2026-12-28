@@ -49,6 +49,12 @@ type runLog struct {
 	Unmade []sidebyside.UnmadeFor
 	// Answered is what the base answered each line of Requests, zero for a line that is no request.
 	Answered []baseAnswer
+	// Rewritten is each row the two sides wrote in other steps, which is no difference.
+	Rewritten []rewritten
+	// Stopped is set where the run of the world ended before its last request; Requests ends there too.
+	Stopped *stoppedWorld
+	// Accepted counts, for each difference the subject accepts, the rows it let pass.
+	Accepted []int
 }
 
 // worldCount is how many lines a world's recorder wrote, a Setup's store writes and states among them, and
@@ -58,10 +64,12 @@ type worldCount struct {
 	Recorded int    `json:"recorded"`
 	Base     int    `json:"base"`
 	Head     int    `json:"head"`
+	// Stopped is set where a side never settled, so that the rest of the lines were not sent.
+	Stopped *stoppedWorld `json:"stopped,omitempty"`
 }
 
 func (count worldCount) short() bool {
-	return count.Base < count.Recorded || count.Head < count.Recorded
+	return count.Stopped == nil && (count.Base < count.Recorded || count.Head < count.Recorded)
 }
 
 type emptied struct {
@@ -142,6 +150,7 @@ type report struct {
 	SameCode        bool              `json:"same_code"`
 	Subject         string            `json:"subject,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
+	Steps           []stepsFile       `json:"steps,omitempty"`
 	Worlds          []string          `json:"worlds"`
 	ByWorld         []worldCount      `json:"by_world"`
 	Requests        int               `json:"requests"`
@@ -160,6 +169,8 @@ type report struct {
 	Emptied         []emptied         `json:"emptied"`
 	Unproven        []notCovered      `json:"unproven"`
 	MovedTimes      int               `json:"moved_times"`
+	Accepted        []acceptedCount   `json:"accepted,omitempty"`
+	Rewritten       []rewriteCount    `json:"rewritten"`
 	Differences     []located         `json:"differences"`
 	// First is every difference charged to the first request, in the order of the requests, that
 	// differs; Tally counts all the differences by where they are, in the order each place first
@@ -172,21 +183,25 @@ type report struct {
 }
 
 // scope is what the report names as not covered: the subject's routes and tables, or every route
-// and table where no subject is given, and the --route filter the run was sent under, if any.
+// and table where no subject is given, and the --route filter and --steps files of the run, if any.
 // Differences are reported whole, whatever route they are on.
 type scope struct {
 	subject string
 	routes  map[string]bool
 	tables  map[string]bool
 	filter  []string
+	steps   []stepsFile
+	// accepted are the differences the subject's owner accepts.
+	accepted []acceptance
 }
 
-// subjectFile is the --subject file: the subject's name, its routes as --route names them, and its
-// tables.
+// subjectFile is the --subject file: the subject's name, its routes as --route names them, its tables,
+// and the differences its owner accepts.
 type subjectFile struct {
-	Name   string   `json:"name"`
-	Routes []string `json:"routes"`
-	Tables []string `json:"tables"`
+	Name     string       `json:"name"`
+	Routes   []string     `json:"routes"`
+	Tables   []string     `json:"tables"`
+	Accepted []acceptance `json:"accepted"`
 }
 
 // readSubject reads the --subject file. A route that names no mount is refused, as a mistyped one.
@@ -208,7 +223,12 @@ func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 	if err != nil {
 		return scope{}, fmt.Errorf("the subject %s: %w", path, err)
 	}
-	of := scope{subject: file.Name, routes: map[string]bool{}, tables: map[string]bool{}}
+	for _, order := range file.Accepted {
+		if err := order.check(mounts); err != nil {
+			return scope{}, fmt.Errorf("the subject %s: %w", path, err)
+		}
+	}
+	of := scope{subject: file.Name, routes: map[string]bool{}, tables: map[string]bool{}, accepted: file.Accepted}
 	for _, mount := range routes {
 		of.routes[mount.Name()] = true
 	}
@@ -220,7 +240,12 @@ func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 
 // holds refuses a subject that names a table the servers' databases do not hold, as a mistyped one.
 func (of scope) holds(tables []string) error {
-	for _, table := range slices.Sorted(maps.Keys(of.tables)) {
+	named := slices.Collect(maps.Keys(of.tables))
+	for _, order := range of.accepted {
+		named = append(named, order.Table)
+	}
+	slices.Sort(named)
+	for _, table := range named {
 		if !slices.Contains(tables, table) {
 			return fmt.Errorf("the subject %s names the table %q, which the servers' databases do not hold", of.subject, table)
 		}
@@ -237,12 +262,20 @@ func (of scope) table(name string) bool {
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
-	r := report{Subject: of.subject, Filter: of.filter, kindReport: newKindReport(input, run, of)}
+	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps, Rewritten: countRewritten(run), kindReport: newKindReport(input, run, of)}
+	for k, order := range of.accepted {
+		counted := acceptedCount{acceptance: order}
+		if k < len(run.Accepted) {
+			counted.Count = run.Accepted[k]
+		}
+		r.Accepted = append(r.Accepted, counted)
+	}
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
 	replayed := map[string]map[string]bool{}
-	recorded2xx := map[string]bool{}
+	// accounted is each drive that was sent, or that the report names as failed.
+	accounted := map[[2]string]bool{}
 	for _, request := range run.Requests {
 		worlds[request.World] = true
 		if request.Replay != nil {
@@ -266,9 +299,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			r.SetupRequests++
 			continue
 		}
-		if answer := request.Answer; answer != nil && answer.Status/100 == 2 {
-			recorded2xx[request.Mount] = true
-		}
+		accounted[[2]string{request.Mount, request.Step}] = true
 		count := sent[request.Mount]
 		if count == nil {
 			count = &routeCount{Route: request.Mount}
@@ -286,11 +317,20 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		if drive.Step != "" {
 			named.What += " step " + drive.Step
 		}
-		if drive.Failed && !recorded2xx[drive.Mount] {
+		if drive.Failed {
+			accounted[[2]string{drive.Mount, drive.Step}] = true
 			r.Unproven = append(r.Unproven, named)
 		}
 		if of.route(drive.Mount) {
 			r.NotSent = append(r.NotSent, named)
+		}
+	}
+	for _, file := range of.steps {
+		for _, step := range file.Steps {
+			filtered := len(of.filter) > 0 && !slices.ContainsFunc(input, func(mount sidebyside.Mount) bool { return mount.Name() == step.Mount })
+			if !filtered && !accounted[[2]string{step.Mount, step.Name}] {
+				r.Unproven = append(r.Unproven, notCovered{What: step.Mount + " step " + step.Name, Why: file.Name + " adds it, and no world was sent its request"})
+			}
 		}
 	}
 	for _, mount := range input {
@@ -304,6 +344,8 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		why := "the recorder built no request for it"
 		if !mount.Driven {
 			why = "no drive holds a request for it"
+		} else if slices.ContainsFunc(run.Worlds, func(count worldCount) bool { return count.Stopped != nil && count.Stopped.unsent[mount.Name()] }) {
+			why = "its requests come after the one at which a world stopped"
 		}
 		r.NotSent = append(r.NotSent, notCovered{What: mount.Name(), Why: why})
 	}
@@ -380,6 +422,14 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
+	for _, member := range slices.Sorted(maps.Keys(computedTimes)) {
+		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: computedTimes[member] + computedMatch})
+	}
+	for _, name := range slices.Sorted(maps.Keys(computedColumns)) {
+		if table, _, _ := strings.Cut(name, "."); of.table(table) {
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: computedColumns[name] + computedMatch})
+		}
+	}
 	for _, member := range slices.Sorted(maps.Keys(ages)) {
 		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: ages[member] + agesMatch})
 	}
@@ -453,6 +503,28 @@ func firstAndTally(differences []located) ([]located, []tallied) {
 // verdict is the run's exit and why.
 func (r report) verdict() (int, string) {
 	exit, why := r.outcome()
+	accepted := 0
+	for _, order := range r.Accepted {
+		accepted += order.Count
+	}
+	if accepted > 0 {
+		why += fmt.Sprintf("; besides %d differences that the subject accepts", accepted)
+	}
+	rows, stopped := 0, 0
+	for _, count := range r.Rewritten {
+		rows += count.Rows
+	}
+	if rows > 0 {
+		why += fmt.Sprintf("; besides %d rows written another number of times or in other steps, which end the same", rows)
+	}
+	for _, count := range r.ByWorld {
+		if count.Stopped != nil {
+			stopped++
+		}
+	}
+	if stopped > 0 {
+		why += fmt.Sprintf("; %d worlds stopped where a side never settled, so what follows there was not compared", stopped)
+	}
 	if r.SameCode {
 		why += "; both sides are the same code, so the run judges no change"
 	}
@@ -461,8 +533,11 @@ func (r report) verdict() (int, string) {
 
 func (r report) outcome() (int, string) {
 	var amiss []string
-	short := 0
+	short, unsettled := 0, 0
 	for _, count := range r.ByWorld {
+		if count.Stopped != nil && len(count.Stopped.Never) == 2 {
+			unsettled++
+		}
 		if count.short() {
 			short++
 		}
@@ -475,7 +550,8 @@ func (r report) outcome() (int, string) {
 		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{short, "worlds of which a side was sent fewer lines than the recorder wrote"},
-		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
+		{unsettled, "worlds in which neither side settled"},
+		{len(r.Unproven), "drives that failed on the recorder or were sent nowhere"},
 		{len(r.Silent), "kinds of request neither sent nor named for a route"},
 		{len(r.Unreached), "routes of the mix that none of its requests reached"},
 	} {
@@ -514,6 +590,18 @@ func (r report) markdown() string {
 		line("Subject `%s`: the routes sent nothing, the tables no request changed and the fields left out below are the subject's; the differences are every route's.", r.Subject)
 		line("")
 	}
+	for _, file := range r.Steps {
+		place := "beside the base's own files"
+		if file.Replaces {
+			place = "in place of the base's own file of that name"
+		}
+		line("The base's binary, which records the requests, was built with `%s` (SHA-256 `%s`) %s. Its steps:", file.Name, file.SHA256, place)
+		line("")
+		for _, step := range file.Steps {
+			line("- %s step %s", step.Mount, step.Name)
+		}
+		line("")
+	}
 	if len(r.ServedOtherwise) > 0 {
 		line("**%d requests the base answered otherwise than the recorder: the run is not as its drives meant.**", len(r.ServedOtherwise))
 		line("")
@@ -539,7 +627,7 @@ func (r report) markdown() string {
 		line("")
 	}
 	if len(r.Unproven) > 0 {
-		line("**%d drives failed on the recorder, and it answered no other request to their routes 2xx.**", len(r.Unproven))
+		line("**%d drives failed on the recorder or were sent nowhere: the run does not show what they were written to show.**", len(r.Unproven))
 		line("")
 		for _, drive := range r.Unproven {
 			line("- %s: %s", drive.What, drive.Why)
@@ -549,6 +637,13 @@ func (r report) markdown() string {
 	if r.MovedTimes > 0 {
 		line("%d requests named a time their drive read from the recorder's clock; both sides were sent it moved to the run's.", r.MovedTimes)
 		line("")
+	}
+	for _, count := range r.ByWorld {
+		if stopped := count.Stopped; stopped != nil {
+			line("**The world %s stopped at request %d, after which the %s never settled: %d of its %d lines were not sent.** What request %d wrote was not compared.",
+				count.World, stopped.Request, strings.Join(stopped.Never, " and the "), stopped.Unsent, count.Recorded, stopped.Request)
+			line("")
+		}
 	}
 	if len(r.Differences) == 0 {
 		line("**No difference.**")
@@ -582,6 +677,33 @@ func (r report) markdown() string {
 			}
 			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, found.row(), clip(found.Base), clip(found.Head))
 		}
+	}
+	if len(r.Accepted) > 0 {
+		line("")
+		line("## Differences the subject accepts (%d)", len(r.Accepted))
+		line("")
+		for _, order := range r.Accepted {
+			met := fmt.Sprintf("met %d times", order.Count)
+			if order.Count == 0 {
+				met = "matched nothing, so the subject can drop it"
+			}
+			line("- %s: %s. Accepted in %s", order, met, order.By)
+		}
+	}
+	line("")
+	line("## Rows written another number of times, or in other steps, by one transaction (%d)", len(r.Rewritten))
+	line("")
+	if len(r.Rewritten) > 0 {
+		line("No difference. At each of these requests the run compared, once the transaction had ended, every row with all its values, the events with their order, and the answer: all are the same on both sides.")
+		line("")
+	}
+	for _, count := range r.Rewritten {
+		steps := ""
+		if count.Base == count.Head {
+			steps = ", in other steps"
+		}
+		line("- %s: the base wrote a row %d times and the head %d%s, at %d requests, the first request %d, %s", count.Table, count.Base, count.Head, steps,
+			count.Requests, count.First, count.Route)
 	}
 	section := func(title string, items []notCovered) {
 		line("")

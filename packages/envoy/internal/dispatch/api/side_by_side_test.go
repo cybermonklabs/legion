@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -69,6 +73,18 @@ func share[T any](w sideBySideWorld, routes []T) []T {
 	return dealt
 }
 
+// shareSteps is the world's share of the routes that sideBySideSteps answers steps of, or steps not sent.
+func shareSteps(w sideBySideWorld, steps map[string][]tourStep, unsent []sidebyside.Unbuilt) (map[string][]tourStep, []sidebyside.Unbuilt) {
+	routes := slices.Collect(maps.Keys(steps))
+	for _, step := range unsent {
+		routes = append(routes, step.Mount)
+	}
+	slices.Sort(routes)
+	dealt := share(w, slices.Compact(routes))
+	maps.DeleteFunc(steps, func(route string, _ []tourStep) bool { return !slices.Contains(dealt, route) })
+	return steps, slices.DeleteFunc(unsent, func(step sidebyside.Unbuilt) bool { return !slices.Contains(dealt, step.Mount) })
+}
+
 // sideBySideParts is how many worlds the routes of a setting are dealt to: one for each it does not
 // name.
 var sideBySideParts = map[sideBySideWorld]int{
@@ -88,7 +104,10 @@ func sideBySideWorlds() []sideBySideWorld {
 	var worlds []sideBySideWorld
 	for _, server := range callerServers {
 		for _, world := range []sideBySideWorld{{server: server, reads: true}, {server: server}} {
-			parts := max(sideBySideParts[world], 1)
+			parts := sideBySideParts[world]
+			if parts == 0 {
+				worlds = append(worlds, world)
+			}
 			for part := range parts {
 				world.part, world.parts = part, parts
 				worlds = append(worlds, world)
@@ -117,6 +136,9 @@ func TestSideBySideList(t *testing.T) {
 	}
 	for _, world := range sideBySideWorlds() {
 		list.Worlds = append(list.Worlds, world.String())
+	}
+	for _, step := range writtenSteps() {
+		list.Steps = append(list.Steps, sidebyside.Step{Mount: step.route(), Name: step.Name, File: step.File})
 	}
 	writeSideBySide(t, *sideBySideList, list)
 }
@@ -170,7 +192,8 @@ func resumeSideBySideSettlements(t *testing.T, served *server, database *store.S
 }
 
 // sideBySideServed is a world as the serve mode serves it: its server, the fakes that hold what a
-// drive sets in them, the outbox relay beside the server and the publishers both write to.
+// drive sets in them, the outbox relay beside the server and the publishers both write to, and the
+// source of the ids the process makes.
 type sideBySideServed struct {
 	worldParts
 	handler  http.Handler
@@ -180,6 +203,7 @@ type sideBySideServed struct {
 	read     struct{ outbox, agents int }
 	resumed  []string
 	urls     map[string]string
+	ids      *sidebyside.LineIDs
 }
 
 // TestSideBySideServe serves, with -side-by-side-serve, the world its file names: it migrates the
@@ -208,7 +232,11 @@ func TestSideBySideServe(t *testing.T) {
 		t.Fatalf("open the database of %s: %v", serve.World.Name, err)
 	}
 	testcleanup.Add(t, opened.Pool.Close)
+	ids := &sidebyside.LineIDs{}
+	uuid.SetRand(ids)
+	pmdoc.SetBlockIDGenerator(func() string { return uuid.Must(uuid.NewRandomFromReader(ids)).String() })
 	world := serveSideBySideWorld(t, storetest.WithTestDeadline(t, opened), serve.World, slog.New(sidebyside.ServerLog(serverLog)))
+	world.ids = ids
 	type answer struct {
 		published sidebyside.Published
 		err       error
@@ -278,10 +306,17 @@ func (world *sideBySideServed) do(t *testing.T, call string, body []byte) (sideb
 		}
 		world.set(t, state)
 		return sidebyside.Published{}, nil
+	case "POST /line":
+		line, err := strconv.Atoi(string(body))
+		if err != nil {
+			return sidebyside.Published{}, fmt.Errorf("read the line: %w", err)
+		}
+		world.ids.Start(line)
+		return sidebyside.Published{}, sidebyside.StartLine(t.Context(), world.database.Pool, line)
 	case "GET /published":
 		return world.published(t), nil
 	}
-	return sidebyside.Published{}, fmt.Errorf("%s is none of POST /settle, POST /state and GET /published", call)
+	return sidebyside.Published{}, fmt.Errorf("%s is none of POST /line, POST /settle, POST /state and GET /published", call)
 }
 
 func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.World, logs *slog.Logger) *sideBySideServed {

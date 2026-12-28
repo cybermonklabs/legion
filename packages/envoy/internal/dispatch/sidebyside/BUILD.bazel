@@ -4,6 +4,7 @@ go_library(
     name = "sidebyside",
     srcs = [
         "generate.go",
+        "lineids.go",
         "names.go",
         "plan.go",
         "seal.go",
@@ -22,9 +23,11 @@ go_test(
     name = "sidebyside_test",
     srcs = [
         "generate_test.go",
+        "lineids_test.go",
         "names_test.go",
         "plan_test.go",
         "sidebyside_test.go",
     ],
     embed = [":sidebyside"],
+    deps = ["@com_github_google_uuid//:uuid"],
 )

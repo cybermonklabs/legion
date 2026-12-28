@@ -20,6 +20,8 @@ type change struct {
 	New   map[string]any `json:"new,omitempty"`
 	// Xact is the transaction that wrote the row.
 	Xact string `json:"xact,omitempty"`
+	// steps are the changes this one stands for (ends).
+	steps []change
 }
 
 // tableShape is what the catalog says of a table: its primary key, and each column that holds a
@@ -46,8 +48,12 @@ var opWords = map[string]string{"INSERT": "inserted", "UPDATE": "updated", "DELE
 // own random ids. Rows still unsettled then pair where they fit best. A row that pairs with none is
 // named by its table and key, an event by its type, number and owner.
 func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []change) []difference {
+	return c.unlike(c.pairUp(at, shapes, c.opened(left), c.opened(right)))
+}
+
+func (c *comparer) pairUp(at int, shapes map[string]tableShape, left, right []change) []*pairing {
 	c.request = at
-	lefts, rights := byTable(c.opened(left)), byTable(c.opened(right))
+	lefts, rights := byTable(left), byTable(right)
 	tables := map[string]bool{}
 	for table := range lefts {
 		tables[table] = true
@@ -71,9 +77,23 @@ func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []chan
 			settled = p.certain(c) || settled
 		}
 	}
-	var found []difference
 	for _, p := range pairings {
 		p.rest(c)
+	}
+	return pairings
+}
+
+// unlike answers how the paired rows differ, and the rows that pair with none. Two rows that differed as
+// they paired are compared again, since a later pair can tell that they do not: an event that holds the size
+// of a document's version pairs by its number, before the version whose text has that size.
+func (c *comparer) unlike(pairings []*pairing) []difference {
+	var found []difference
+	for _, p := range pairings {
+		for l, r := range p.pair {
+			if len(p.found[l]) > 0 {
+				p.found[l] = c.columns(p.at, p.table, p.shape, p.left[l], p.right[r])
+			}
+		}
 		found = append(found, p.differences(c)...)
 	}
 	return found
@@ -244,11 +264,11 @@ func (p *pairing) differences(c *comparer) []difference {
 		found = append(found, p.found[l]...)
 	}
 	for r, written := range p.right {
-		if !p.paired[r] {
+		if !p.paired[r] && !c.acceptsRow(p.table, written) {
 			found = append(found, c.unpaired(p.at, p.table, p.shape, written, head))
 		}
 	}
-	return append(found, p.disordered()...)
+	return append(found, p.disordered(c)...)
 }
 
 // unorderedTables are the tables whose rows one statement of the server's inserts in no order, so that each
@@ -274,8 +294,9 @@ func (p *pairing) ownNumber() (string, bool) {
 // disordered names each inserted row that the head wrote before a row the base wrote it after, where one
 // transaction wrote both on each side. The number a table's sequence gives a row matches through the map
 // whatever it is, so the map alone would pass two rows in the other order. Two transactions can commit in
-// either order, so the rows of two are held to none.
-func (p *pairing) disordered() []difference {
+// either order, so the rows of two are held to none. Two rows that the subject accepts in either order can
+// hold a third between them that it does not, so where it accepts one, each row is held to every row before it.
+func (p *pairing) disordered(c *comparer) []difference {
 	column, numbered := p.ownNumber()
 	if _, unordered := unorderedTables[p.table]; unordered || !numbered {
 		return nil
@@ -292,18 +313,34 @@ func (p *pairing) disordered() []difference {
 		}
 	}
 	slices.SortFunc(rows, func(a, b written) int { return cmp.Compare(number(a.base), number(b.base)) })
-	last := map[[2]string]written{}
+	accepting := slices.ContainsFunc(c.here, func(k int) bool { return c.accepted[k].Table == p.table })
 	var found []difference
-	for _, row := range rows {
-		of := [2]string{row.base.Xact, row.head.Xact}
-		if before, held := last[of]; held && number(before.head) > number(row.head) {
+	for k, row := range rows {
+		accepted := -1
+		for _, before := range slices.Backward(rows[:k]) {
+			if before.base.Xact != row.base.Xact || before.head.Xact != row.head.Xact {
+				continue
+			}
+			if number(before.head) < number(row.head) {
+				if accepting {
+					continue
+				}
+				break
+			}
+			if by := c.acceptsOrder(p.table, before.base.New, row.base.New); by >= 0 {
+				accepted = by
+				continue
+			}
 			where, key, other := "table "+p.table+" column "+column, rowKey(p.shape, row.base.New), render(p.unnumbered(before.base.New))
 			if p.table == eventsTable {
 				where, key, other = "event "+eventName(row.base.New)+" column "+column, "", eventName(before.base.New)
 			}
 			found = append(found, difference{Request: p.at, Where: where, Row: key, Base: "after " + other, Head: "before " + other})
+			break
 		}
-		last[of] = row
+		if accepted >= 0 {
+			c.counted[accepted]++
+		}
 	}
 	return found
 }
@@ -435,7 +472,18 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
 		l, r = withKinds(l, members), withKinds(r, members)
 	}
-	return c.sameTokenPart(column, l, r) || c.sameAny(l, r)
+	same := c.sameTokenPart(column, l, r) || c.sameAny(l, r) || computedColumns[shape.Name+"."+column] != "" && c.sameComputed(l, r)
+	if same && shape.Name+"."+column == "artifact_versions.markdown" {
+		left, _ := l.(string)
+		right, _ := r.(string)
+		c.textSizes[[2]string{strconv.Itoa(len(left)), strconv.Itoa(len(right))}] = true
+	}
+	return same
+}
+
+// sameSize answers whether member name holds the sizes of two texts that say the same (textSizes).
+func (c *comparer) sameSize(name string, left, right any) bool {
+	return name == "size" && c.textSizes[[2]string{render(left), render(right)}]
 }
 
 // sameAny holds two decoded values to be the same once the ids and times in them are matched.
@@ -448,7 +496,7 @@ func (c *comparer) sameAny(left, right any) bool {
 		}
 		for _, key := range slices.Sorted(maps.Keys(l)) {
 			value, ok := r[key]
-			if !ok || !c.sameTokenPart(key, l[key], value) && !c.sameAny(l[key], value) {
+			if !ok || !c.sameTokenPart(key, l[key], value) && !c.sameSize(key, l[key], value) && !c.sameAny(l[key], value) {
 				return false
 			}
 		}

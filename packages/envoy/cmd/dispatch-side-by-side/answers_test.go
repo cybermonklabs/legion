@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,7 +119,7 @@ func TestAGeneratedIDOfAnotherFormIsADifference(t *testing.T) {
 	t.Parallel()
 	const uuid, digest, short = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "d4f1e37a1035c27a45613e0ccb8e90bde5c2d66dcccbc5e2791399841fff5100",
 		"d4f1e37a1035c27a45613e0ccb8e90bd"
-	const access, refresh = "ghu_16C7e42F292c6912E7710c838347Ae178B4a", "ghr_77C7e42F292c6912E7710c838347Ae178B4a"
+	access, refresh := "ghu_"+strings.Repeat("16", 18), "ghr_"+strings.Repeat("77", 18)
 	for _, tc := range []struct{ name, left, right string }{
 		{"hex digits for a UUID", uuid, digest},
 		{"a shorter digest", digest, short},
