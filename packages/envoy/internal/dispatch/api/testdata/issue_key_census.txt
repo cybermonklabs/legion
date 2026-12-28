@@ -1776,6 +1776,7 @@ api.searchOpenedHitInput id issue
 api.searchOpenedHitInput kind none
 api.searchOpenedHitInput rank none
 api.sessionMoveAssignInput generation none
+api.sessionMoveAssignInput legacy_source_sandbox_uid none
 api.sessionMoveAssignInput person none
 api.sessionMoveAssignInput sandbox_uid none
 api.sessionMoveAssignInput session_id none
