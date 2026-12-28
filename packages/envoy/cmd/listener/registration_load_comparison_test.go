@@ -38,9 +38,9 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	t.Parallel()
 
 	const (
-		sessions  = 50 // number of sessions to register concurrently
-		messages  = 3  // messages per session after registration
-		batchSize = 10 // sessions registered per batch
+		sessions  = 50
+		messages  = 3
+		batchSize = 10
 	)
 
 	url := testnats.URL(t)
@@ -56,11 +56,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		status    int
 		body      string
 		duration  time.Duration
-		busUn     bool   // response starts with busUnansweredPrefix
-		reason    string // refusal reason, if any
+		busUn     bool
+		reason    string
 	}
 
-	// Register all sessions with concurrent batches.
 	var (
 		accepted       atomic.Int64
 		busUnanswered  atomic.Int64
@@ -133,7 +132,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("message delivery and ownership", func(t *testing.T) {
-		// Collect the sessions that registered successfully.
 		var registered []string
 		for _, r := range results {
 			if r.status == http.StatusOK {
@@ -144,7 +142,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatal("no sessions registered; cannot test delivery")
 		}
 
-		// Send uniquely numbered messages to each registered session.
 		type delivery struct {
 			sessionID string
 			seq       uint64
@@ -164,7 +161,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			}
 		}
 
-		// Verify each registered session has pending messages.
 		for _, sessionID := range registered {
 			info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 			if err != nil {
@@ -176,8 +172,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 				continue
 			}
 
-			// Ownership check: the consumer belongs to this session. The session family
-			// names the fixed consumer "s-" + sessionID.
 			wantDurable := "s-" + sessionID
 			if info.Config.Durable != wantDurable {
 				t.Errorf("consumer of %s is durable %q, want %q (ownership mismatch)", sessionID, info.Config.Durable, wantDurable)
@@ -188,7 +182,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("filter change under delivery", func(t *testing.T) {
-		// Pick two registered sessions (if at least two accepted).
 		var registered []string
 		for _, r := range results {
 			if r.status == http.StatusOK {
@@ -202,7 +195,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		changedSession := registered[0]
 		keptSession := registered[1]
 
-		// Re-register the first session with a different topic (filter change).
 		idx := 0
 		fmt.Sscanf(changedSession, "ses_load_%d", &idx)
 		newTopic := fmt.Sprintf("notifications.dispatch.issue.LOADNEW%03d.>", idx)
@@ -213,13 +205,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("re-registration with new topic answered %d %s, want 200", recorder.Code, recorder.Body.String())
 		}
 
-		// Send a message to the new topic.
 		newSubject := fmt.Sprintf("notifications.dispatch.issue.LOADNEW%03d.changed", idx)
 		if _, err := rig.harness.client.JS().Publish(newSubject, []byte("after-filter-change")); err != nil {
 			t.Fatalf("publish to %s: %v", newSubject, err)
 		}
 
-		// Verify the changed session's consumer has the new topic in its filter.
 		changedFilters := rig.filters(t, changedSession)
 		found := false
 		for _, f := range changedFilters {
@@ -232,7 +222,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Errorf("changed session %s's filters %v, want them to include %s", changedSession, changedFilters, newTopic)
 		}
 
-		// Verify the kept session's filter is unchanged.
 		keptIdx := 0
 		fmt.Sscanf(keptSession, "ses_load_%d", &keptIdx)
 		keptFilters := rig.filters(t, keptSession)
@@ -250,7 +239,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("consumer removal and re-registration", func(t *testing.T) {
-		// Pick a registered session and remove its consumer, then re-register.
 		var registered []string
 		for _, r := range results {
 			if r.status == http.StatusOK {
@@ -264,14 +252,12 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		idx := 0
 		fmt.Sscanf(removed, "ses_load_%d", &idx)
 
-		// Remove the consumer directly via JetStream, using its actual name (s- prefix).
 		consumerName := "s-" + removed
 		js := rig.harness.client.JS()
 		if err := js.DeleteConsumer(bus.Stream, consumerName); err != nil {
 			t.Fatalf("delete consumer %s: %v", consumerName, err)
 		}
 
-		// Re-register and verify the consumer is recreated.
 		topic := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.>", idx)
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-2"}}`, removed, topic)
 		recorder := httptest.NewRecorder()
@@ -280,7 +266,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("re-registration after consumer removal answered %d %s, want 200", recorder.Code, recorder.Body.String())
 		}
 
-		// Verify the consumer exists again.
 		info, err := rig.consumers.Info(testwait.Context(t), removed)
 		if err != nil {
 			t.Fatalf("consumer info for re-registered %s: %v", removed, err)
@@ -315,15 +300,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		if registered == 0 && created == 0 {
 			t.Error("no successful registration step timing (registered or created)")
 		}
-		// Under load with GOMAXPROCS=1, some registrations are refused because
-		// the consumer-info call times out within the 3.5s budget. If none
-		// are refused, the load test did not exercise the refused path.
 		if busUnanswered.Load() > 0 && refused == 0 {
 			t.Error("bus-unanswered refusals occurred but no step timing line with outcome=refused was logged")
 		}
 	})
 
-	// parseAnswer extracts delivery fields from a subscribe response body.
 	parseAnswer := func(t *testing.T, body string) (streamID string, consumerStart uint64) {
 		t.Helper()
 		var answer struct {
@@ -338,7 +319,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		return answer.Delivery.StreamID, answer.Delivery.ConsumerStart
 	}
 
-	// pullAll drains pending messages from a consumer within a timeout.
 	type pulled struct {
 		Subject string
 		Data    string
@@ -359,7 +339,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			msg, err := pull.Next(pullCtx)
 			if err != nil {
 				if pullCtx.Err() == nil {
-					// Not a timeout — log the unexpected error.
 					t.Logf("pull.Next %s ended with non-timeout error: %v", sessionID, err)
 				}
 				break
@@ -388,7 +367,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		fmt.Sscanf(sessionID, "ses_load_%d", &idx)
 		oldTopic := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.>", idx)
 
-		// Same-epoch registration with a new topic (heartbeat path: union, not replace).
 		newTopic := fmt.Sprintf("notifications.dispatch.issue.LOADSE%03d.>", idx)
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, newTopic)
 		rec := httptest.NewRecorder()
@@ -397,13 +375,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("same-epoch registration: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Probe on the old topic: union means the old filter still delivers.
 		probeSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.union_probe", idx)
 		probeData := fmt.Sprintf("payload:probe:%s", probeSubject)
 		if _, err := rig.harness.client.JS().Publish(probeSubject, []byte(probeData)); err != nil {
 			t.Fatalf("publish probe: %v", err)
 		}
-		// New topic message.
 		newSubject := fmt.Sprintf("notifications.dispatch.issue.LOADSE%03d.union_new", idx)
 		newData := fmt.Sprintf("payload:new:%s", newSubject)
 		if _, err := rig.harness.client.JS().Publish(newSubject, []byte(newData)); err != nil {
@@ -427,7 +403,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Errorf("new-topic message not received")
 		}
 
-		// Consumer filter carries BOTH topics.
 		filters := rig.filters(t, sessionID)
 		hasOldFilter, hasNewFilter := false, false
 		for _, f := range filters {
@@ -459,7 +434,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		fmt.Sscanf(sessionID, "ses_load_%d", &idx)
 		oldTopic := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.>", idx)
 
-		// Step 1: Unsubscribe the old topic via /v1/interests/unsubscribe.
 		unsubBody := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, sessionID, oldTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(unsubBody)))
@@ -467,7 +441,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("unsubscribe: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Step 2: Register with new topic (the unsubscribe removed old from row; subscribe adds new).
 		newTopic := fmt.Sprintf("notifications.dispatch.issue.LOADUN%03d.>", idx)
 		subBody := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-2"}}`, sessionID, newTopic)
 		rec = httptest.NewRecorder()
@@ -476,7 +449,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("subscribe after unsubscribe: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Step 3: Publish on old topic (should NOT be delivered) and new topic (should be).
 		inactiveSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.inactive_after_unsub", idx)
 		if _, err := rig.harness.client.JS().Publish(inactiveSubject, []byte("inactive")); err != nil {
 			t.Fatalf("publish inactive: %v", err)
@@ -504,7 +476,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Errorf("new-topic message %s not received after unsubscribe + register", newSubject)
 		}
 
-		// Consumer filter carries new topic but NOT old topic.
 		filters := rig.filters(t, sessionID)
 		hasOldFilter, hasNewFilter := false, false
 		for _, f := range filters {
@@ -526,14 +497,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("external consumer deletion: no-ack recovery preserves initial floor", func(t *testing.T) {
-		// Use a dedicated fresh session that has NEVER received or acked any message.
-		// This exercises the initialFloor path: after external deletion, re-registration
-		// without resume must start at the original consumer start, not firstOwnMessage.
 		noAckID := "ses_noack_floor"
 		noAckTopic := "notifications.dispatch.issue.LOADNOACK.>"
 		noAckConsumer := "s-" + noAckID
 
-		// Register the fresh session.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, noAckID, noAckTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -542,13 +509,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, startBefore := parseAnswer(t, rec.Body.String())
 
-		// Assert the consumer floor before any messages or deletion.
 		floorBefore := rig.startSeq(t, noAckID)
 		if floorBefore != startBefore {
 			t.Fatalf("consumer floor %d != answer start %d before any delivery", floorBefore, startBefore)
 		}
 
-		// Publish a pre-delete message. The session is registered but has never pulled.
 		preSubject := "notifications.dispatch.issue.LOADNOACK.pre_delete"
 		preData := "payload:pre:noack_floor"
 		preAck, err := rig.harness.client.JS().Publish(preSubject, []byte(preData))
@@ -556,7 +521,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("publish pre-delete: %v", err)
 		}
 
-		// Publish a second pre-delete message to verify ordered recovery.
 		pre2Subject := "notifications.dispatch.issue.LOADNOACK.pre_delete_2"
 		pre2Data := "payload:pre2:noack_floor"
 		pre2Ack, err := rig.harness.client.JS().Publish(pre2Subject, []byte(pre2Data))
@@ -564,13 +528,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("publish pre-delete 2: %v", err)
 		}
 
-		// External JetStream delete (bypasses listener's deleteSession resume record).
 		js := rig.harness.client.JS()
 		if err := js.DeleteConsumer(bus.Stream, noAckConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Re-register WITHOUT resume (zero-ack client, same session).
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -578,12 +540,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, startAfter := parseAnswer(t, rec.Body.String())
 
-		// The initial floor must be preserved: start should be at or before the first message.
 		if startAfter > preAck.Sequence {
 			t.Errorf("recovery start %d > first pre-delete message seq %d; initial floor lost", startAfter, preAck.Sequence)
 		}
 
-		// Publish a post-delete message.
 		postSubject := "notifications.dispatch.issue.LOADNOACK.post_delete"
 		postData := "payload:post:noack_floor"
 		postAck, err := rig.harness.client.JS().Publish(postSubject, []byte(postData))
@@ -593,7 +553,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		got := pullAll(t, noAckID, 5*time.Second)
 
-		// Assert exact ordered delivery: pre1, pre2, post — no extras from before registration.
 		type expected struct {
 			subject string
 			data    string
@@ -645,7 +604,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		topicB := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.>", idxB)
 		consumerB := "s-" + sessionB
 
-		// Re-register to get answer.
 		reregBody := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionB, topicB)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(reregBody)))
@@ -654,7 +612,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		streamIDB, startB := parseAnswer(t, rec.Body.String())
 
-		// Pull and ack existing messages to establish a resume point.
 		ackedB := pullAll(t, sessionB, 2*time.Second)
 		var lastAckedSeq uint64
 		for _, r := range ackedB {
@@ -667,7 +624,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			resumeSeq = startB - 1
 		}
 
-		// Publish a pre-delete message (will be unacked).
 		preSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.pre_ext_resume", idxB)
 		preData := fmt.Sprintf("payload:pre:%s", preSubject)
 		preAck, err := rig.harness.client.JS().Publish(preSubject, []byte(preData))
@@ -675,13 +631,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("publish pre-delete B: %v", err)
 		}
 
-		// External JetStream delete.
 		js := rig.harness.client.JS()
 		if err := js.DeleteConsumer(bus.Stream, consumerB); err != nil {
 			t.Fatalf("external delete B: %v", err)
 		}
 
-		// Re-register WITH resume (production client's cursor).
 		resumeBody := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":%q,"seq":%d}}}`,
 			sessionB, topicB, streamIDB, resumeSeq)
 		rec = httptest.NewRecorder()
@@ -691,7 +645,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, startAfterB := parseAnswer(t, rec.Body.String())
 
-		// Publish a post-delete message.
 		postSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.post_ext_resume", idxB)
 		postData := fmt.Sprintf("payload:post:%s", postSubject)
 		postAck, err := rig.harness.client.JS().Publish(postSubject, []byte(postData))
@@ -722,13 +675,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		if !hasPost {
 			t.Errorf("post-delete message %s (seq %d) not received", postSubject, postAck.Sequence)
 		}
-		// Assert no duplicates: each subject should appear exactly once.
 		for subj, count := range seen {
 			if count > 1 {
 				t.Errorf("duplicate delivery: %s appeared %d times", subj, count)
 			}
 		}
-		// Assert no already-acked messages redelivered.
 		for _, r := range got {
 			if r.Seq <= lastAckedSeq && lastAckedSeq > 0 {
 				t.Errorf("already-acked message redelivered: seq %d (acked through %d)", r.Seq, lastAckedSeq)
@@ -739,20 +690,15 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("clean first-subscribe: new session does not see history", func(t *testing.T) {
-		// A session that has never registered before must not see messages predating
-		// its first subscription — the initial floor is set at the stream's current
-		// position, not at the stream's first message.
 		freshID := "ses_fresh_first_subscribe"
 		freshTopic := "notifications.dispatch.issue.LOADFRESH.>"
 
-		// Publish a message BEFORE the session registers.
 		historySubject := "notifications.dispatch.issue.LOADFRESH.before_subscribe"
 		historyData := "payload:history:should_not_see"
 		if _, err := rig.harness.client.JS().Publish(historySubject, []byte(historyData)); err != nil {
 			t.Fatalf("publish history: %v", err)
 		}
 
-		// Register the new session for the first time.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, freshID, freshTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -760,7 +706,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("first subscribe: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Publish a message AFTER the session registers.
 		afterSubject := "notifications.dispatch.issue.LOADFRESH.after_subscribe"
 		afterData := "payload:after:should_see"
 		if _, err := rig.harness.client.JS().Publish(afterSubject, []byte(afterData)); err != nil {
@@ -787,7 +732,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("different-session control: messages not cross-delivered", func(t *testing.T) {
-		// Messages published to session A's topic must not appear in session B's consumer.
 		var registered []string
 		for _, r := range results {
 			if r.status == http.StatusOK {
@@ -802,7 +746,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		idxX := 0
 		fmt.Sscanf(sessionX, "ses_load_%d", &idxX)
 
-		// Publish to a DIFFERENT session's topic (registered[0]).
 		otherIdx := 0
 		fmt.Sscanf(registered[0], "ses_load_%d", &otherIdx)
 		otherSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.cross_delivery_probe", otherIdx)
@@ -810,7 +753,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("publish cross: %v", err)
 		}
 
-		// Publish to sessionX's own topic.
 		ownSubject := fmt.Sprintf("notifications.dispatch.issue.LOAD%03d.own_delivery_probe", idxX)
 		ownData := fmt.Sprintf("payload:own:%s", ownSubject)
 		if _, err := rig.harness.client.JS().Publish(ownSubject, []byte(ownData)); err != nil {
@@ -837,20 +779,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("external consumer deletion after ack: no-cursor recovery at consumer start, with redelivery", func(t *testing.T) {
-		// A session that has acked messages and then loses its consumer (external
-		// deletion, NOT via deleteSession) re-registers WITHOUT a resume cursor.
-		// The consumer restarts at the session entry's ConsumerStart because:
-		//   - External deletion does not write a resume record
-		//   - resumeFloor returns recorded=false
-		//   - planCreate falls through to the initialFloor default case
-		//   - initialFloor = entry.ConsumerStart = the original creation start
-		// The ack floor is lost with the deleted consumer, so already-acked
-		// messages are redelivered. This is the expected cost of external deletion.
 		ackID := "ses_ack_then_loss"
 		ackTopic := "notifications.dispatch.issue.LOADACK.>"
 		ackConsumer := "s-" + ackID
 
-		// Register the session.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, ackID, ackTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -859,7 +791,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, consumerStart := parseAnswer(t, rec.Body.String())
 
-		// Publish two messages. Ack only the first one.
 		ackedSubject := "notifications.dispatch.issue.LOADACK.acked"
 		ackedData := "payload:acked"
 		ackedPub, err := rig.harness.client.JS().Publish(ackedSubject, []byte(ackedData))
@@ -874,7 +805,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("publish pending message: %v", err)
 		}
 
-		// Pull and ack only the first message.
 		ctx := testwait.Context(t)
 		pull, err := rig.consumers.Pull(ctx, ackID, ackConsumer)
 		if err != nil {
@@ -894,19 +824,16 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		pull.Stop()
 
-		// Verify the ack floor is at the acked message.
 		ackFloor := ackFloorOf(t, rig.consumers, ackID)
 		if ackFloor != ackedPub.Sequence {
 			t.Fatalf("ack floor %d, want %d (the acked message)", ackFloor, ackedPub.Sequence)
 		}
 
-		// External JetStream delete — no resume record is written.
 		js := rig.harness.client.JS()
 		if err := js.DeleteConsumer(bus.Stream, ackConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Re-register WITHOUT resume cursor.
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -914,13 +841,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, startAfter := parseAnswer(t, rec.Body.String())
 
-		// The recovery starts at ConsumerStart (the entry's recorded start),
-		// NOT the ack floor, because the external deletion wrote no resume record.
 		if startAfter != consumerStart {
 			t.Errorf("recovery start %d, want %d (original ConsumerStart); the initialFloor path should use the entry's start", startAfter, consumerStart)
 		}
 
-		// Publish a post-delete message.
 		postSubject := "notifications.dispatch.issue.LOADACK.post_delete"
 		postData := "payload:post_delete"
 		postPub, err := rig.harness.client.JS().Publish(postSubject, []byte(postData))
@@ -930,9 +854,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		got := pullAll(t, ackID, 5*time.Second)
 
-		// All messages from ConsumerStart are delivered, including the already-acked
-		// message, because the consumer was externally deleted and the ack floor
-		// is lost. No skip, no duplicate, no silent false receipt.
 		type expected struct {
 			subject string
 			data    string
@@ -968,18 +889,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("stream-identity guard: mismatched ConsumerStreamID bypasses initialFloor", func(t *testing.T) {
-		// When a session entry's ConsumerStreamID does not match the current
-		// stream, the guard at session_delivery.go:835-839 rejects the entry's
-		// ConsumerStart as initialFloor. This prevents using a numeric position
-		// from a replaced stream as a floor in the new stream. The consumer
-		// falls through to firstOwnMessage. Because there are no session-addressed
-		// messages (only topic-published ones), firstOwnMessage returns the stream
-		// tip, so the consumer starts past all existing messages.
 		wrongID := "ses_stream_wrong"
 		wrongTopic := "notifications.dispatch.issue.LOADWRONG.>"
 		wrongConsumer := "s-" + wrongID
 
-		// First, register normally to get a valid ConsumerStart and stream ID.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, wrongID, wrongTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -989,19 +902,16 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		realStreamID, originalStart := parseAnswer(t, rec.Body.String())
 		t.Logf("initial: stream_id=%s consumer_start=%d", realStreamID, originalStart)
 
-		// Publish a topic message (not a session-addressed message).
 		topicSubject := "notifications.dispatch.issue.LOADWRONG.topic"
 		topicPub, err := rig.harness.client.JS().Publish(topicSubject, []byte("payload:topic"))
 		if err != nil {
 			t.Fatalf("publish topic message: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, wrongConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Overwrite the entry with a WRONG ConsumerStreamID but keep ConsumerStart.
 		if err := rig.deps.sessions.Put(wrongID, session.SessionEntry{
 			MachineID:        "test-machine",
 			SelfSubscribed:   true,
@@ -1013,8 +923,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("write entry with wrong stream ID: %v", err)
 		}
 
-		// Re-register without cursor. The guard should REJECT the entry's
-		// ConsumerStart because ConsumerStreamID != current stream ID.
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -1022,15 +930,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, recoveryStart := parseAnswer(t, rec.Body.String())
 
-		// The key assertion: recoveryStart must NOT equal originalStart.
-		// Because the guard rejected the initialFloor, firstOwnMessage was used,
-		// which found no session-addressed messages and returned the stream tip.
 		if recoveryStart == originalStart {
 			t.Errorf("recovery start %d == original start %d; the guard should have rejected the initialFloor for a mismatched stream", recoveryStart, originalStart)
 		}
 
-		// The consumer starts past the topic message, so only new messages are
-		// delivered (none right now). Publish a post-recovery message and verify.
 		postSubject := "notifications.dispatch.issue.LOADWRONG.post"
 		postPub, err := rig.harness.client.JS().Publish(postSubject, []byte("payload:post"))
 		if err != nil {
@@ -1039,14 +942,11 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		got := pullAll(t, wrongID, 5*time.Second)
 
-		// The pre-recovery topic message should NOT be delivered (the guard
-		// rejected the old ConsumerStart, and firstOwnMessage started past it).
 		for _, m := range got {
 			if m.Seq == topicPub.Sequence {
 				t.Errorf("topic message (seq=%d) was delivered; mismatched stream guard should have skipped it", topicPub.Sequence)
 			}
 		}
-		// The post-recovery message should be delivered.
 		postFound := false
 		for _, m := range got {
 			if m.Seq == postPub.Sequence {
@@ -1062,16 +962,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("stream-identity guard: empty ConsumerStreamID trusts initialFloor", func(t *testing.T) {
-		// A legacy session entry with ConsumerStreamID="" is trusted by the
-		// guard at session_delivery.go:835-839. The ConsumerStart is used as
-		// initialFloor even though there is no stream identity confirmation.
-		// This is backward-compatible with entries written before ConsumerStreamID
-		// was added.
 		legacyID := "ses_stream_legacy"
 		legacyTopic := "notifications.dispatch.issue.LOADLEGACY.>"
 		legacyConsumer := "s-" + legacyID
 
-		// Register normally first.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, legacyID, legacyTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1080,32 +974,27 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, originalStart := parseAnswer(t, rec.Body.String())
 
-		// Publish messages after registration.
 		preSubject := "notifications.dispatch.issue.LOADLEGACY.pre"
 		prePub, err := rig.harness.client.JS().Publish(preSubject, []byte("payload:pre"))
 		if err != nil {
 			t.Fatalf("publish pre message: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, legacyConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Overwrite the entry with EMPTY ConsumerStreamID (simulating a legacy entry).
 		if err := rig.deps.sessions.Put(legacyID, session.SessionEntry{
 			MachineID:        "test-machine",
 			SelfSubscribed:   true,
 			Delivery:         session.DeliveryConsumer,
 			Epoch:            "epoch-1",
 			ConsumerStart:    originalStart,
-			ConsumerStreamID: "", // legacy: no stream identity
+			ConsumerStreamID: "",
 		}); err != nil {
 			t.Fatalf("write legacy entry: %v", err)
 		}
 
-		// Re-register without cursor. The guard should ACCEPT the entry's
-		// ConsumerStart because ConsumerStreamID is empty (legacy behavior).
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -1113,13 +1002,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, recoveryStart := parseAnswer(t, rec.Body.String())
 
-		// With legacy entry, initialFloor = originalStart, so the consumer
-		// starts there. We should receive the pre message.
 		if recoveryStart > prePub.Sequence {
 			t.Errorf("legacy recovery start %d > pre message seq %d; initialFloor not used", recoveryStart, prePub.Sequence)
 		}
 
-		// Publish a post-delete message.
 		postSubject := "notifications.dispatch.issue.LOADLEGACY.post"
 		postPub, err := rig.harness.client.JS().Publish(postSubject, []byte("payload:post"))
 		if err != nil {
@@ -1128,7 +1014,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		got := pullAll(t, legacyID, 5*time.Second)
 
-		// Assert both messages received (pre from initialFloor, post from after).
 		preFound, postFound := false, false
 		for _, m := range got {
 			if m.Seq == prePub.Sequence {
@@ -1150,14 +1035,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 	})
 
 	t.Run("stream-identity guard: matching ConsumerStreamID uses initialFloor", func(t *testing.T) {
-		// When ConsumerStreamID matches the current stream, the guard passes
-		// and initialFloor = ConsumerStart. This is the normal case for entries
-		// written by current code after a registration.
 		matchID := "ses_stream_match"
 		matchTopic := "notifications.dispatch.issue.LOADMATCH.>"
 		matchConsumer := "s-" + matchID
 
-		// Register normally. This writes ConsumerStreamID = current stream ID.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, matchID, matchTopic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1166,7 +1047,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		streamID, originalStart := parseAnswer(t, rec.Body.String())
 
-		// Verify the entry has the correct ConsumerStreamID.
 		entry, err := rig.deps.sessions.Get(matchID)
 		if err != nil {
 			t.Fatalf("read entry: %v", err)
@@ -1178,20 +1058,16 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("entry.ConsumerStart=%d, want %d", entry.ConsumerStart, originalStart)
 		}
 
-		// Publish a message.
 		preSubject := "notifications.dispatch.issue.LOADMATCH.pre"
 		prePub, err := rig.harness.client.JS().Publish(preSubject, []byte("payload:pre"))
 		if err != nil {
 			t.Fatalf("publish pre message: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, matchConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Re-register without cursor. The guard should accept because
-		// ConsumerStreamID matches the current stream.
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -1199,12 +1075,10 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, recoveryStart := parseAnswer(t, rec.Body.String())
 
-		// initialFloor = originalStart, consumer starts there.
 		if recoveryStart != originalStart {
 			t.Errorf("recovery start %d, want %d (original ConsumerStart via initialFloor)", recoveryStart, originalStart)
 		}
 
-		// Publish a post-delete message.
 		postSubject := "notifications.dispatch.issue.LOADMATCH.post"
 		postPub, err := rig.harness.client.JS().Publish(postSubject, []byte("payload:post"))
 		if err != nil {
@@ -1213,7 +1087,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		got := pullAll(t, matchID, 5*time.Second)
 
-		// Both pre and post messages delivered from initialFloor.
 		preFound, postFound := false, false
 		for _, m := range got {
 			if m.Seq == prePub.Sequence {
@@ -1247,28 +1120,22 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		streamID, originalStart := parseAnswer(t, rec.Body.String())
 
-		// Publish a message.
 		subject := "notifications.dispatch.issue.LOADKEPT.msg"
 		pub, err := rig.harness.client.JS().Publish(subject, []byte("payload:kept"))
 		if err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, keptConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Inject a keptCreate with a WRONG streamID. This simulates a create
-		// failure that happened on a different stream (before stream replacement).
 		rig.deps.consumers.keepStart(keptID, keptCreate{
 			start:    originalStart,
 			cause:    "simulated create failure on old stream",
 			streamID: "replaced-stream-id",
 		})
 
-		// Re-register. The kept.start guard should discard the kept start
-		// because its streamID does not match the current stream.
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -1276,9 +1143,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		_, recoveryStart := parseAnswer(t, rec.Body.String())
 
-		// Because kept.start was discarded, initialFloor should be used instead
-		// (from the session entry, which still has the correct stream). The
-		// consumer starts at or before the published message.
 		if recoveryStart > pub.Sequence {
 			t.Errorf("recovery start %d > published seq %d; discarded kept should fall through to initialFloor", recoveryStart, pub.Sequence)
 		}
@@ -1300,27 +1164,22 @@ func TestRegistrationLoadComparison(t *testing.T) {
 		}
 		streamID, originalStart := parseAnswer(t, rec.Body.String())
 
-		// Publish a message.
 		subject := "notifications.dispatch.issue.LOADKEPTMATCH.msg"
 		pub, err := rig.harness.client.JS().Publish(subject, []byte("payload:kept-match"))
 		if err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, keptMatchConsumer); err != nil {
 			t.Fatalf("external delete: %v", err)
 		}
 
-		// Inject a keptCreate with the CORRECT streamID.
 		rig.deps.consumers.keepStart(keptMatchID, keptCreate{
 			start:    originalStart,
 			cause:    "simulated create failure on current stream",
 			streamID: streamID,
 		})
 
-		// Re-register. The kept.start guard should accept the kept start
-		// because its streamID matches the current stream.
 		rec = httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
@@ -1331,7 +1190,6 @@ func TestRegistrationLoadComparison(t *testing.T) {
 			t.Fatalf("decode answer: %v", err)
 		}
 
-		// The answer should include a warning about the kept create failure.
 		hasWarning := false
 		for _, w := range answer.Warnings {
 			if strings.Contains(w, "create of the consumer") && strings.Contains(w, "failed after its last registration") {
@@ -1380,7 +1238,6 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 	const topic = "notifications.dispatch.issue.REDELIVER.>"
 	consumerName := "s-" + sessionID
 
-	// Register the session.
 	body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
 	rec := httptest.NewRecorder()
 	rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1388,8 +1245,6 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Publish three envelopes: one to ACK, one to leave pending, and two
-	// identical-text envelopes with distinct event IDs.
 	publish := func(eventID, dedupeKey, subject, summary string) uint64 {
 		env := contracts.Envelope{
 			EventID:        eventID,
@@ -1410,14 +1265,11 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 		return pub.Sequence
 	}
 
-	// Publish: pending (earlier) then acked (later). The earlier pending
-	// message must survive even though the later message is acked.
 	pendingSeq := publish("evt-pending", "key-pending",
 		"notifications.dispatch.issue.REDELIVER.pending", "pending message")
 	ackedSeq := publish("evt-acked", "key-acked",
 		"notifications.dispatch.issue.REDELIVER.acked", "acked message")
 
-	// Pull both, ACK only the second.
 	ctx := testwait.Context(t)
 	pull, err := rig.consumers.Pull(ctx, sessionID, consumerName)
 	if err != nil {
@@ -1435,34 +1287,28 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 				t.Fatalf("ack: %v", err)
 			}
 		}
-		// Leave the pending message unacked.
 	}
 	pull.Stop()
 
-	// Externally delete the consumer — no resume record is written.
 	js := client.JS()
 	if err := js.DeleteConsumer(bus.Stream, consumerName); err != nil {
 		t.Fatalf("external delete: %v", err)
 	}
 
-	// Publish two distinct envelopes with identical text but different event IDs.
 	sameTextSeqA := publish("evt-sametext-a", "key-sametext-a",
 		"notifications.dispatch.issue.REDELIVER.sametext", "identical text")
 	sameTextSeqB := publish("evt-sametext-b", "key-sametext-b",
 		"notifications.dispatch.issue.REDELIVER.sametext", "identical text")
 
-	// Also publish a genuinely new message.
 	newSeq := publish("evt-new", "key-new",
 		"notifications.dispatch.issue.REDELIVER.new", "new message")
 
-	// Re-register. The consumer is recreated at initialFloor (original ConsumerStart).
 	rec = httptest.NewRecorder()
 	rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("re-register: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Pull all messages from the recreated consumer.
 	pull, err = rig.consumers.Pull(ctx, sessionID, consumerName)
 	if err != nil {
 		t.Fatalf("pull after re-register: %v", err)
@@ -1480,19 +1326,14 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 	}
 	pull.Stop()
 
-	// --- Assertions ---
-
-	// 1. Wire redelivery: acked message comes back (the gap).
 	if !seen[ackedSeq] {
 		t.Errorf("acked message (seq=%d) NOT redelivered; expected wire redelivery from initialFloor", ackedSeq)
 	}
 
-	// 2. Pending message survives.
 	if !seen[pendingSeq] {
 		t.Errorf("pending message (seq=%d) NOT redelivered", pendingSeq)
 	}
 
-	// 3. Both distinct events with identical text are delivered.
 	if !seen[sameTextSeqA] {
 		t.Errorf("same-text event A (seq=%d) NOT delivered", sameTextSeqA)
 	}
@@ -1500,7 +1341,6 @@ func TestConsumerRedeliveryAfterExternalDeletion(t *testing.T) {
 		t.Errorf("same-text event B (seq=%d) NOT delivered", sameTextSeqB)
 	}
 
-	// 4. New message is delivered.
 	if !seen[newSeq] {
 		t.Errorf("new message (seq=%d) NOT delivered", newSeq)
 	}
@@ -1529,7 +1369,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 	rig := newSessionConsumerRigOn(t, client, url)
 	ctx := testwait.Context(t)
 
-	// Get the original stream identity.
 	originalStreamID, _, err := client.StreamIDAndLastSequence(ctx)
 	if err != nil {
 		t.Fatalf("original stream identity: %v", err)
@@ -1540,7 +1379,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 		const sessionID = "ses_recreate_floor"
 		const topic = "notifications.dispatch.issue.RECREATE_FLOOR.>"
 
-		// Register on the original stream.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
 		rec := httptest.NewRecorder()
 		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1548,7 +1386,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("initial register: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Read the entry to get its ConsumerStart.
 		entry, err := rig.deps.sessions.Get(sessionID)
 		if err != nil {
 			t.Fatalf("read entry: %v", err)
@@ -1559,20 +1396,17 @@ func TestStreamRecreationGuards(t *testing.T) {
 		originalStart := entry.ConsumerStart
 		t.Logf("original: start=%d stream_id=%s", originalStart, entry.ConsumerStreamID)
 
-		// Publish a message on the original stream.
 		subject := "notifications.dispatch.issue.RECREATE_FLOOR.msg"
 		_, err = client.JS().Publish(subject, []byte("original-stream-message"))
 		if err != nil {
 			t.Fatalf("publish on original stream: %v", err)
 		}
 
-		// Delete the consumer so it doesn't hold the stream.
 		consumerName := "s-" + sessionID
 		if err := client.JS().DeleteConsumer(bus.Stream, consumerName); err != nil {
 			t.Fatalf("delete consumer: %v", err)
 		}
 
-		// Delete and recreate the stream. The new stream gets a new identity.
 		if err := client.JS().DeleteStream(bus.Stream); err != nil {
 			t.Fatalf("delete stream: %v", err)
 		}
@@ -1591,11 +1425,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 		}
 		t.Logf("new stream: id=%s (was %s)", newStreamID, originalStreamID)
 
-		// Publish a message on the new stream BEFORE re-registration. This
-		// message is at the same sequence range as the old stream. Without
-		// the guard, initialFloor would use ConsumerStart=1 from the old
-		// stream, and this pre-registration message would be delivered from
-		// a different stream context.
 		preRegPub, err := client2.JS().Publish(subject, []byte("pre-registration-on-new-stream"))
 		if err != nil {
 			t.Fatalf("publish pre-registration: %v", err)
@@ -1605,7 +1434,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 				preRegPub.Sequence, originalStart)
 		}
 
-		// Re-register through a rig that uses the new client.
 		rig2 := newSessionConsumerRigOn(t, client2, url)
 		rec = httptest.NewRecorder()
 		rig2.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1613,7 +1441,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("re-register after stream recreation: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Read the entry after re-registration.
 		newEntry, err := rig2.deps.sessions.Get(sessionID)
 		if err != nil {
 			t.Fatalf("read new entry: %v", err)
@@ -1622,13 +1449,11 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Errorf("entry.ConsumerStreamID=%q after re-register, want new stream %q", newEntry.ConsumerStreamID, newStreamID)
 		}
 
-		// Publish AFTER re-registration. This message should be delivered.
 		postRegPub, err := client2.JS().Publish(subject, []byte("post-registration-on-new-stream"))
 		if err != nil {
 			t.Fatalf("publish post-registration: %v", err)
 		}
 
-		// Pull messages from the guarded consumer.
 		pull, err := rig2.consumers.Pull(ctx, sessionID, "s-"+sessionID)
 		if err != nil {
 			t.Fatalf("pull: %v", err)
@@ -1646,20 +1471,13 @@ func TestStreamRecreationGuards(t *testing.T) {
 		}
 		pull.Stop()
 
-		// Guard active: post-registration message delivered.
 		if _, ok := seen[postRegPub.Sequence]; !ok {
 			t.Errorf("post-registration message (seq=%d) not delivered on recreated stream", postRegPub.Sequence)
 		}
-		// Guard active: pre-registration message NOT delivered (the guard
-		// rejected the old floor, consumer started at the tip).
 		if data, ok := seen[preRegPub.Sequence]; ok {
 			t.Errorf("pre-registration message (seq=%d) was delivered with guard active; data=%q", preRegPub.Sequence, data)
 		}
 
-		// --- Negative control: prove the guard is what stops it ---
-		// Create a consumer manually at the old ConsumerStart (simulating
-		// no stream-identity guard). This consumer starts at seq 1, which
-		// on the recreated stream delivers the pre-registration message.
 		bypassConsumer := "s-" + sessionID + "-bypass"
 		if err := client2.JS().DeleteConsumer(bus.Stream, "s-"+sessionID); err != nil {
 			t.Logf("cleanup guarded consumer: %v", err)
@@ -1669,7 +1487,7 @@ func TestStreamRecreationGuards(t *testing.T) {
 			FilterSubject: subject,
 			AckPolicy:     nats.AckExplicitPolicy,
 			DeliverPolicy: nats.DeliverByStartSequencePolicy,
-			OptStartSeq:   originalStart, // the old stream's ConsumerStart
+			OptStartSeq:   originalStart,
 		})
 		if err != nil {
 			t.Fatalf("create bypass consumer at old floor: %v", err)
@@ -1693,7 +1511,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 		}
 		bypassPull.Stop()
 
-		// Without the guard: the pre-registration message IS delivered.
 		if _, ok := bypassSeen[preRegPub.Sequence]; !ok {
 			t.Errorf("negative control: pre-registration message (seq=%d) NOT delivered when guard bypassed; the guard has nothing to protect against", preRegPub.Sequence)
 		}
@@ -1706,21 +1523,17 @@ func TestStreamRecreationGuards(t *testing.T) {
 		const sessionID = "ses_recreate_legacy"
 		const topic = "notifications.dispatch.issue.RECREATE_LEGACY.>"
 
-		// Write a legacy entry with empty ConsumerStreamID and a start from
-		// the original stream.
 		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{
 			MachineID:        "test-machine",
 			SelfSubscribed:   true,
 			Delivery:         session.DeliveryConsumer,
 			Epoch:            "epoch-1",
 			ConsumerStart:    1,
-			ConsumerStreamID: "", // legacy: no stream identity
+			ConsumerStreamID: "",
 		}); err != nil {
 			t.Fatalf("write legacy entry: %v", err)
 		}
 
-		// The stream was deleted and recreated by the previous subtest.
-		// Publish a message on the new stream.
 		subject := "notifications.dispatch.issue.RECREATE_LEGACY.msg"
 		newClient, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
@@ -1733,7 +1546,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("publish: %v", err)
 		}
 
-		// Register the legacy session on the new rig.
 		rig3 := newSessionConsumerRigOn(t, newClient, url)
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
 		rec := httptest.NewRecorder()
@@ -1742,8 +1554,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("legacy register: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Legacy entry with empty ConsumerStreamID is trusted. The consumer
-		// starts at ConsumerStart (1), which is within the new stream's range.
 		pull, err := rig3.consumers.Pull(ctx, sessionID, "s-"+sessionID)
 		if err != nil {
 			t.Fatalf("pull: %v", err)
@@ -1771,7 +1581,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 		const sessionID = "ses_recreate_kept"
 		const topic = "notifications.dispatch.issue.RECREATE_KEPT.>"
 
-		// Connect to the already-recreated stream.
 		keptClient, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
@@ -1785,7 +1594,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 
 		rig4 := newSessionConsumerRigOn(t, keptClient, url)
 
-		// Register session on the new stream.
 		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, sessionID, topic)
 		rec := httptest.NewRecorder()
 		rig4.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
@@ -1793,35 +1601,28 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Publish a message.
 		subject := "notifications.dispatch.issue.RECREATE_KEPT.msg"
 		pub, err := keptClient.JS().Publish(subject, []byte("kept-on-new-stream"))
 		if err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 
-		// Delete the consumer externally.
 		if err := keptClient.JS().DeleteConsumer(bus.Stream, "s-"+sessionID); err != nil {
 			t.Fatalf("delete consumer: %v", err)
 		}
 
-		// Inject a keptCreate with the OLD stream's identity. This simulates
-		// a create failure that happened before the stream was replaced.
 		rig4.deps.consumers.keepStart(sessionID, keptCreate{
 			start:    1,
 			cause:    "simulated create failure on old stream before recreation",
-			streamID: originalStreamID, // the old, deleted stream
+			streamID: originalStreamID,
 		})
 
-		// Re-register. The kept.start guard discards the kept start because
-		// its streamID (from the old stream) doesn't match the current stream.
 		rec = httptest.NewRecorder()
 		rig4.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("re-register with old-stream kept: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Verify the message is delivered (the guard fell through to initialFloor).
 		pull, err := rig4.consumers.Pull(ctx, sessionID, "s-"+sessionID)
 		if err != nil {
 			t.Fatalf("pull: %v", err)
@@ -1867,8 +1668,6 @@ func TestRegistrationNATSCosts(t *testing.T) {
 
 	rig := newSessionConsumerRigOn(t, client, url)
 
-	// The delivery connection handles consumer-related NATS requests (info,
-	// create, stored reads for firstOwnMessage, resumeFloor).
 	deliveryConn := rig.deps.consumers.consumers.Connection()
 
 	type cost struct {
@@ -1926,12 +1725,6 @@ func TestRegistrationNATSCosts(t *testing.T) {
 		totalD+totalO, float64(totalD+totalO)/float64(sessions),
 		totalMs, totalMs/float64(sessions))
 
-	// Assert the per-session NATS cost stays at or below the optimized level.
-	// Before the firstOwnMessage and resumeFloor optimizations, each new
-	// session cost 19 delivery + 10 owner = 29 total NATS requests. The
-	// optimizations reduced delivery to 12 by checking subject presence with
-	// filteredStreamInfo (1 request) before the full storedMessage read (2
-	// requests) for empty subjects.
 	perSessDeliv := float64(totalD) / float64(sessions)
 	perSessOwner := float64(totalO) / float64(sessions)
 	if perSessDeliv > 12 {

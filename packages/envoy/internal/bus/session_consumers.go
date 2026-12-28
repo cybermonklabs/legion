@@ -1386,11 +1386,6 @@ func SessionOwnSubjects(sessionID string) []string {
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	ctx = WithStoredReadOwner(ctx, AgentReadOwner, sessionID)
 	subjects := SessionOwnSubjects(sessionID)
-	// Check which subjects have messages with one filteredStreamInfo each (1
-	// request per subject). Only subjects the stream lists messages on need
-	// the full NextStoredMessage read (1-2 more requests). For a new session
-	// with no messages this costs len(subjects) requests instead of
-	// 2*len(subjects).
 	first := none
 	for _, subject := range subjects {
 		info, err := s.client.filteredStreamInfo(ctx, subject, math.MaxInt32)
