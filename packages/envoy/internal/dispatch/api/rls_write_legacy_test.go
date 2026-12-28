@@ -264,7 +264,7 @@ func compatibilityCommandSignIn(tour *routeTour) func() {
 	sessions := peoplestore.NewPgSessionStore(tour.database.Pool)
 	tour.served.deps.Identity = identity.CookieIdentity{
 		SigningKey: testSigningKey, Sessions: sessions,
-		Membership: &identity.Membership{People: people, Sessions: sessions},
+		Membership: &identity.Membership{People: people},
 	}
 	return func() { tour.served.deps.Identity = previous }
 }
