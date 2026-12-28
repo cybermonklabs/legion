@@ -109,7 +109,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
 // A restricted write requires restrict before any mutation lock so no listener retains an open answer at commit,
-// and store.CheckRowSecurityKeys after the ownership refusal.
+// and after the ownership refusal the conditions of store.CheckRowSecurityKeys, the same as a private project.
 func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.MemberKind, restrict func(context.Context, pgx.Tx) error) (model.Member, error) {
 	login, err := PersonPrincipal(email)
 	if err != nil {

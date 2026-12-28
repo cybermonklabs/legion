@@ -842,7 +842,9 @@ Session tuple marks are separate from that pause.
 It drains marks while the key fill is paused and after all fills end.
 With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step uses the key fill's duty and WAL pace.
 Otherwise it drains without the pace.
-`KeyFillsDone` also answers false while any mark exists.
+`KeyFillsDone` also answers false while any mark exists; `CheckRowSecurityKeys` does not ask for marks, so an open one keeps no project from turning private.
+Until the mark is worked off, an agent's links carry the project that it left in their stored keys.
+The read login's rule asks for the agent's present project as well, so it reads none of the links once that project is private (`TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject`).
 
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
 Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.

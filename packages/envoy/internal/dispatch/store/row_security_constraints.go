@@ -178,8 +178,9 @@ func foreignKeyActionsSQL(key RowSecurityForeignKey) (string, error) {
 
 // CheckRowSecurityKeys refuses with ErrKeysNotHeld until the database holds the keys of every stored row: each table with
 // stored keys, and each that is closed to requests, has row security and the policies of its class, and so has each of
-// its partitions, also one that a server made while it ran; each constraint of keyConstraints is validated; each key fill has ended; and no mark of a row
-// whose keys are still to be repaired is open. The refusal states no count, since its reader may see less than all rows.
+// its partitions, also one that a server made while it ran; each constraint of keyConstraints is validated; and each key
+// fill has ended. It does not ask whether every key is up to date: a row of RowSecurityOwedTables says that a key waits
+// for its repair, and new ones come for as long as a server runs, so a refusal for them could last for ever.
 func CheckRowSecurityKeys(ctx context.Context, q Queryer) error {
 	return checkRowSecurityKeys(ctx, q, RowSecurityClasses)
 }
@@ -277,15 +278,6 @@ func checkRowSecurityKeys(ctx context.Context, q Queryer, classes RowSecurityLis
 			return fmt.Errorf("read what holds the row security keys: %w", err)
 		}
 		return fmt.Errorf("%w: %s %s %s", ErrKeysNotHeld, table, held.lacks, name)
-	}
-	for _, table := range RowSecurityOwedTables() {
-		var open bool
-		if err := q.QueryRow(ctx, "select exists (select from "+pgx.Identifier{"public", table}.Sanitize()+")").Scan(&open); err != nil {
-			return fmt.Errorf("read the open marks of %s: %w", table, err)
-		}
-		if open {
-			return fmt.Errorf("%w: %s marks a row whose keys are still to be repaired", ErrKeysNotHeld, table)
-		}
 	}
 	return nil
 }

@@ -288,9 +288,10 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
-- While a key fill is unfinished or a key constraint is not validated, no project is private and no member is limited.
-  `store.CheckRowSecurityKeys` holds this in the transaction of the change itself: `access.SetVisibility` and `access.SetMemberKind` call it, and it refuses until the database shows every condition.
+- While a key fill is unfinished, a key constraint is not validated, or a table or partition lacks its row security or policy, no project turns private and no member turns limited.
+  `store.CheckRowSecurityKeys` holds this in the transaction of the change itself: `access.SetVisibility` and `access.SetMemberKind` call it, and it refuses until the database shows all three.
   It asks the database for what `RowSecurityClasses` names, so a table added without its policy, its key check or its fill keeps both changes refused.
+  An open repair mark (`RowSecurityOwedTables`) and a pull request with unread words refuse neither change: new ones come for as long as Dispatch runs, and a refusal would keep every row readable, not only those that wait for their repair.
   The two routes also refuse always, `PUT /projects/{key}/access` with `PRIVATE_SWITCH_UNAVAILABLE` and `PUT /members/{email}` with `RESTRICTED_MEMBER_UNAVAILABLE`.
   The rest of the server relies on that: a full member may read a row that has no keys yet, and no read, copy or save looks after a limited member who would miss it.
   Each partition of `text_trees` that the server makes while it runs gets the policies that the table has at that time (`internal/dispatch/store`'s `protectPartition`).

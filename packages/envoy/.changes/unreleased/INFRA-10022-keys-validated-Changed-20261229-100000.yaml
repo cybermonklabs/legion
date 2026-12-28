@@ -6,6 +6,8 @@ body: |-
   that a stored row breaks. A database that holds work reaches this release only from the release
   before it, once that one's key fill has ended and no older server runs. Otherwise the first
   migration refuses, names the table and changes nothing.
+  Turning a project private and limiting a member need these constraints, every key fill ended, and the
+  row security of each table. A row that still waits for a repair of its keys refuses neither.
 time: 2026-12-29T10:00:00Z
 custom:
   Issue: INFRA-10022

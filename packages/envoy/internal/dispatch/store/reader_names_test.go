@@ -561,6 +561,56 @@ func TestTheOperatorsReadsWithTheNamesClosed(t *testing.T) {
 	}
 }
 
+// TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject: while the mark of such an agent is open, its links
+// still carry the public project in their stored keys.
+func TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject(t *testing.T) {
+	t.Parallel()
+	const agent = "moved-agent"
+	database := openTestStore(t)
+	setSessionHistory(t, database, "-infinity")
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
+		('PUB', 'Public', 'owner', 'public'), ('PRIV', 'Private', 'owner', 'private')`)
+	sessionTupleUse(t, database, agent, "PUB")
+	sessionTupleNode(t, database, "session", agent)
+	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select from_kind, from_id, 'mentions', to_kind, to_id, now() + n * interval '1 microsecond', '{"kind":"user","id":"carol"}', 0
+		from generate_series(1, 101) n, (values ('project', 'PUB', 'session', $1::text), ('session', $1, 'project', 'PUB')) link (from_kind, from_id, to_kind, to_id)`, agent)
+	const links = `from public.graph_tuples where (from_kind = 'session' and from_id = '` + agent + `' or to_kind = 'session' and to_id = '` + agent + `')`
+	read := func(rule string) string {
+		t.Helper()
+		tx := readerTx(t, database)
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		login := readerLogin(t, tx)
+		readerExec(t, tx, readerRules(t)+readerNames(t))
+		if rule != "" {
+			readerExec(t, tx, `alter policy `+readLoginPolicy+` on public.graph_tuples using (`+rule+`)`)
+		}
+		readerExec(t, tx, `set local role `+login)
+		return readerStrings(t, tx, `select count(*) filter (where from_kind = 'session') || ' from it, ' || count(*) filter (where to_kind = 'session') || ' to it' `+links)[0]
+	}
+	const all, none = "101 from it, 101 to it", "0 from it, 0 to it"
+	if got := read(""); got != all {
+		t.Fatalf("before the agent moves the login reads the links %s, want %s", got, all)
+	}
+	changeRow(t, database, `update agent_sessions set project_key = 'PRIV' where id = $1`, agent)
+	if !sessionTupleMarked(t, database, agent) {
+		t.Fatal("the move leaves no mark, so the links have their new keys already")
+	}
+	readerWantStrings(t, database.Pool, `select count(*)::text `+links+` and 'PRIV' = any(target_project_keys || project_key)`, []string{"0"})
+	if got := read(""); got != none {
+		t.Errorf("with the agent in a private project the login reads the links %s", got)
+	}
+	stored, err := RowSecurityPredicate(RowSecurityClasses, "graph_tuples", "", RowSecurityViewer{
+		Projects: "array(select home.key from public.projects home where home.visibility = 'public')", Open: "false", Parties: "array[]::text[]", Anonymous: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(stored); got != all {
+		t.Errorf("control: by the stored project alone the login reads the links %s, want %s", got, all)
+	}
+}
+
 func TestTheReadLoginReadsARowThatNamesAnAgentOnlyOfAPublicProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
