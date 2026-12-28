@@ -124,6 +124,7 @@ spec:
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
+            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "__DISPATCH_OUTBOX_LANE_WINDOW__"}
             # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
             # retains the last observations of processes that exit between scrapes. The line is
             # left out for a build whose envoy-dispatch settings does not list it (cluster.sh's
