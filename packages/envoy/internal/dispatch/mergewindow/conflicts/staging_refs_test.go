@@ -2,6 +2,7 @@ package conflicts_test
 
 import (
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,5 +77,25 @@ func TestTheWorkerPushesAndDeletesTheStagingRefsOfEachTester(t *testing.T) {
 	}
 	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*"); refs != "" {
 		t.Fatalf("a refused ref reached origin: %s", refs)
+	}
+}
+
+func TestAStagingDeleteReadsNoRepositoryAboveTheWorkersGitDirectory(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	ref := conflicts.StagingRef(conflicts.GitHubStagingRefs, "019b0420-1234-7123-8123-123456789abc", 1)
+	o.Git(t, work, "push", "--quiet", "origin", o.SHA("m_new")+":refs/heads/"+ref)
+	checkout := t.TempDir()
+	gitOutput(t, checkout, "init", "--quiet", checkout)
+	gitOutput(t, checkout, "config", "url.file:///nowhere/.insteadOf", "file://")
+	server := httptest.NewServer(conflicts.NewHandler(filepath.Join(checkout, "worker"), o.URL(), 1))
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{Repo: "o/r", Refs: []string{ref}}); err != nil {
+		t.Fatalf("delete %s by a worker whose git directory is inside a checkout: %v", ref, err)
+	}
+	if refs := o.Git(t, work, "ls-remote", "origin", "refs/heads/automation/*"); refs != "" {
+		t.Fatalf("refs left after their delete: %s", refs)
 	}
 }

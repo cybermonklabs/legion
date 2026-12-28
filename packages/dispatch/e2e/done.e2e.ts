@@ -514,6 +514,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the browser answer: the route holds no mark once it is off`
     );
     await takeInHand(page, seed.browser);
+    await expect(agreeOf(row(page, seed.browser))).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("a");
     await expect(
       agreeOf(row(page, seed.browser)),
@@ -530,6 +531,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     await showDoneRow(page, seed.proxy);
     await centreRow(row(page, seed.proxy));
     await takeInHand(page, seed.proxy);
+    await expect(agreeOf(row(page, seed.proxy))).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("a");
     await expect(
       agreeOf(row(page, seed.proxy)),

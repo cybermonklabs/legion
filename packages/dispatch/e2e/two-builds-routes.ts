@@ -53,4 +53,10 @@ export const lazyPieces = {
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
 } as const;
 
-export type LazyPiece = keyof typeof lazyPieces;
+export const historicalDeliveryPieces = {
+  echarts: "the earlier Delivery page's chart (features/delivery/Timeline.tsx)",
+  "pr-list":
+    "the earlier Delivery page's PR list, opened after its chart (features/delivery/PRList.tsx)",
+} as const;
+
+export type LazyPiece = keyof typeof lazyPieces | keyof typeof historicalDeliveryPieces;

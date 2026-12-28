@@ -171,9 +171,12 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most `maxQuestions` questions or pairs, and
 the Go client sends any number of forward-merge pairs `maxQuestions` at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses (it takes a full SHA: 40
-lowercase hex digits, or 64 in a SHA-256 repository), is refused
-`400` before any git runs.
+`<owner>/<name>` in GitHub's characters, or a commit that `shaRule` refuses (it takes a full commit
+id of either object format, `commitid.Pattern`), is refused `400` before any git runs.
+A repository's clone takes the object format of the first commit the worker is asked about in it,
+SHA-1 or SHA-256.
+A question whose commits are of the other format replaces a clone that holds no objects yet, and
+answers an error naming both formats from a clone that holds objects.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
@@ -219,7 +222,6 @@ The worker keeps up to `cacheSize` answers in memory, keyed by `MethodVersion` a
 It keeps no other `error`, so the next request asks git again.
 
 It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
-A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.

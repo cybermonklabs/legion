@@ -1,0 +1,15 @@
+kind: Added
+body: >-
+  The tmux runtime clones a SHA-256 Git repository as it does a SHA-1 one: where `jj git clone`
+  fails, it reads the object format from the commit ids the remote lists and, for a format other
+  than SHA-1, clones again with `--object-hash`. A push from a SHA-256 clone with no public fork
+  parent no longer warns that the parent was not read. `StreamCache` refuses a
+  git directory that is not there rather than making a SHA-1 one. The read of origin's branches and
+  tags, where its `ls-refs` request fails, reads origin's capability advertisement and sends the
+  request again in the object format origin advertises, since origin answers a request in no format
+  with nothing for a SHA-256 repository. A virtual-mode pod checks a SHA-256 repository out instead
+  of mounting it, since its mount names a commit in a SHA-1 commit's 20 bytes.
+  Runtime compatibility checks read SHA-256 widths from the common commit-id definition.
+time: 2026-12-18T23:00:00Z
+custom:
+    Issue: sha256-clones

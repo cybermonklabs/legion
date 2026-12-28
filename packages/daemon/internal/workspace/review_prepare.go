@@ -106,7 +106,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !store.format.valid(base) || !store.format.valid(head) {
+	if !store.isID(base) || !store.isID(head) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 

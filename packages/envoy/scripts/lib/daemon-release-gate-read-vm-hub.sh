@@ -10,7 +10,7 @@ vm_hub() {
     printf 'UNKNOWN: envoy: cannot read the head of %s: %s\n' "$deployment" "$(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $hub_head =~ ^[0-9a-f]{40}$ ]]; then
+  if ! [[ $hub_head =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]; then
     printf 'UNKNOWN: envoy: GitHub answered %s for the head of %s, which is no commit id\n' "$(printable "$hub_head")" "$deployment"
     return 1
   fi
@@ -71,10 +71,19 @@ for entry in tree["tree"]:
     if entry.get("type") == "blob":
         blobs[entry["path"]] = entry.get("sha")
 
+ids = [tree.get("sha")] + [entry.get("sha") for entry in tree["tree"]]
+lengths = {len(i) if isinstance(i, str) and re.fullmatch(r"[0-9a-f]+", i) else None for i in ids}
+if lengths == {64}:
+    object_hash = "sha256"
+elif lengths == {40}:
+    object_hash = "sha1"
+else:
+    fail("GitHub's tree of the commit names its objects in no one format of 40 or 64 hex digits")
+
 
 def blob_id(data):
-    """git's hash of data as a blob, the id the tree names a file or a link's target by."""
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    """git's hash of data as a blob in the tree's object format, the id the tree names a file or a link's target by."""
+    return hashlib.new(object_hash, b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def held(path, data):

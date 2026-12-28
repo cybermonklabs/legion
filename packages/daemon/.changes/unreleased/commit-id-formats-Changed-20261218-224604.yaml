@@ -1,0 +1,20 @@
+kind: Changed
+body: >-
+  The daemon's issue-record merged-head query takes a full commit id of either object format,
+  40 lower-case hex digits of a SHA-1 repository or 64 of a SHA-256 repository. A NATS connection's
+  build name takes either format too. Both read the form from `packages/envoy/commitid`.
+  When an older supported shim or launcher refuses the first workspace read for the width of a
+  SHA-256 merged head, the daemon asks that reader once more with only the SHA-1 heads. The same
+  compatibility applies to project-release unpushed reads. A shim's refusal of a workspace read
+  for a SHA-256 side head goes to the pod's launcher, which can answer. Other refusals and failed
+  retries still keep the read failed, and workspace results report the heads actually used.
+  A store test holds the head checks of `defects`, `review_assignments` and `submitted_reviews`
+  to `commitid.Valid`. The daemon refuses to start with a jj older than 0.44, where it refused one
+  older than 0.38: a jj before 0.44 refuses `jj git init --colocate` in a SHA-256 repository and
+  has no `jj git clone --object-hash`. The worker image's pinned jj meets that floor, so only a
+  tmux host's older jj is refused.
+  Workflow review-head tests use independent expected classifications for both object formats.
+  Defect-report tests reject malformed heads before any request without pinning refusal wording.
+time: 2026-12-18T22:46:04Z
+custom:
+    Issue: commit-id-formats

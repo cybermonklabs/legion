@@ -448,6 +448,71 @@ func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	}
 }
 
+func launcherAsks(g *rig) (heads [][]string, budgets []time.Duration) {
+	for _, read := range g.workspaceReadsSent() {
+		heads = append(heads, read.MergedHeads)
+		budgets = append(budgets, time.Duration(read.TimeoutMs)*time.Millisecond)
+	}
+	return heads, budgets
+}
+
+func TestAnOlderLauncherIsAskedOnceMoreWithoutTheSHA256HeadsItRefuses(t *testing.T) {
+	t.Parallel()
+	head, unpushed := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	for _, tc := range olderReaderCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withWorkspaceReading(tc.launcher(shimwire.WorkspaceWorkResult{
+				OK: true, Head: head, Changed: true, Count: 1, Commits: []string{unpushed}, SideHeads: true,
+			})))
+			pod := g.spawn(workerSpec(t)).Sandbox.PodUID
+
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, tc.heads)
+			sent, budgets := launcherAsks(g)
+			tc.wantSent(t, sent, budgets, testSlowCommandTimeout)
+			if work.PodUID != pod {
+				t.Fatalf("the read names pod %q, want %s, the pod it asked", work.PodUID, pod)
+			}
+			if tc.failed(t, err) {
+				if work.HoldsWork() {
+					t.Fatalf("the failed read answered work %+v, want none", work)
+				}
+				return
+			}
+			if work.Head != head || !work.Changed || !slices.Equal(work.Commits, []string{unpushed}) || work.Count != 1 {
+				t.Fatalf("the read = %+v, want the launcher's change at %s and commit %s", work, head, unpushed)
+			}
+			if want := tc.sent[len(tc.sent)-1]; work.MergedHeads == nil || !slices.Equal(work.MergedHeads, want) {
+				t.Fatalf("the read says it sent the merged heads %#v, want %#v, those of the ask that was answered", work.MergedHeads, want)
+			}
+		})
+	}
+}
+
+func TestAnOlderLaunchersCleanAnswerMustStillAffirmItReadEveryHead(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("e", 40)
+	for _, affirms := range []bool{true, false} {
+		t.Run(fmt.Sprintf("affirms=%t", affirms), func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return olderReaderCase{}.launcher(shimwire.WorkspaceWorkResult{OK: true, Head: head, AllHeads: request.AllHeads && affirms})(request)
+			}))
+			g.spawn(workerSpec(t))
+
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, mixedFormatHeads)
+			if (err == nil) != affirms || work.HoldsWork() {
+				t.Fatalf("the read = %+v, %v; want a clean read only where the launcher affirms it read every head (%t)", work, err, affirms)
+			}
+			sent := g.workspaceReadsSent()
+			if heads, _ := launcherAsks(g); !slices.EqualFunc(heads, [][]string{mixedFormatHeads, sha1FormatHeads, sha1FormatHeads}, slices.Equal) ||
+				sent[0].AllHeads || sent[1].AllHeads || !sent[2].AllHeads {
+				t.Fatalf("the launcher was sent %+v, want two ordinary reads, then an all-head read, the last two without the SHA-256 head", sent)
+			}
+		})
+	}
+}
+
 func headsOverTheBound() []string {
 	over := make([]string, shimwire.MaxWorkspaceWorkMergedHeads+1)
 	for i := range over {

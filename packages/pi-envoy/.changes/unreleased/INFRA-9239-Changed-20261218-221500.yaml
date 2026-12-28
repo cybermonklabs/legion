@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The plugin's NATS connection names a build-commit stamp of 64 digits as its build, as it names
+  one of 40.
+time: 2026-12-18T22:15:00Z
+custom:
+  Issue: INFRA-9239

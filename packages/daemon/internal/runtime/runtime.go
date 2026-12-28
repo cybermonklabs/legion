@@ -420,6 +420,9 @@ func (e *NoWorkspaceReaderError) Error() string {
 
 func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
+// WorkspaceWork is what a read found in a workspace. MergedHeads are the heads in the request its
+// reader answered, with those the runtime added because origin holds them: nil where the runtime
+// does not say.
 type WorkspaceWork struct {
 	Head        string
 	Changed     bool

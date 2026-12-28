@@ -219,6 +219,27 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	}
 }
 
+func TestAnArchitectAssignsAReviewAtASHA256Head(t *testing.T) {
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	assign := func(head string) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
+			"repo": "acme/widgets", "pullRequest": 46, "head": head}, nil)
+	}
+	for _, malformed := range []string{sha256SideHead[:63], sha256SideHead + "6"} {
+		refused(t, assign(malformed), http.StatusBadRequest, "INVALID_HEAD")
+		if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
+			t.Fatalf("LEGION-209's assignment after one at a head of %d digits = %+v, want none", len(malformed), got)
+		}
+	}
+	if recorder := assign(sha256SideHead); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
+		t.Fatalf("the assignment at a SHA-256 head = %d %s, want 200 {}", recorder.Code, recorder.Body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != 46 || got.Head != sha256SideHead {
+		t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#46 at %s", got, sha256SideHead)
+	}
+}
+
 func TestAnAssignmentIsRecordedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	h := newReviewAssignHarness(t)

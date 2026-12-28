@@ -90,6 +90,7 @@ func fill(t *testing.T, remote, url string) (workspace.StreamReport, int, error)
 	t.Helper()
 	pod := newTestRunner(t, remote)
 	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format"), gitDir)
 	report, err := workspace.StreamCache(context.Background(), pod, workspace.CacheStream{
 		Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken,
 		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
@@ -105,7 +106,13 @@ func checkedLine(lines []string, dir, how string) bool {
 }
 
 func TestTheCacheChecksItsHistoryOnceAndVouchesForIt(t *testing.T) {
-	remote := newRemote(t)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) { cacheChecksItsHistoryOnce(t, format) })
+	}
+}
+
+func cacheChecksItsHistoryOnce(t *testing.T, format string) {
+	remote := newRemoteIn(t, format)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	log := &syncLog{}
@@ -366,6 +373,33 @@ func TestALeftHistoryCheckIsRemovedUnderTheRootAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(theirs); err != nil {
 		t.Errorf("the check left beside the root at %s is gone: %v", theirs, err)
+	}
+}
+
+func TestARecordReadBackNamesTheHashSizeOfAFormat(t *testing.T) {
+	t.Parallel()
+	record := func(size, tipDigits int) verifiedHistory {
+		return verifiedHistory{
+			Digest:   "sha256:" + strings.Repeat("c", 64),
+			HashSize: size,
+			Packs:    []string{"objects/pack/pack-" + strings.Repeat("a", 2*size) + ".pack " + strings.Repeat("d", 2*size)},
+			Tips:     []string{strings.Repeat("e", tipDigits)},
+		}
+	}
+	for _, row := range []struct{ size, tipDigits int }{{20, 40}, {32, 64}} {
+		if err := record(row.size, row.tipDigits).check(); err != nil {
+			t.Errorf("a record of %d-byte names with a %d-digit tip: %v, want it read", row.size, row.tipDigits, err)
+		}
+	}
+	for _, size := range []int{0, 19, 21, 31, 33, 64} {
+		if err := record(size, 2*size).check(); err == nil || !strings.Contains(err.Error(), "hash size") {
+			t.Errorf("a record of %d-byte names: %v, want its hash size refused", size, err)
+		}
+	}
+	for _, row := range []struct{ size, tipDigits int }{{20, 64}, {32, 40}} {
+		if err := record(row.size, row.tipDigits).check(); err == nil || !strings.Contains(err.Error(), "tip") {
+			t.Errorf("a record of %d-byte names with a %d-digit tip: %v, want the tip refused", row.size, row.tipDigits, err)
+		}
 	}
 }
 

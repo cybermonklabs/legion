@@ -8,7 +8,7 @@
   an OpenAI `finish_reason: content_filter` with no fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the issue for nobody;
   an HTTP 400 fails the tester's claim without holding the issue, and the architect is told when automatic restarts stop.
   The built `legion claims stop`, `legion claims retry --fresh-session` and `legion claims list` drive and read the planner's and tester's claims against the same daemon.
-  Needs Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later.
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.44 or later.
   It needs no cluster or tmux.
 
 ```sh
@@ -18,7 +18,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 dispatch://INFRA-956's live proof that a turn ending in a provider error keeps the worker's task (its R2) and that the operator restarts the claims such turns leave (its R3), with real agents rather than a fake runtime.
-It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, Bun with the checkout's dependencies, and `python3`.
+It runs on Linux with `go`, `git`, `jj` 0.44 or later, `awk`, `tar`, Bun with the checkout's dependencies, and `python3`.
 It needs no Docker or cluster.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable:
 the proof launches real agents and guesses no build, and in a Legion worker pod that binary is the fleet's build rather than the branch's fetch, which the driver prints.

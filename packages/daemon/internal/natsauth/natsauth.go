@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsurl"
 
@@ -144,10 +145,8 @@ func unreadableURL(urls []string) error {
 	return nil
 }
 
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 func ConnectionName(name, revision string) string {
-	if !fullCommit.MatchString(revision) {
+	if !commitid.Valid(revision) {
 		return name
 	}
 	return name + " legion@" + revision

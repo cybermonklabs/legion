@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/sjawhar/envoy/commitid"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -97,7 +98,7 @@ func newPlanner(git Git, in Input, opts Options) (*planner, error) {
 		if landed.Number <= 0 || landed.Head == "" {
 			return nil, refuse("cleangroups: landed pull request #%d needs a positive number and a head", landed.Number)
 		}
-		if !objectID(landed.Commit) {
+		if !commitid.Valid(landed.Commit) {
 			return nil, refuse("cleangroups: #%d's squash commit %q is not a whole commit ID", landed.Number, landed.Commit)
 		}
 		if _, ok := p.landed[landed.Number]; ok {

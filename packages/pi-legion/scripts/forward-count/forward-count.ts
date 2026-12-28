@@ -9,6 +9,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "@legion/contracts";
+import { COMMIT_ID_HEX } from "@legion/contracts/commit-id";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import {
   mapLimit,
@@ -296,6 +297,7 @@ function simpleCommand(command: string): string[] | null {
   return words.length === 0 ? null : words;
 }
 
+const MATCH_HEAD_COMMIT = new RegExp(`--match-head-commit[= ]+(${COMMIT_ID_HEX})`);
 function githubRead(
   entry: TranscriptEntry,
   apiHosts: string[]
@@ -311,7 +313,7 @@ function githubRead(
     const after = words.slice(1);
     if (after[0] === "api") return { place: "gh api", merge: null };
     if (after[0] === "pr" && after[1] === "merge") {
-      const head = /--match-head-commit[= ]+([0-9a-f]{40})/.exec(command)?.[1] ?? null;
+      const head = MATCH_HEAD_COMMIT.exec(command)?.[1] ?? null;
       return { place: "gh pr merge --match-head-commit", merge: head };
     }
     if (after[0] === "pr" && after[1] !== undefined)
@@ -326,6 +328,8 @@ function githubRead(
   return null;
 }
 
+const HEAD_REF_OID = new RegExp(String.raw`"headRefOid"\s*:\s*"(${COMMIT_ID_HEX})"`);
+const HEAD_SHA = new RegExp(String.raw`"head"\s*:\s*\{[^}]*"sha"\s*:\s*"(${COMMIT_ID_HEX})"`);
 function answerOfPayload(text: string): { value: AnswerValue; head: string | null } | null {
   const mergeable = /"mergeable"\s*:\s*"?(MERGEABLE|CONFLICTING|UNKNOWN|true|false|null)"?/i.exec(
     text
@@ -334,10 +338,7 @@ function answerOfPayload(text: string): { value: AnswerValue; head: string | nul
     /"mergeStateStatus"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1] ??
     /"mergeable_state"\s*:\s*"([A-Za-z_]+)"/.exec(text)?.[1];
   if (mergeable === undefined && status === undefined) return null;
-  const head =
-    /"headRefOid"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    /"head"\s*:\s*\{[^}]*"sha"\s*:\s*"([0-9a-f]{40})"/.exec(text)?.[1] ??
-    null;
+  const head = HEAD_REF_OID.exec(text)?.[1] ?? HEAD_SHA.exec(text)?.[1] ?? null;
   const state = (status ?? "").toUpperCase();
   const merge = (mergeable ?? "").toUpperCase();
   const blocked =
@@ -1505,6 +1506,7 @@ function pullRequestOf(
   return found;
 }
 
+const HANDOFF_HEAD = new RegExp(String.raw`"head"\s*:\s*"(${COMMIT_ID_HEX})"`);
 export async function headOf(
   dispatch: DispatchReader,
   github: Pick<GitHub, "rest" | "graphql">,
@@ -1515,7 +1517,7 @@ export async function headOf(
   if (record.report !== null && record.report !== "") {
     try {
       const handoff = await dispatch.get<{ body: string }>(`/api/v1/handoffs/${record.report}`);
-      const head = /"head"\s*:\s*"([0-9a-f]{40})"/.exec(handoff.body)?.[1];
+      const head = HANDOFF_HEAD.exec(handoff.body)?.[1];
       if (head !== undefined) return head;
     } catch {}
   }

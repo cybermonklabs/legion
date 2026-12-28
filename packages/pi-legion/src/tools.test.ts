@@ -561,6 +561,10 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       { head: sha256Head.slice(0, 63) },
       "assign_review's head is the pull request's whole head commit",
     ],
+    [
+      { head: sha256Head.toUpperCase() },
+      "assign_review's head is the pull request's whole head commit",
+    ],
     [{ repo: " " }, "assign_review requires repo"],
   ] as const) {
     await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({

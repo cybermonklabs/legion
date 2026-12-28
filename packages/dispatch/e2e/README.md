@@ -177,7 +177,7 @@ the shared-corpus guard of `e2e/corpus-guard.ts` that the visual rows use too): 
 sends over HTTP, a document socket or the live socket is stopped before it reaches the seed, and
 fails the row. `e2e/accessibility.e2e.ts` deals its reading rows into four such blocks, one for
 each worker of its target. Each row of these two kinds opens a browser context of its own.
-`e2e/task-form.e2e.ts`'s rows are four groups, as its section below says.
+`e2e/task-form.e2e.ts` shares its reset and pages within each reading subset, as its section below says.
 
 Run the local harness with its isolated database available:
 
@@ -201,7 +201,10 @@ checkout deletes the first one's: give each of two runs that share a checkout it
 hook, the API's version and block reads, current and past task counts, real quote edits, bodies,
 the live editor's plain-text paste and `setMarkdown`, and read-only drawing.
 The tree assertions, browser reads, stored reads and evidence helpers live under `e2e/task-form/`.
-Its rows run in four groups, one for each Playwright worker: a group's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two pages, each in a signed-in context of its own, which the group's first row that reads a page opens from its own `browser`, so that row's time holds the load.
+Its four modulo-four row sequences are divided into consecutive subsets of at most two rows, with separate boundaries for the named long readings.
+A subset's rows run in order in one worker, on one database its `beforeAll` empties once, and read the browser in two lazily opened, signed-in contexts that its `afterAll` closes.
+The staged pull-request case keeps its own reset and cleanup.
+The spec's Bazel targets distribute whole subsets through the existing split-spec reporter; they never divide a subset between targets.
 Each row's fixture is an issue of its own: the row loads it into the priority page's Description with `setMarkdown` from the priority's own text, and opens its version and its paste issue in the issue page by in-app navigation.
 The DisplayVersion record's `display_version.tree` is read from the version editor's DOM, including each task's child blocks in order.
 Run it against one head-built server and web app in Chromium, after the contracts and web builds:
@@ -639,6 +642,10 @@ Outside Bazel, where the pair lacks a witness in either direction, the retention
 The tool prints the pair's verdict and builds candidate public releases from newest to oldest with `build-dispatch-build.sh`.
 It stops when `gh` cannot establish whether a candidate is public.
 Its last line is the selected build directory, or empty when the supplied pair already qualifies.
+
+The walk uses each page build's emitted assets to choose its Delivery behavior.
+A build with `DeliveryPage` must draw its historical chart in the seeded window; a build without it must follow its redirect to the Inbox.
+A separately emitted `PRList` also requires its List interaction and two seeded PR rows.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.

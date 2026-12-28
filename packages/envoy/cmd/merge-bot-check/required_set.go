@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -639,8 +639,16 @@ func recordRequiredSetProtection(ctx context.Context, c *apiClient, repo, branch
 	return append(recorded, '}'), nil
 }
 
-func gitBlobSHA(text string) string {
-	h := sha1.New()
+func gitBlobSHA(text, sha string) (string, error) {
+	format, ok := commitid.FormatOf(sha)
+	if !ok {
+		return "", fmt.Errorf("sha %q, which is no object id: an object id has %s", sha, commitid.Words)
+	}
+	return blobID(format, text), nil
+}
+
+func blobID(format commitid.Format, text string) string {
+	h := format.Hash()()
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(text))
 	_, _ = io.WriteString(h, text)
 	return hex.EncodeToString(h.Sum(nil))

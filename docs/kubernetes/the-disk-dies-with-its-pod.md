@@ -305,6 +305,7 @@ A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/pres
 So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`:
 one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
 It does so again for each commit the next read lists that `origin` names, while the read has room for more heads.
+Where the `ls-refs` request fails, the daemon reads `origin`'s capability advertisement, and sends the request again in the object format it names when that is not SHA-1: `origin` answers a request that names no format with nothing for a SHA-256 repository.
 The merged heads and the origin tips the daemon excludes share the request's limit of 100 heads.
 If a bulk tag fetch keeps a pod past that limit, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.

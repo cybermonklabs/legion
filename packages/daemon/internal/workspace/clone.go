@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -29,6 +30,8 @@ var CloneBound = CloneTimeout
 func init() {
 	programbound.Register(&CloneBound)
 }
+
+const formatReadBound = time.Minute
 
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
@@ -258,7 +261,7 @@ func CacheEntry(name string, dir bool) bool {
 	return false
 }
 
-var packFile = regexp.MustCompile(`^pack-([0-9a-f]{40}|[0-9a-f]{64})\.(pack|idx)$`)
+var packFile = regexp.MustCompile(`^pack-(` + commitid.Hex + `)\.(pack|idx)$`)
 
 func GitHubURL(repository ghrepo.Repository) string {
 	return "https://github.com/" + repository.String()
@@ -306,7 +309,7 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		if err := issuePodClone(ctx, run, steps, temporary, source); err != nil {
 			return err
 		}
-	} else if err := steps.run(ctx, run, []string{"jj", "git", "clone", remote, temporary}, source.env); err != nil {
+	} else if err := steps.clone(ctx, run, remote, temporary); err != nil {
 		return err
 	}
 	complete, err := pathExists(filepath.Join(temporary, ".jj"))
@@ -502,6 +505,12 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
+func issuePodFetch(source remote) (FetchRequest, *fetchCredential) {
+	issue := source.issue
+	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	return request, newFetchCredential(source, issue.token)
+}
+
 func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {
 	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
 		return false, err
@@ -527,12 +536,6 @@ func movedRemoteRefs(before, after map[string]string) int {
 		}
 	}
 	return moved
-}
-
-func issuePodFetch(source remote) (FetchRequest, *fetchCredential) {
-	issue := source.issue
-	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
-	return request, newFetchCredential(source, issue.token)
 }
 
 func issuePodDefaults(ctx context.Context, run Runner, request FetchRequest, gitDir, recordedDefault string, held *fetchCredential, deadline time.Time) ([]string, error) {
@@ -656,14 +659,66 @@ func (s cloneSteps) run(ctx context.Context, run Runner, argv, env []string) err
 }
 
 func (s cloneSteps) runIn(ctx context.Context, run Runner, dir string, argv, env []string) error {
+	_, err := s.output(ctx, run, dir, argv, env)
+	return err
+}
+
+func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, env []string) (Result, error) {
 	left, err := remaining(s.clock, s.deadline, "shared clone's", s.bound, strings.Join(argv, " "))
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, left)
 	result.Stderr = s.credential.scrub(result.Stderr)
-	_, err = checkedResult(argv, result, err)
-	return err
+	return checkedResult(argv, result, err)
+}
+
+func (s cloneSteps) within(bound time.Duration) cloneSteps {
+	if deadline := s.clock.Now().Add(bound); deadline.Before(s.deadline) {
+		s.deadline, s.bound = deadline, bound
+	}
+	return s
+}
+
+func (s cloneSteps) clone(ctx context.Context, run Runner, url, temporary string) error {
+	clone := func(objectHash ...string) error {
+		return s.run(ctx, run, slices.Concat([]string{"jj", "git", "clone"}, objectHash, []string{url, temporary}), s.credential.env)
+	}
+	first := clone()
+	if first == nil || ctx.Err() != nil {
+		return first
+	}
+	if err := rolefile.RemoveTree(temporary); err != nil {
+		return errors.Join(first, fmt.Errorf("empty the temporary clone directory: %w", err))
+	}
+	if err := os.Mkdir(temporary, 0o700); err != nil {
+		return errors.Join(first, fmt.Errorf("empty the temporary clone directory: %w", err))
+	}
+	listing, err := s.within(formatReadBound).listRemote(ctx, run, temporary, url)
+	if err != nil {
+		return errors.Join(first, err)
+	}
+	objectHash := listing.objectHashArgs()
+	if len(objectHash) == 0 {
+		return first
+	}
+	if err := clone(objectHash...); err != nil {
+		return errors.Join(first, err)
+	}
+	return nil
+}
+
+func (s cloneSteps) listRemote(ctx context.Context, run Runner, empty, url string) (remoteListing, error) {
+	env := merge(s.credential.env, []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(empty)})
+	listed, err := s.output(ctx, run, empty, slices.Concat(isolatedGit, []string{"ls-remote", "--symref", url, "HEAD"}), env)
+	if err != nil {
+		return remoteListing{}, err
+	}
+	listing, err := parseRemoteListing(listed.Stdout)
+	if err != nil {
+		return remoteListing{}, fmt.Errorf("read the object format of %s: %w", url, err)
+	}
+	return listing, nil
 }
 
 func pathExists(path string) (bool, error) {

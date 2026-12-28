@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { COMMIT_ID } from "./commit-id";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
 import { goBlankPattern } from "./go-blank";
 import { lazySchema } from "./lazy-schema";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
@@ -2079,7 +2079,7 @@ export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
           .strictObject({
             repo: nonEmptyString,
             number: z.number().int().positive(),
-            mergeCommit: z.string().regex(COMMIT_ID_PATTERN),
+            mergeCommit: z.string().regex(COMMIT_ID),
           })
           .optional(),
       })
@@ -2108,7 +2108,7 @@ export const LegionHandoffCompleteRequest = /* @__PURE__ */ lazySchema(
         (request) =>
           request.mergedPullRequest === undefined ||
           (request.commit !== undefined &&
-            COMMIT_ID_PATTERN.test(request.commit) &&
+            COMMIT_ID.test(request.commit) &&
             request.verdict === "" &&
             request.report === undefined &&
             request.checkOpenedAt === undefined &&
@@ -2130,7 +2130,7 @@ export const LegionReviewSubmitRequest = /* @__PURE__ */ lazySchema(
       .strictObject({
         grantId: nonEmptyString,
         event: z.enum(LEGION_REVIEW_EVENTS),
-        head: z.string().regex(COMMIT_ID_PATTERN).optional(),
+        head: z.string().regex(COMMIT_ID).optional(),
         body: z.string(),
         comments: z
           .array(
@@ -2365,7 +2365,7 @@ export const LegionReviewAssignRequest = /* @__PURE__ */ lazySchema(
       issue: nonEmptyString,
       repo: nonEmptyString,
       pullRequest: z.number().int().positive(),
-      head: z.string().regex(COMMIT_ID_PATTERN),
+      head: z.string().regex(COMMIT_ID),
     })
 );
 

@@ -283,3 +283,37 @@ func TestAnIncompleteReviewAssignmentIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// An assignment of a pull request in a SHA-256 repository names its head in 64 digits, and the
+// store writes it and reads it back as it does a SHA-1 repository's 40. A head one digit short of
+// that format or one past it is no full commit id, so the write refuses it before anything is
+// written, and the assignment standing stays.
+func TestAReviewAssignmentAtASHA256HeadIsStored(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-301")
+	head := strings.Repeat("0123456789abcdef", 4)
+	assigned := reviewAssignmentFixture(issue.Key, 42, head)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, records.PutReviewAssignment(ctx, tx, assigned))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, assigned) {
+			t.Fatalf("the assignment of %s at a SHA-256 head = %+v, want %+v", issue.Key, got, assigned)
+		}
+	})
+	for _, malformed := range []string{head[:63], head + "0"} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := records.PutReviewAssignment(ctx, tx, reviewAssignmentFixture(issue.Key, 43, malformed)); err == nil {
+				t.Fatalf("an assignment at a head of %d digits = nil error, want a refusal", len(malformed))
+			}
+		})
+		inTx(t, st, func(tx pgx.Tx) {
+			if got := readReviewAssignment(t, records, tx, issue.Key); got == nil || !reflect.DeepEqual(*got, assigned) {
+				t.Fatalf("the assignment of %s after one at a head of %d digits = %+v, want the one standing, %+v", issue.Key, len(malformed), got, assigned)
+			}
+		})
+	}
+}

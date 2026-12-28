@@ -14,10 +14,11 @@ body: |-
   update round, which that wait opens, and starts in the replacement; a review at a 40-digit head
   still starts in such a pod. The daemon reads a pod shim's workspace answer (workspace-work-result)
   at 64-digit commit ids, from an older shim as from a current one, and the shim reads a SHA-256
-  workspace's side heads, so the update round over a SHA-256 repository's pod reads its workspace;
-  the merged heads the daemon sends stay 40 digits. `legion tree-waits` reads a selected pull
-  request whose head is 64 digits, where it called the pull request unverified. Any other length
-  and upper case are still refused.
+  workspace's side heads, so the update round over a SHA-256 repository's pod reads its workspace.
+  The workspace-work frame also takes merged heads of either format, including origin-held commits.
+  With `commit-id-formats`, the issue-record merged-head query includes 64-digit heads too.
+  `legion tree-waits` reads a selected pull request whose head is 64 digits, where it called the
+  pull request unverified. Any other length and upper case are still refused.
 time: 2026-12-24T20:30:49Z
 custom:
   Issue: INFRA-9191

@@ -16,21 +16,26 @@ func TestAReviewerWaitingAtA64DigitHeadOpensTheRoundOfAPodBelowTheSHA256ReviewHe
 	t.Parallel()
 	entry := api.DaemonAPISHA256ReviewHeads()
 	for _, tc := range []struct {
-		name   string
-		made   sandbox.PodContract
-		digits int
-		waits  bool
+		name  string
+		made  sandbox.PodContract
+		head  string
+		waits bool
 	}{
-		{name: "a 64-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 64, waits: true},
-		{name: "a 64-digit head and a pod recording no maker", made: madeWithNoRecord, digits: 64, waits: true},
-		{name: "a 40-digit head and a pod made below the entry", made: madeAt(entry - 1), digits: 40},
-		{name: "a 64-digit head and a pod made at the entry", made: madeAt(entry), digits: 64},
+		{name: "a 64-digit head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("c", 64), waits: true},
+		{name: "a 64-digit head and a pod recording no maker", made: madeWithNoRecord, head: strings.Repeat("c", 64), waits: true},
+		{name: "a 40-digit head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("c", 40)},
+		{name: "a 64-digit head and a pod made at the entry", made: madeAt(entry), head: strings.Repeat("c", 64)},
+		{name: "an empty head and a pod made below the entry", made: madeAt(entry - 1)},
+		{name: "a 63-digit head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("c", 63)},
+		{name: "a 65-digit head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("c", 65)},
+		{name: "an uppercase 64-digit head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("C", 64)},
+		{name: "a nonhex 64-character head and a pod made below the entry", made: madeAt(entry - 1), head: strings.Repeat("g", 64)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}})
 			waiting := waitingOn(t, claim.RoleReviewer, podUpdatePod, "", true)
-			waiting.ReviewLaunchHead, waiting.AwaitsPodSince = strings.Repeat("c", tc.digits), podUpdateStart
+			waiting.ReviewLaunchHead, waiting.AwaitsPodSince = tc.head, podUpdateStart
 			rig.rt.ScriptPodDrift(waiting.Token)
 			s, rt := rig.s, rig.s.runtime
 			group := []supervise.Claim{waiting}
