@@ -358,7 +358,8 @@ the grant holds them first because a listener keeps the grant it connected with 
 reconnects, so every hub renders them before a listener that sends them connects.
 
 After the session consumers' calls, in `ListenerPermissions`, `ListenerHostPermissions` and
-`WebhookListenerHostPermissions`, and at the end of `DispatchPermissions`' publish list, comes the
+`WebhookListenerHostPermissions`, and just before the control store's reads in
+`DispatchPermissions`' publish list, comes the
 read of a page of the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
 (`bus.StreamConsumerNamesSubject`), the one stream's alone.
 A listener's start that moves the role lanes off a stream an older listener created with them lists the stream's consumers with it, page by page, before it reads each listed consumer and updates each whose one filter is `notifications.>`; a grant without it refuses that start at its first page.
@@ -750,7 +751,8 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci-receipts` on them, which the topology declares and Dispatch only binds; no delete of any
 of these CI durables; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
-calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+calls for `envoy_webhook_redelivery`; the info of ClickHouse's durable, `clickhouse-notifications`;
+publication of every session's agent-stream control subject;
 subscription to every session's agent-stream frames; publication and subscription on
 `dispatch.rooms.>` for document-room messages and their replies under the same prefix; the read of
 the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`; and, last, the control
