@@ -109,12 +109,8 @@ func (s stagingRead) Staging(context.Context, string, uuid.UUID) (mergebot.Stagi
 	return mergebot.Staging{}, false, s.err
 }
 
-// GitHub's auto-merge merged #2 on the bot's success post, whose answer was lost, so the landing
-// made no merge call for it. The sweep after the landing stops finds the merge done, counts it as
-// the bot's own (found_done), and then reads the staging for the run #2's trailers should name. Its
-// squash commit holds no trailer, so the bot says so at Info. The read comes after the
-// confirmation: a read that fails, or a staging the store no longer holds, confirms the merge all
-// the same, and the bot logs once that it could not judge the trailers, with no line per layer.
+// The sweep can see an auto-merge after the success post's answer was lost.
+// Missing trailers or an unreadable staging never give it authority to confirm.
 func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 	for _, read := range []string{"read", "read fails", "staging gone"} {
 		t.Run(read, func(t *testing.T) {
@@ -147,25 +143,27 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 			}
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			r.step(t)
-			want := []string{"success_posted confirmed=true #1@head-1=squash-1-of-1", "found_done confirmed=true #2@head-2=squash-2-of-2"}
+			want := []string{"success_posted confirmed=true #1@head-1=squash-1-of-1", "failure_posted confirmed=false #2@head-2=squash-2-of-2"}
+			if read == "read fails" {
+				want[1] = "merge confirmed=false #2@head-2="
+				if !strings.Contains(r.logs.String(), "staging read failed") {
+					t.Fatalf("the sweep did not report the staging read error: %s", r.logs.String())
+				}
+			} else {
+				actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+				if err != nil || len(actions) != 2 {
+					t.Fatalf("read the actions after the sweep: %+v %v", actions, err)
+				}
+				reason := noTrailers
+				if read == "staging gone" {
+					reason = "for the merge's trailers is missing"
+				}
+				if !strings.Contains(actions[1].Refused, reason) {
+					t.Fatalf("the refusal %q does not name %q", actions[1].Refused, reason)
+				}
+			}
 			if got := journal(t, r); !slices.Equal(got, want) {
 				t.Fatalf("journal after the sweep =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-			}
-			logs := r.logs.String()
-			unjudged := logLines(logs, `msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged, since its staging's run is unknown"`, ` layers=[2]`)
-			switch read {
-			case "read":
-				if lines := logLines(logs, noTrailers); len(lines) != 1 || len(logLines(lines[0], "level=INFO", "number=2", "head=head-2", "commit=squash-2-of-2")) != 1 || len(unjudged) != 0 {
-					t.Fatalf("want one Info line saying #2 landed with no trailer; logs:\n%s", logs)
-				}
-			case "read fails":
-				if len(logLines(logs, noTrailers)) != 0 || len(unjudged) != 1 || len(logLines(unjudged[0], "level=WARN", `error="staging read failed"`)) != 1 {
-					t.Fatalf("want one Warn line naming the read's error, and no line per layer; logs:\n%s", logs)
-				}
-			case "staging gone":
-				if len(logLines(logs, noTrailers)) != 0 || len(unjudged) != 1 || len(logLines(unjudged[0], "level=INFO")) != 1 {
-					t.Fatalf("want one Info line saying the run is unknown, and no line per layer; logs:\n%s", logs)
-				}
 			}
 		})
 	}

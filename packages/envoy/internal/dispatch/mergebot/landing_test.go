@@ -231,6 +231,15 @@ func (g *landingGitHub) mergeOutside(number int) {
 	g.apply(number)
 }
 
+func (g *landingGitHub) applyLostSquash(number int, message string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	sha := g.apply(number)
+	commit := g.commits[sha]
+	commit.Message += "\n\n" + message
+	g.commits[sha] = commit
+}
+
 func (g *landingGitHub) posts() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1007,7 +1016,7 @@ func TestMergeBotReadsStackTrailersAfterTheirSquashesLand(t *testing.T) {
 }
 
 func TestMergeBotRejectsAStackWithUnequalMemberTrailers(t *testing.T) {
-	for _, fault := range []string{"missing_member", "extra_member", "reordered_members"} {
+	for _, fault := range []string{"missing_member", "extra_member", "extra_member_before_run", "reordered_members"} {
 		t.Run(fault, func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
 			g.stackMessage = func(number int, message string) string {
@@ -1017,6 +1026,8 @@ func TestMergeBotRejectsAStackWithUnequalMemberTrailers(t *testing.T) {
 					return strings.Join([]string{lines[0], lines[number-1]}, "\n")
 				case "extra_member":
 					return message + "\nTrain-Member: #4 head-4"
+				case "extra_member_before_run":
+					return "Train-Member: #4 head-4\n" + message
 				default:
 					return strings.Join([]string{lines[0], lines[2], lines[1]}, "\n")
 				}

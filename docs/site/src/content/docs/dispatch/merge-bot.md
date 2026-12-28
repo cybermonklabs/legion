@@ -696,16 +696,12 @@ each unit not merged yet it:
    top layer, squashed and pinned the same way, with no `merge_action`. The shared commit message
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
-   at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
-   on the expected base, it reads the trailer list on each layer's squash. The run must name
-   the staging's run, and the list must name that layer at its tested head. The bot logs
-   `a pull request landed with no Train-Run or Train-Member trailer` at Info when the pair is
-   missing or invalid, including merges GitHub's auto-merge made on the bot's post. A later
-   sweep or rollback confirms such a merge first, then reads its staging for the run. Where
-   that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
-   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
-   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
-   repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
+   at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
+   bot reads each layer's squash message. Its run must name the staging's run, and its member
+   lines must match the unit's full list at the tested heads, in stack order. A missing, extra
+   or reordered line keeps the squash unconfirmed and stops the landing. The same check applies
+   after a restart and during rollback, including a squash GitHub auto-merged on the check post.
+   A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
    `stack_not_proven`, before any post on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
@@ -713,6 +709,7 @@ The merges carry that grant's placeholder, and the check posts carry the grant o
 merged, the default branch's head must still be the commit of that merge, and its root tree must
 equal the tree the staging tested; the staging then ends as landed. Any other head or tree stops
 the landing, and a different tree also logs an error.
+On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 
 ### Before the cutover, and stagings another mode started
 
@@ -827,6 +824,12 @@ The build-service tester journals each Job's run token and output prefix before 
 After that same Job completes, the tester reads the manifest and result objects under the submitted prefix.
 It checks the objects' generations and digests and reads the build verdict from those results.
 A failed manager Job yields a lost run.
+Set `remote_cache` in the build tester's settings to the Bazel cache URL. The native and Arm
+builder scripts read it and upload local results. Where Bazel authenticates directly, set
+`cache_credential_helper` to its credential-helper argument and supply the helper and its
+credential in the Job template. Where a Job connects to a cache proxy, the proxy can hold the
+credential. A Kata template's fixed entrypoint receives `MB_REMOTE_CACHE` and
+`MB_CACHE_CREDENTIAL_HELPER` and applies the same Bazel options.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its

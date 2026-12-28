@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// writeConfig writes a settings file with its Job template, edited by edit, and returns its path.
 func writeConfig(t *testing.T, edit func(map[string]any)) string {
 	t.Helper()
 	dir := t.TempDir()

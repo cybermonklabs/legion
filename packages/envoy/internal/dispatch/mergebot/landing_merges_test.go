@@ -69,7 +69,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 			}
 			delete(g.refuse, 1)
 			delete(g.failPostFor, "failure")
-			g.mergeOutside(1)
+			g.applyLostSquash(1, g.messages[0])
 			r.step(t)
 			if !landed(t, r) {
 				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))

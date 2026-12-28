@@ -1,4 +1,3 @@
-# The command exits nonzero if it cannot publish the results. Bazel's exit is in group.exit.
 set -euo pipefail
 export LC_ALL=C
 out=$RUNNER_TEMP/mb-out
@@ -10,8 +9,6 @@ mb_token() {
 		http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -er .access_token
 }
 
-# mb_put NAME FILE: stores FILE as gs://$MB_BUCKET/$MB_PREFIX$MB_JOB/NAME, create-only, and keeps
-# the generation of the upload's own answer and the SHA-256 of the bytes it sent.
 mb_put() {
 	local name=$1 file=$2 object answer generation digest token size
 	object=$MB_PREFIX$MB_JOB/$name
@@ -26,7 +23,6 @@ mb_put() {
 		'{name: $name, generation: $generation, size: $size, sha256: $sha256}' >>"$out/objects.jsonl"
 }
 
-# The manifest is the last result object published.
 mb_manifest() {
 	jq -n --arg commit "$MB_COMMIT" --arg targets "$(cat "$out/targets.sha256")" --slurpfile objects "$out/objects.jsonl" \
 		'{commit: $commit, targets_sha256: $targets, objects: $objects}' >"$out/run-manifest.json"
@@ -75,7 +71,7 @@ bazel query --output=label_kind --query_file="$out/selected.query" >"$out/label-
 awk '$1 != "test_suite"' "$out/label-kinds.selected" >"$out/label-kinds.all"
 awk '$1 == "test_suite" { print $NF, "test_suite" }' "$out/label-kinds.selected" >"$out/dropped"
 awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.selected" "$out/label-kinds.every" >>"$out/dropped"
-compatible() { # FILE OPTION...: the labels of FILE's label_kind lines that the platform can build
+compatible() {
 	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
 	[[ -s $1 ]] || return 0
 	bazel cquery "${bazel_args[@]}" "${@:2}" --query_file="$1.cquery" --output=starlark \
@@ -91,7 +87,5 @@ sort -u -o "$out/dropped" "$out/dropped"
 awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
 awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
 sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"
-# The split: the sorted native labels, the ith to part i mod MB_PARTS, from 1; the Arm labels to
-# part MB_PARTS + 1.
 sort -u "$out/native" | awk -v parts="$MB_PARTS" '{ print (NR - 1) % parts + 1, $0 }' >"$out/split"
 sort -u "$out/arm" | awk -v part="$((MB_PARTS + 1))" '{ print part, $0 }' >>"$out/split"

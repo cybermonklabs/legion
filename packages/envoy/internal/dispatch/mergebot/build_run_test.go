@@ -1082,7 +1082,6 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	if got, err := b.newStagingTester(); !errors.Is(err, errBuildTesterMissing) {
 		t.Fatalf("the tester of a new staging is %q (%v), want a refusal", got, err)
 	}
-	// The stand-in store panics on any call: the refusal comes before the staging's reads.
 	moved, err := b.startStaging(context.Background(), "acme/widgets", &outcomeState{})
 	if moved || !errors.Is(err, errBuildTesterMissing) {
 		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)

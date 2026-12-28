@@ -216,16 +216,16 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 
 type lostStackAnswer struct {
 	*landingGitHub
-	afterLower func()
+	afterLower func(message string)
 }
 
 func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
 	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows); err != nil {
 		return "", err
 	}
-	g.mergeOutside(2)
+	g.applyLostSquash(2, message)
 	if g.afterLower != nil {
-		g.afterLower()
+		g.afterLower(message)
 	}
 	return "", fmt.Errorf("merge-async's 202 answer was lost")
 }
@@ -311,7 +311,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
 			holdNewStagings(r)
-			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func() {
+			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func(message string) {
 				switch change {
 				case "parent":
 					g.pushMain()
@@ -320,7 +320,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 					g.pulls[3].head = "new-head-3"
 					g.mu.Unlock()
 				}
-				g.mergeOutside(3)
+				g.applyLostSquash(3, message)
 			}}
 			r.step(t)
 			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
@@ -594,7 +594,8 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 					t.Fatal(err)
 				}
 				g.checks["head-1"], g.checks["head-2"] = "success", "success"
-				g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
+				message := fmt.Sprintf("Train-Run: build:%s/%d\nTrain-Member: #1 head-1\nTrain-Member: #2 head-2", staging.ID, staging.Pushes[0].N)
+				g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending, message: message}
 				g.checks["head-4"] = "success"
 				g.pending = 4
 				r.step(t)

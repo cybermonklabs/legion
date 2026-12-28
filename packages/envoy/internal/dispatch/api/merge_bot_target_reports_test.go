@@ -59,7 +59,7 @@ func sendTargetReportPush(t *testing.T, db *store.Store, s mergebot.Staging, pus
 	}
 }
 
-func targetReportMessages(t *testing.T, s mergebot.Staging, push int, missing bool) (string, []contracts.Envelope) {
+func targetReportMessages(t *testing.T, s mergebot.Staging, push int, missing, completeFirstChunk bool) (string, []contracts.Envelope) {
 	t.Helper()
 	run := fmt.Sprintf("%s/%d", s.ID, push)
 	result, cases := "PASSED", `[{"name":"pkg.Example.ok","status":"PASSED"}]`
@@ -68,9 +68,13 @@ func targetReportMessages(t *testing.T, s mergebot.Staging, push int, missing bo
 	}
 	body := []byte(fmt.Sprintf(`{"run":%q,"commit":%q,"reports":[{"target":"//pkg:example_test","result":%q,"cached":false,"external":false,"missing_output":%t,"cases":%s,"members":[{"number":17,"head":%q}]}],"selection":{"commit":%q,"base":%q,"reached":["//pkg:example_test"],"universe":["//pkg:example_test"],"not_selected":[],"members":[{"number":17,"head":%q}]}}`,
 		run, s.SHA, result, missing, cases, s.Members[0].Head, s.SHA, s.BaseSHA, s.Members[0].Head))
+	middle := len(body) / 2
+	if completeFirstChunk {
+		middle = len(body)
+		body = append(body, '\n')
+	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(body))
 	topic := contracts.GithubCIRepairSubject("acme", "widgets")
-	middle := len(body) / 2
 	var out []contracts.Envelope
 	for index, chunk := range [][]byte{body[:middle], body[middle:]} {
 		data, err := json.Marshal(map[string]any{"run": run, "digest": digest, "index": index, "count": 2, "data": chunk})
@@ -108,7 +112,7 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false)
+	digest, items := targetReportMessages(t, s, 1, false, false)
 	var seq atomic.Uint64
 	applyCIEnvelopes(t, db.Pool, 1, &seq, items[1], items[0])
 	query := "repo=acme/widgets&commit=" + s.SHA
@@ -146,7 +150,7 @@ func TestPartialBuildTargetReportBatchProvesNoCheck(t *testing.T) {
 	t.Parallel()
 	_, db := newTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false)
+	digest, items := targetReportMessages(t, s, 1, false, true)
 	recordAcceptedTargetRun(t, db, s, 1, digest)
 	var seq atomic.Uint64
 	applyCIEnvelopes(t, db.Pool, 1, &seq, items[0])
@@ -163,7 +167,7 @@ func TestOtherRunBuildTargetReportBatchProvesNoCheck(t *testing.T) {
 	t.Parallel()
 	_, db := newTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, false)
+	digest, items := targetReportMessages(t, s, 1, false, false)
 	recordAcceptedTargetRun(t, db, s, 1, digest)
 	var seq atomic.Uint64
 	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
@@ -171,7 +175,7 @@ func TestOtherRunBuildTargetReportBatchProvesNoCheck(t *testing.T) {
 		t.Fatalf("the matching run gives selected=%t passed=%t; want both true", selected, passed)
 	}
 	sendTargetReportPush(t, db, s, 2, mergebot.PushRunsAgain)
-	otherDigest, _ := targetReportMessages(t, s, 2, false)
+	otherDigest, _ := targetReportMessages(t, s, 2, false, false)
 	recordAcceptedTargetRun(t, db, s, 2, otherDigest)
 	if selected, passed := proveStagingTargetFixture(t, db, s, 2, targetReportFixtureLabel, ""); selected || passed {
 		t.Fatalf("the other run gives selected=%t passed=%t; want neither", selected, passed)
@@ -182,7 +186,7 @@ func TestMissingBuildTargetReportOutputProvesNoCheck(t *testing.T) {
 	t.Parallel()
 	_, db := newTestHandlerWithStore(t)
 	s := stageForTargetReports(t, db)
-	digest, items := targetReportMessages(t, s, 1, true)
+	digest, items := targetReportMessages(t, s, 1, true, false)
 	recordAcceptedTargetRun(t, db, s, 1, digest)
 	var seq atomic.Uint64
 	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)

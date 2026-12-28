@@ -45,12 +45,8 @@ type Config struct {
 	LegacyWorker          json.RawMessage               `json:"worker"`
 	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
 	LegacyWorkers         json.RawMessage               `json:"workers"`
-	// GoogleServiceAccount, where set, is the account Dispatch impersonates from its application
-	// default credentials for every call of the tester; unset, the tester uses those credentials.
-	GoogleServiceAccount string `json:"google_service_account"`
-	// WorkloadAPIVersion is the manager's served version of Kueue's Workload API, v1beta2 where
-	// unset.
-	WorkloadAPIVersion string `json:"workload_api_version"`
+	GoogleServiceAccount  string                        `json:"google_service_account"`
+	WorkloadAPIVersion    string                        `json:"workload_api_version"`
 }
 
 // EndpointFile is one cluster's API server and the file of its certificate authority.
@@ -168,7 +164,6 @@ func (e EndpointFile) load(name string) (Endpoint, error) {
 
 // NewTester builds the manager client and Cloud Storage reader with Dispatch's Google identity.
 func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log *slog.Logger) (*mergebot.BuildTester, error) {
-	// GKE maps a Google identity to its RBAC subjects by the account's email.
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	tokens, err := google.DefaultTokenSource(ctx, scopes...)
 	if err != nil {

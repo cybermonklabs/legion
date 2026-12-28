@@ -447,9 +447,10 @@ func landTrailers(run string, members []Member) string {
 }
 
 func hasLandTrailers(message, run string, members ...Member) bool {
-	start := strings.LastIndex(message, "\nTrain-Run: ")
+	message = strings.TrimRight(message, "\n")
+	start := strings.LastIndex(message, "\n\n")
 	want := landTrailers(run, members)
-	return start >= 0 && want != "" && strings.TrimRight(message[start+1:], "\n") == want
+	return start >= 0 && want != "" && message[start+2:] == want
 }
 
 func landRun(s Staging) string {
@@ -808,8 +809,6 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
 		return err
 	}
-	// Settlement handles the members covered by a merge action. A later unit
-	// can still have no action when an earlier unit stops the landing.
 	attempted := make(map[int]bool, len(l.s.Members))
 	for _, a := range merges {
 		for _, layer := range a.Layers {
