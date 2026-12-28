@@ -15,6 +15,15 @@ import (
 
 const malformedEnvelope = "malformed_envelope"
 
+type wish struct {
+	number   int
+	open     bool
+	force    bool
+	seen     *uint64
+	seenRead bool
+	blind    bool
+}
+
 type holder struct {
 	s    *Session
 	role Role
@@ -27,14 +36,8 @@ type holder struct {
 
 	wanted   bool
 	wantedAt time.Time
-	wish     int
+	wish     wish
 	previous string
-	asked    bool
-	forced   bool
-	force    bool
-	seen     *uint64
-	seenRead bool
-	askBlind bool
 
 	link     *link
 	rightsAt time.Time
@@ -184,7 +187,7 @@ func (h *holder) step() (next time.Time) {
 		h.lost(nil)
 	}
 	if h.link != nil {
-		if h.askLoss && !h.force && h.losing == nil && !now.Before(h.freeAt()) {
+		if h.askLoss && !h.wish.force && h.losing == nil && !now.Before(h.freeAt()) {
 			if c := h.asking; c != nil && c.looks() {
 				c.stop()
 				h.asking = nil
@@ -219,7 +222,7 @@ func (h *holder) step() (next time.Time) {
 		for _, c := range h.sendable() {
 			sooner(h.due(c))
 		}
-		if h.askLoss && !h.force && h.losing == nil {
+		if h.askLoss && !h.wish.force && h.losing == nil {
 			sooner(h.freeAt())
 		}
 		if h.claimDue && h.wanted && !h.ending && (h.mayAsk() && h.releasing == 0 || now.Before(h.claimAt)) {
@@ -278,11 +281,11 @@ func (h *holder) nextAsk(now time.Time) *call {
 	case h.checkOwn:
 		h.checkOwn = false
 		return h.newAsk(routine)
-	case h.askBlind:
-		h.askBlind = false
+	case h.wish.blind:
+		h.wish.blind = false
 		return h.newAsk(afterBlind)
-	case h.wanted && h.force:
-		if !h.seenRead {
+	case h.wanted && h.wish.force:
+		if !h.wish.seenRead {
 			return h.newAsk(beforeForce)
 		}
 		return h.newClaim(beforeForce)
@@ -308,34 +311,47 @@ func (h *holder) standing() standing {
 	}
 }
 
-func (h *holder) react(v verdict) {
-	now := h.now()
+func (h *holder) react(c *call, v verdict) {
+	now, claims := h.now(), !h.wish.open || h.answers(c)
 	switch v.do {
 	case hold:
-		if v.epoch <= h.dead {
+		switch {
+		case v.epoch > h.dead:
+			h.hold(v.epoch, now)
+			if claims {
+				h.endWish(c)
+				h.claimDue = false
+			}
+		case claims:
 			h.heldTooLate(now)
-			return
 		}
-		h.hold(v.epoch, now)
 	case pend:
 		h.drop()
 		h.knowsHolder()
 		h.pending = true
-		h.claimSoon(now.Add(h.s.spread(doubled(h.s.times.Repeat, h.pends, h.s.times.ClaimMost))), routine)
-		h.pends++
+		h.endWish(c)
+		if claims {
+			h.claimSoon(now.Add(h.s.spread(doubled(h.s.times.Repeat, h.pends, h.s.times.ClaimMost))), routine)
+			h.pends++
+		}
 		h.tell(Word{Kind: WordPending})
 	case lose:
+		h.endWish(c)
 		h.lose(v.holder)
 	case forbid:
 		h.forbid(now)
 	case claimSoftly:
 		h.suspend()
 		h.askLoss = false
-		h.claimSoon(now, routine)
+		if claims {
+			h.claimSoon(now, routine)
+		}
 	case claimInTurn:
 		h.suspend()
 		h.askLoss = false
-		h.claimInTurn(now)
+		if claims {
+			h.claimInTurn(now)
+		}
 	case giveUp:
 		if v.epoch > h.dead {
 			h.giveUp(v.epoch, now)
@@ -354,26 +370,33 @@ func (h *holder) claimSoon(at time.Time, why purpose) {
 func (h *holder) heldTooLate(now time.Time) {
 	lost := !h.lossBy.IsZero()
 	h.askLoss = h.askLoss || lost
-	if h.asked || !lost {
+	if h.wish.open || !lost {
 		h.claimInTurn(now)
 	}
 }
 
 func (h *holder) knowsHolder() {
-	h.askLoss, h.lossBy = false, time.Time{}
-	h.asked, h.forced, h.force, h.seen, h.seenRead, h.askBlind = false, false, false, nil, false, false
-	h.pending = false
+	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
 	delete(h.silent, native.RoleCallVerbClaim)
+}
+
+func (h *holder) newWish(w wish) {
+	w.number = h.wish.number + 1
+	h.wish = w
+}
+
+func (h *holder) answers(c *call) bool {
+	return c.wish == h.wish.number && (c.verb == native.RoleCallVerbClaim || c.why == beforeForce || c.why == afterBlind)
+}
+
+func (h *holder) endWish(c *call) {
+	if h.answers(c) {
+		h.wish = wish{number: h.wish.number}
+	}
 }
 
 func (h *holder) hold(epoch uint64, now time.Time) {
 	h.knowsHolder()
-	h.claimDue = false
-	h.have(epoch, now)
-}
-
-func (h *holder) have(epoch uint64, now time.Time) {
-	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
 	h.previous, h.pends, h.forbidden = "", 0, false
 	delete(h.silent, native.RoleCallVerbRead)
 	if h.held && h.epoch == epoch && !h.leaseless {
@@ -472,9 +495,6 @@ func (h *holder) dropEnds() {
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
 	h.drop()
 	h.releaseEnds()
-	if !h.asked || !h.claimDue && !h.claims() {
-		h.knowsHolder()
-	}
 	h.lost(holder)
 }
 
@@ -483,7 +503,7 @@ func (h *holder) lost(holder *native.RoleLeaseHolder) {
 	if !h.wanted {
 		return
 	}
-	h.wanted = h.asked
+	h.wanted = h.wish.open
 	if !h.wanted {
 		h.claimDue, h.checkOwn = false, h.checkOwn || h.claimDue
 		clear(h.silent)
@@ -495,6 +515,7 @@ func (h *holder) forbid(now time.Time) {
 	held, epoch := h.held, h.epoch
 	h.drop()
 	h.knowsHolder()
+	h.newWish(wish{})
 	h.claimDue, h.forbidden, h.checkOwn = false, true, !held
 	if held {
 		h.release(epoch, now)
@@ -684,21 +705,12 @@ func (h *holder) claimed(byForce bool) {
 	if h.releasing == 0 {
 		h.releaseMode = native.RoleReleaseModeRelease
 	}
-	h.asked = true
-	open := h.claims()
-	if byForce || h.forced || open {
-		h.wish++
-		h.forced, h.force, h.seen, h.seenRead, h.askBlind = byForce, byForce, nil, false, false
-	}
+	h.newWish(wish{open: true, force: byForce})
 	if byForce {
 		return
 	}
 	if h.hasLease() && h.releasing == 0 {
 		h.tell(Word{Kind: WordHeld})
-		if !open {
-			h.asked = h.link == nil
-			return
-		}
 	}
 	h.claimSoon(now, routine)
 }
@@ -708,7 +720,7 @@ func (h *holder) claims() bool {
 }
 
 func (h *holder) released(mode string) {
-	h.wish++
+	h.newWish(wish{})
 	h.wanted, h.told, h.claimDue, h.checkOwn, h.releaseMode = false, "", false, false, mode
 	h.knowsHolder()
 	switch {
@@ -795,7 +807,7 @@ func (h *holder) connected(l *link, changed bool) {
 			h.askBlindly()
 		case changed:
 			h.asking = nil
-			h.askBlind = c.why == afterBlind
+			h.wish.blind = c.why == afterBlind && h.answers(c)
 			if c.looks() {
 				delete(h.silent, c.key)
 			}
@@ -813,10 +825,10 @@ func (h *holder) connected(l *link, changed bool) {
 		}
 	}
 	switch {
-	case h.ending || h.force || h.askBlind || h.claims():
+	case h.ending || h.wish.force || h.wish.blind || h.claims():
 	case !h.wanted || h.forbidden:
 		h.checkNow = h.checkNow || h.mayArrive()
-	case !h.lossBy.IsZero() && !h.asked:
+	case !h.lossBy.IsZero() && !h.wish.open:
 	case !h.claimDue || h.claimWhy != afterNoLease:
 		h.claimSoon(now, routine)
 	}

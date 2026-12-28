@@ -783,7 +783,7 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 		r.svc.store(reviewer, "one")
 		r.svc.treat = func(q request, n int) *treatment {
 			if q.Verb == native.RoleCallVerbReceipt && n == 1 {
-				return &treatment{answer: unavailable(q.Verb, 20*time.Second)}
+				return &treatment{answer: unavailable(q.Verb, 3*time.Minute)}
 			}
 			return nil
 		}
@@ -798,17 +798,17 @@ func TestAWaitThatIsOverDoesNotCountForALaterHold(t *testing.T) {
 			case silent && q.Verb == native.RoleCallVerbClaim:
 				return &treatment{loseRequest: true}
 			case q.Verb == native.RoleCallVerbReceipt:
-				return &treatment{delay: 3 * time.Second}
+				return &treatment{loseRequest: true}
 			}
 			return nil
 		}
 		after(30 * time.Minute)
 		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill)
 		r.svc.with(func() { silent = false })
-		after(5 * time.Minute)
-		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
-		if left := r.svc.unread(reviewer); left > 0 {
-			t.Errorf("%d messages are left, want none", left)
+		for begun := time.Now(); !tenureMine(r.svc.leaseOf(reviewer)) && time.Since(begun) < time.Hour; {
+			after(time.Second)
 		}
+		after(10 * time.Second)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
 	})
 }

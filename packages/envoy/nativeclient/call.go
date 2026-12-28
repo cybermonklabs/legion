@@ -159,9 +159,9 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbCatchup:
 		return c.stale
 	case native.RoleCallVerbClaim:
-		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish
+		return !h.wanted || h.forbidden || h.ending || c.wish != h.wish.number
 	case native.RoleCallVerbRead:
-		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
+		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.wish.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
 		return h.releasing != c.epoch || h.wanted && !h.forbidden && (h.ending || h.releasesOut == 0)
 	}
@@ -173,7 +173,7 @@ func (h *holder) claimIsDue() bool {
 }
 
 func (h *holder) outlived(c *call) bool {
-	return c.verb == native.RoleCallVerbRead && (c.why == afterLoss && h.lossBy.IsZero() || c.why == beforeForce && !h.force)
+	return c.verb == native.RoleCallVerbRead && (c.why == afterLoss && h.lossBy.IsZero() || c.why == beforeForce && (!h.wish.force || c.wish != h.wish.number))
 }
 
 func (h *holder) forget(c *call) {
@@ -195,8 +195,8 @@ func (h *holder) forget(c *call) {
 }
 
 func (h *holder) askBlindly() {
-	if h.force && h.seenRead {
-		h.force, h.seenRead, h.askBlind = false, false, true
+	if h.wish.force && h.wish.seenRead {
+		h.wish.force, h.wish.seenRead, h.wish.blind = false, false, true
 	}
 }
 
@@ -275,23 +275,11 @@ func (h *holder) decided(c *call, v verdict) {
 	if c.verb == native.RoleCallVerbClaim {
 		h.leaseGone = false
 	}
-	older := c.verb == native.RoleCallVerbClaim && c.wish != h.wish || h.force && c.why != beforeForce
-	switch {
-	case older && v.do == hold:
-		if v.epoch > h.dead {
-			h.have(v.epoch, h.now())
-		}
-		return
-	case v.do == hold, v.do == forbid, v.do == giveUp:
-	case older:
-		return
-	case v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero():
+	if v.do == claimSoftly && v.epoch != 0 && v.epoch <= h.dead && !h.lossBy.IsZero() {
 		h.askLoss = c.why != afterLoss && h.losing == nil
 		return
-	case v.do == lose && c.verb == native.RoleCallVerbClaim:
-		h.asked = false
 	}
-	h.react(v)
+	h.react(c, v)
 }
 
 func doubled(least time.Duration, n int, most time.Duration) time.Duration {
@@ -303,14 +291,14 @@ func (h *holder) named() native.HeldRole {
 }
 
 func (h *holder) newClaim(why purpose) *call {
-	mode, seen := native.RoleClaimModeSoft, h.seen
+	mode, seen := native.RoleClaimModeSoft, h.wish.seen
 	if why == beforeForce {
 		mode = native.RoleClaimModeHard
 	} else {
 		seen = nil
 	}
 	c := &call{
-		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, wish: h.wish, blind: why == beforeForce && seen == nil,
+		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why, wish: h.wish.number, blind: why == beforeForce && seen == nil,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
 				Role: h.role.Name, Project: h.role.Project, ClientInstanceID: h.s.cfg.ClientInstanceID,
@@ -325,7 +313,7 @@ func (h *holder) newClaim(why purpose) *call {
 
 func (h *holder) newAsk(why purpose) *call {
 	c := &call{
-		verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead, why: why,
+		verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead, why: why, wish: h.wish.number,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
 		},
@@ -351,11 +339,11 @@ func (h *holder) newAsk(why purpose) *call {
 				default:
 					h.suspend()
 				}
-				h.seen, h.seenRead = seen, true
+				h.wish.seen, h.wish.seenRead = seen, true
 				return
 			}
-			h.force = false
-			h.react(v)
+			h.wish.force = false
+			h.react(c, v)
 		}
 	}
 	return c
@@ -414,7 +402,7 @@ func (h *holder) newRead(now time.Time) *call {
 		h.reading = nil
 		switch {
 		case v.do != take:
-			h.react(v)
+			h.react(c, v)
 		case !c.stale:
 			h.page(page, after, anew)
 		}
@@ -446,7 +434,7 @@ func (h *holder) newEnd(id string, seq uint64, reason *native.DeadLetterReason) 
 			}
 			return
 		}
-		h.react(v)
+		h.react(c, v)
 	}
 	return c
 }
