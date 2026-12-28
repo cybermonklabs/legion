@@ -216,7 +216,7 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
-		if endless(token.Claims.ToMapClaims()) {
+		if token.Claims != nil && endless(token.Claims.ToMapClaims()) {
 			return nil, errors.New("oauth: a subject token whose exp is null, 0 or after the year 9999 is refused")
 		}
 		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
