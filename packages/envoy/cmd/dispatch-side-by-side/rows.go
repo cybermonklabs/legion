@@ -472,7 +472,7 @@ func (c *comparer) sameColumn(shape tableShape, column string, l, r any) bool {
 	if members, ok := leftOutColumnMembers[shape.Name+"."+column]; ok {
 		l, r = withKinds(l, members), withKinds(r, members)
 	}
-	same := c.sameTokenPart(column, l, r) || c.sameAny(l, r)
+	same := c.sameTokenPart(column, l, r) || c.sameAny(l, r) || computedColumns[shape.Name+"."+column] != "" && c.sameComputed(l, r)
 	if same && shape.Name+"."+column == "artifact_versions.markdown" {
 		left, _ := l.(string)
 		right, _ := r.(string)

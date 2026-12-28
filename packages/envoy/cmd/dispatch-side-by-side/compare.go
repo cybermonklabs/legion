@@ -724,22 +724,37 @@ func (c *comparer) values(prefix, pointer string, left, right any, leftOut map[s
 	}
 }
 
-// computedTimes are the members of an answer's JSON that hold a time the server computes from its
-// clock at the request and that lies before the run, each with why: it matches where it lies as far
-// before the request on both sides.
+// computedTimes are the members of an answer's JSON, and computedColumns the columns, that hold a time the
+// server computes from its clock at the request and that can lie before the run, each with why: it matches
+// where it lies as far before the request on both sides.
 var computedTimes = map[string]string{
 	"/telemetry/window/from": "the start of the Legion board's telemetry window, a fixed span before the request",
+	"/validated_at_ms":       agedByHook,
 }
 
+var computedColumns = map[string]string{
+	"github_repository_visibility.validated_at": agedByHook,
+	"github_reader_proofs.validated_at":         agedByHook,
+	"github_pending_links.created_at":           agedByHook,
+}
+
+const (
+	agedByHook    = "the test hook POST /github/_test/age counts it back from its request"
+	computedMatch = ": it matches where it lies as far before the request on both sides"
+)
+
 func (c *comparer) sameComputed(left, right any) bool {
-	l, lok := left.(string)
-	r, rok := right.(string)
-	if !lok || !rok {
-		return false
-	}
-	lt, lok := parseTime(l)
-	rt, rok := parseTime(r)
+	lt, lok := timeOf(left)
+	rt, rok := timeOf(right)
 	return lok && rok && c.behindRequest(lt, rt)
+}
+
+// timeOf reads a time written as text or as Unix milliseconds.
+func timeOf(value any) (time.Time, bool) {
+	if text, ok := value.(string); ok {
+		return parseTime(text)
+	}
+	return epochOf(value)
 }
 
 const checkTimes = "read from the related checks' times, which the server measured on its own clock"

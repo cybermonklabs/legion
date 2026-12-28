@@ -109,7 +109,7 @@ func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 			log := newRunLog(nil)
 			log.Requests = requests
 			r := &runner{cmp: newComparer(), client: newClient(), sides: [2]*sideServers{left.sideServers, right.sideServers}, shapes: shapes, log: log,
-				settleBound: 300 * time.Millisecond, restlessFor: 100 * time.Millisecond}
+				settleBound: 300 * time.Millisecond, restlessFor: 2 * time.Second}
 			if err := r.sendAll(t.Context(), requests); err != nil {
 				t.Fatalf("send: %v, want the run to go on without the world", err)
 			}

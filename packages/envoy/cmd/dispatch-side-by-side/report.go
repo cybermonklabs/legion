@@ -416,6 +416,14 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
+	for _, member := range slices.Sorted(maps.Keys(computedTimes)) {
+		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: computedTimes[member] + computedMatch})
+	}
+	for _, name := range slices.Sorted(maps.Keys(computedColumns)) {
+		if table, _, _ := strings.Cut(name, "."); of.table(table) {
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: computedColumns[name] + computedMatch})
+		}
+	}
 	for _, member := range slices.Sorted(maps.Keys(ages)) {
 		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: ages[member] + agesMatch})
 	}
