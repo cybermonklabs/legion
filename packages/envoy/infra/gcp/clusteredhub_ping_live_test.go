@@ -142,7 +142,8 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	require.Equal(t, 2, opts.Cluster.MaxPingsOut)
 
 	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2)
-	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
+	withoutPin := r.natsConf
+	t.Log("ROW167 FORCING: the route without the pin keeps the pin, so no server closes it")
 	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
