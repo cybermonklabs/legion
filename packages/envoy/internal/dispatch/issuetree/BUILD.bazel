@@ -35,6 +35,10 @@ go_test(
     ],
     embed = [":issuetree"],
     services = ["postgres"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],  # keep
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
