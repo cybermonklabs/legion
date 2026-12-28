@@ -66,10 +66,10 @@ var callerIssueChanges = []struct {
 	whilePublic       bool
 	answered, answers callerOutcome
 }{
-	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"GET /api/v1/issues/resolve"},
-		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject,
-		mounts:   []string{"PUT /api/v1/me/issues/{key}/state", "PATCH /api/v2/me/marks/{kind}/{id}"},
+		mounts:   []string{"GET /api/v1/issues/resolve", "PUT /api/v1/me/issues/{key}/state"},
+		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.NotFound}},
+	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
 		answered: callerOutcome{status: http.StatusOK}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
 	{decision: decisionHiddenIssue, callers: callersOutsideTheProject, mounts: []string{"PATCH /api/v2/me/marks"},
 		answered: callerOutcome{http.StatusNotFound, apicode.AskNotFound}, answers: callerOutcome{http.StatusNotFound, apicode.IssueNotFound}},
