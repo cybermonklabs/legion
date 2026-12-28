@@ -1,0 +1,10 @@
+unexported platform/routing TestThePassReadsTheGoField
+format-kept platform/routing TestThePassReadsTheGoField
+rows-only api TestAListedModuleNeedsNoRow
+no-name-method api TestAListedModuleNeedsNoRow
+embedded-pointer app TestTheDocumentStatesEachMemberThatAnOperationWrites
+no-null-rule api TestTheRegistryKeepsTodaysSchemas
+no-enum-rule api TestTheRegistryKeepsTodaysSchemas
+held-to-nothing api TestAMovedTypeIsHeldToEveryDifference
+embedded app TestTheDocumentStatesEachMemberThatAnOperationWrites
+forgotten-null app TestTheDocumentStatesEachMemberThatAnOperationWrites
