@@ -1184,6 +1184,89 @@ func TestAPassSettlesAClaimedReceiptAnAnswerMissed(t *testing.T) {
 	}
 }
 
+// A receipt's own applied delivery settles no other receipt: the retention of applied deliveries
+// marks a receipt whose own delivery applied with answered_through at its own sequence, which says
+// nothing of another receipt's copy. acme's one object is read and its lease ends, but its answer is
+// not yet applied. A receipt of copy 2, whose own delivery applied, carries that mark. The next pass
+// leaves receipt-1 unsettled, and the read's own answer then settles it. The control: a pass that
+// takes that mark for an answer settles receipt-1 with no answer.
+func TestAPassSettlesNoReceiptFromAnotherReceiptsOwnDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	tag, err := rig.pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, answered_through)
+		select repo, repository_id, head_sha, kind, object_id, context, attempt, 'receipt-own', stream_epoch, raw_seq + 1,
+			received_at, receipt_seq + 100, raw_stream, raw_seq + 1
+		from ci_receipt_debts where delivery_guid = 'receipt-1' and claimed_at = 'infinity'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("add the receipt whose own delivery applied: %v", err)
+	}
+	unsettled := func() int {
+		t.Helper()
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_uncovered where delivery_guid = 'receipt-1'`).
+			Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if n := unsettled(); n != 1 {
+		t.Fatalf("after the pass receipt-1 is uncovered %d times, want once: no answer of its object has applied", n)
+	}
+	rig.applyStoredAnswer()
+	if n := unsettled(); n != 0 {
+		t.Errorf("after the read's answer applied receipt-1 is uncovered %d times, want none", n)
+	}
+}
+
+// A pass settles a receipt that saw no claim and that an answer of its object missed: the receipt
+// was inserted while the object's claim was taken and its answer applied, so it holds neither, and
+// the loss scan, finding the claim at or after its sequence, marks it checked. acme's one object is
+// read and its answer applied, which settles receipt-1. A second receipt of copy 1 then holds no
+// claim, no answer and the checked mark, as that race and the scan leave it. The next pass settles
+// it and sends no read. The control: a repair that settles only claimed receipts leaves it uncovered.
+func TestAPassSettlesAReceiptThatSawNoClaimWhenAnAnswerMissedIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if settled := rig.applyStoredAnswer(); settled != 1 {
+		t.Fatalf("the read's answer settled %d receipts, want receipt-1", settled)
+	}
+	tag, err := rig.pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, recovery_checked)
+		select repo, repository_id, head_sha, kind, object_id, context, attempt, 'receipt-late', stream_epoch, raw_seq,
+			received_at, receipt_seq + 100, raw_stream, true
+		from ci_receipt_debts where delivery_guid = 'receipt-1'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("add the receipt that saw no claim: %v", err)
+	}
+	uncovered := func() int {
+		t.Helper()
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_uncovered where delivery_guid = 'receipt-late'`).
+			Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := uncovered(); n != 1 {
+		t.Fatalf("before the pass the receipt that saw no claim is uncovered %d times, want once", n)
+	}
+	before := rig.github.taken()
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if n := uncovered(); n != 0 {
+		t.Fatalf("after the pass the receipt that saw no claim is uncovered %d times, want none: the answer through"+
+			" the claim's boundary covers it", n)
+	}
+	if got := rig.github.taken(); got.reads+got.drops != before.reads+before.drops {
+		t.Errorf("the pass sent %d reads, want none", got.reads+got.drops-before.reads-before.drops)
+	}
+}
+
 type leaseSetup struct {
 	objects int
 	// cuts splits the rig's one lost range after each of these sequences.
