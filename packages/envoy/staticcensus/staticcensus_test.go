@@ -141,6 +141,9 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 		{name: "a passing stack", families: censusTable(),
 			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, serviceImport("JETSTREAM", "jobs.run", "harmless.run")), storeOf(exportOf("service", "jobs.run"))),
 			want:     map[string][]string{hold: {"static:holder"}, control: nil}},
+		{name: "a permission of tokens that nats-server reads as a placeholder in an import alone", families: censusTable(),
+			authConf: stackUsers(namedUser("edge-b", userC, `"safe.$1x", "safe.$", "jobs.{a}.run", "safe.{{wildcard(1)}}", "`+hold+`"`)),
+			want:     map[string][]string{hold: {"static:holder", "static:edge-b"}, control: nil}, refused: refusedOf(hold, "the static user edge-b")},
 		{name: "a rendered user the inventory does not name", families: censusTable(), authConf: stackUsers(edgeB),
 			want:    map[string][]string{hold: {"static:holder", "static:edge-b"}, control: {"static:edge-b"}},
 			refused: append(refusedOf(hold, "the static user edge-b"), refusedOf(control, "the static user edge-b")...)},
@@ -301,8 +304,12 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 		{name: "a value of another form than the render writes, in each field it reads", families: censusTable(), captured: bothRows,
 			authConf: `accounts { CLIENTS: {
   users: [{"nkey": "example-key", "permissions": {"publish": {
-    "allow": ["safe.*.$1x", "safe.$+1", "safe.$", "safe.{{wildcard(1)}}", "safe..a", "safe a", "safe*", ">.safe", 7, ""], "deny": ["$1"]}}}]
-  imports: [{service: {account: "RELAY", subject: "safe.$1"}, to: "safe.$1x"}, {stream: {account: 7, subject: "safe.{{x"}, prefix: "safe."}]
+    "allow": ["safe..a", "safe a", "safe*", ">.safe", 7, ""], "deny": ["safe\ta"]}}}]
+  imports: [
+    {service: {account: "RELAY", subject: "safe.$1"}, to: "$1x.safe"}
+    {stream: {account: 7, subject: "safe.{{x"}, to: "safe.$+1", prefix: "safe."}
+    {service: {account: "CLIENTS", subject: "safe.$-1"}}
+  ]
 }}
 `,
 			refusal: read + strings.Join([]string{
@@ -311,7 +318,9 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 				"accounts.CLIENTS.imports[0].to" + form,
 				"accounts.CLIENTS.imports[1].stream.account is no account that auth.conf declares",
 				"accounts.CLIENTS.imports[1].stream.subject" + form,
+				"accounts.CLIENTS.imports[1].to" + form,
 				"accounts.CLIENTS.imports[1].prefix" + form,
+				"accounts.CLIENTS.imports[2].service.subject" + form,
 				"accounts.CLIENTS.users[0].nkey is no public user key",
 				"accounts.CLIENTS.users[0].permissions.publish.allow[0]" + form,
 				"accounts.CLIENTS.users[0].permissions.publish.allow[1]" + form,
@@ -319,12 +328,12 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 				"accounts.CLIENTS.users[0].permissions.publish.allow[3]" + form,
 				"accounts.CLIENTS.users[0].permissions.publish.allow[4]" + form,
 				"accounts.CLIENTS.users[0].permissions.publish.allow[5]" + form,
-				"accounts.CLIENTS.users[0].permissions.publish.allow[6]" + form,
-				"accounts.CLIENTS.users[0].permissions.publish.allow[7]" + form,
-				"accounts.CLIENTS.users[0].permissions.publish.allow[8]" + form,
-				"accounts.CLIENTS.users[0].permissions.publish.allow[9]" + form,
 				"accounts.CLIENTS.users[0].permissions.publish.deny[0]" + form,
 			}, "\n")},
+		{name: "accounts of nats-server's own, whose services every account imports and whose users answer them", families: censusTable(), captured: bothRows,
+			authConf: "accounts {\n  \"$SYS\": { users: [" + onHold(userA) + "] }\n  \"$G\": {}\n}\n",
+			refusal: read + "accounts.$G is no account name in the form that the render writes\n" +
+				"accounts.$SYS is no account name in the form that the render writes"},
 		{name: "a key it does not know, in each block it reads", families: censusTable(), captured: bothRows,
 			authConf: `leafnodes: {}
 authorization { default_permissions: {}, Users: [], users: [

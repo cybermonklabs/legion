@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
@@ -11,71 +12,77 @@ import (
 	"github.com/sjawhar/envoy/staticcensus"
 )
 
-func hub(t *testing.T) core.Authorization {
+func user(t *testing.T, name string, grant core.Permissions) core.User {
 	t.Helper()
-	listener, ok := core.KindGrant(core.KindListener, "example-listener", false)
-	require.True(t, ok)
-	sessions := core.SessionPermissions()
-	return core.Authorization{
-		Users: []core.User{
-			{Name: "example-listener", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", Publish: &listener.Publish, Subscribe: &listener.Subscribe},
-			{Name: "example-sessions", NKey: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", Publish: &sessions.Publish, Subscribe: &sessions.Subscribe},
-		},
-		NoAuthUser: "example-sessions",
-	}
+	pair, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	key, err := pair.PublicKey()
+	require.NoError(t, err)
+	return core.User{Name: name, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe}
 }
 
-func withCallout(a core.Authorization) core.Authorization {
-	a.Users = append(a.Users, core.User{
-		Name: "example-auth", NKey: "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ",
-		Publish: &core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: &core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}},
-	})
+func hub(t *testing.T) core.Authorization {
+	t.Helper()
+	const machine = "example-{1}"
+	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
+	require.NoError(t, err)
+	users := []core.User{user(t, "edge", edge)}
+	for _, kind := range []core.UserKind{
+		core.KindHost, core.KindListenerHost, core.KindDispatch, core.KindDaemon, core.KindClickHouse, core.KindListener, core.KindSession,
+	} {
+		grant, ok := core.KindGrant(kind, machine, false)
+		require.True(t, ok, kind)
+		users = append(users, user(t, strings.ToLower(string(kind)), grant))
+	}
+	return core.Authorization{Users: users, NoAuthUser: strings.ToLower(string(core.KindSession))}
+}
+
+func withCallout(t *testing.T, a core.Authorization) core.Authorization {
+	t.Helper()
+	a.Users = append(a.Users, user(t, "auth", core.Permissions{
+		Publish: core.Rules{Allow: []string{"$SYS._INBOX.>"}}, Subscribe: core.Rules{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+	}))
 	a.Callout = &core.AuthCallout{
 		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
 		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
-		ServiceUser: "example-auth",
+		ServiceUser: "auth",
 	}
 	return a
 }
 
 // The static user census refuses a key and a form it does not know, so it must read each auth.conf
-// the hub renders, every user under its name: a hub with a callout, each layout step of one with a
-// websocket listener, and the file a private hub's start script writes. The break it catches is a
-// key or a form that the render gains and the census lacks.
+// the hub renders, every user under its name: a hub with a user of each kind and a callout, each
+// layout step of one with a websocket listener, and the file a private hub's start script writes.
+// The break it catches is a key or a form that the render gains and the census lacks.
 func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 	t.Parallel()
-	hubs := map[string]core.Authorization{"callout": withCallout(hub(t))}
+	hubs := map[string]core.Authorization{
+		"callout": withCallout(t, hub(t)),
+		"private": withCallout(t, core.Authorization{PrivateProjects: true}),
+	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
-		a := withCallout(hub(t))
+		a := withCallout(t, hub(t))
 		a.Layout, a.EdgeMachines, a.StaticUsersTCPOnly = step, []string{"example-edge"}, true
 		hubs[string(step)] = a
 	}
-	texts := map[string]string{}
 	for name, a := range hubs {
-		text, err := a.Render(nil)
-		require.NoError(t, err, name)
-		texts[name] = text
-	}
-	private := withCallout(core.Authorization{PrivateProjects: true})
-	script, err := private.StartScript(nil, nil, "/tmp/nats.conf")
-	require.NoError(t, err)
-	_, quoted, _ := strings.Cut(script, "printf '%s' '")
-	texts["private start script"], _, _ = strings.Cut(quoted, "' > ")
-
-	for name, text := range texts {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rendered, err := core.ConfUsers([]byte(text))
-			require.NoError(t, err)
-			require.NotEmpty(t, rendered)
-			var want []string
-			for _, user := range rendered {
-				want = append(want, "static:"+user.Name)
+			text, err := a.Render(nil)
+			if a.PrivateProjects {
+				text, err = a.StartScript(nil, nil, "/tmp/nats.conf")
+				_, text, _ = strings.Cut(text, "printf '%s' '")
+				text, _, _ = strings.Cut(text, "' > ")
 			}
+			require.NoError(t, err)
 			users, err := staticcensus.ReadStaticUsers(text)
 			require.NoError(t, err)
+			var want []string
+			for _, u := range a.Users {
+				want = append(want, "static:"+u.Name)
+			}
 			publishers, _ := users.Judge(staticcensus.Family{Capture: ">"}, ">")
-			require.Equal(t, want, publishers, "each rendered user publishes somewhere, under its name")
+			require.ElementsMatch(t, want, publishers, "each rendered user publishes somewhere, under its name")
 		})
 	}
 }

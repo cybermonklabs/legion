@@ -39,6 +39,10 @@ type CapturePublishers struct {
 // minus deny reaches _R_.> answers the service imports other accounts take from its account, and an
 // answer lands on whatever subject the requester chose, so it can publish on every subject there.
 //
+// It does not count an answer that the server itself stores: a JetStream API request, or an
+// acknowledgement sent with a reply subject, can have the server store an answer on a captured
+// reply subject whatever the user's publish deny says.
+//
 // Its error names each such user of a judged row that the row's Writers do not name, and a user
 // whose name auth.conf does not give is named by no row; with that error it still returns the
 // whole census. Where captured overlaps no row's capture it returns an empty census and no error.
@@ -83,9 +87,12 @@ type StaticUsers struct{ users []staticUser }
 // natslayout.PrepareConf refuses, a text that holds a seed, and a file that declares no user. In
 // each block it reads it knows the keys that the components write, and refuses any other: a key the
 // render gains there is added here. It refuses each value it reads that is not of the form they
-// write: an nkey that is no public user key, an import from an account that the file does not
-// declare, and a subject with a placeholder ($1 or {{...}}), which nats-server reads as a wildcard.
-// A refusal names the block and the key, and quotes no value, since auth.conf can hold a credential.
+// write: an nkey that is no public user key, a subject that is none, an import from an account that
+// the file does not declare, and an import of a subject with a placeholder ($1 or {{...}}), which
+// nats-server reads there as a wildcard. It refuses an account whose name is not of capital
+// letters, digits and underscores, $SYS above all: nats-server imports services of $SYS into every
+// account, and no import in the file shows it. A refusal names the block and the key, and quotes no
+// value, since auth.conf can hold a credential.
 //
 // It does not read what an account's jetstream and exports hold, or auth_callout.
 //

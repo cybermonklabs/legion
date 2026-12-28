@@ -63,6 +63,7 @@ func staticUsersOf(text string) ([]staticUser, error) {
 	declared := objectOf(&faults, "accounts", top["accounts"])
 	accounts := map[string]map[string]any{}
 	for _, name := range slices.Sorted(maps.Keys(declared)) {
+		textOf(&faults, "accounts."+name, name, "account name in the form that the render writes", accountForm.MatchString)
 		accounts[name] = blockOf(&faults, "accounts."+name, declared[name], "jetstream", "users", "exports", "imports")
 	}
 	paths := importPathsOf(&faults, accounts)
@@ -131,10 +132,10 @@ func importPathsOf(faults *[]error, accounts map[string]map[string]any) []import
 				_, declared := accounts[account]
 				return declared
 			})
-			subject := subjectOf(faults, at+"."+kind+".subject", source["subject"])
+			subject := importSubjectOf(faults, at+"."+kind+".subject", source["subject"])
 			onto := subject
 			if fields["to"] != nil {
-				onto = subjectOf(faults, at+".to", fields["to"])
+				onto = importSubjectOf(faults, at+".to", fields["to"])
 			}
 			if kind == "service" {
 				paths = append(paths,
@@ -143,7 +144,7 @@ func importPathsOf(faults *[]error, accounts map[string]map[string]any) []import
 				continue
 			}
 			if fields["prefix"] != nil {
-				onto = subjectOf(faults, at+".prefix", fields["prefix"]) + "." + subject
+				onto = importSubjectOf(faults, at+".prefix", fields["prefix"]) + "." + subject
 			}
 			paths = append(paths, importPath{from: exporter, on: subject, into: name, onto: onto})
 		}
@@ -215,16 +216,24 @@ func textOf(faults *[]error, where string, raw any, form string, valid func(stri
 	return text
 }
 
-var subjectForm = regexp.MustCompile(`^((\*|(\$[A-Za-z_]|[^\s\pC\pZ.*>{$])[^\s\pC\pZ.*>{]*)\.)*(\*|>|(\$[A-Za-z_]|[^\s\pC\pZ.*>{$])[^\s\pC\pZ.*>{]*)$`)
+var (
+	accountForm = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	subjectForm = regexp.MustCompile(`^((\*|[^\p{Cc}\pZ.*>]+)\.)*(\*|>|[^\p{Cc}\pZ.*>]+)$`)
+	placeholder = regexp.MustCompile(`(^|\.)\$[0-9+-]|\{\{`)
+)
 
-func subjectOf(faults *[]error, where string, raw any) string {
-	return textOf(faults, where, raw, "subject in the form that the render writes", subjectForm.MatchString)
+const renderedSubject = "subject in the form that the render writes"
+
+func importSubjectOf(faults *[]error, where string, raw any) string {
+	return textOf(faults, where, raw, renderedSubject, func(subject string) bool {
+		return subjectForm.MatchString(subject) && !placeholder.MatchString(subject)
+	})
 }
 
 func subjectsOf(faults *[]error, where string, raw any) []string {
 	var subjects []string
 	for i, subject := range listOf(faults, where, raw) {
-		subjects = append(subjects, subjectOf(faults, fmt.Sprintf("%s[%d]", where, i), subject))
+		subjects = append(subjects, textOf(faults, fmt.Sprintf("%s[%d]", where, i), subject, renderedSubject, subjectForm.MatchString))
 	}
 	return subjects
 }
