@@ -88,6 +88,12 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant, err = natsgrant.Edge(rigEdge, []string{"P1"})
 	case natsgrant.KindOperator:
 		grant = natsgrant.Operator(natsgrant.OperatorPhaseReleased)
+	case natsgrant.KindAuditRead:
+		grant = natsgrant.AuditRead()
+	case natsgrant.KindAuditDrill:
+		grant = natsgrant.AuditDrill()
+	case natsgrant.KindAuditDrillControl:
+		grant = natsgrant.AuditDrillControl()
 	case natsgrant.KindProbe:
 		grant = natsgrant.HoldProbe()
 	case natsgrant.KindConsumerAge:
