@@ -11,7 +11,11 @@ import {
   createClaudeRecordRuntime,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import type { ChannelNotification, ChannelNotifier } from "../src/envoy-channel-server"
+import type {
+  ChannelNotification,
+  ChannelNotificationOutcome,
+  ChannelNotifier,
+} from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { openDelivery, settled } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
@@ -40,13 +44,18 @@ function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeR
   runtimes.add(runtime)
   return runtime
 }
-function deliveryOn(runtime: ClaudeRecordRuntime, notifier: ChannelNotifier) {
+function deliveryOn(
+  runtime: ClaudeRecordRuntime,
+  notifier: ChannelNotifier,
+  bridgeQueue?: boolean,
+) {
   return createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => runtime,
     notifier,
     router: () => undefined,
     reply: async () => undefined,
+    bridgeQueue,
     stderr: () => undefined,
   })
 }
@@ -217,17 +226,23 @@ test.each([
   async ({ isWritten, sent }) => {
     const f = await fixture()
     const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
-    const delivery = deliveryOn(f.runtime, {
-      async notification({ content, inputUuid, repeats }) {
-        lines.push({
-          ...(inputUuid === undefined ? {} : { inputUuid }),
-          ...(repeats === undefined ? {} : { repeats }),
-        })
-        if (inputUuid === undefined) return await f.row("another-input", content)
-        if (isWritten) await f.row(inputUuid, content)
-        return { outcome: "repeat-pending", reason: "the bridge has it", inputUuid }
-      },
-    })
+    const notification = async ({
+      content,
+      inputUuid,
+      repeats,
+    }: ChannelNotification): Promise<ChannelNotificationOutcome> => {
+      lines.push({
+        ...(inputUuid === undefined ? {} : { inputUuid }),
+        ...(repeats === undefined ? {} : { repeats }),
+      })
+      if (inputUuid === undefined) {
+        await f.row("another-input", content)
+        return "taken"
+      }
+      if (isWritten) await f.row(inputUuid, content)
+      return { outcome: "repeat-pending", reason: "the bridge has it", inputUuid }
+    }
+    const delivery = deliveryOn(f.runtime, { notification }, true)
     const postId = "44444444-4444-4444-8444-444444444444"
     const raw = personPostFrame({
       session: sessionId,
@@ -244,6 +259,69 @@ test.each([
     ])
   },
 )
+
+test("a Stop takes a person's first card back while the records save its input", async () => {
+  const f = await fixture()
+  const saving = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const runtime = runtimeOn({
+    ...f.records,
+    async recordPersonAttribution(...input) {
+      saving.resolve()
+      await release.promise
+      return await f.records.recordPersonAttribution(...input)
+    },
+  })
+  const sent: string[] = []
+  const delivery = deliveryOn(
+    runtime,
+    {
+      async notification({ content }) {
+        sent.push(content)
+      },
+    },
+    true,
+  )
+  const postId = "44444444-4444-4444-8444-444444444444"
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "event-1",
+    postId,
+    body: "Look at the build.",
+  })
+  const pending = delivery.enqueue({ subject, raw }, openDelivery)
+  await saving.promise
+  const waiting = delivery.markWaitingPersonMessages().finish([])
+  release.resolve()
+  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
+  expect(await pending).toBe(true)
+  expect(sent).toEqual([])
+  expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+    "withdrawn",
+  ])
+})
+
+test("a host without the bridge, whose records name no row by an input, shows a person's card", async () => {
+  const f = await fixture()
+  const { recordPersonAttribution: _, ...records } = f.records
+  const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
+  runtimes.add(runtime)
+  const inputs: (string | undefined)[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content, inputUuid }) {
+      inputs.push(inputUuid)
+      await f.row("the-card", content)
+    },
+  })
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "event-1",
+    postId: "44444444-4444-4444-8444-444444444444",
+    body: "Look at the build.",
+  })
+  expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+  expect(inputs).toEqual([undefined])
+})
 
 test.each([
   ["the session's own copy", [subject], 1],

@@ -1075,10 +1075,11 @@ A tmux Stop whose three seconds pass before that event cancels the armed withdra
 A Stop names a message as withdrawn only once the records hold that, and it waits 1.5 s for them.
 It names no message without such a record: not a note that is already in the conversation, not a message that went back to Envoy and comes again, and none at all while the session's records are not open.
 In a pod, a message can come again because its link to the bridge broke after the bridge got it, so Claude Code may already have it.
-The second copy goes to the bridge as a card whose line names the message (`message`) and the input of the first copy (`repeats`).
-A Stop takes that card back too, wherever it waits, and calls the message withdrawn only if the bridge names it.
+The first copy goes under an input UUID that the records hold before it is sent: one for the person's own words, another for a card.
+A later copy goes as a card without such a UUID, since Claude Code skips an input whose UUID it has read before; its line names the message (`message`) and the input of the first copy (`repeats`).
+A Stop takes that card back too, wherever it waits, and calls the message withdrawn only if the bridge names it and no copy went to the bridge between the two.
 The bridge does not name it where Claude Code got the first copy and did not confirm that it dropped it.
-Its answer then lists the message as not known (`notKnown`), also for a first copy that was itself a card, and the plugin calls no copy of such a message withdrawn.
+Its answer then lists the message as not known (`notKnown`), and the plugin calls no copy of such a message withdrawn.
 Dispatch then says that the outcome is not known, and neither copy comes by itself.
 A message whose withdrawal is not saved by then is left out of the answer, and Dispatch says at once that its outcome is not known.
 The session does not run it by itself and records it as `stop-not-known`; a Retry reaches the session once.

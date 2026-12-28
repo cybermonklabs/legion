@@ -73,7 +73,7 @@ import {
   StopUnreadError,
 } from "@legion/pi-shared/stop-told"
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { rememberBoundedEntry } from "./bounded-set"
 import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
@@ -513,6 +513,7 @@ interface PersonEntry {
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
   isWithClaude: boolean
+  isNamedByStop: boolean
   readonly leftOut: () => void
   saved?: Promise<boolean>
 }
@@ -529,6 +530,7 @@ export interface ClaudeRecordDeliveryOptions {
   ) => Promise<void>
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly bridgeQueue?: boolean | undefined
   readonly unreadPersonMessages?: (() => Promise<readonly string[]>) | undefined
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
@@ -550,7 +552,6 @@ export function createClaudeRecordDelivery(
   const active = new Set<Active>()
   const people = new Set<PersonEntry>()
   const stops = new Set<Promise<void>>()
-  const namedByStops = new Set<string>()
   const sentAgain = new Set<string>()
   let preparing: Promise<unknown> = Promise.resolve()
   let admitting: Promise<unknown> = Promise.resolve()
@@ -636,6 +637,7 @@ export function createClaudeRecordDelivery(
               state: "waiting",
               inEffect: false,
               isWithClaude: false,
+              isNamedByStop: false,
             }
       const start = (): void => {
         check()
@@ -665,9 +667,7 @@ export function createClaudeRecordDelivery(
       }
 
       const bridgedAttempt =
-        candidate === undefined || input.unreadPersonMessages !== undefined
-          ? undefined
-          : attemptKey(identity)
+        candidate !== undefined && input.bridgeQueue === true ? attemptKey(identity) : undefined
       const firstInput = async (): Promise<string | undefined> =>
         bridgedAttempt === undefined
           ? undefined
@@ -773,8 +773,8 @@ export function createClaudeRecordDelivery(
         if (entry === undefined || candidate === undefined) return outcome
         if (entry.state === "withdrawn") return outcome
         await Promise.all(stops)
-        if (namedByStops.delete(entry.id)) return outcome
-        const by = input.unreadPersonMessages === undefined ? "the Legion bridge" : "a Stop"
+        if (entry.isNamedByStop) return outcome
+        const by = input.bridgeQueue === true ? "the Legion bridge" : "a Stop"
         return await refuse(
           candidate,
           `Claude Code did not run this message: ${by} withdrew it (${outcome.reason}). Send it again to run it.`,
@@ -1078,10 +1078,9 @@ export function createClaudeRecordDelivery(
           }
           if (stopped !== undefined) {
             for (const entry of captured) {
-              entry.stopped.resolve(stopped.includes(entry.id) ? "withdrawn" : "not-known")
-            }
-            for (const id of stopped) {
-              rememberBounded(namedByStops, id, WITHDRAWABLE_MESSAGE_LIMIT)
+              const isNamed = stopped.includes(entry.id)
+              entry.isNamedByStop ||= isNamed
+              entry.stopped.resolve(isNamed ? "withdrawn" : "not-known")
             }
           }
           stops.delete(hold.promise)

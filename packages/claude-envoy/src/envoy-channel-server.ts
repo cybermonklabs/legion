@@ -1963,7 +1963,7 @@ function installChannelSetup<Host extends object, Mod>(
     stderr: sessionStderr,
     stopping: () => vars.shuttingDown,
   }
-  const { unreadPersonMessages } = legacyInput
+  const { bridgeQueue, unreadPersonMessages } = legacyInput
   const legacyDelivery = createChannelDelivery(legacyInput)
   const delivery = recordedDeliveryPath({ vars, legacyDelivery })
   const { turnStopLifetime, turnStop: stopHost } = turnStopParts?.start({
@@ -2051,6 +2051,7 @@ function installChannelSetup<Host extends object, Mod>(
     landing,
     routers,
     taken,
+    bridgeQueue,
     unreadPersonMessages,
     recordRuntimes,
     recordSteps,
@@ -2857,6 +2858,7 @@ function installRecordRestore(
     sessionStderr,
     showStatus,
     deliveryReply,
+    bridgeQueue,
     unreadPersonMessages,
     recordRuntimes,
     recordSteps,
@@ -2942,6 +2944,7 @@ function installRecordRestore(
       ...(options.deliveryWritten === undefined
         ? {}
         : { deliveryWritten: options.deliveryWritten }),
+      bridgeQueue,
       ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
       stderr: sessionStderr,
       stopping: () => vars.shuttingDown,
