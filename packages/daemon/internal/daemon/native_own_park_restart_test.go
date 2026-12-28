@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// ownParkBoard is the Dispatch of the own-write park test: the stored events, each issue's event
-// pages from them, and each issue's row at the park, as Dispatch answers them. It counts the
-// event-page reads, which a task root's history read starts with (recoverVerifiedCloseBeforeTaskStop).
 type ownParkBoard struct {
 	*nativeStopBoard
 	rows        map[string]dispatch.Issue

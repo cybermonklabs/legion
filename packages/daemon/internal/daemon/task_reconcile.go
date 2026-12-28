@@ -917,10 +917,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	// The daemon's own move to a parked status names no person in its event either. It stops the
-	// issue only as the write a person asked for: the write's durable own-write asker names that
-	// person, so a park Dispatch committed before the daemon applied it still holds after a restart,
-	// and the apply transaction's own-write attribution settles the fact as that write.
 	askedStop := false
 	if snapshot.Open && !stop && change.OwnParked && parked {
 		var err error
@@ -1136,10 +1132,6 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 	})
 }
 
-// personMayHaveAskedPark reads whether the daemon's own move to a parked status can be the write a
-// person asked for: the newest own-write asker below the event names a person for that status. The
-// asker row is durable, so it answers after a restart that lost the local apply of the write. The
-// apply transaction decides from the settled fact.
 func (q *taskIssueQueue) personMayHaveAskedPark(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
 	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's park", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		askers, err := q.work.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)

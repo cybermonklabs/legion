@@ -56,14 +56,11 @@ type TaskIssueLifecycle struct {
 	Parked        bool
 	Resumed       bool
 	Reopened      bool
+	OwnParked     bool
 	// OwnTodo is the daemon's own status move to todo. The event alone names no person: it resumes
 	// a stop only where the apply transaction's own-write attribution settles it as a write a person
 	// asked for (DispatchIssue.PersonAskedOwnStatus).
 	OwnTodo bool
-	// OwnParked is the daemon's own status move to a parked status. The event alone names no person:
-	// it stops the issue only where the write's durable own-write asker names a person, and the apply
-	// transaction's own-write attribution settles it as that write (DispatchIssue.PersonAskedOwnStatus).
-	OwnParked bool
 	// ParentParked is the managing parent's park of its child (R35), which is Parked too, but its
 	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
 	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
