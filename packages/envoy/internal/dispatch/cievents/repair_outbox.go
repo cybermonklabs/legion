@@ -53,7 +53,7 @@ func (s *RepairStep) storeAnswers(ctx context.Context, d receiptDebt, through in
 // once the broker has stored every one. A publish that fails leaves the rows for the next pass.
 func (s *RepairStep) publishStored(ctx context.Context, subject string, ids []string, inputs []contracts.RepairInput) error {
 	if s.publishRefused != nil {
-		if err := s.publishRefused(); err != nil {
+		if err := s.publishRefused(subject); err != nil {
 			return err
 		}
 	}
