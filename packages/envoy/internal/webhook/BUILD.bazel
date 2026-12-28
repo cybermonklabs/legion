@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+CLUSTER = ["TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheStreamHasRoom"]
 
 go_library(
     name = "webhook",
@@ -18,9 +21,11 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/eventline",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/ghrename",
@@ -46,11 +51,13 @@ go_test(
         "github_body_projection_test.go",
         "github_body_test.go",
         "github_delivery_key_test.go",
+        "github_held_line_test.go",
         "github_held_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
         "github_merge_state_test.go",
         "github_payload_digest_test.go",
+        "github_semantic_outcomes_test.go",
         "github_status_gate_test.go",
         "github_test.go",
         "main_test.go",
@@ -60,17 +67,25 @@ go_test(
         "verdict_suite_filter_test.go",
         "webhook_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CLUSTER),
+    ],  # keep
     data = [
         "testdata/merge_group_checks_requested.json",
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":webhook"],
+    shared_inner = True,  # keep
     deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
@@ -83,6 +98,21 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "webhook_cluster_test",
+    size = "small",
+    timeout = "short",
+    of = "webhook_test",
+    args = [
+        "-test.run",
+        anchored(CLUSTER),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["exclusive-if-local"],
 )
 
 # keep
