@@ -36,6 +36,8 @@ var dispatchReaderNeverRead = []string{
 // dispatchReaderNotGrantedYet names columns that hold no credential and that no migration grants to the read role yet.
 // The migration that grants one takes its name off this list.
 var dispatchReaderNotGrantedYet = []string{
+	"duty_lease_generations.generation",
+	"duty_lease_generations.name",
 	"search_word_counts.items",
 	"search_word_counts.project_key",
 	"search_word_counts.word",
