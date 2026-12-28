@@ -145,11 +145,28 @@ func readerColumns(t *testing.T, tx pgx.Tx) []readerColumn {
 	return columns
 }
 
+// readerLogin makes a role with the read login's rights, for as long as the test. A grant of a role locks that role in the
+// whole server until its transaction ends, so the grant commits by itself: held in tx, it would keep every other test that
+// grants dispatch_reader waiting until its statement times out.
 func readerLogin(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
+	ctx := context.WithoutCancel(t.Context())
+	own, err := pgx.ConnectConfig(ctx, tx.Conn().Config())
+	if err != nil {
+		t.Fatal(err)
+	}
 	login := "read_login_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	readerExec(t, tx, `create role `+login+` nologin nosuperuser nobypassrls; grant `+login+` to current_user with set true, inherit false;
-		grant dispatch_row_limited, dispatch_reader to `+login+` with inherit true`)
+	t.Cleanup(func() {
+		_ = tx.Rollback(ctx)
+		if _, err := own.Exec(ctx, "drop role if exists "+login); err != nil {
+			t.Errorf("drop the test's login: %v", err)
+		}
+		_ = own.Close(ctx)
+	})
+	if _, err := own.Exec(ctx, `create role `+login+` nologin nosuperuser nobypassrls; grant `+login+` to current_user with set true, inherit false;
+		grant dispatch_row_limited, dispatch_reader to `+login+` with inherit true`); err != nil {
+		t.Fatal(err)
+	}
 	return login
 }
 
