@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1443,7 +1444,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 
-	first := serverReading(t, process, "the reading at start", func(logtest.Line) bool { return true })
+	first := serverReading(t, process, "the reading at start", func(dispatchlog.Line) bool { return true })
 	if intake := ownCounts(t, first)[intakeKind]; intake != 0 {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %s", intake, first.Raw)
 	}
@@ -1500,7 +1501,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	})
 	close(releaseCoreRead)
 
-	reading := serverReading(t, process, "the reading before the reset", func(line logtest.Line) bool { return line.Attrs["before_reset"] == true })
+	reading := serverReading(t, process, "the reading before the reset", func(line dispatchlog.Line) bool { return line.Attrs["before_reset"] == true })
 	t.Logf("the reading before the reset: %s", reading.Raw)
 	if !process.logged(logLine("dispatch: reading the GitHub rate counters of each installation of the App")) {
 		t.Errorf("the process logged no line saying it reads the rate counters:\n%s", process.Output.String())
@@ -1540,9 +1541,9 @@ const (
 	intakeJobs        = "/repos/acme/deploy/actions/runs/9001/jobs"
 )
 
-func serverReading(t *testing.T, process *dispatchProcess, what string, holds func(logtest.Line) bool) logtest.Line {
+func serverReading(t *testing.T, process *dispatchProcess, what string, holds func(dispatchlog.Line) bool) dispatchlog.Line {
 	t.Helper()
-	return testwait.Until(t, what, func() (logtest.Line, bool) {
+	return testwait.Until(t, what, func() (dispatchlog.Line, bool) {
 		exited := false
 		select {
 		case <-process.Exited:
@@ -1557,11 +1558,11 @@ func serverReading(t *testing.T, process *dispatchProcess, what string, holds fu
 		if exited {
 			t.Fatalf("Dispatch exited (%v) before it logged %s:\n%s", process.Cmd.ProcessState, what, process.Output.String())
 		}
-		return logtest.Line{}, false
+		return dispatchlog.Line{}, false
 	})
 }
 
-func ownCounts(t *testing.T, reading logtest.Line) map[string]float64 {
+func ownCounts(t *testing.T, reading dispatchlog.Line) map[string]float64 {
 	t.Helper()
 	own := map[string]float64{}
 	for _, counter := range []string{"core_own", "graphql_own"} {

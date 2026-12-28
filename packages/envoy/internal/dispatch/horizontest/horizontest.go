@@ -12,9 +12,9 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -75,7 +75,7 @@ func clientOf(application, pid string) string {
 }
 
 func Field(line, key string) (string, bool) {
-	read := logtest.ServerLinesEitherForm(line + "\n")
+	read := dispatchlog.ServerLinesEitherForm(line + "\n")
 	if len(read) != 1 {
 		return "", false
 	}

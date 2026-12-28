@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -627,7 +627,7 @@ func migrateRefusal(t *testing.T, want, errOut string) (string, string) {
 			rest.WriteString(line)
 			continue
 		}
-		name, _ := logtest.ServerLines(line)[0].Field("setting")
+		name, _ := dispatchlog.ServerLines(line)[0].Field("setting")
 		warned[name] = true
 	}
 	for line := range strings.Lines(want) {

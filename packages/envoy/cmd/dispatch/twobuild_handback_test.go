@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const acknowledgeCall = "acknowledge message"
@@ -30,7 +30,7 @@ var handBackMessages = []string{
 
 const handedBackPullRequest = "notifications.github.acme.deploy.pr."
 
-func handedBackNumbers(lines []logtest.Line) (map[int]bool, error) {
+func handedBackNumbers(lines []dispatchlog.Line) (map[int]bool, error) {
 	numbers := map[int]bool{}
 	for _, line := range lines {
 		if !slices.Contains(handBackMessages, line.Message) {
@@ -73,12 +73,12 @@ func TestHandedBackNumbersReadsTheSubjectOfEachForm(t *testing.T) {
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			render := func(record slog.Record) []logtest.Line {
+			render := func(record slog.Record) []dispatchlog.Line {
 				var written strings.Builder
 				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
 					t.Fatal(err)
 				}
-				return logtest.ServerLinesEitherForm(written.String())
+				return dispatchlog.ServerLinesEitherForm(written.String())
 			}
 			if numbers, err := handedBackNumbers(render(handOver(handedBackPullRequest + "42"))); err != nil || !maps.Equal(numbers, map[int]bool{42: true}) {
 				t.Errorf("handedBackNumbers of the hand-over of pull request 42 = %v, %v; want 42 alone", numbers, err)

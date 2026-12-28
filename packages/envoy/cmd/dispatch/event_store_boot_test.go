@@ -20,13 +20,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -40,7 +40,7 @@ const eventStoreCIReadDeadline = 3 * time.Minute
 const eventStoreQuietAfter = 10 * time.Second
 
 func noEventStoreMigrationApplied() lineWant {
-	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line logtest.Line) bool {
+	return logLine(eventStoreAppliedLine).where(`applied="[]" or "null"`, func(line dispatchlog.Line) bool {
 		got, found := line.Field("applied")
 		return found && (got == "[]" || got == "null")
 	})
@@ -67,7 +67,7 @@ func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
 		} {
 			var written strings.Builder
 			slog.New(form.handler(&written)).Info(eventStoreAppliedLine, "applied", applied.versions)
-			lines := logtest.ServerLines(written.String())
+			lines := dispatchlog.ServerLines(written.String())
 			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
 				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written.String(), got, applied.want)
 			}

@@ -7,13 +7,13 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func pprofListeningAddress(output string) (string, bool) {
 	loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-	for _, line := range logtest.ServerLines(output) {
+	for _, line := range dispatchlog.ServerLines(output) {
 		if line.Message != "dispatch: pprof listening" {
 			continue
 		}

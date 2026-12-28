@@ -8,16 +8,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
 	t.Helper()
-	ranks, listens := p.logIndex(logLine(searchRanksBM25Line).where("pg_textsearch", func(line logtest.Line) bool {
+	ranks, listens := p.logIndex(logLine(searchRanksBM25Line).where("pg_textsearch", func(line dispatchlog.Line) bool {
 		_, ok := line.Field("pg_textsearch")
 		return ok
 	})), p.logIndex(p.listeningLine())

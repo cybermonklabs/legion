@@ -1,4 +1,4 @@
-package logtest_test
+package dispatchlogtest_test
 
 import (
 	"fmt"
@@ -8,12 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/dispatchlog/dispatchlogtest"
 )
 
 func readFixture(t *testing.T, name string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	raw, err := os.ReadFile(filepath.Join("..", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,11 +26,11 @@ func readFixture(t *testing.T, name string) string {
 func TestCloudLinesStopsTheTestAtALineNotInTheForm(t *testing.T) {
 	t.Parallel()
 	cloud := readFixture(t, "json.stderr")
-	lines := logtest.CloudLines(t, cloud)
+	lines := dispatchlogtest.CloudLines(t, cloud)
 	if want := strings.Count(cloud, "\n"); len(lines) != want {
 		t.Fatalf("read %d lines of the Cloud form's log, want %d", len(lines), want)
 	}
-	if got := logtest.MemberText(lines[3]["message"]); got != "dispatch: listening" {
+	if got := dispatchlog.MemberText(lines[3]["message"]); got != "dispatch: listening" {
 		t.Errorf("the fourth line reads as %q, want the listening line", got)
 	}
 	for _, row := range []struct{ what, log, names string }{
@@ -40,7 +41,7 @@ func TestCloudLinesStopsTheTestAtALineNotInTheForm(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			logtest.CloudLines(recorder, row.log)
+			dispatchlogtest.CloudLines(recorder, row.log)
 		}()
 		<-done
 		if !recorder.stopped || len(recorder.errors) != 1 || !strings.Contains(recorder.errors[0], row.names) {

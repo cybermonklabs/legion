@@ -6,13 +6,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func loggedDeadlocks(output string) []string {
 	byField := map[string]bool{}
-	for _, line := range logtest.ServerLinesEitherForm(output) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
 		for _, code := range sqlStateFields(line) {
 			if store.SQLStateOf(code).Is(pgerrcode.DeadlockDetected) {
 				byField[line.Raw] = true
@@ -29,7 +29,7 @@ func loggedDeadlocks(output string) []string {
 	return deadlocks
 }
 
-func sqlStateFields(line logtest.Line) []string {
+func sqlStateFields(line dispatchlog.Line) []string {
 	var codes []string
 	for _, name := range []string{"sqlstate", "error.sqlstate"} {
 		if code, ok := line.Field(name); ok {

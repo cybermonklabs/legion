@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -112,7 +113,7 @@ func TestACutShortFirstPassStillLogsEveryRunLineAndItsInventory(t *testing.T) {
 	first := output.String()
 	var runs []string
 	inventoryAfterRuns := false
-	for _, line := range logtest.ServerLinesEitherForm(first) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(first) {
 		switch line.Message {
 		case "dispatch: HNSW freeze":
 			table, _ := line.Field("table")
@@ -259,7 +260,7 @@ func TestAVacuumOutlivesADatabaseTransactionTimeout(t *testing.T) {
 	}
 	<-ended
 	done := false
-	for _, line := range logtest.ServerLinesEitherForm(output.String()) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
 		if line.Message != "dispatch: HNSW freeze" {
 			continue
 		}
@@ -330,7 +331,7 @@ func TestTheFreezeReadsPartitionsAndViewsButNoPartitionedParentOrTemporaryTable(
 	w.Pass(ctx)
 	outcomes := map[string]string{}
 	var inventory []string
-	for _, line := range logtest.ServerLinesEitherForm(output.String()) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output.String()) {
 		switch line.Message {
 		case "dispatch: HNSW freeze":
 			table, _ := line.Field("table")

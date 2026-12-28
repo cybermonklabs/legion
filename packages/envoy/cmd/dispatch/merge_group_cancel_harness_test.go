@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -550,7 +550,7 @@ func groupCancelHolds(line, want map[string]string) bool {
 
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
-	for _, line := range logtest.ServerLines(output) {
+	for _, line := range dispatchlog.ServerLines(output) {
 		if line.Message != msg {
 			continue
 		}
@@ -559,12 +559,12 @@ func groupCancelLines(output, msg string) []map[string]string {
 			switch value := value.(type) {
 			case map[string]any:
 				for key := range value {
-					fields[name+"."+key], _ = logtest.Line{Attrs: value}.Field(key)
+					fields[name+"."+key], _ = dispatchlog.Line{Attrs: value}.Field(key)
 				}
 			case []any:
 				items := make([]string, len(value))
 				for i, item := range value {
-					items[i], _ = logtest.Line{Attrs: map[string]any{"item": item}}.Field("item")
+					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
 				}
 				fields[name] = "[" + strings.Join(items, " ") + "]"
 			case nil:

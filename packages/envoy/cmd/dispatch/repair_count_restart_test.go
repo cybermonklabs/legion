@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
@@ -94,7 +94,7 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	for _, kind := range []struct {
 		message, name string
 	}{{replacementLine, "replacement"}, {repairLine, "repair"}} {
-		var lines []logtest.Line
+		var lines []dispatchlog.Line
 		for _, run := range runs {
 			lines = append(lines, run.process.logLines(logLine(kind.message))...)
 		}

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/dispatchlog"
 )
 
 const contextEndedLine = "dispatch: test hook: a request's context ended while its handler ran"
@@ -36,14 +36,14 @@ func TestAContextEndedLineIsFoundByItsPathAndItsClient(t *testing.T) {
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
-			lines := logtest.ServerLines(form.comment + "\n" + form.message + "\n")
+			lines := dispatchlog.ServerLines(form.comment + "\n" + form.message + "\n")
 			if len(lines) != 2 {
 				t.Fatalf("read %d lines of the two captured, want 2", len(lines))
 			}
 			comment, message := lines[0], lines[1]
 			for _, row := range []struct {
 				name    string
-				line    logtest.Line
+				line    dispatchlog.Line
 				want    lineWant
 				matches bool
 			}{

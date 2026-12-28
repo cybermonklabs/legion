@@ -13,10 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type Process struct {
@@ -118,7 +118,7 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 }
 
 func field(line, key string) string {
-	parsed := logtest.ServerLinesEitherForm(line + "\n")
+	parsed := dispatchlog.ServerLinesEitherForm(line + "\n")
 	if len(parsed) != 1 {
 		return ""
 	}
@@ -128,7 +128,7 @@ func field(line, key string) string {
 
 func lines(raw, message, table string) []string {
 	result := []string{}
-	for _, line := range logtest.ServerLinesEitherForm(raw) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(raw) {
 		if line.Message != message {
 			continue
 		}

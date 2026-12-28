@@ -1,9 +1,9 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import "github.com/sjawhar/envoy/dispatchlog"
 
 func inactiveStepsAfter(output, group string) int {
-	lines := logtest.ServerLines(output)
+	lines := dispatchlog.ServerLines(output)
 	recorded := logLine("dispatch: merge bot: recorded the group it would build", "group", group)
 	for i, line := range lines {
 		if !recorded.holds(line) {

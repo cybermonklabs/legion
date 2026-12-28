@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -169,7 +169,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 }
 
 func parentStatusRepairFinishedWithoutChanges(output string) bool {
-	return slices.ContainsFunc(logtest.ServerLinesEitherForm(output),
+	return slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output),
 		logLine("dispatch: parent status repair finished", "reopened", "0", "failed", "0").holds)
 }
 

@@ -12,13 +12,13 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -345,7 +345,7 @@ func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 	return answer.status, p.documentText(t, id)
 }
 
-func checkedPageRefusalLines(p *dispatchProcess, id string) []logtest.Line {
+func checkedPageRefusalLines(p *dispatchProcess, id string) []dispatchlog.Line {
 	return append(p.logLines(logLine(checkedPageImmediateLog, "room", id)), p.logLines(logLine(checkedPageParkedLog, "room", id))...)
 }
 
@@ -360,8 +360,8 @@ func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatch
 
 func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*dispatchProcess) map[string]string {
 	t.Helper()
-	lines := testwait.Until(t, "a process to log the refusal", func() ([]logtest.Line, bool) {
-		var lines []logtest.Line
+	lines := testwait.Until(t, "a process to log the refusal", func() ([]dispatchlog.Line, bool) {
+		var lines []dispatchlog.Line
 		for _, p := range processes {
 			lines = append(lines, p.logLines(logLine(message, "room", id))...)
 		}

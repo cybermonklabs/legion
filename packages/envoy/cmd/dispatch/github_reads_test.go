@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -159,9 +159,9 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]logtest.Line, bool) {
+	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]dispatchlog.Line, bool) {
 		lines := process.logLines(logLine("dispatch architecture: scheduled source", "repo", "acme/arch"))
-		return lines, slices.ContainsFunc(lines, func(line logtest.Line) bool { return json.Valid([]byte(line.Raw)) })
+		return lines, slices.ContainsFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })
 	})
 	var scheduled struct {
 		PassAt   time.Time `json:"pass_at"`

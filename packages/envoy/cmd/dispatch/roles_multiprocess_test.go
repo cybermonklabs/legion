@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -61,7 +62,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1206,7 +1206,7 @@ var workerTakeovers = []workerTakeover{
 }
 
 func (row workerTakeover) passRan() lineWant {
-	return logLine(leaseRan).where("lease beginning "+strconv.Quote(row.name), func(line logtest.Line) bool {
+	return logLine(leaseRan).where("lease beginning "+strconv.Quote(row.name), func(line dispatchlog.Line) bool {
 		lease, _ := line.Field("lease")
 		return strings.HasPrefix(lease, row.name)
 	})
@@ -3540,7 +3540,7 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
 	}
 	a.awaitLog(t, logLine("dispatch: API handler failed").at("ERROR"))
-	if !a.logged(logLineStarting("").at("ERROR").where("SQLSTATE RK002", func(line logtest.Line) bool {
+	if !a.logged(logLineStarting("").at("ERROR").where("SQLSTATE RK002", func(line dispatchlog.Line) bool {
 		return slices.Contains(sqlStateFields(line), "RK002")
 	})) {
 		t.Fatalf("A's 500 is not the trigger's refusal after the key's mark (RK002); RK001 is its refusal before the mark, and no SQLSTATE is another failure:\n%s", a.Output.String())

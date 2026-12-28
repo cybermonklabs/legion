@@ -1385,7 +1385,7 @@ func (p *dispatchProcess) checkSettledAtShutdown(t *testing.T, database *store.S
 
 func serverLinesFixture(t *testing.T, name string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "logtest", "testdata", name))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "dispatchlog", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1770,7 +1770,7 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 	var failed error
 	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
-		return p.Output, exited() || slices.ContainsFunc(logtest.ServerLinesEitherForm(output), listening.holds), changed
+		return p.Output, exited() || slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output), listening.holds), changed
 	})
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {

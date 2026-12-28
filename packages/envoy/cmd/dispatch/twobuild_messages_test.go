@@ -21,20 +21,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/oplimit"
 )
 
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
-	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line logtest.Line) bool {
+	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line dispatchlog.Line) bool {
 		return !logLine("dispatch duty: leased pass ran", "lease", "delivery-consumer-"+durable).holds(line)
 	}))
 }

@@ -22,6 +22,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -273,21 +273,21 @@ func (p *dispatchProcess) requireAgentViewRelays(t *testing.T, conn *natsgo.Conn
 
 type lineWant struct {
 	what  string
-	holds func(logtest.Line) bool
+	holds func(dispatchlog.Line) bool
 }
 
 func (w lineWant) in(output string) bool {
-	return slices.ContainsFunc(logtest.ServerLines(output), w.holds)
+	return slices.ContainsFunc(dispatchlog.ServerLines(output), w.holds)
 }
 
 func logLine(message string, attrs ...string) lineWant {
-	return lineWant{what: strconv.Quote(message), holds: func(line logtest.Line) bool {
+	return lineWant{what: strconv.Quote(message), holds: func(line dispatchlog.Line) bool {
 		return line.Message == message
 	}}.with(attrs...)
 }
 
 func logLineStarting(prefix string, attrs ...string) lineWant {
-	return lineWant{what: "a message beginning " + strconv.Quote(prefix), holds: func(line logtest.Line) bool {
+	return lineWant{what: "a message beginning " + strconv.Quote(prefix), holds: func(line dispatchlog.Line) bool {
 		return strings.HasPrefix(line.Message, prefix)
 	}}.with(attrs...)
 }
@@ -298,7 +298,7 @@ func (w lineWant) with(attrs ...string) lineWant {
 	}
 	for i := 0; i < len(attrs); i += 2 {
 		name, value := attrs[i], attrs[i+1]
-		w = w.where(name+"="+strconv.Quote(value), func(line logtest.Line) bool {
+		w = w.where(name+"="+strconv.Quote(value), func(line dispatchlog.Line) bool {
 			got, found := line.Field(name)
 			return found && got == value
 		})
@@ -307,37 +307,37 @@ func (w lineWant) with(attrs ...string) lineWant {
 }
 
 func (w lineWant) holding(name, part string) lineWant {
-	return w.where(name+" holding "+strconv.Quote(part), func(line logtest.Line) bool {
+	return w.where(name+" holding "+strconv.Quote(part), func(line dispatchlog.Line) bool {
 		got, _ := line.Field(name)
 		return strings.Contains(got, part)
 	})
 }
 
 func (w lineWant) at(severity string) lineWant {
-	return w.where("severity "+severity, func(line logtest.Line) bool { return line.Level == severity })
+	return w.where("severity "+severity, func(line dispatchlog.Line) bool { return line.Level == severity })
 }
 
-func (w lineWant) where(what string, holds func(logtest.Line) bool) lineWant {
-	return lineWant{what: w.what + ", " + what, holds: func(line logtest.Line) bool {
+func (w lineWant) where(what string, holds func(dispatchlog.Line) bool) lineWant {
+	return lineWant{what: w.what + ", " + what, holds: func(line dispatchlog.Line) bool {
 		return w.holds(line) && holds(line)
 	}}
 }
 
 func (w lineWant) String() string { return w.what }
 
-func (p *dispatchProcess) serverLines() []logtest.Line {
+func (p *dispatchProcess) serverLines() []dispatchlog.Line {
 	return p.linesOf(p.Output.String())
 }
 
-func (p *dispatchProcess) linesOf(output string) []logtest.Line {
+func (p *dispatchProcess) linesOf(output string) []dispatchlog.Line {
 	if p.earlierBuild {
-		return logtest.ServerLinesEitherForm(output)
+		return dispatchlog.ServerLinesEitherForm(output)
 	}
-	return logtest.ServerLines(output)
+	return dispatchlog.ServerLines(output)
 }
 
-func (p *dispatchProcess) logLines(want lineWant) []logtest.Line {
-	var matched []logtest.Line
+func (p *dispatchProcess) logLines(want lineWant) []dispatchlog.Line {
+	var matched []dispatchlog.Line
 	for _, line := range p.serverLines() {
 		if want.holds(line) {
 			matched = append(matched, line)
@@ -346,7 +346,7 @@ func (p *dispatchProcess) logLines(want lineWant) []logtest.Line {
 	return matched
 }
 
-func rawLines(lines []logtest.Line) string {
+func rawLines(lines []dispatchlog.Line) string {
 	raw := make([]string, len(lines))
 	for i, line := range lines {
 		raw[i] = line.Raw
@@ -371,7 +371,7 @@ func (p *dispatchProcess) loggedAt(t *testing.T, want lineWant) time.Time {
 	return lineTime(t, lines[0])
 }
 
-func lineTime(t *testing.T, line logtest.Line) time.Time {
+func lineTime(t *testing.T, line dispatchlog.Line) time.Time {
 	t.Helper()
 	at, err := parseLineTime(line)
 	if err != nil {
@@ -380,7 +380,7 @@ func lineTime(t *testing.T, line logtest.Line) time.Time {
 	return at
 }
 
-func parseLineTime(line logtest.Line) (time.Time, error) {
+func parseLineTime(line dispatchlog.Line) (time.Time, error) {
 	stamp, _ := line.Field("time")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubreceipts"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
@@ -56,14 +56,14 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("boot to healthy")
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	stepDone("API request")
-	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(logtest.Line) bool { return true })
+	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(dispatchlog.Line) bool { return true })
 	stepDone("sampled pass")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")
 	stepDone("terminate and drain")
 	raw := process.Output.String()
 	var opened, closed githubrate.Receipt
-	for _, line := range logtest.ServerLines(raw) {
+	for _, line := range dispatchlog.ServerLines(raw) {
 		if line.Message != githubrate.ReceiptMsg {
 			continue
 		}

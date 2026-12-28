@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -131,7 +131,7 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	var inventoryLine logtest.Line
+	var inventoryLine dispatchlog.Line
 	testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
 		func() (withOutput[string], bool) {

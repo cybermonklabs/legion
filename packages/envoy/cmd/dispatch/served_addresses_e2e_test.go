@@ -29,6 +29,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -38,7 +39,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -554,7 +554,7 @@ func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, set
 
 func e2eStatus(answer httpAnswer) string { return strconv.Itoa(answer.status) }
 
-func e2eLogFields(line logtest.Line) map[string]string {
+func e2eLogFields(line dispatchlog.Line) map[string]string {
 	fields := map[string]string{}
 	for name := range line.Attrs {
 		fields[name], _ = line.Field(name)
@@ -565,7 +565,7 @@ func e2eLogFields(line logtest.Line) map[string]string {
 func (s *e2eServer) logLines(since int, message string) []map[string]string {
 	output := s.process.Output.String()
 	var lines []map[string]string
-	for _, line := range logtest.ServerLinesEitherForm(output[min(since, len(output)):]) {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output[min(since, len(output)):]) {
 		if line.Message == message {
 			lines = append(lines, e2eLogFields(line))
 		}

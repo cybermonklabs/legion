@@ -12,10 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -210,7 +210,7 @@ func TestADatabaseMigratedWithoutPgTextsearchTakesBM25OnceItsServerLoadsIt(t *te
 				}
 			}
 			requireBuiltinRecord(t, session, false, "after the move")
-			if !second.logged(logLineStarting("").where("until search_items is repacked", func(line logtest.Line) bool {
+			if !second.logged(logLineStarting("").where("until search_items is repacked", func(line dispatchlog.Line) bool {
 				return strings.Contains(line.Message, "until search_items is repacked")
 			})) {
 				t.Errorf("the build over rows named no repack:\n%s", second.Output)

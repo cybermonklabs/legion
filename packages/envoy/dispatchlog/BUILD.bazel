@@ -16,11 +16,19 @@ go_test(
     name = "dispatchlog_test",
     size = "small",
     srcs = ["dispatchlog_test.go"],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/dispatch:e2e/fixtures/dispatch-cloud-lines.json",  # keep
-        "//packages/envoy/internal/logtest:testdata/json.stderr",  # keep
-        "//packages/envoy/internal/logtest:testdata/slog-json.stderr",  # keep
-        "//packages/envoy/internal/logtest:testdata/text.stderr",  # keep
     ],
     deps = [":dispatchlog"],
+)
+
+exports_files(
+    [
+        "testdata/json.stderr",
+        "testdata/text.stderr",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/dispatchlog/dispatchlogtest:__pkg__",
+    ],
 )
