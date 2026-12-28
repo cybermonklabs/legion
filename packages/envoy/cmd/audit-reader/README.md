@@ -128,6 +128,7 @@ Neither a status nor connection-total subtraction establishes a missing terminal
 
 Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
 For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
+A PONG that came later, but that is there when the reader looks, may still count: the subscription stands, so the client has delivered or counted each message before it.
 Until the reader starts to retire the current connection, a replacement owes no coverage proof, but its available events and drops still contribute to accounting.
 A connection that the reader retires stops its subscription and has 2 seconds, from just before that stop, in which the reader has to see a matching PONG; it then accounts its queued events and drops.
 A later PONG proves nothing: after 10 seconds, the client removes a stopped subscription even if its events still wait unread, and it counts no drop for them.
@@ -212,7 +213,7 @@ A disconnect's gap can stand out of that order, since a part of it may have to b
 
 ### Losses that no line shows
 
-A deployment runs two readers or more, so that one covers losses within these limits: a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
+A deployment runs two readers or more, so that one covers losses within these limits: apart from the losses inside the hub, below, a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
 
 1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
    Those seconds come before the gap's start.
@@ -226,11 +227,20 @@ A deployment runs two readers or more, so that one covers losses within these li
 4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
 
 The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
-A route that breaks between two servers of the hub hides each one's events from the readers on the other.
+
+Three losses inside the hub have no such limit, and a second reader does not cover all of them:
+
+- A route that breaks between two servers of the hub hides each one's events from the readers on the other.
+
+- An event that a route between two servers, or a server's own publication queue, still holds when a reader's subscription ends is in no line of that reader, unless another of its subscriptions receives it.
+  The minute of the event may count all the same.
+  A reader that still waits for the event writes it when it arrives.
+
+- Where that route breaks or that server crashes first, the event is in no line of any reader that still waits for it, also where that reader stays connected.
 
 A frame discarded after subscription closure is not a channel overflow when the saved-count rule above excludes new overflow.
 Each such loss is inside a written gap, within the accepted seconds at a gap's start, in a minute without counting coverage, independently read by the current connection, or independently missed by that connection under an accepted loss.
-The fifth case requires the current connection to miss the same event with or without the replacement: a route lost between two hub servers, or a case within the limits above.
+The fifth case requires the current connection to miss the same event with or without the replacement: a loss inside the hub, or a case within the limits above.
 It covers neither a miss caused by the replacement nor a longer span that no line shows.
 The permitted non-counting minutes are those before the first whole reading minute, withheld for an existing failed proof, with zero reads or at least one drop, or ending after the fixed stop.
 The drop may be an overflow, an undecoded event or a conservative count.
