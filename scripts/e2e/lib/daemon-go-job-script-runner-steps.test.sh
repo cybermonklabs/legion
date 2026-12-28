@@ -5,8 +5,6 @@ lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=daemon-go-job-fakes.sh
 . "$lib/daemon-go-job-fakes.sh"
 daemon_go_fakes daemon-go-job-script-runner-steps
-[ -x "${DISPATCH_TEST_BUSYBOX:?dispatch_script_shells supplies the pinned BusyBox}" ] || exit 1
-ln -s "${DISPATCH_TEST_BUSYBOX:?dispatch_script_shells supplies the pinned BusyBox}" "$scratch/bin/unzip"
 # shellcheck source-path=SCRIPTDIR source=daemon-go-job-runner-fakes.sh
 . "$lib/daemon-go-job-runner-fakes.sh"
 daemon_go_psql
