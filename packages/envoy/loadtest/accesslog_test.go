@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 // message, and another program's JSON, are skipped; a request line that does not read is refused
 // by its number.
 func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
+	t.Parallel()
 	fixtures, err := filepath.Glob(filepath.Join("testdata", "accesslog", "*.txt"))
 	if err != nil || len(fixtures) == 0 {
 		t.Fatalf("no access-log fixture under testdata/accesslog: %v", err)
@@ -37,7 +39,10 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		raw, _ := os.ReadFile(path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if want := strings.Count(string(raw), `msg="dispatch: request"`); len(lines) != want {
 			t.Fatalf("%s: read %d request lines of %d", path, len(lines), want)
 		}
@@ -144,9 +149,10 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Route != "/api/v1/whoami" {
 		t.Fatalf("a log of mixed lines read as %+v, %v; want the one request line", got, err)
 	}
-	broken := mixed + "\n" + strings.Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3), "elapsed_ms=3", "elapsed_ms=three", 1)
-	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") || !strings.Contains(err.Error(), "elapsed_ms") {
-		t.Fatalf("a request line whose elapsed_ms does not read was refused with %v, want its line and field", err)
+	broken := mixed + "\n" + strings.NewReplacer("elapsed_ms=3", "elapsed_ms=three", "db_ms=1", "db_ms=one").Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3))
+	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") ||
+		!strings.Contains(err.Error(), `elapsed_ms "three"`) || strings.Contains(err.Error(), "db_ms") {
+		t.Fatalf("a request line whose elapsed_ms and db_ms do not read was refused with %v, want its line and its first field, elapsed_ms", err)
 	}
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	window := strings.Join([]string{
@@ -239,12 +245,8 @@ func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) 
 
 func judged(t *testing.T, log string, mix *routeMix, offered map[string]int) map[string]routeReport {
 	t.Helper()
-	lines, err := readAccessLog(strings.NewReader(log), time.Time{}, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := map[string]routeReport{}
-	for _, r := range accessReport(lines, mix, offered) {
+	for _, r := range accessReport(judgedLines(t, log), mix, offered) {
 		r.judge()
 		out[r.Route] = r
 	}
@@ -258,6 +260,7 @@ func ok(int) int { return 200 }
 // each fail, naming the limit, and each beside the route at the bound, which passes. The
 // percentiles are by nearest rank.
 func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
+	t.Parallel()
 	if r := reportRoute("GET /x", judgedLines(t, accessLogOf("/x", 100, func(i int) int64 { return int64(i + 1) }, ok)), -1); r.P50Ms != 50 || r.P95Ms != 95 || r.P99Ms != 99 {
 		t.Fatalf("1 to 100 ms read p50 %d, p95 %d, p99 %d; want 50, 95, 99 by nearest rank", r.P50Ms, r.P95Ms, r.P99Ms)
 	}
@@ -323,6 +326,7 @@ func judgedLines(t *testing.T, log string) []accessLine {
 // the offers of every mix line that one Dispatch route serves add up on that route's row: two
 // lines of the mix (the shared token's whoami and a personal token's) are one route of the log.
 func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
+	t.Parallel()
 	mix, err := parseRouteMix("test", strings.Join([]string{
 		"16.65 pod agent GET /api/v1/whoami",
 		"16.65 cli token GET /api/v1/whoami",
@@ -359,5 +363,106 @@ func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
 	}
 	if r := judged(t, log, &mix, nil)["GET /api/v1/whoami"]; r.Offered != -1 || len(r.Failures) != 0 {
 		t.Fatalf("with no summary.json whoami judged %+v, want no offer and a pass", r)
+	}
+}
+
+func TestAccessLogCommandRequiresCompleteJudgmentInputs(t *testing.T) {
+	if os.Getenv("LOADTEST_ACCESSLOG_COMMAND_TEST") == "1" {
+		for i, arg := range os.Args {
+			if arg == "--" {
+				if err := runAccessLog(os.Args[i+1:]); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
+		}
+		os.Exit(2)
+	}
+	t.Parallel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := func(int) int64 { return 2 }
+	const mix = "1 cli agent GET /api/v1/whoami\n"
+	const offers = `{"requests":{"routes":{"cli GET /api/v1/whoami":{"count":1000}}}}`
+	for _, c := range []struct {
+		name, log, mix, summary string
+		args                    []string
+		want                    string
+		fail, verdict           bool
+	}{
+		{name: "summary without route mapping", log: accessLogOf("/api/v1/whoami", 1, fast, ok), summary: offers, fail: true},
+		{name: "empty log", fail: true},
+		{name: "window excludes every route", log: accessLogOf("/api/v1/whoami", 1, fast, ok),
+			args: []string{"-from", "2026-12-04T00:00:00Z"}, fail: true},
+		{name: "empty mix", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: "# no routes\n", fail: true},
+		{name: "missing summary route", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix, summary: `{"requests":{"routes":{}}}`, fail: true},
+		{name: "missing count", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix,
+			summary: `{"requests":{"routes":{"cli GET /api/v1/whoami":{}}}}`, fail: true},
+		{name: "explicit zero", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix,
+			summary: `{"requests":{"routes":{"cli GET /api/v1/whoami":{"count":0}}}}`, want: "| 0 | 1 |"},
+		{name: "under driven route", log: accessLogOf("/api/v1/whoami", 1, fast, ok), mix: mix, summary: offers,
+			fail: true, verdict: true, want: "served 1 of 1000 offered"},
+		{name: "fully specified comparison", log: accessLogOf("/api/v1/whoami", 1000, fast, ok), mix: mix, summary: offers,
+			want: "| 1000 | 1000 |"},
+		{name: "latency only", log: accessLogOf("/api/v1/whoami", 1, fast, ok), want: "| - | 1 |"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "dispatch.log")
+			if err := os.WriteFile(logPath, []byte(c.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"-test.run=^TestAccessLogCommandRequiresCompleteJudgmentInputs$", "--", "-log", logPath, "-judge"}
+			for _, input := range []struct{ flag, name, text string }{
+				{"-mix", "mix.txt", c.mix}, {"-summary", "summary.json", c.summary},
+			} {
+				if input.text != "" {
+					path := filepath.Join(dir, input.name)
+					if err := os.WriteFile(path, []byte(input.text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, input.flag, path)
+				}
+			}
+			cmd := exec.Command(executable, append(args, c.args...)...)
+			cmd.Env = append(os.Environ(), "LOADTEST_ACCESSLOG_COMMAND_TEST=1")
+			output, err := cmd.CombinedOutput()
+			text := string(output)
+			if (err != nil) != c.fail {
+				t.Fatalf("exit error %v, want failure %t; output:\n%s", err, c.fail, text)
+			}
+			if c.fail && !c.verdict && (strings.Contains(text, "routes fail the read limits") || strings.Contains(text, "PASS:")) {
+				t.Errorf("invalid judgment inputs produced a route verdict:\n%s", text)
+			}
+			if c.verdict && !strings.Contains(text, "routes fail the read limits") {
+				t.Errorf("route failure was not distinct from malformed input:\n%s", text)
+			}
+			if c.want != "" && !strings.Contains(text, c.want) {
+				t.Errorf("output lacks %q:\n%s", c.want, text)
+			}
+		})
+	}
+}
+
+func TestAccessLogReportKeepsUnmappedAndMissingOffersUnknown(t *testing.T) {
+	t.Parallel()
+	lines := judgedLines(t, accessLogOf("/api/v1/whoami", 1, func(int) int64 { return 2 }, ok))
+	mix := mustMix(t, "1 cli agent GET /api/v1/whoami\n1 pod agent GET /api/v1/whoami\n")
+	for _, c := range []struct {
+		name string
+		mix  *routeMix
+	}{
+		{"without a mapping", nil},
+		{"missing one mapped count", &mix},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rows := accessReport(lines, c.mix, map[string]int{"cli GET /api/v1/whoami": 1000})
+			if len(rows) != 1 || rows[0].Offered != -1 {
+				t.Errorf("report rows %+v, want the offered count unknown", rows)
+			}
+		})
 	}
 }
