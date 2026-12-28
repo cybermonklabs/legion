@@ -77,11 +77,12 @@ export interface ModSession extends ModStopSession {
   deliver(input: {
     readonly text: string
     readonly messageId: string
+    readonly attempt?: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
-    readonly attempt?: () => Promise<void>
+    readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
@@ -285,7 +286,7 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   interface RowAttribution {
     readonly messageId: string
-    readonly attempt: (() => Promise<void>) | undefined
+    readonly saveAttempt: (() => Promise<void>) | undefined
     readonly save: (uuid: string) => Promise<void>
     uuid?: string
     attempting?: Promise<void>
@@ -373,8 +374,8 @@ export function modSession(options: ModSessionOptions): ModSession {
       const row = attributions.get(arrived.token)
       if (row === undefined) return undefined
       if (arrived.phase === "before-write") {
-        if (row.attempt === undefined) return undefined
-        row.attempting ??= row.attempt()
+        if (row.saveAttempt === undefined) return undefined
+        row.attempting ??= row.saveAttempt()
         try {
           await row.attempting
         } catch (error) {
@@ -400,19 +401,25 @@ export function modSession(options: ModSessionOptions): ModSession {
       return (await link.request("session.recorded", { eventId })).uuid
     },
     async deliver(input) {
-      const { text, messageId, content, eventId, attribute, failed, recordRecovered } = input
+      const { text, messageId, attempt, content, eventId, attribute, failed, recordRecovered } =
+        input
       const token = attribute === undefined ? undefined : randomUUID()
       if (token !== undefined && attribute !== undefined) {
         rememberBoundedEntry(
           attributions,
           token,
-          { messageId, attempt: input.attempt, save: attribute },
+          { messageId, saveAttempt: input.saveAttempt, save: attribute },
           ATTRIBUTED_ROWS_MAX,
         )
       }
       let answer: ModCallResults["session.message"]
       try {
-        answer = await written({ kind: "person", messageId, text }, content, eventId, token)
+        answer = await written(
+          { kind: "person", messageId, ...(attempt === undefined ? {} : { attempt }), text },
+          content,
+          eventId,
+          token,
+        )
       } catch (error) {
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
         throw error

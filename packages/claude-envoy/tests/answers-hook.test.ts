@@ -2,7 +2,7 @@ import { expect } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import type { SessionAnswer } from "@legion/contracts"
+import { legacyAgentSubject, type SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
   renderSessionAnswers,
@@ -14,7 +14,9 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
+import { createChannelDelivery } from "../src/envoy-channel-server"
 import { hostFileSteps } from "../src/host-file-records"
+import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -48,8 +50,9 @@ import {
   standinDispatch,
   test,
 } from "./answers-hook-fixture"
-import { shellQuote } from "./channel-session-harness"
+import { openDelivery, shellQuote } from "./channel-session-harness"
 import { writeRollout } from "./codex-record-fixture"
+import { personPostFrame } from "./dispatch-frames"
 
 answersHookFixture()
 
@@ -1059,6 +1062,91 @@ for (const host of ["claude", "codex"] as const) {
     expectWithinDeadline(run)
   })
 }
+
+function issueMention(id: string): SessionAnswer {
+  return {
+    kind: "comment",
+    relation: "mentioned_you",
+    id,
+    at: new Date().toISOString(),
+    text: `MENTION-${id}`,
+    author: { kind: "user", id: "person@example.com" },
+    owner: { issue: { key: "CORE-7", title: "The work" } },
+    ref: `dispatch://CORE-7/comment/${id}`,
+    href: `/issues/CORE-7#comment-${id}`,
+    targeted: true,
+  }
+}
+
+function mentionCard(pluginData: string, postId: string): () => Promise<void> {
+  const taking = Promise.withResolvers<void>()
+  const writes: Promise<void>[] = []
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, "/tmp"),
+    notifier: {
+      notification: async () => {
+        await taking.promise
+        return "taken" as const
+      },
+    },
+    taken: (take) => {
+      writes.push(recordTakenMessage(pluginData, take))
+    },
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const shown = delivery.enqueue(
+    {
+      subject: legacyAgentSubject(SESSION),
+      raw: personPostFrame({
+        session: SESSION,
+        eventId: `evt-${postId}`,
+        postId,
+        body: `MENTION-${postId}`,
+        mode: "aside",
+        owner: { direct_session_id: null, issue_key: "CORE-7", artifact_id: null },
+      }),
+    },
+    openDelivery,
+  )
+  cleanup.push(async () => {
+    taking.resolve()
+    await shown.catch(() => undefined)
+  })
+  return async () => {
+    taking.resolve()
+    await shown
+    await Promise.all(writes)
+  }
+}
+
+// If this test fails because it is brittle, delete it.
+test("a card's take of an issue mention is recorded and read", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    DISPATCH_URL: dispatch.base,
+    DISPATCH_TOKEN,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  const mention = issueMention("33333333-3333-4333-8333-333333333333")
+  const items = [mention, answer("ask-kept", "untouched answer", 1)]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const take = mentionCard(pluginData, mention.id)
+  const before = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(before, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  await take()
+  const after = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(after, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+  expect(after.stderr).not.toContain("could not read")
+  expectWithinDeadline(after)
+})
 
 test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
   const dispatch = standinDispatch()

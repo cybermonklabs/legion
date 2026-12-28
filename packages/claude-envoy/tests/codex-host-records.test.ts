@@ -20,12 +20,19 @@ import {
   codexHostRecordsFile,
   createCodexHostRecords,
 } from "../src/codex/codex-host-records"
-import { inboxContext } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  HOOK_CONTEXT_MAX_BYTES,
+  inboxContext,
+  putInbox,
+  takeInbox,
+} from "../src/codex/codex-inbox"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import {
   compacted,
   type HistoryBase,
+  hookContextRow,
   inputRows,
   typedRows,
   writeRollout,
@@ -116,37 +123,138 @@ test("a fork imports the marked card its source was shown, though the mark was m
   expect(rows.map(({ identity }) => identity)).toEqual([mail(FORK, words)])
 })
 
-test("a person's message is recorded for the attempt of its own event, also after a Retry of it", async () => {
-  const records = homes().open(THREAD)
-  const attempt = (number: number, eventId?: string): HandledIdentity => ({
-    sessionId: THREAD,
-    source: "dispatch",
-    ...(eventId === undefined ? {} : { eventId }),
-    person: {
-      resource: "message",
-      id: "message-1",
-      target: `session:${THREAD}`,
-      mode: "steer",
-      attempt: number,
-    },
-  })
-  const attempts = [attempt(1, "evt-first"), attempt(2, "evt-retry")]
-  await records.append(
-    { sessionId: THREAD, journalId: THREAD },
-    attempts.map((identity, index) => ({
+const PERSON = { sessionId: THREAD, journalId: THREAD }
+const POST = { resource: "comment", direct: true } as const
+
+const attemptOf = (
+  number: number,
+  eventId?: string,
+  kind: { readonly resource: "message" | "comment"; readonly direct?: true } = {
+    resource: "message",
+  },
+): HandledIdentity => ({
+  sessionId: THREAD,
+  source: "dispatch",
+  ...(eventId === undefined ? {} : { eventId }),
+  person: {
+    ...kind,
+    id: "message-1",
+    target: `session:${THREAD}`,
+    mode: "steer",
+    attempt: number,
+  },
+})
+
+async function accept(
+  records: CodexHostRecords,
+  accepted: readonly (readonly [identity: HandledIdentity, at: number])[],
+): Promise<void> {
+  const saved = await records.append(
+    PERSON,
+    accepted.map(([identity, acceptedAt]) => ({
       format: 1,
       required: true,
-      sessionId: THREAD,
-      journalId: THREAD,
-      id: `attempt-${index}`,
-      recordedAt: index,
+      ...PERSON,
+      id: crypto.randomUUID(),
+      recordedAt: acceptedAt,
       kind: "acceptance-attempt",
-      payload: { identity, acceptedAt: index },
+      payload: { identity, acceptedAt },
     })),
   )
+  expect(saved.kind).toBe("committed")
+}
+
+test("a person's message is recorded for the attempt of its own event, also after a Retry of it", async () => {
+  const records = homes().open(THREAD)
+  const attempts = [attemptOf(1, "evt-first"), attemptOf(2, "evt-retry")] as const
+  await accept(records, [
+    [attempts[0], 0],
+    [attempts[1], 1],
+  ])
   expect(await records.acceptedIdentity("message-1", "evt-first")).toEqual(attempts[0])
   expect(await records.acceptedIdentity("message-1", "evt-retry")).toEqual(attempts[1])
   expect(await records.acceptedIdentity("message-1", undefined)).toEqual(attempts[1])
+})
+
+test("a kept attempt decides which accepted one a handoff is of, and a mention's comment is none", async () => {
+  const records = homes().open(THREAD)
+  const posts = [attemptOf(1, undefined, POST), attemptOf(2, undefined, POST)] as const
+  await accept(records, [
+    [posts[0], 0],
+    [posts[1], 1],
+    [attemptOf(1, "evt-mention", { resource: "comment" }), 2],
+  ])
+  expect(await records.acceptedIdentity("message-1", undefined, 1)).toEqual(posts[0])
+  expect(await records.acceptedIdentity("message-1", undefined, 2)).toEqual(posts[1])
+  expect(await records.acceptedIdentity("message-1", "evt-mention", 3)).toBeUndefined()
+  expect(await records.acceptedIdentity("message-1", undefined)).toEqual(posts[1])
+})
+
+test("an attempt that an earlier release left as a message and as a comment is taken for a message", async () => {
+  const records = homes().open(THREAD)
+  const imported = [attemptOf(1), attemptOf(1, undefined, POST)] as const
+  await accept(records, [
+    [imported[0], 0],
+    [imported[1], 0],
+  ])
+  expect(await records.acceptedIdentity("message-1", "evt-first", 1)).toEqual(imported[0])
+})
+
+test.each(
+  (["is lost", "names no identity, as an earlier release's"] as const).flatMap((context) =>
+    (
+      [
+        ["message", { resource: "message" }],
+        ["direct post", POST],
+      ] as const
+    ).flatMap(([kind, resource]) =>
+      (
+        [
+          ["with its attempt", 2, 2],
+          ["without one", undefined, 1],
+        ] as const
+      ).map(([form, label, shown]) => [kind, form, context, resource, label, shown] as const),
+    ),
+  ),
+)(
+  "a %s in a hook context is found by its label %s, where the hook's own record %s",
+  async (_kind, _form, context, resource, label, shown) => {
+    const { home, state, open } = homes()
+    const records = open(THREAD)
+    const now = Date.now()
+    const attempts = [attemptOf(1, undefined, resource), attemptOf(2, undefined, resource)] as const
+    await accept(records, [
+      [attempts[0], now - 60_000],
+      [attempts[1], now + 60_000],
+    ])
+    const item = {
+      content: "Ship it.",
+      dispatchMessageId: "message-1",
+      ...(label === undefined ? {} : { dispatchAttempt: label }),
+    }
+    if (context !== "is lost") {
+      const inbox = codexInboxDirectory(state, THREAD)
+      await putInbox(inbox, item)
+      expect(await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES)).toHaveLength(1)
+    }
+    writeRollout(home, { thread: THREAD, made: 1 }).append(hookContextRow(inboxContext([item])))
+    for (const [index, identity] of attempts.entries()) {
+      const row = await records.findRow(PERSON, identity)
+      expect(row.kind).toBe(index + 1 === shown ? "found" : "absent")
+    }
+  },
+)
+
+test("a label that names a message this session never accepted shows nothing", async () => {
+  const { home, open } = homes()
+  const records = open(THREAD)
+  await accept(records, [[attemptOf(1), 0]])
+  const context = inboxContext([
+    { content: "Ship it.", dispatchMessageId: "message-2", dispatchAttempt: 1 },
+    { content: "Ship it.", dispatchMessageId: "message-1", dispatchAttempt: 3 },
+  ])
+  writeRollout(home, { thread: THREAD, made: 1 }).append(hookContextRow(context))
+  expect(await records.findRow(PERSON, attemptOf(1))).toEqual({ kind: "absent" })
 })
 
 test("a deleted record file is unavailable, and the rollouts still list its marked card", async () => {

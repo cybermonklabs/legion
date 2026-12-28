@@ -1,7 +1,7 @@
 # Claude Envoy architecture
 
 `@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch: for Claude Code, what pi-envoy and pi-legion are for Oh My Pi.
-It puts the session's Envoy messages into its conversation, makes a person's Dispatch message their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
+It puts the session's Envoy messages into its conversation, makes a person's Dispatch post their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
 The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built from this source.
 `AGENTS.md` has the rules, and `README.md` how each part behaves.
 
@@ -42,7 +42,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - What an earlier release saved names less than today's records do.
   An attribution without words matches by its UUID alone, and an attempt without an event by its message.
-  Handled words that have only an ID are imported both as a message and as a comment.
+  Handled words that have only an ID are imported both as a message and as a comment, and a managed Codex handoff that needs one of the two takes the message.
   A Codex run is imported even where no row shows it, since Codex can still write that row, and a run that is no longer in the old bounded list of attempts counts as the first attempt.
 
 - A person's message enters a running turn of a terminal session as a note that the mod appends, and Claude Code runs none of the mod's own hooks for such a row.
@@ -52,7 +52,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where a crash or a failed append leaves a note without its saved UUID, the host looks for its row before it hands the message over again.
   The row must be the plugin's own note with the saved digest of the words and no card mark, no older than its own save and no newer than the save of the next note, and no other message may hold it.
   The host saves the UUID of the row that it finds, so no other message with the same words takes that row.
-  The mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
+  A prompt that quotes the note again labels it with its message and its attempt, and that label decides whose row it is.
+  A label from before the attempt was printed names only the message, and then the time decides between that message's attempts.
+  Without a label the time alone decides: the mod saves, writes and saves again for one note before it starts the next, so of equal words the first open row belongs to the first open attempt.
   For the same reason, a row written in the millisecond of an attempt belongs to that attempt and not to the one before it.
   After a failed append or an unanswered request the row can still come, since Claude Code stores a row a moment after it makes it and the mod can still hold the request, so the host waits for the row first.
   A Stop takes back a note that is not written yet, and the mod then never writes it.
@@ -64,6 +66,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The return of `codex queue` means only that Codex stored the input, and the hook's output only that the hook wrote it.
   Going back starts another rollout under the same thread ID, and a fork's rollout names its source in `history_base`.
   The thread's records belong to one journal over all of its rollouts, so going back does not change it, while each row names the rollout that holds it.
+  A hook's context labels a person's words with their message and attempt.
+  Where the hook's own record of that context is lost, or names no identity because an earlier release put the message in the inbox, the label says which accepted attempt was shown.
+  A label without an attempt, which an earlier release wrote, stands for the latest attempt accepted before the row.
   The reader takes each rollout of the thread whole, and each rollout of another thread only up to the point that names it, so a message that the source got after the fork still reaches the fork.
   A missing or unreadable rollout behind the thread makes its records unavailable, never empty, and so does the loss of a row that the records name.
   Codex names a new session's rollout before the file exists, so a missing file at that path alone does not make the records unavailable.
@@ -114,7 +119,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   A message that comes back as a card finds its kept handoff only by the take that comes with the card.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
-  Before inbox staging, Envoy transfers the accepted body and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  Before inbox staging, Envoy transfers the accepted body, its attempt and its wait target to one native client ID, which a server take keeps across fallback and restart.
+  A handoff that an earlier release stored has no attempt, so its label then has none either.
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
   A queue attempt gives up the thread once before each try for the journal's lock and then checks the queue, so a queue that closed before the last check stops the attempt.

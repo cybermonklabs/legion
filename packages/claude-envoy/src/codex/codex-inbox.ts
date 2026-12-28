@@ -11,6 +11,7 @@ export interface CodexInboxItem {
   readonly content: string
   readonly eventId?: string
   readonly dispatchMessageId?: string
+  readonly dispatchAttempt?: number
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
@@ -197,13 +198,33 @@ export const INBOX_CONTEXT_HEADER =
 
 export const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
+function dispatchItemLabel({ dispatchMessageId, dispatchAttempt }: CodexInboxItem): string {
+  const attempt = dispatchAttempt === undefined ? "" : `, attempt ${dispatchAttempt}`
+  return `${DISPATCH_ITEM_PREFIX}${dispatchMessageId}${attempt}):`
+}
+
+export interface DispatchItemLabel {
+  readonly messageId: string
+  readonly attempt?: number | undefined
+}
+
+const DISPATCH_ITEM_LABEL =
+  /^A person wrote to you from Dispatch \(message ([^\s,)]+)(?:, attempt ([1-9][0-9]*))?\):\n/
+
+export function readDispatchItemLabel(block: string): DispatchItemLabel | undefined {
+  const [, messageId, attempt] = DISPATCH_ITEM_LABEL.exec(block) ?? []
+  return messageId === undefined
+    ? undefined
+    : { messageId, ...(attempt === undefined ? {} : { attempt: Number(attempt) }) }
+}
+
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        : `${dispatchItemLabel(item)}\n${item.content}`,
     ),
   ].join("\n\n")
 }

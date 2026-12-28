@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { HostRecord } from "../../../packages/envoy-client/src/host/records";
+import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
 
 export const HOST_RECORD_ENTRY = "envoy-host-record";
 
@@ -93,6 +94,6 @@ export const handledAttempts = (all: readonly Entry[]): string[] => [
   ...hostRecords(all).flatMap((record) => {
     if (record.kind !== "completion") return [];
     const { person } = record.payload.identity;
-    return person?.resource === "message" ? [person.id] : [];
+    return isTargetedPost(person) ? [person.id] : [];
   }),
 ];

@@ -18,6 +18,7 @@ export const PersonIdentitySchema = z
     mode: z.enum(["aside", "btw", "steer"]),
     attempt: z.number().int().positive(),
     edited_at: z.iso.datetime({ offset: true }).optional(),
+    direct: z.literal(true).optional(),
   })
   .passthrough();
 export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;

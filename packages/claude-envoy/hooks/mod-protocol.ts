@@ -294,7 +294,12 @@ export interface ModCommandInfo {
 }
 
 export type ModUnreadMessage =
-  | { readonly kind: "person"; readonly text: string; readonly messageId: string }
+  | {
+      readonly kind: "person"
+      readonly text: string
+      readonly messageId: string
+      readonly attempt?: number
+    }
   | {
       readonly kind: "card"
       readonly text: string
@@ -312,9 +317,11 @@ function promptFence(unread: readonly ModUnreadMessage[]): string {
 }
 
 function quotedUnread(message: ModUnreadMessage, fence: string): string {
-  return message.kind === "person"
-    ? `[${fence}] Dispatch message ${message.messageId}, the person's own words:\n${message.text}`
-    : `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
+  if (message.kind === "card") {
+    return `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
+  }
+  const attempt = message.attempt === undefined ? "" : `, attempt ${message.attempt}`
+  return `[${fence}] Dispatch message ${message.messageId}${attempt}, the person's own words:\n${message.text}`
 }
 
 export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
@@ -338,6 +345,36 @@ export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
     marked,
     quoted,
   ].join("\n\n")
+}
+
+export interface QuotedMessage {
+  readonly messageId: string
+  readonly attempt?: number
+  readonly text: string
+}
+
+const PROMPT_MARK = /^Every label below starts with the mark \[([0-9a-z]+)\]\./m
+const PERSON_LABEL =
+  /^Dispatch message ([^\s,]+)(?:, attempt ([1-9][0-9]*))?, the person's own words:$/
+
+export function quotedMessages(prompt: string): readonly QuotedMessage[] {
+  const fence = PROMPT_MARK.exec(prompt)?.[1]
+  if (fence === undefined) return []
+  return prompt
+    .split(`\n\n[${fence}] `)
+    .slice(1)
+    .flatMap((section): readonly QuotedMessage[] => {
+      const end = section.indexOf("\n")
+      const [, messageId, attempt] = PERSON_LABEL.exec(section.slice(0, end)) ?? []
+      if (messageId === undefined) return []
+      return [
+        {
+          messageId,
+          ...(attempt === undefined ? {} : { attempt: Number(attempt) }),
+          text: section.slice(end + 1),
+        },
+      ]
+    })
 }
 
 export const WITHDRAWABLE_MESSAGE_LIMIT = 100

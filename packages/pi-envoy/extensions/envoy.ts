@@ -238,6 +238,7 @@ import {
   HOST_RECORD_ENTRY,
   handledAttemptKey,
   handledMessages,
+  isTargetedPost,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
@@ -352,7 +353,12 @@ import {
   replayNotices,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
-import { createRecordRuntime, gapEvent, noticeDetails, type RecordRuntime } from "../src/record-runtime";
+import {
+  createRecordRuntime,
+  gapEvent,
+  noticeDetails,
+  type RecordRuntime,
+} from "../src/record-runtime";
 import { type SavedFollows, savedFollows } from "../src/record-takeover";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -617,8 +623,6 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
-
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
 
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
@@ -2818,9 +2822,9 @@ function installPersonTurns(
     }
   };
 
-  const relayDispatch = (owner: Relay) => {
+  const relayDispatch = (owner: Relay, timeoutMs: number) => {
     if (!relayOpen(owner)) throw new Error("the relay of the session is closed");
-    return timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID);
+    return timedDispatchClient(timeoutMs, () => owner.sessionID);
   };
 
   const stopOutcomeOf = async (
@@ -2828,7 +2832,11 @@ function installPersonTurns(
     delivery: DispatchDelivery
   ): Promise<StopOutcome | undefined> =>
     owner.attempts.has(handledAttemptKey(delivery.id, delivery.attempt))
-      ? await readStopOutcome(async () => relayDispatch(owner), owner.sessionID, delivery)
+      ? await readStopOutcome(
+          async (timeoutMs) => relayDispatch(owner, timeoutMs),
+          owner.sessionID,
+          delivery
+        )
       : undefined;
 
   const acceptedUserTurn = (
@@ -2844,10 +2852,10 @@ function installPersonTurns(
         if (commandKind(rendered.delivery.body) !== undefined) markCommand(input.address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
-      dispatch: async () =>
+      dispatch: async (timeoutMs) =>
         input.cancellation.signal.aborted
           ? undefined
-          : timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+          : timedDispatchClient(timeoutMs, () => owner.sessionID),
       frame,
       handle: async (key) => {
         await heldByRecords(owner, input, () =>
@@ -2865,6 +2873,13 @@ function installPersonTurns(
         if (refusal.reason === "handled") {
           logger.warn(
             "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
+            fields
+          );
+          return;
+        }
+        if (refusal.reason === "withdrawn") {
+          logger.warn(
+            "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
             fields
           );
           return;
@@ -3221,7 +3236,8 @@ function installControllerRequests(
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -4548,8 +4564,6 @@ function installDelivery(
     const session = owner.sessionID;
     let rendered = initial;
     const envelope = rendered.envelope;
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -4576,7 +4590,7 @@ function installDelivery(
         claim.release();
         return "closed";
       }
-      return unwritten.sendCard(session, content, deliverAs, identity, claim, deliveredMessage);
+      return unwritten.sendCard(session, content, deliverAs, identity, claim, rendered.delivery);
     };
     const refuse = dispatchRefusalFor({ postDispatchReply, claim, session });
     const offWorker = (work: () => Promise<void>): void => {
@@ -4998,10 +5012,7 @@ function installDelivery(
 
   const tellGapNotice = (notice: ConsumerGapNotice): void => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(
-      gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
-    );
+    sendNotice(gapNoticeText(notice), notice.key === undefined ? undefined : gapEvent(notice.key));
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -5310,9 +5321,7 @@ function installDelivery(
       attempts: new Set(
         [...view.attempts.values()].flatMap(({ payload }) => {
           const person = payload.identity.person;
-          return person?.resource === "message"
-            ? [handledAttemptKey(person.id, person.attempt)]
-            : [];
+          return isTargetedPost(person) ? [handledAttemptKey(person.id, person.attempt)] : [];
         })
       ),
       delivery,
@@ -5328,7 +5337,7 @@ function installDelivery(
       missing: undefined,
       tellUntold: untoldWithdrawals(view, Date.now(), {
         sessionId: id,
-        dispatch: async () => relayDispatch(owner),
+        dispatch: async (timeoutMs) => relayDispatch(owner, timeoutMs),
         isCommand: (body) => commandKind(body) !== undefined,
         tell: (delivery, error) => postDispatchReply(delivery, { error }, id),
         save: (identity, outcome) => records.complete(identity, outcome),

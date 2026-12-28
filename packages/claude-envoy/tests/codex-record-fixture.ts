@@ -1,4 +1,5 @@
 import { afterEach } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import {
   closeSync,
   existsSync,
@@ -13,6 +14,8 @@ import {
   writeSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
+import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
+import { TOKEN_PATH } from "@legion/cipher-client/wire"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
@@ -28,8 +31,16 @@ import { type Truthy, until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { confirmCodexHookTake, readCodexPhaseNews } from "../src/legion/codex-phase-news"
+import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { runStops, type Stop } from "./cleanup-sequence"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import {
+  ISSUE_MESSAGE_TOPIC,
+  issueMessageFrame,
+  personPostFrame,
+  personSendFrame,
+} from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -38,6 +49,7 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
 
 const TURN = "01a2b5d3-57b1-79e1-b2ff-a59d8d977e16"
+const MANAGED_ROLE = "managed-codex-role"
 
 export interface HistoryBase {
   readonly thread_id: string
@@ -239,6 +251,17 @@ export interface RelayedFrame {
   readonly payload: string
 }
 
+export interface PersonOptions {
+  readonly attempt?: number
+  readonly post?: boolean
+}
+
+export interface RecordedAttempt {
+  readonly attempt: number
+  readonly kind: string
+  readonly row?: number
+}
+
 export type Fate = "done" | "queued"
 
 export interface CodexFixtureRegistration {
@@ -270,7 +293,10 @@ export function codexConversations() {
   }, 60_000)
   const makeDirectory = temporaryDirectories("codex-record")
 
-  return (thread: string, options: { readonly follows?: readonly string[] } = {}) => {
+  return (
+    thread: string,
+    options: { readonly follows?: readonly string[]; readonly managed?: boolean } = {},
+  ) => {
     const root = makeDirectory()
     const home = join(root, "codex-home")
     const state = join(root, "plugin-data")
@@ -278,8 +304,10 @@ export function codexConversations() {
     for (const directory of [home, state, queue]) mkdirSync(directory)
     const inbox = codexInboxDirectory(state, thread)
 
-    const hub = new FakeNatsServer()
+    const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
     const bodies = new Map<string, string>()
+    const refusals = new Map<string, string>()
+    const accepts: string[] = []
     const registrations: CodexFixtureRegistration[] = []
     const confirmedGaps: EnvoyGapKey[] = []
     let gap: EnvoyGapKey | undefined
@@ -289,9 +317,18 @@ export function codexConversations() {
       hostname: loopbackHost(),
       idleTimeout: 0,
       fetch: async (request) => {
+        const { pathname } = new URL(request.url)
+        if (pathname === TOKEN_PATH) {
+          return Response.json({
+            access_token: fixtureSecret("envoy"),
+            issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            token_type: "DPoP",
+            expires_in: 600,
+            credential_id: "codex-record-fixture",
+          })
+        }
         const read = await readStandinBody(request)
         if (read.refusal !== undefined) return read.refusal
-        const { pathname } = new URL(request.url)
         const interest = { session_id: thread, machine_id: "test", dir: root }
         if (pathname === "/v1/interests/subscribe") {
           const delivery = read.body["delivery"] as DeliveryRequest
@@ -318,19 +355,31 @@ export function codexConversations() {
         if (pathname === `/v1/interests/${thread}`) {
           return Response.json({ ...interest, topics: options.follows ?? [] })
         }
-        const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(pathname)
-        const body = bodies.get(accept?.[1] ?? "")
+        const accept =
+          /^\/api\/v[12]\/(messages|comments)\/([^/]+)\/deliveries\/(\d+)\/(?:accept|state)$/.exec(
+            pathname,
+          )
+        const [, kind, id = "", attempt] = accept ?? []
+        const body = bodies.get(id)
         if (accept !== null && body !== undefined) {
+          accepts.push(`${id}#${attempt}`)
           const key = request.headers.get("Idempotency-Key")
+          const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key }
+          const code = refusals.get(id)
+          if (code !== undefined) {
+            return Response.json({ code, error: "refused by the test" }, { status: 409, headers })
+          }
           return Response.json(
             {
-              message_id: accept[1],
+              [kind === "comments" ? "comment_id" : "message_id"]: id,
+              session_id: thread,
               body,
               delivery: "steer",
               accepted_as: "user_turn",
-              attempt: Number(accept[2]),
+              accepted_at: new Date().toISOString(),
+              attempt: Number(attempt),
             },
-            key === null ? {} : { headers: { "Idempotency-Key": key } },
+            { headers },
           )
         }
         if (pathname.startsWith("/api/v1/") && pathname.endsWith("/reply")) {
@@ -460,7 +509,7 @@ exit "$(cat "$call/exit")"
             ENVOY_URL: services.url.origin,
             ENVOY_HEARTBEAT_MS: "200",
             DISPATCH_URL: services.url.origin,
-            DISPATCH_TOKEN: fixtureSecret("codex"),
+            ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
             DISPATCH_STATE_DIR: join(root, "dispatch-state"),
             ...NO_TRANSPILER_CACHE,
             ...launch.env,
@@ -539,11 +588,44 @@ exit "$(cat "$call/exit")"
       return existsSync(directory) ? readdirSync(directory).length : 0
     }
 
-    const postToolUse = async (): Promise<string> => {
+    const managedRole = (transcript: Rollout): Readonly<Record<string, string>> => {
+      const marker = join(home, "thread-1.json")
+      const machineToken = join(root, "machine-token")
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+      const files = {
+        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
+        [codexRoleBindingPath(marker)]: JSON.stringify({
+          threadId: thread,
+          claimToken: MANAGED_ROLE,
+        }),
+        [machineToken]: `${fixtureSecret("project")}\n`,
+        [join(home, ROLE_KEY_FILE)]: privateKey.export({ type: "pkcs8", format: "pem" }),
+      }
+      for (const [path, content] of Object.entries(files)) {
+        writeFileSync(path, content, { mode: 0o600 })
+      }
+      return {
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: "1",
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: services.url.origin,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: machineToken,
+        AGENT_SECRETS_KEY_DIR: home,
+      }
+    }
+
+    const postToolUse = async (env: Readonly<Record<string, string>> = {}): Promise<string> => {
       await waitUntil("a card waiting for the hook", () => waiting() > 0)
       const hook = Bun.spawn([process.execPath, toolHookEntry], {
-        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: state, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread })),
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+          ...env,
+        },
+        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread, turn_id: TURN })),
         stdout: "pipe",
         stderr: "inherit",
       })
@@ -551,6 +633,26 @@ exit "$(cat "$call/exit")"
       await hook.exited
       return JSON.parse(printed).hookSpecificOutput.additionalContext
     }
+
+    const confirmHookTakes = async (): Promise<void> => {
+      const source = { home, sessionID: thread, claimToken: MANAGED_ROLE, generation: 1 }
+      for (const take of (await readCodexPhaseNews(source, true)).hooks) {
+        if (!(await confirmCodexHookTake(source, take))) throw new Error("no such hook take")
+      }
+    }
+
+    const recorded = (): readonly RecordedAttempt[] =>
+      readFileSync(codexHostRecordsFile(state, thread), "utf8")
+        .split("\n")
+        .flatMap((line): RecordedAttempt[] => {
+          if (line === "") return []
+          const { kind, payload } = JSON.parse(line)
+          const attempt = kind === "completion" ? payload.identity.person?.attempt : undefined
+          if (attempt === undefined) return []
+          const { outcome } = payload
+          const row = outcome.effect?.row.person?.attempt
+          return [{ attempt, kind: outcome.kind, ...(row === undefined ? {} : { row }) }]
+        })
 
     return {
       root,
@@ -580,6 +682,14 @@ exit "$(cat "$call/exit")"
       queuedRuns,
       waiting,
       postToolUse,
+      managedRole,
+      confirmHookTakes,
+      recorded,
+      accepts,
+      refuse: (messageId: string, code: string): void => {
+        refusals.set(messageId, code)
+      },
+      unstage: (): void => rmSync(join(inbox, "waiting"), { recursive: true }),
       until: waitUntil,
       mail: (eventId: string, words: string): RelayedFrame => {
         const subject = legacyAgentSubject(thread)
@@ -600,16 +710,20 @@ exit "$(cat "$call/exit")"
         subject: ISSUE_MESSAGE_TOPIC,
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
-      person: (messageId: string, words: string): RelayedFrame => {
+      person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
         bodies.set(messageId, words)
+        const { attempt = 1, post = false } = options
+        const frame = {
+          session: thread,
+          eventId: attempt === 1 ? `event-${messageId}` : `event-${messageId}-${attempt}`,
+          body: words.slice(0, 4_000),
+          attempt,
+        }
         return {
           subject: legacyAgentSubject(thread),
-          payload: personSendFrame({
-            session: thread,
-            eventId: `event-${messageId}`,
-            messageId,
-            body: words.slice(0, 4_000),
-          }),
+          payload: post
+            ? personPostFrame({ ...frame, postId: messageId })
+            : personSendFrame({ ...frame, messageId }),
         }
       },
       card: ({ payload, subject }: RelayedFrame): string =>

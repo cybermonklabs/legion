@@ -33,7 +33,7 @@ import { modSession } from "../src/mod-session"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { FakeNats, sessionOptions } from "./channel-session-harness"
-import { personSendFrame } from "./dispatch-frames"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 export const SESSION = "33333333-3333-4333-8333-333333333333"
 export const MESSAGE = "44444444-4444-4444-8444-444444444444"
@@ -61,16 +61,18 @@ const sockets = temporaryDirectories(socketPrefix, {
 })
 
 export const personMail = (
-  mail: { readonly attempt?: number; readonly body?: string } = {},
-): string =>
-  personSendFrame({
+  mail: { readonly attempt?: number; readonly body?: string; readonly post?: boolean } = {},
+): string => {
+  const frame = {
     session: SESSION,
     eventId: `event-${mail.attempt ?? 1}`,
-    messageId: MESSAGE,
     body: mail.body ?? WORDS,
-    issuedAt: Date.now(),
     ...(mail.attempt === undefined ? {} : { attempt: mail.attempt }),
-  })
+  }
+  return mail.post === true
+    ? personPostFrame({ ...frame, postId: MESSAGE })
+    : personSendFrame({ ...frame, messageId: MESSAGE, issuedAt: Date.now() })
+}
 
 export class Machine {
   readonly configDir = directories()

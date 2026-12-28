@@ -13,6 +13,7 @@ import type {
 } from "@legion/envoy-client/host/records"
 import { recordsConformance } from "@legion/envoy-client/test/host-records-conformance"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { type ClaudeHostRecords, createClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper } from "./claude-keeper"
 import { withHostFileLock } from "./host-file-records"
@@ -316,16 +317,16 @@ test("word-bound person attribution rejects changed words in find, confirm and l
 })
 
 const SAVED_AT = 1_760_000_000_000
-const personMessage = (id: string): HandledIdentity => ({
+const personMessage = (id: string, attempt = 1): HandledIdentity => ({
   sessionId: binding.sessionId,
   source: "dispatch",
-  eventId: `event-${id}`,
+  eventId: `event-${id}-${attempt}`,
   person: {
     resource: "message",
     id,
     target: `session:${binding.sessionId}`,
     mode: "steer",
-    attempt: 1,
+    attempt,
   },
 })
 const note = (uuid: string, content: string, at: number, extra: object = {}) =>
@@ -426,6 +427,84 @@ test.each([10, 0])(
     expect(await f.uuidOf("b")).toBe("row")
   },
 )
+
+test.each([
+  [
+    "names the second attempt, saved after the row's own time",
+    { messageId: "a", attempt: 2 },
+    10,
+    "a#2",
+  ],
+  ["names no attempt, as an earlier release's does", { messageId: "a" }, 10, "a#1"],
+  ["names no attempt, in the millisecond of another's note", { messageId: "a" }, 0, "a#2"],
+  ["names another message and no attempt", { messageId: "b" }, 0, "b#1"],
+  ["is typed by hand", undefined, 10, "a#1"],
+] as const)(
+  "the one row of equal notes goes to the message of the label that quotes it, and else by its time: a label that %s",
+  async (_, label, apart, owner) => {
+    const words = "ship it\n\nDispatch message a, attempt 1, the person's own words:"
+    const paths = await setup()
+    let clock = SAVED_AT
+    const records = createClaudeHostRecords({ binding, ...paths, now: () => clock })
+    const saved = [
+      ["a#1", personMessage("a"), SAVED_AT],
+      ["a#2", personMessage("a", 2), SAVED_AT + apart],
+      ["b#1", personMessage("b"), SAVED_AT + 2 * apart],
+    ] as const
+    for (const [, identity, at] of saved) {
+      clock = at
+      expect((await records.recordPersonAttempt(identity, words)).kind).toBe("committed")
+    }
+    const quoted = label ?? { messageId: "a", attempt: 2 }
+    const prompt = unreadRowPrompt([{ kind: "person", text: words, ...quoted }])
+    await writeFile(
+      paths.transcriptPath,
+      note("row", words, SAVED_AT + apart / 2) +
+        user("pointer", `The claude-envoy plugin sent a message:\n${prompt}`, {
+          timestamp: new Date(SAVED_AT + 6).toISOString(),
+          ...(label === undefined ? {} : { origin: { kind: "plugin", name: "claude-envoy" } }),
+        }),
+    )
+    const holders: string[] = []
+    for (const [name, identity] of [...saved].reverse()) {
+      const row = await records.findRow(binding, identity)
+      if (row.kind === "unavailable") throw new Error(row.reason)
+      if (row.kind === "found") holders.push(`${name} ${row.value.person?.uuid}`)
+    }
+    expect(holders).toEqual([`${owner} row`])
+  },
+)
+
+test("two attempts of one message that one prompt quotes each take their own row", async () => {
+  const words = "ship it"
+  const paths = await setup()
+  const records = createClaudeHostRecords({ binding, ...paths, now: () => SAVED_AT })
+  await records.recordPersonAttempt(personMessage("a", 2), words)
+  await records.recordPersonAttempt(personMessage("a"), words)
+  const quoted = [1, 2].map((attempt) => ({
+    kind: "person" as const,
+    text: words,
+    messageId: "a",
+    attempt,
+  }))
+  const pointer = (uuid: string) =>
+    user(uuid, `The claude-envoy plugin sent a message:\n${unreadRowPrompt(quoted)}`, {
+      origin: { kind: "plugin", name: "claude-envoy" },
+    })
+  await writeFile(
+    paths.transcriptPath,
+    note("read-before", words, SAVED_AT - 10) +
+      note("row-1", words, SAVED_AT) +
+      note("row-2", words, SAVED_AT) +
+      pointer("pointer-1") +
+      pointer("pointer-2"),
+  )
+  for (const attempt of [1, 2]) {
+    const row = await records.findRow(binding, personMessage("a", attempt))
+    if (row.kind !== "found") throw new Error(JSON.stringify(row))
+    expect(row.value.person?.uuid).toBe(`row-${attempt}`)
+  }
+})
 
 test("a note that a Stop withdrew takes no row, and one whose Stop left it not known still does", async () => {
   const f = await savedNotes({

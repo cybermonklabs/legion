@@ -349,6 +349,17 @@ describe("a handled message stays handled while its conversation lasts", () => {
       await settlement(unseen, first);
       expect(unseen.settled(first)).toEqual(["done"]);
       expect(unseen.shown("Where is the dashboard?")).toHaveLength(1);
+      expect(attemptsIn(unseen.journal().rows)).toEqual(
+        [{ resource: "message" }, { resource: "comment", direct: true }].flatMap((kind) =>
+          ["aside", "steer"].map((mode) =>
+            expect.objectContaining({
+              identity: expect.objectContaining({
+                person: expect.objectContaining({ ...kind, mode }),
+              }),
+            })
+          )
+        )
+      );
     })
   );
 
@@ -412,6 +423,35 @@ describe("a handled message stays handled while its conversation lasts", () => {
       const other = host.relay(2, comment("55555555-5555-4555-8555-555555555555"));
       await settlement(host, other);
       expect(host.shown("Where is the dashboard?")).toHaveLength(1);
+    })
+  );
+
+  test(
+    "a direct post typed just before a kill is found by its own row, and is neither typed nor shown again",
+    inRow(async () => {
+      const raw = personMail({ post: true });
+      const journal = new ConfirmedJournal();
+      const killed = await bootRecordedHost("post-killed", journal);
+      journal.hold((row) => row.type === "custom" && names(row, '"kind":"completion"'));
+      killed.relay(1, raw);
+      await until(
+        "the completion to wait for the store",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      const kept = journal.reopened();
+      expect(typedRows(kept)).toHaveLength(1);
+      expect(completionsIn(kept.rows)).toEqual([]);
+      const dispatch = new RecordedDispatch(killed.dispatch);
+      await killed.kill();
+
+      const restarted = await bootRecordedHost("post-restarted", kept, { dispatch });
+      const inbox = restarted.relay(1, raw, { delivered: 2 });
+      await settlement(restarted, inbox);
+      expect(restarted.settled(inbox)).toEqual(["done"]);
+      expect(restarted.shown("Where is the dashboard?")).toEqual([]);
+      expect(typedRows(kept)).toHaveLength(1);
+      expect(dispatch.accepts).toEqual([]);
+      expect(completionsIn(kept.rows).map(({ outcome }) => outcome.kind)).toEqual(["conversation"]);
     })
   );
 
@@ -828,12 +868,12 @@ async function bringTo(place: Place, host: StoppedHost, sequence: number, raw: s
   return { inbox, letGo: () => step?.clear() };
 }
 
-const toldNotKnown = (id = RECORDED_MESSAGE) => ({
-  path: `/api/v1/messages/${id}/reply`,
+const toldNotKnown = (id = RECORDED_MESSAGE, post = false) => ({
+  path: post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
   body: expect.objectContaining({ attempt: 1, error: expect.stringContaining("not known") }),
 });
 
-async function leftOut(host: StoppedHost): Promise<void> {
+async function leftOut(host: StoppedHost, post = false): Promise<void> {
   await until(
     "the person to be told while the records are down",
     rowProbe(() => host.dispatch.replies.length > 0)
@@ -842,7 +882,7 @@ async function leftOut(host: StoppedHost): Promise<void> {
     "the Stop's answer",
     rowProbe(() => host.stopAnswers().length > 0)
   );
-  expect(host.dispatch.replies).toEqual([toldNotKnown()]);
+  expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, post)]);
   expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
 }
 
@@ -1380,21 +1420,21 @@ async function staysAway(
   expect(recorded(host.journal())).toBe(outcome);
 }
 
-async function retryReachesOnce(host: ReturningHost): Promise<void> {
-  const retry = host.relay(20, personMail({ attempt: 2 }));
+async function retryReachesOnce(host: ReturningHost, post = false): Promise<void> {
+  const retry = host.relay(20, personMail({ attempt: 2, post }));
   await settlement(host, retry);
   expect(host.settled(retry)).toEqual(["done"]);
   expect(reached(host)).toBe(1);
 }
 
-async function stoppedInQueue(label: string, raw: string, store: "down" | "up") {
+async function stoppedInQueue(label: string, raw: string, store: "down" | "up", post = false) {
   const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch: service() });
   await host.startTurn();
   const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
   if (store === "down") host.journal().fail(new Error("the journal's store did not answer"));
   const withdrawn = await host.pressStop();
   await host.abortTurn();
-  if (store === "down") await leftOut(host);
+  if (store === "down") await leftOut(host, post);
   else {
     await settlement(host, inbox);
     await until(
@@ -1406,8 +1446,8 @@ async function stoppedInQueue(label: string, raw: string, store: "down" | "up") 
   return { host, withdrawn };
 }
 
-const notice = (error: string) => ({
-  path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+const notice = (error: string, post = false) => ({
+  ...toldNotKnown(RECORDED_MESSAGE, post),
   body: expect.objectContaining({ attempt: 1, error }),
 });
 
@@ -1436,6 +1476,51 @@ describe("a message whose person was told of a Stop does not come back", () => {
         await retryReachesOnce(back);
         expect(host.dispatch.replies).toEqual([toldNotKnown()]);
         if (back !== host) expect(back.dispatch.replies).toEqual([]);
+      })()
+  );
+
+  test.each(RETURNS)(
+    "a direct post that was told as not known stays away after %s with no second accept, and a Retry reaches the agent once",
+    async (way) =>
+      await inRow(async () => {
+        const raw = personMail({ post: true });
+        const label = `told-post-${way.length}`;
+        const { host } = await stoppedInQueue(label, raw, "down", true);
+        const accepted = [`${RECORDED_MESSAGE}#1`];
+        expect(host.dispatch.accepts).toEqual(accepted);
+
+        const back = await comeBack(way, host, `${label}-back`);
+        await staysAway(back, raw, "stop-not-known");
+        expect(back.dispatch.accepts).toEqual(back === host ? accepted : []);
+        await retryReachesOnce(back, true);
+        expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, true)]);
+        if (back !== host) expect(back.dispatch.replies).toEqual([]);
+      })()
+  );
+
+  test.each([
+    ["message", false],
+    ["direct post", true],
+  ] as const)(
+    "a %s whose accept Dispatch refuses as withdrawn ends in the records, and the next start asks nothing",
+    async (_kind, post) =>
+      await inRow(async () => {
+        const raw = personMail({ post });
+        const dispatch = service();
+        dispatch.refusesWithdrawn = true;
+        dispatch.stores(raw);
+        dispatch.takesStop([RECORDED_MESSAGE]);
+        const label = `refused-withdrawn-${post}`;
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+        await staysAway(host, raw, "withdrawn");
+        expect(dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
+
+        const back = await comeBack("the process is killed", host, `${label}-back`);
+        await staysAway(back, raw, "withdrawn");
+        expect(back.dispatch.accepts).toEqual([]);
+        expect(back.dispatch.reads).toEqual([]);
+        expect([...dispatch.replies, ...back.dispatch.replies]).toEqual([]);
+        await retryReachesOnce(back, post);
       })()
   );
 
@@ -1662,6 +1747,18 @@ describe("a withdrawal that was saved and never told is told at the next start",
         expect(third.dispatch.reads).toEqual([]);
         expect(third.dispatch.replies).toEqual([]);
       })()
+  );
+
+  test(
+    "at the comment that a direct post is",
+    inRow(async () => {
+      const raw = personMail({ post: true });
+      const { host } = await stoppedInQueue("untold-post", raw, "up", true);
+      const back = await comeBack("the process is killed", host, "untold-post-back");
+      await told(back);
+      expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED, true)]);
+      await staysAway(back, raw, "stop-not-known");
+    })
   );
 
   test(

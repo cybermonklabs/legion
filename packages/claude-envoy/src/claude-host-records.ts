@@ -24,6 +24,7 @@ import {
   sameBinding,
   sameRow,
 } from "@legion/envoy-client/host/records"
+import type { QuotedMessage } from "../hooks/mod-protocol"
 import {
   CLAUDE_SAVE_SOCKET,
   type ClaudeKeeper,
@@ -78,6 +79,27 @@ export function awaitsRow({ uuid, runId, queueOutcome }: PersonRowAttribution): 
   return uuid === runId && queueOutcome !== "refused"
 }
 
+function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, QuotedMessage> {
+  const quoted = new Map<string, QuotedMessage>()
+  const notes: ClaudeRecordRow[] = []
+  for (const row of rows) {
+    if (row.noteAt !== undefined && row.mark === undefined) notes.push(row)
+    for (const quote of row.quotes?.toReversed() ?? []) {
+      const digest = personContentDigest(quote.text)
+      const note = notes.findLast(({ uuid, text }) => {
+        const other = quoted.get(uuid) ?? quote
+        return (
+          other.messageId === quote.messageId &&
+          other.attempt === quote.attempt &&
+          personContentDigest(text) === digest
+        )
+      })
+      if (note !== undefined) quoted.set(note.uuid, quote)
+    }
+  }
+  return quoted
+}
+
 function unnamedNoteRow(
   view: RecordView,
   rows: readonly ClaudeRecordRow[],
@@ -96,19 +118,29 @@ function unnamedNoteRow(
     if (typeof at === "number") notes.set(attempt, { person, at })
   }
   const saved = [...notes]
+  const quoted = quotedNotes(rows)
   for (const [index, [attempt, { person, at }]] of saved.entries()) {
     const ended = view.handledByIdentity.get(attempt)?.outcome.kind
     if (!awaitsRow(person) || (ended !== undefined && ended !== "stop-not-known")) continue
-    const nextAt = saved[index + 1]?.[1].at ?? Number.POSITIVE_INFINITY
-    const row = rows.find(
+    const later = saved.slice(index + 1)
+    const written = rows.filter(
       (each) =>
         each.noteAt !== undefined &&
-        each.noteAt >= at &&
-        each.noteAt < nextAt &&
         each.mark === undefined &&
         !held.has(each.uuid) &&
+        (quoted.get(each.uuid)?.messageId ?? person.id) === person.id &&
         holdsWords(each, person),
     )
+    const row =
+      written.find(({ uuid }) => quoted.get(uuid)?.attempt === person.attempt) ??
+      written.find(({ uuid, noteAt = 0 }) => {
+        const label = quoted.get(uuid)
+        if (label?.attempt !== undefined || noteAt < at) return false
+        const next = later.find(
+          ([, note]) => label === undefined || note.person.id === label.messageId,
+        )
+        return next === undefined || noteAt < next[1].at
+      })
     if (attempt === key) return row
     if (row !== undefined) held.add(row.uuid)
   }

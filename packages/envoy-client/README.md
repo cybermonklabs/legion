@@ -120,7 +120,8 @@ bound, as an array chain 1,400 levels deep does from a 3 KB frame. A Dispatch ev
 and payload or compact record the card lays out from the event `readDispatchPayload` read, with a
 body read whole in place of the part the frame carried - never as the frame's payload, so a key
 the reader drops reaches no card; an event too deep to write as JSON, or whose
-text still passes the bound, shows its owner, its type, its actor's `kind` and `id`, the
+text still passes the bound, shows its owner, its type, a targeted post's `attempt`, id and
+`edited_at`, its actor's `kind` and `id`, the
 `act` of the agent or token that acted for its person (`act: "not shown"` for an act
 `ActorActSchema` does not read) and a session's `service`, the verified service token that made
 the write (`service: "not shown"` when it is no string), no other key of the actor, and the
@@ -142,8 +143,10 @@ Malformed input is safe: a non-JSON frame becomes a TOON block naming its topic 
 (`source: "dispatch"`) render through the same TOON path as every other source, nesting the
 parsed event under `dispatch` as a block. Its `owner` is the issue key, else `PROJECT / slug` from a
 document topic, else the artifact id; an event with none of those, as a direct message, has no
-`owner`. The block has `type`, `actor`, and `relation` where the card says why it reached the
+`owner`. The block has `type`, `attempt` where the frame carries a delivery request (the number of
+that request), `actor`, and `relation` where the card says why it reached the
 session, and in place of `payload` a compact record where the card has one (an ask's `question`,
+a reply on an ask with its `comment` id, `edited_at` where it was edited, `question`,
 `reply` and `state`, a human edit's `edit`) - with `payload` typed per event type. The card's `payload`
 leaves out each field that states nothing (`null`, `""`, `false`,
 `[]`, or an object left empty; a list keeps every item), each field that repeats the card
@@ -286,9 +289,12 @@ The projection retains records for the conversation's lifetime without count evi
 Source-bound event ids identify copies across delivery routes. A session publication also
 matches its sender and exact words. A person's exact attempt includes resource id, recipient,
 mode, attempt and text version; older text cannot reappear after a newer version was handled.
+An identity of a comment says `direct` where the comment is a direct post, which a host handles as
+a message, and not a mention.
 A different attempt with the same eligible key is suppressed for 72 hours after a shown effect
 or answered side question. A durably started or answered command never launches again.
-Refused, withdrawn, failed and passed-over deliveries record no shown effect.
+Refused, withdrawn, failed and passed-over deliveries record no shown effect. A `withdrawn` one says
+`knownToDispatch` where Dispatch itself told of the withdrawal, so no later start asks about it.
 
 `createRecordProjection(binding)` incrementally reads committed suffixes. Its `prepare(batch)`
 validates a batch without exposing it; the adapter writes and confirms the bytes before
@@ -1180,7 +1186,7 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
-`DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` and `deliveryRankAcross` POSTs.
+`DispatchClient` sends named `POST` and `PATCH` calls, and the `PUT` that takes a direct post (`acceptCommentDelivery`), under one key, except the read-only `deliveryRank` and `deliveryRankAcross` POSTs.
 Those routes declare `NoRequestKey` and neither store nor replay their answers.
 Raw `sendRoute` calls also carry no key.
 Each keyed JSON or multipart call mints a `crypto.randomUUID()` `Idempotency-Key` once (`#writeCall`), or uses
@@ -1191,7 +1197,7 @@ build's answer of no route.
 So Dispatch runs the write once however many attempts reach it and
 answers a repeat from that run without running it again
 ([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
-A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
+A `GET`, any other `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and each is sent
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
@@ -1242,7 +1248,7 @@ A call that stores nothing with a body under a megabyte, such as a conversion, a
 Without evidence of a running write, no ask starts more than 55 s after the client was made.
 
 A caller's named `deadlineMs` or `signal` still ends the wait.
-In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and accept clients a 10 s deadline of their own, rather than holding an agent's turn or delivery queue for a whole server run.
+In-process delivery replies name a minute of their own (`DISPATCH_IN_PROCESS_DEADLINE_MS`), and takes of a person's post a deadline of their own (`USER_TURN_ACCEPT_TIMEOUT_MS` in `@legion/pi-shared/accept-user-turn`: 10 s for a message, 18.75 s for a comment, which leaves time for the no-route waits), rather than holding an agent's turn or delivery queue for a whole server run.
 At a deadline a write in the run wait throws `DispatchWriteUnsettledError` with `running` set, naming its key and saying it is still running on Dispatch, or may be after silence alone.
 The same request under that key collects the outcome once Dispatch's run ends.
 Callers post no replacement error reply over a reply that may still be running.
@@ -1418,8 +1424,8 @@ Dispatch's own rule reads it) or not JSON, but for a bodiless 204 or 205: every 
 reads as JSON answers JSON (`WriteJSON`), so such a read is a `DispatchGatewayError` too, naming
 the body the same way, and a retry may succeed, since a proxy or a captive portal in the way can
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
-portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
-`DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
+portal's page as no asks at all. Such a 2xx reaches that advice only for a read, an unkeyed `PUT`
+or a `DELETE`: a keyed write's 2xx is read by its own table
 (`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
 `Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
 each version a document keeps from the file it was before a Markdown upload made it one, whatever
@@ -1456,11 +1462,11 @@ that may have reached Dispatch ("had no definitive answer when its deadline ende
 throws a transport failure as a `DispatchUnreachableError`, naming the configured URL and the
 failure's class, never the runtime's message, and the advice for a moved URL ("Dispatch at <url>
 is unreachable: …"): a read prints it as it stands, and an unsettled write quotes it whole as its
-failure. A PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
+failure. An unkeyed PUT or a DELETE, and `dispatch api`'s write through `sendRoute` (any method but GET, a
 POST or a PATCH among them), carry no key, and each is sent again only where Dispatch ran none of
 it: after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, each time once the answer's `Retry-After` passes, three sends at most; once more after
-`401 BROKER_TOKEN_NOT_ACTIVE`; and, for a PUT or a DELETE, after an old build's answer of no
+`401 BROKER_TOKEN_NOT_ACTIVE`; and, for an unkeyed PUT or a DELETE, after an old build's answer of no
 route. Unlike a GET, none is sent again after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, which
 can follow an earlier commit of the write. Each is unsettled the same way, with one attempt and no
 `key`, when

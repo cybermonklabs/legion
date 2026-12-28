@@ -33,6 +33,7 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   HOST_RECORD_ENTRY,
   hostRecordsFromEntry,
+  isTargetedPost,
 } from "@legion/pi-shared/dispatch-user-turn";
 import type { JournalBinding, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { storedFacts, storedTag, stringField } from "@legion/pi-shared/read-once";
@@ -405,7 +406,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
   const typedRow = (into: Fold, identity: HandledIdentity): RowReference | undefined => {
     const attempt = attemptKey(identity);
     const person = identity.person;
-    if (attempt === undefined || person?.resource !== "message") return undefined;
+    if (attempt === undefined || !isTargetedPost(person)) return undefined;
     const accepted = into.accepted.get(person.id) ?? [];
     const index = accepted.findLastIndex((entry) => entry.attempt === attempt);
     const from = accepted[index]?.ordinal;

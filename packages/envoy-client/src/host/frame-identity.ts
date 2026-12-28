@@ -47,6 +47,7 @@ export function frameIdentity(
           attempt: delivery.attempt,
           mode: delivery.mode,
           ...(edited === undefined ? {} : { edited_at: edited }),
+          ...(delivery.direct === true ? { direct: true } : {}),
         }).data;
   return {
     sessionId,

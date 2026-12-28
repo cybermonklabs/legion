@@ -41,7 +41,18 @@ const NOT_KNOWN: HandledOutcome = {
   },
 };
 
-const DELIVERY = { resource: "message", id: "m-1", attempt: 1 } as unknown as DispatchDelivery;
+const delivering = (
+  id: string,
+  kind: Pick<DispatchDelivery, "resource" | "direct">
+): DispatchDelivery => ({
+  ...kind,
+  id,
+  attempt: 1,
+  mode: "steer",
+  replyFields: {},
+  issueKey: null,
+  body: "Ship it.",
+});
 
 const REASON = "a Stop withdrew the message";
 
@@ -74,7 +85,13 @@ const turnOf = (
   claim: TurnClaim,
   via: HandedTurn["via"] = "typed",
   sessionID = "s1"
-): HandedTurn => ({ sessionID, identity, claim, via, delivery: DELIVERY });
+): HandedTurn => ({
+  sessionID,
+  identity,
+  claim,
+  via,
+  delivery: delivering("m-1", { resource: "message" }),
+});
 
 async function settled(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
@@ -195,6 +212,32 @@ describe("a card handed to the host", () => {
     expect(frames.waitsOnCard(frame)).toBe(false);
     await frames.written({ card: { sessionId: "s1", source: "dispatch", eventId: "event-1" } });
     expect(became).toEqual(["conversation"]);
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("that delivers a mention settles its frame with the written card, once, as a direct message's or post's does; only those two name the message they deliver", async () => {
+    const { frames, written, handed } = harness();
+    const cards = [
+      delivering("mention-1", { resource: "comment" }),
+      delivering("message-1", { resource: "message" }),
+      delivering("post-1", { resource: "comment", direct: true }),
+    ].map((delivery, index) => ({ delivery, card: frameOf(index + 1), ...notingClaim() }));
+    for (const { delivery, card, claim } of cards) {
+      frames.sendCard("s1", "card", "card", card, claim, delivery);
+    }
+    for (const { card } of [...cards, ...cards]) await frames.written({ card });
+
+    expect(written).toEqual(cards.map(({ card }) => card));
+    expect(cards.map(({ became }) => became)).toEqual([
+      ["conversation"],
+      ["conversation"],
+      ["conversation"],
+    ]);
+    expect(handed.map(({ dispatchMessageId }) => dispatchMessageId)).toEqual([
+      undefined,
+      "message-1",
+      "post-1",
+    ]);
   });
 
   test("leaves nothing waiting and releases its claim when the host refuses it", () => {
@@ -411,12 +454,27 @@ describe("an inert card", () => {
     const held = frameOf(1);
     const atOnce = frameOf(2);
     state.settled = false;
-    frames.sendCard("s1", "late BTW", "inert", held, notingClaim().claim, "message-1");
+    const message = { resource: "message" } as const;
+    frames.sendCard(
+      "s1",
+      "late BTW",
+      "inert",
+      held,
+      notingClaim().claim,
+      delivering("message-1", message)
+    );
     expect(handed).toEqual([]);
 
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.sendCard("s1", "card", "card", atOnce, notingClaim().claim, "message-2");
+    frames.sendCard(
+      "s1",
+      "card",
+      "card",
+      atOnce,
+      notingClaim().claim,
+      delivering("message-2", message)
+    );
 
     expect(handed).toEqual([
       { content: "late BTW", deliverAs: "inert", identity: held, dispatchMessageId: "message-1" },
@@ -802,7 +860,14 @@ describe("a person's turn withdrawn by Stop", () => {
     await frames.turnEnded("m-5", SHOWN);
     await frames.turnWithdrawn("m-6", REASON);
     const card = frameOf(7);
-    frames.sendCard("s1", "card", "card", card, notingClaim().claim, "m-7");
+    frames.sendCard(
+      "s1",
+      "card",
+      "card",
+      card,
+      notingClaim().claim,
+      delivering("m-7", { resource: "message" })
+    );
 
     expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
     expect(frames.typedTurns("s2")).toEqual(["m-2"]);

@@ -18,6 +18,7 @@ import type {
   RecordView,
   RowReference,
 } from "@legion/envoy-client/host/records"
+import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
 import {
   createHostFileRecords,
   type HostFileRecords,
@@ -28,9 +29,11 @@ import {
   type CodexInboxItem,
   codexInboxDirectory,
   DISPATCH_ITEM_PREFIX,
+  type DispatchItemLabel,
   INBOX_CONTEXT_HEADER,
   inboxDeliveries,
   QUEUE_RUN_MAX_MS,
+  readDispatchItemLabel,
   uuidV7Time,
 } from "./codex-inbox"
 import { type CodexRecordRow, createCodexRecordRows, rolloutRowKey } from "./codex-record-rows"
@@ -67,6 +70,7 @@ export interface CodexHostRecords extends HostFileRecords {
   acceptedIdentity(
     messageId: string,
     eventId: string | undefined,
+    attempt?: number,
   ): Promise<HandledIdentity | undefined>
   listLegacyRows(): Promise<HostRead<readonly CodexLegacyRow[]>>
   close(): Promise<void>
@@ -213,6 +217,39 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     return readSpilledText(ending, text.slice(0, ending.start)) ?? text
   }
 
+  function contextBlocks(text: string): readonly string[] {
+    const [header, ...blocks] = text.split(/\n\n(?=envoy:\n|A person wrote to you from Dispatch)/)
+    return header === INBOX_CONTEXT_HEADER ? blocks : []
+  }
+
+  function hookIdentities(
+    view: RecordView | undefined,
+    row: CodexRecordRow,
+  ): readonly HandledIdentity[] {
+    const labelled = ({ messageId, attempt }: DispatchItemLabel): readonly HandledIdentity[] => {
+      const known = [...(view?.attempts.values() ?? [])].flatMap(({ payload }) => {
+        const { identity, acceptedAt } = payload
+        return isTargetedPost(identity.person) && identity.person.id === messageId
+          ? [{ identity, acceptedAt, attempt: identity.person.attempt }]
+          : []
+      })
+      const shown =
+        attempt ?? (known.findLast(({ acceptedAt }) => acceptedAt <= row.at) ?? known[0])?.attempt
+      return known.flatMap((each) => (each.attempt === shown ? [each.identity] : []))
+    }
+    const items = hookItems(row.text)
+    if (items === undefined) {
+      return contextBlocks(row.text).flatMap((block) => {
+        const label = readDispatchItemLabel(block)
+        return label === undefined ? [] : labelled(label)
+      })
+    }
+    return items.flatMap(({ identity, dispatchMessageId: messageId, dispatchAttempt: attempt }) => {
+      if (identity !== undefined) return identity.sessionId === binding.sessionId ? [identity] : []
+      return messageId === undefined ? [] : labelled({ messageId, attempt })
+    })
+  }
+
   function cardsIn(row: CodexRecordRow): readonly string[] {
     if (row.kind === "user") {
       const typed = row.clientId !== undefined && uuidV7Time(row.clientId) === undefined
@@ -222,10 +259,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     if (items !== undefined) {
       return items.flatMap((item) => (item.dispatchMessageId === undefined ? [item.content] : []))
     }
-    const [header, ...blocks] = row.text.split(
-      /\n\n(?=envoy:\n|A person wrote to you from Dispatch)/,
-    )
-    if (header !== INBOX_CONTEXT_HEADER) return []
+    const blocks = contextBlocks(row.text)
     const person = blocks.findIndex((block) => block.startsWith(DISPATCH_ITEM_PREFIX))
     return blocks.filter(
       (block, index) => person === -1 || index < person || readCardMark(block) !== undefined,
@@ -273,9 +307,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     }
     for (const row of rows) {
       if (row.kind !== "hook") continue
-      for (const { identity } of hookItems(row.text) ?? []) {
-        if (identity?.sessionId === binding.sessionId) give(row, identity)
-      }
+      for (const identity of hookIdentities(view, row)) give(row, identity)
     }
     const waiting = (view === undefined ? [] : recordedRuns(view)).filter(
       (run) => run.outcome !== "refused" && !consumed.has(run.runId),
@@ -402,14 +434,23 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         missing.flatMap((run) => runRecords(binding, run, now())),
       )
     },
-    async acceptedIdentity(messageId, eventId) {
+    async acceptedIdentity(messageId, eventId, attempt) {
       const read = await records.read(binding)
       if (read.kind === "unavailable") throw new Error(read.reason)
       if (read.kind === "absent") return undefined
       const accepted = [...read.value.attempts.values()]
         .map(({ payload }) => payload.identity)
-        .filter(({ person }) => person?.resource === "message" && person.id === messageId)
-      return accepted.findLast((identity) => identity.eventId === eventId) ?? accepted.at(-1)
+        .filter(
+          ({ person }) =>
+            isTargetedPost(person) &&
+            person.id === messageId &&
+            (attempt === undefined || person.attempt === attempt),
+        )
+      return (
+        accepted.findLast((identity) => identity.eventId === eventId) ??
+        accepted.findLast(({ person }) => person?.resource === "message") ??
+        accepted.at(-1)
+      )
     },
     async listLegacyRows() {
       const read = await records.read(binding)

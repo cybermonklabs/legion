@@ -1,15 +1,27 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, type MessageRead } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import { DispatchServiceError, refusedForGood } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  refusedForGood,
+} from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
-import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import {
+  attemptKey,
+  type HandledIdentity,
+  type PersonIdentity,
+} from "@legion/envoy-client/host/identity";
 import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
+import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
 } from "./accept-user-turn";
+import { isTargetedPost } from "./dispatch-user-turn";
 
 export const OMP_STOP_NOT_KNOWN =
   "Oh My Pi already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
@@ -45,41 +57,68 @@ export class StopUnreadError extends Error {
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
-type Attempt = Pick<DispatchDelivery, "id" | "attempt" | "mode">;
+type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+
+const READ_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message;
+
+const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema", () =>
+  z.object({
+    state: z.string(),
+    error: z.string().nullish(),
+    reply_id: z.string().nullish(),
+    accepted_at: z.string().nullish(),
+    withdrawn_at: z.string().nullish(),
+  })
+);
 
 interface ShownAttempt {
   readonly body: string;
-  readonly delivery: NonNullable<MessageRead["message"]["deliveries"]>[number];
+  readonly delivery: z.infer<typeof ShownDeliverySchema>;
+}
+
+async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
+  if (resource === "message") {
+    const { message, replies } = await client.getMessageThread(id, sessionId);
+    return [message, ...(replies ?? [])];
+  }
+  const { comment, replies } = await client.getComment(id, {}, undefined, sessionId);
+  return [comment, ...(replies ?? [])];
 }
 
 async function readAttempt(
   dispatch: DispatchSource,
   sessionId: string,
-  { id, attempt }: Attempt
+  post: Attempt
 ): Promise<ShownAttempt | undefined> {
   try {
-    const client = await dispatch();
+    const client = await dispatch(READ_TIMEOUT_MS);
     if (client === undefined) return undefined;
-    const thread = await client.getMessageThread(id, sessionId);
-    const message = [thread.message, ...(thread.replies ?? [])].find((post) => post.id === id);
-    const delivery = message?.deliveries?.find(
-      (sent) => sent.attempt === attempt && sent.session_id === sessionId
+    const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
+    const delivery = stored?.deliveries?.find(
+      (sent) => sent.attempt === post.attempt && sent.session_id === sessionId
     );
-    return message === undefined || delivery === undefined
+    return stored === undefined || delivery === undefined
       ? undefined
-      : { body: message.body, delivery };
+      : { body: stored.body, delivery: ShownDeliverySchema.parse(delivery) };
   } catch (error) {
     if (refusedForGood(error)) return undefined;
     throw new StopUnreadError(error);
   }
 }
 
-const notKnown = (sessionId: string, { id, attempt, mode }: Attempt): StopOutcome => ({
+export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
+  kind: "withdrawn",
+  shown: false,
+  reason: "Dispatch shows that a Stop withdrew the message",
+  knownToDispatch: true,
+};
+
+const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): StopOutcome => ({
   kind: "stop-not-known",
   shown: false,
   answer: {
     kind: "dispatch-answer",
-    resource: "message",
+    resource,
     id,
     attempt,
     mode,
@@ -93,13 +132,7 @@ function stopOutcome(
   sessionId: string,
   attempt: Attempt
 ): StopOutcome | undefined {
-  if (delivery.withdrawn_at != null) {
-    return {
-      kind: "withdrawn",
-      shown: false,
-      reason: "Dispatch shows that a Stop withdrew the message",
-    };
-  }
+  if (delivery.withdrawn_at != null) return WITHDRAWN_AT_DISPATCH;
   if (delivery.state !== "failed") return undefined;
   return delivery.accepted_at != null || STOP_NOTICES.includes(delivery.error ?? "")
     ? notKnown(sessionId, attempt)
@@ -145,6 +178,7 @@ export async function acceptUnlessStopped(
       else options.warn(refusal);
     },
   });
+  if (accepted === "withdrawn") return { stopped: WITHDRAWN_AT_DISPATCH };
   if (refused === undefined) return accepted;
   const stopped = await readStopOutcome(options.dispatch, options.actorId, refused.delivery);
   if (stopped !== undefined) return { stopped };
@@ -172,8 +206,9 @@ export function untoldWithdrawals(
       const { person } = saved.identity;
       const key = attemptKey(saved.identity);
       return saved.outcome.kind === "withdrawn" &&
+        saved.outcome.knownToDispatch !== true &&
         now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-        person?.resource === "message" &&
+        isTargetedPost(person) &&
         key !== undefined &&
         view.handledByIdentity.get(key) === saved
         ? [{ identity: saved.identity, person }]
@@ -186,7 +221,7 @@ export function untoldWithdrawals(
     person,
   }: {
     readonly identity: HandledIdentity;
-    readonly person: Attempt;
+    readonly person: PersonIdentity;
   }): Promise<void> => {
     const shown = await readAttempt(host.dispatch, sessionId, person);
     if (shown === undefined) return;
@@ -195,17 +230,17 @@ export function untoldWithdrawals(
     if (outcome?.kind === "withdrawn") return;
     if (outcome === undefined) {
       if (delivery.state === "failed" || delivery.reply_id != null) return;
-      const { id, attempt, mode } = person;
+      const { resource, id, attempt, mode, target } = person;
+      const direct = resource === "comment";
       await host.tell(
         {
-          resource: "message",
+          resource,
           id,
           attempt,
           mode,
           body,
           issueKey: null,
-          replyPath: `/api/v1/messages/${encodeURIComponent(id)}/reply`,
-          replyFields: {},
+          ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
         },
         host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );

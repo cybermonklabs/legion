@@ -1,5 +1,6 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, identityKeys } from "@legion/envoy-client/host/identity";
+import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
 import type { HeldReplayNotice, ReplayNotices } from "./missed-messages";
@@ -27,7 +28,7 @@ interface UnwrittenCard extends Unwritten {
   readonly keys: readonly string[];
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
-  readonly dispatchMessageId: string | undefined;
+  readonly delivery: DispatchDelivery | undefined;
   readonly handedAt: number | undefined;
   readonly taken: boolean;
 }
@@ -74,6 +75,10 @@ export interface UnwrittenFramesHost {
   recordNoticeFailed(error: unknown): void;
 }
 
+function cardTag(delivery: DispatchDelivery | undefined): string | undefined {
+  return isTargetedPost(delivery) ? delivery.id : undefined;
+}
+
 export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
   readonly #cards = new Map<string, UnwrittenCard>();
@@ -92,7 +97,7 @@ export class UnwrittenFrames {
     deliverAs: CardDelivery,
     identity: HandledIdentity,
     claim: FrameClaim,
-    dispatchMessageId?: string
+    delivery?: DispatchDelivery
   ): "queued" | "closed" {
     if (!this.#host.hostIsOn(session)) {
       this.#host.cardNotShown(session, identity);
@@ -106,7 +111,7 @@ export class UnwrittenFrames {
       keys: identityKeys(identity),
       content,
       deliverAs,
-      dispatchMessageId,
+      delivery,
       handedAt: undefined,
       taken: false,
     };
@@ -320,7 +325,7 @@ export class UnwrittenFrames {
         card.content,
         card.deliverAs,
         card.identity,
-        card.dispatchMessageId
+        cardTag(card.delivery)
       );
     } catch (error) {
       this.#stopAwaitingWrite(handed);

@@ -85,26 +85,26 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
-- The answers hook leaves a message with `targeted: true` out until this session has taken it.
+- The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
   It adds no network call or wait for delivery and keeps the print deadline above.
-  Messages without the flag, untargeted issue messages and all other items keep their words,
-  order, window and cut.
+  Items without the flag keep their words, order, window and cut.
   For native Claude Code and Codex sessions, takes come from the session's append-only host-record
   file (`CLAUDE_CONFIG_DIR/envoy-host-records-<session>.jsonl` for Claude Code and
   `PLUGIN_DATA/codex-host-records/<session>.jsonl` for Codex), plus any legacy
   `turns/<encoded-session>.taken/` markers or `turns/<encoded-session>.json` rows written by an earlier release.
   A prompt delivery or bridge echo that returns no durable transcript row is not evidence by itself.
-  Message cards count after their completed conversation row is synced locally or confirmed back
-  from the session database by the launcher's keeper, and recorded in the host-record file.
+  The card of each Dispatch delivery, a comment that mentions the session included, counts after its
+  completed conversation row is synced locally or confirmed back from the session database by the
+  launcher's keeper, and recorded in the host-record file.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
   `not_known` needs a local take recorded after the final reply.
   Sessions served without host records (such as an overridden `ENVOY_SESSION_ID`) still use the
   legacy marker files under `turns/<encoded-session>.taken/` (0700 directories and 0600 files).
-  The hook looks up only the markers of listed targeted messages without a final command outcome.
+  The hook looks up only the markers of listed targeted items without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
   only where this session's local cache re-renders that whole list exactly, its read line's
   failure included, and otherwise reads the cached list with no network call and a reason saying
@@ -112,7 +112,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   The hook reads legacy terminal rows on every invocation; handled attempts and Codex inbox
   renames prove no take.
   Missing files mean no takes; an unset directory or malformed or unreadable state is logged,
-  and only targeted messages without an explicit final command outcome are excluded.
+  and only targeted items without an explicit final command outcome are excluded.
   The stale-session sweep removes takes with the session's turns state only after 30 days
   untouched, using file write/read activity under its turns JSON, marker and queue-attribution
   directories, replay state, role and title records, and Dispatch's per-session state directory.
@@ -1056,7 +1056,7 @@ A person's message that the mod has not written yet, because its save still wait
 
 The process can end, or `/clear` can change its session, before the records hold what a person was told.
 Dispatch holds it by then: the withdrawal of each message that a Stop's answer named, and the plugin's notice as the error of each attempt it was sent to.
-So the plugin reads the message at Dispatch (`@legion/pi-shared/stop-told`) in two places:
+So the plugin reads the message at Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-told`), in two places:
 
 - before it goes on with an attempt that its records say was begun here, and that has neither a row nor a completion;
 - after Dispatch refuses an accept because the attempt failed, because a later attempt took its place, or because an attempt of the message was accepted before.
@@ -1065,12 +1065,13 @@ If Dispatch shows the withdrawal or the notice, the message neither runs nor sho
 While Dispatch does not answer that read, the message goes back to the stream and comes again, and this does not count as a failed delivery.
 If Dispatch shows neither, nobody was told, and the message goes on as any other.
 A first delivery that Dispatch accepts makes no such read.
+An accept that Dispatch refuses with `ACCEPT_WITHDRAWN` needs none either: in Claude Code and in Codex, the message neither runs nor shows, and the records hold it as withdrawn.
 
-When it opens a session's records, the plugin makes the same read for each `withdrawn` completion of the last 72 hours.
+When it opens a session's records, the plugin makes the same read for each `withdrawn` completion of the last 72 hours that it did not get from Dispatch itself.
 If Dispatch shows neither the withdrawal nor an answer of the session, the person has heard nothing: the plugin sends the notice that the outcome is not known and records `stop-not-known`.
 It asks again at each heartbeat for a message that Dispatch did not answer for.
 
-A person's own message from Dispatch's Agents page becomes the session's own user turn
+A person's own message from Dispatch's Agents page, or their direct post that is a comment, becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
 recording that this session accepted that attempt, whose stored body is what is injected. During
 a turn it is a row of the conversation the model reads at the turn's next request, and the records

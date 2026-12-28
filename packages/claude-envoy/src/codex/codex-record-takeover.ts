@@ -32,8 +32,10 @@ async function earlierRuns(
         ...run,
         outcome: "not-known",
         identities: known.flatMap((attempt) =>
-          (["aside", "steer"] as const).map((mode) =>
-            personIdentity(binding, take.messageId, attempt, mode),
+          (["message", "comment"] as const).flatMap((resource) =>
+            (["aside", "steer"] as const).map((mode) =>
+              personIdentity(binding, take.messageId, attempt, mode, resource),
+            ),
           ),
         ),
       }

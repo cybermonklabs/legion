@@ -1,9 +1,11 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { inboxContext, QUEUE_RUN_MAX_MS } from "../src/codex/codex-inbox"
+import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
   codexConversations,
   completedRow,
@@ -85,6 +87,88 @@ test("a person's words that the hook gave Codex are not shown again after a kill
   await run.start(journal)
   expect(await run.relay(asked)).toBe("done")
 })
+
+test.each([
+  ["message", false],
+  ["direct post", true],
+] as const)(
+  "the label and the record of a %s both name its second attempt, also after a kill before its record",
+  async (_, post) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    journal.append(turnStarted)
+    await run.start(journal)
+    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, post })
+    run.send(asked)
+    const context = await run.postToolUse()
+    expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\nShip it.`)
+    await run.kill()
+    journal.append(hookContextRow(context))
+    await run.start(journal)
+    expect(await run.relay(asked)).toBe("done")
+    expect(run.recorded()).toEqual([{ attempt: 2, kind: "conversation", row: 2 }])
+  },
+)
+
+test.each([
+  ["message", false],
+  ["direct post", true],
+] as const)(
+  "a %s whose accept Dispatch refuses as withdrawn reaches nobody, and the next start does not ask for it again",
+  async (_, post) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const asked = run.person(FIRST_SEND, "Ship it.", { post })
+    run.refuse(FIRST_SEND, "ACCEPT_WITHDRAWN")
+    expect(await run.relay(asked)).toBe("done")
+    expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
+
+    await run.kill()
+    await run.start(journal)
+    expect(await run.relay(asked)).toBe("done")
+    expect(run.accepts).toEqual([`${FIRST_SEND}#1`])
+    expect(run.queuedRuns()).toBe(0)
+  },
+)
+
+test.each([
+  ["this build", ", attempt 2"],
+  ["a build before the attempt was kept", ""],
+] as const)(
+  "a second attempt that a managed worker took first keeps its number through a kill before it was shown, from a handoff of %s",
+  async (build, label) => {
+    const run = open(THREAD, { managed: true })
+    const journal = run.rollout({ made: 1 })
+    journal.append(turnStarted)
+    const env = run.managedRole(journal)
+    await run.start(journal, { env })
+    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2 })
+    run.send(asked)
+    await run.until("the accepted message in the hook's inbox", () => run.waiting() === 1)
+    await run.kill()
+    run.unstage()
+    if (build !== "this build") {
+      const file = join(codexPhaseNewsDirectory(run.home, THREAD), "phase-inputs.sqlite")
+      const database = new Database(file)
+      const columns = database.query<{ name: string }, []>("PRAGMA table_info(managed_handoff)")
+      if (columns.all().some(({ name }) => name === "attempt")) {
+        database.run("ALTER TABLE managed_handoff DROP COLUMN attempt")
+      }
+      database.close()
+    }
+
+    await run.start(journal, { env })
+    const again = run.send(asked)
+    const context = await run.postToolUse(env)
+    expect(context).toContain(`(message ${FIRST_SEND}${label}):\nShip it.`)
+    await run.confirmHookTakes()
+    journal.append(hookContextRow(context))
+    await run.until("the message's answer", () => again.answers().includes("done"))
+    expect(run.recorded()).toEqual([{ attempt: 2, kind: "conversation", row: 2 }])
+    expect(run.accepts).toEqual([`${FIRST_SEND}#2`])
+  },
+)
 
 test("a card that a person pastes at the terminal does not answer the card itself", async () => {
   const run = open(THREAD)

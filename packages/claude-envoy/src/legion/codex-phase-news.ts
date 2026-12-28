@@ -74,6 +74,19 @@ async function privateDirectory(path: string): Promise<void> {
   }
 }
 
+function addHandoffAttempt(database: Database): void {
+  const column = database.query(
+    "SELECT 1 FROM pragma_table_info('managed_handoff') WHERE name = 'attempt'",
+  )
+  if (column.get() !== null) return
+  database
+    .transaction(() => {
+      if (column.get() !== null) return
+      database.run("ALTER TABLE managed_handoff ADD COLUMN attempt INTEGER")
+    })
+    .immediate()
+}
+
 async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): Promise<Database> {
   const directory = codexPhaseNewsDirectory(source.home, source.sessionID)
   await privateDirectory(dirname(directory))
@@ -118,6 +131,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
       CREATE TABLE IF NOT EXISTS managed_handoff (
         claim_token TEXT NOT NULL,
         message_id TEXT NOT NULL,
+        attempt INTEGER,
         sequence INTEGER NOT NULL UNIQUE,
         client_id TEXT NOT NULL UNIQUE,
         content TEXT NOT NULL,
@@ -155,6 +169,7 @@ async function openPhaseNews(source: Pick<PhaseSource, "home" | "sessionID">): P
         PRIMARY KEY (claim_token, wait_id)
       );
     `)
+    addHandoffAttempt(database)
     return database
   } catch (error) {
     database.close()
@@ -444,6 +459,7 @@ export interface ManagedCodexHandoff {
   readonly entry: string
   readonly clientId: string
   readonly messageId: string
+  readonly attempt: number | null
   readonly content: string
   readonly eventId: string | null
   readonly declaration: number | null
@@ -457,7 +473,7 @@ export interface ManagedCodexHandoff {
 
 const managedHandoffs = `
   SELECT hook.inbox, hook.entry, hook.generation, hook.host_confirmed AS hostConfirmed,
-    native.client_id AS clientId, native.message_id AS messageId, native.content,
+    native.client_id AS clientId, native.message_id AS messageId, native.attempt, native.content,
     native.event_id AS eventId, native.admission, hook.reservation,
     (target.sequence IS NOT NULL) AS hookTargetCaptured,
     CASE WHEN target.sequence IS NULL THEN native.declaration ELSE target.declaration END AS declaration,
@@ -601,7 +617,12 @@ export async function prepareManagedCodexHandoff(
   source: PhaseSource,
   inbox: string,
   entry: string,
-  item: { readonly dispatchMessageId: string; readonly content: string; readonly eventId?: string },
+  item: {
+    readonly dispatchMessageId: string
+    readonly dispatchAttempt?: number
+    readonly content: string
+    readonly eventId?: string
+  },
   acceptedAttempt?: number,
 ): Promise<ManagedCodexHandoff> {
   const database = await openPhaseNews(source)
@@ -661,11 +682,12 @@ export async function prepareManagedCodexHandoff(
         if (row === null) throw new Error("The accepted Codex handoff was not recorded")
         database.run(
           `INSERT INTO managed_handoff
-           (claim_token, message_id, sequence, client_id, content, event_id, declaration, wait_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (claim_token, message_id, attempt, sequence, client_id, content, event_id, declaration, wait_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             source.claimToken,
             item.dispatchMessageId,
+            item.dispatchAttempt ?? null,
             row.sequence,
             Bun.randomUUIDv7(),
             item.content,

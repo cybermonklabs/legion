@@ -288,6 +288,11 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
+A post of the session's direct conversation can also be a comment, in a `comment.created` frame that names the session in `direct_session_id`, or that names no issue and no document.
+It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`.
+While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.
+Every other comment stays a card.
+
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
@@ -360,7 +365,7 @@ Neither path waits on the promise returned by abort.
 The process can end, or change its session, before the records hold what a person was told.
 Dispatch holds it by then: the withdrawal of each message that a stopped answer named, and the
 plugin's notice as the error of each attempt it was sent to. So the plugin reads the message at
-Dispatch (`@legion/pi-shared/stop-told`) in two places:
+Dispatch, or the comment where a direct post is one (`@legion/pi-shared/stop-told`), in two places:
 
 - before it goes on with an attempt that its records say was begun here and that has no completion;
 - after Dispatch refuses an accept because the attempt failed, because a later attempt took its
@@ -370,11 +375,14 @@ If Dispatch shows the withdrawal or the notice, the message neither runs nor sho
 then hold what the person was told. While Dispatch does not answer that read, the message goes back
 to the stream and comes again. If Dispatch shows neither, nobody was told, and the message goes on
 as any other. A first delivery that Dispatch accepts makes no such read.
+An accept that Dispatch refuses with `ACCEPT_WITHDRAWN` needs none either: the message neither runs
+nor shows, and the records hold it as withdrawn.
 
 When it opens a session, the plugin makes the same read for each `withdrawn` completion of the last
-72 hours. If Dispatch shows neither the withdrawal nor an answer of the session, the person has
-heard nothing: the plugin sends the notice that the outcome is not known and records
-`stop-not-known`. It asks again at each heartbeat for a message that Dispatch did not answer for.
+72 hours that it did not get from Dispatch itself. If Dispatch shows neither the withdrawal nor an
+answer of the session, the person has heard nothing: the plugin sends the notice that the outcome is
+not known and records `stop-not-known`. It asks again at each heartbeat for a message that Dispatch
+did not answer for.
 
 These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
 At the bound, a new input gets a delivery error asking the person to resend later, without being

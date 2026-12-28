@@ -83,7 +83,14 @@ export function personIdentity(
     sessionId: binding.sessionId,
     source: "dispatch",
     dedupeKey: `agent.${binding.sessionId}.${id}:${mode}`,
-    person: { resource, id, attempt, mode, target: `session:${binding.sessionId}` },
+    person: {
+      resource,
+      id,
+      attempt,
+      mode,
+      target: `session:${binding.sessionId}`,
+      ...(resource === "comment" ? { direct: true } : {}),
+    },
   }
 }
 

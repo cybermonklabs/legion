@@ -60,7 +60,14 @@ function personIdentity(
     sessionId,
     source: "dispatch",
     dedupeKey: `agent.${sessionId}.${id}:${mode}`,
-    person: { resource, id, attempt, mode, target: `session:${sessionId}` },
+    person: {
+      resource,
+      id,
+      attempt,
+      mode,
+      target: `session:${sessionId}`,
+      ...(resource === "comment" ? { direct: true } : {}),
+    },
   };
 }
 
