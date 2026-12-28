@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -55,7 +56,7 @@ func (c *gitHubSnippetFiles) evictInvalidated(ctx context.Context, pool *store.P
 	if len(recorded) == 0 {
 		return nil, nil
 	}
-	durable, err := store.GitHubSnippets{Pool: pool}.Generations(ctx, slices.Collect(maps.Keys(recorded)))
+	durable, err := github.GenerationsForNobody(ctx, pool, slices.Collect(maps.Keys(recorded)))
 	if err != nil {
 		return nil, err
 	}

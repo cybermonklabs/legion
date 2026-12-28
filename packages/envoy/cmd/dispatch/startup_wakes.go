@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -68,7 +68,7 @@ func (state *startupState) configureWakes() {
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
-		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
+		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, github.AuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
 		eventStoreWake = wakeFor(jobEventStoreMigrations, api.EventsChannel)

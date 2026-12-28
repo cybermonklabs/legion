@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -102,10 +102,10 @@ var checkKinds = map[string]checkClass{
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
-	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
+	"github_connections.github_connections_state_check":            words("github.ConnectionStates: the states the store's statements write and its readers compare against", goWords(&github.ConnectionStates), false),
 	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
-		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
+		"github.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision github.Judge denies until its minute passes",
 		visibilityWords, false),
 	"going_plan_rows.going_plan_rows_state_check":                              words("goingplan.Row.State's enum", enumWords[goingplan.Row]("State"), false),
 	"going_plans.going_plans_state_check":                                      words("goingplan.Plan.State's enum", enumWords[goingplan.Plan]("State"), false),
@@ -214,11 +214,11 @@ var checkKinds = map[string]checkClass{
 	},
 	"browser_principals.browser_principals_issuer_check":       testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalIssuerRows),
 	"browser_principals.browser_principals_subject_check":      testedBy("auth.Principal.Valid, which SignInPrincipal and SignInSubjectPrincipal (store/peoplestore/browser_principals.go) apply before binding", principalSubjectRows),
-	"github_connections.github_connections_access_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("access_token")),
+	"github_connections.github_connections_access_token_check": testedBy("github's tokenSeal.open refuses a stored token outside the sealed form (github.SealedTokenBody)", sealedTokenRows("access_token")),
 	"github_connections.github_connections_check1": testedBy(
 		"auth.Principal.Valid: a connection's issuer and subject are the verified browser principal the link routes take (routes/github_link.go's browserPrincipal), which a sign-in binds, and an IAP assertion names, only when Valid",
 		principalRows),
-	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
+	"github_connections.github_connections_refresh_token_check": testedBy("github's tokenSeal.open refuses a stored token outside the sealed form (github.SealedTokenBody)", sealedTokenRows("refresh_token")),
 
 	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
 	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
@@ -304,7 +304,7 @@ var checkKinds = map[string]checkClass{
 	"github_connections.github_connections_token_generation_check":                    numericInvariant,
 	"github_read_attempts.github_read_attempts_cause_when_failed":                     rowInvariant,
 	"github_repository_generations.github_repository_generations_generation_check":    numericInvariant,
-	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
+	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("github.Publish charges each kept file the lengths of its repository, commit, path and content plus github.SnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_plan_landings.going_plan_landings_call_check":                              numericInvariant,
 	"going_plan_landings.going_plan_landings_step_check":                              numericInvariant,
@@ -512,7 +512,7 @@ func stringsOf[S ~string](values []S) []string {
 }
 
 func visibilityWords() []string {
-	return append([]string{""}, stringsOf(githubauthority.Visibilities)...)
+	return append([]string{""}, stringsOf(github.Visibilities)...)
 }
 
 func mergeBotOutcomeKinds() []string {
@@ -708,7 +708,7 @@ func principalRows() []storetest.CheckRow {
 func sealedTokenRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
-			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
+			storetest.StringCheckRows(column, func(value string) bool { _, sealed := github.SealedTokenBody(value); return sealed }, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
 }
 

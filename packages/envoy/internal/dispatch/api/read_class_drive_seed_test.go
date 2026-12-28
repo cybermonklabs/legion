@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -218,7 +220,7 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 func (w *driveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	connections := store.NewGitHubConnections(w.raw.Pool, testSigningKey)
+	connections := github.NewConnections(w.raw.Pool, testSigningKey)
 	nonce := uuid.NewString()
 	if err := connections.StartLink(ctx, nonce, drivePerson, drivePrincipal, time.Hour); err != nil {
 		t.Fatalf("start the link of %s's GitHub account: %v", drivePerson, err)
@@ -231,11 +233,7 @@ func (w *driveWorld) expireLinkedAccount(t *testing.T) {
 	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
 		t.Fatalf("complete the link of %s's GitHub account: %v", drivePerson, err)
 	}
-	expired, err := w.raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
-		where issuer = $1 and subject = $2`, drivePrincipal.Issuer, drivePrincipal.Subject)
-	if err != nil || expired.RowsAffected() != 1 {
-		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", drivePerson, expired.RowsAffected(), err)
-	}
+	githubtest.ExpireAccessToken(t, w.raw.Pool, drivePrincipal)
 }
 
 func (w *driveWorld) as(t *testing.T, login, method, target string, body any, want int) *httptest.ResponseRecorder {

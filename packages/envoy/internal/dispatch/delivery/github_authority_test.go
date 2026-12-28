@@ -11,6 +11,7 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,13 +26,6 @@ func authorityTestEnvelope(t *testing.T, delivery, action string) *contracts.Env
 		t.Fatalf("normalizer published %d authority envelopes", len(items))
 	}
 	return &items[0]
-}
-
-func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into github_repository_generations (repository,repository_id) values ('acme/widgets',3130)`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
@@ -93,7 +87,7 @@ func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, 
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	first := authorityTestEnvelope(t, "first", "privatized")
 	for index := range 2 {
@@ -125,7 +119,7 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	if _, err := pool.Exec(ctx, `alter table github_repository_generations rename to github_generations_away`); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +180,7 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedAuthorityGeneration(t, ctx, pool)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
 	var past []any
