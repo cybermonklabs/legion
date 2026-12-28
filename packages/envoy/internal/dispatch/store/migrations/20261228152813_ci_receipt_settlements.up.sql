@@ -103,7 +103,7 @@ begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (attempt, context, delivery_guid, head_sha, kind, object_id, repo, settled_at, status_created_at,
+    grant select (attempt, context, delivery_guid, head_sha, kind, object_id, repo, status_created_at,
         status_id) on public.ci_receipt_settlements to dispatch_reader;
     grant select (claim_versioned, read_attempts, status_created_at, status_id) on public.ci_receipt_uncovered
         to dispatch_reader;
