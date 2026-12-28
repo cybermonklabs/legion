@@ -238,7 +238,8 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 	}
 	type readPair struct{ full, without apitest.ReferencesAccessRead }
 	var pairs []readPair
-	sent, controlled := map[string]bool{}, map[string]bool{}
+	sent := map[string]bool{apitest.ReferencesAccessFirstReader: false, apitest.ReferencesAccessSecondReader: false}
+	controlled := map[string]bool{}
 	for _, read := range full.world.Reads() {
 		compared := compares(read)
 		sent[read.Login] = sent[read.Login] || compared

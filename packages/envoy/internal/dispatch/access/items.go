@@ -40,6 +40,15 @@ func DocumentClause(alias, viewerParam string) string {
 		` else `+PartyClause(`array['session:' || `+alias+`.session_id]`, viewerParam)+` end)`)
 }
 
+// ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,
+// with no read of the issue it belongs to. The two can differ only over an issue_key or an
+// artifact_id that no row holds, which the foreign keys on both columns exclude.
+func ItemClause(alias, viewerParam string) string {
+	return clause("ItemClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
+		else exists (select 1 from artifacts owner_document where owner_document.id = `+alias+`.artifact_id
+			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
+}
+
 func MessagePartiesSQL(idExpr string) string {
 	return `(select message_node.parties from graph_nodes message_node
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
@@ -90,5 +99,5 @@ func issueProjectSQL(keyExpr string) string {
 // issue: an issue's key is its project's key, a hyphen and its number, which the trigger
 // issues_key_has_project_prefix holds over every update. It is for a key a foreign key keeps an
 // issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
-// where IssueProjectClause passes no key that no issue holds.
+// whether or not an issue holds that key.
 func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }
