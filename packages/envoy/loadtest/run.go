@@ -1030,6 +1030,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
+		if err := st.mix.setup.measureRedraws(ctx, a, lg); err != nil {
+			return err
+		}
 	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {

@@ -5632,6 +5632,21 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --merge-window-no-record "the test's merge window worker has no record of the day"
 { ((RC != 0)) && grep -q -- "--mix-change 'move 0.5 GET /api/v1/issues/{key}/results' is not" "$tmp/out"; } ||
   fail "tenfold took a --mix-change with no target: exit $RC"
+for refused in 'redraw GET /api/v1/issues max-bytes=0' 'redraw GET /api/v1/issues max-rows=500' 'redraw GET /api/v1/issues?project=X max-issues=500'; do
+  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
+    --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$refused" \
+    --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
+  { ((RC != 0)) && grep -qF -- "--mix-change '$refused' is not" "$tmp/out"; } ||
+    fail "tenfold took --mix-change '$refused': exit $RC: $(tail -3 "$tmp/out")"
+done
+for redraw in 'redraw GET /api/v1/issues max-bytes=5000000' 'redraw GET /api/v2/issues max-issues=2000'; do
+  run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
+    --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$redraw" --merge-views 20 \
+    --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
+  { ((RC != 0)) && grep -qF -- "--merge-views belongs to --merges-per-day" "$tmp/out" && ! grep -qF -- "--mix-change" "$tmp/out"; } ||
+    fail "tenfold refused --mix-change '$redraw', or did not go on to the check after it: exit $RC: $(tail -3 "$tmp/out")"
+done
+pass "tenfold takes a --mix-change 'redraw <METHOD> <route> max-bytes=<n>' or 'max-issues=<n>' and refuses one with no whole number above 0, another bound or a query"
 
 reset_fake
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, the worker'"'"'s container", "lines": [' \

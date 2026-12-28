@@ -1,9 +1,20 @@
 package main
 
 import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"math"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type mixChangeFlags []string
@@ -15,21 +26,49 @@ func (f *mixChangeFlags) Set(v string) error {
 	return nil
 }
 
+const mixRedrawOp = "redraw"
+
 type mixChange struct {
-	Text                 string  `json:"text"`
-	Op                   string  `json:"op"`
-	Share                float64 `json:"share"`
-	Source               string  `json:"source"`
-	Target               string  `json:"target"`
-	Callers              string  `json:"callers,omitempty"`
+	Text                 string     `json:"text"`
+	Op                   string     `json:"op"`
+	Share                float64    `json:"share"`
+	Source               string     `json:"source"`
+	Target               string     `json:"target"`
+	Callers              string     `json:"callers,omitempty"`
+	MaxBytes             int        `json:"max_bytes,omitempty"`
+	MaxIssues            int        `json:"max_issues,omitempty"`
+	Redraw               *mixRedraw `json:"redraw,omitempty"`
 	method, route, query string
+}
+
+const (
+	mixRedrawGiven      = "given"
+	mixRedrawMeasured   = "measured"
+	mixRedrawUnmeasured = "unmeasured"
+)
+
+const mixRedrawProbeIssues = 2000
+
+const mixRedrawStream = 0x726564726177
+
+type mixRedraw struct {
+	N             int       `json:"n,omitempty"`
+	Source        string    `json:"source"`
+	Reason        string    `json:"reason,omitempty"`
+	Project       string    `json:"project,omitempty"`
+	Bytes         int       `json:"bytes,omitempty"`
+	Issues        int       `json:"issues,omitempty"`
+	BytesPerIssue float64   `json:"bytes_per_issue,omitempty"`
+	ReadAt        time.Time `json:"read_at,omitzero"`
+	projects      []string
+	cum           []int
 }
 
 func parseMixChange(text string) (mixChange, error) {
 	f := strings.Fields(text)
 	c := mixChange{Text: text}
 	fail := func(why string) (mixChange, error) {
-		return mixChange{}, fmt.Errorf("-mix-change %q: %s; give 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'", text, why)
+		return mixChange{}, fmt.Errorf("-mix-change %q: %s; give 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'", text, why)
 	}
 	var rest []string
 	switch {
@@ -48,8 +87,12 @@ func parseMixChange(text string) (mixChange, error) {
 		c.Source = f[2] + " " + f[3]
 		c.method, c.route = f[5], f[6]
 		rest = f[7:]
+	case len(f) >= 3 && f[0] == mixRedrawOp:
+		c.Op = mixRedrawOp
+		c.method, c.route = f[1], f[2]
+		rest = f[3:]
 	default:
-		return fail("it is neither an add nor a move")
+		return fail("it is neither an add, a move nor a redraw")
 	}
 	if path, query, ok := strings.Cut(c.route, "?"); ok {
 		c.route, c.query = path, query
@@ -57,9 +100,26 @@ func parseMixChange(text string) (mixChange, error) {
 	if strings.Contains(c.Source, "?") {
 		return fail("the source route names a query; a source is a route of the mix, by its pattern")
 	}
+	if c.Op == mixRedrawOp && c.query != "" {
+		return fail("a redraw names its route by its pattern, with no query")
+	}
 	for _, kv := range rest {
 		k, v, ok := strings.Cut(kv, "=")
 		switch {
+		case c.Op == mixRedrawOp && ok && (k == "max-bytes" || k == "max-issues"):
+			n, err := strconv.Atoi(v)
+			switch {
+			case c.MaxBytes > 0 || c.MaxIssues > 0:
+				return fail("a redraw takes one bound")
+			case err != nil || n <= 0:
+				return fail(fmt.Sprintf("%s %q is not a whole number above 0", k, v))
+			case k == "max-bytes":
+				c.MaxBytes = n
+			default:
+				c.MaxIssues = n
+			}
+		case c.Op == mixRedrawOp:
+			return fail(fmt.Sprintf("%q is not max-bytes=<n> or max-issues=<n>", kv))
 		case ok && k == "callers" && v != "":
 			c.Callers = v
 		case ok && k == "share" && c.Op == "add":
@@ -75,6 +135,14 @@ func parseMixChange(text string) (mixChange, error) {
 	if c.Op == "add" && c.Share == 0 {
 		return fail("an add needs share=<f>")
 	}
+	if c.Op == mixRedrawOp {
+		if c.MaxBytes == 0 && c.MaxIssues == 0 {
+			return fail("a redraw needs max-bytes=<n> or max-issues=<n>")
+		}
+		if !strings.Contains(mixReadQueries[c.method+" "+c.route].Query, string(drawProject)) {
+			return fail(fmt.Sprintf("the query the replay sends to %s %s draws no %s", c.method, c.route, drawProject))
+		}
+	}
 	if classifyRoute(c.method, c.route).Family == familyNone {
 		return fail(fmt.Sprintf("%s %s is no workload route of the classifier (families.go)", c.method, c.route))
 	}
@@ -83,6 +151,9 @@ func parseMixChange(text string) (mixChange, error) {
 }
 
 func (s *mixSetup) apply(c mixChange) error {
+	if c.Op == mixRedrawOp {
+		return nil
+	}
 	src := s.entry(c.Source)
 	if src == nil {
 		return fmt.Errorf("-mix-change %q: the source %s is no entry of the mix", c.Text, c.Source)
@@ -129,4 +200,164 @@ func (s *mixSetup) apply(c mixChange) error {
 		}
 	}
 	return nil
+}
+
+func (s *mixSetup) planRedraws() error {
+	s.redraws = map[string]*mixRedraw{}
+	for i := range s.changes {
+		c := &s.changes[i]
+		if c.Op != mixRedrawOp {
+			continue
+		}
+		mount := c.method + " " + c.route
+		switch {
+		case s.redraws[mount] != nil:
+			return fmt.Errorf("-mix-change %q: %s is redrawn twice", c.Text, mount)
+		case s.mountEntry(mount) == nil:
+			return fmt.Errorf("-mix-change %q: no entry of the mix reads %s", c.Text, mount)
+		}
+		c.Redraw = &mixRedraw{Source: mixRedrawMeasured}
+		switch {
+		case c.MaxIssues > 0:
+			c.Redraw.Source = mixRedrawGiven
+			if err := s.boundRedraw(c, c.MaxIssues); err != nil {
+				return err
+			}
+		case s.pools.dry:
+			c.Redraw.Source, c.Redraw.Reason = mixRedrawUnmeasured, "a dry plan lists no project of the copy"
+		}
+		s.redraws[mount] = c.Redraw
+	}
+	return nil
+}
+
+func (s *mixSetup) mountEntry(mount string) *mixEntry {
+	for _, e := range s.entries {
+		if e.Method+" "+e.Route == mount {
+			return e
+		}
+	}
+	return nil
+}
+
+func (s *mixSetup) measureRedraws(ctx context.Context, a *api, lg *log.Logger) error {
+	for i := range s.changes {
+		c := &s.changes[i]
+		if c.Op != mixRedrawOp || c.MaxBytes == 0 {
+			continue
+		}
+		mount := c.method + " " + c.route
+		e := s.mountEntry(mount)
+		if e == nil {
+			c.Redraw.Source, c.Redraw.Reason = mixRedrawUnmeasured, "the run draws no request of "+mount
+			continue
+		}
+		project := s.redrawProject()
+		req := e.drawCaller(rand.New(rand.NewPCG(s.opt.rngSeed, mixRedrawStream)), nil)
+		query := strings.ReplaceAll(mixReadQueries[mount].Query, string(drawProject), url.QueryEscape(project))
+		if e.Query != "" {
+			query = e.Query + "&" + query
+		}
+		path := e.Route + "?" + query
+		res := a.send(ctx, e.Method, path, req.who, "", nil, "", sendOptions{anonymous: req.anonymous, credential: s.credentials[req.credentialKey()]})
+		switch {
+		case res.err != nil:
+			return fmt.Errorf("-mix-change %q: list %s %s as %s: %w", c.Text, e.Method, path, req.caller, res.err)
+		case res.status != http.StatusOK:
+			return fmt.Errorf("-mix-change %q: %s %s as %s answered %d: %s", c.Text, e.Method, path, req.caller, res.status, trunc(res.body))
+		}
+		issues, err := answerItems(res.body)
+		switch {
+		case err != nil:
+			return fmt.Errorf("-mix-change %q: %s %s: %w", c.Text, e.Method, path, err)
+		case issues == 0:
+			return fmt.Errorf("-mix-change %q: %s %s lists no issue, so it gives no bytes an issue", c.Text, e.Method, path)
+		}
+		b := c.Redraw
+		b.Project, b.Bytes, b.Issues, b.ReadAt = project, len(res.body), issues, time.Unix(0, res.start).UTC()
+		b.BytesPerIssue = float64(b.Bytes) / float64(issues)
+		if err := s.boundRedraw(c, int(math.Floor(float64(c.MaxBytes)/b.BytesPerIssue))); err != nil {
+			return err
+		}
+		lg.Printf("mix: %s", c.reportText())
+	}
+	return nil
+}
+
+func answerItems(body []byte) (int, error) {
+	var list []json.RawMessage
+	if json.Unmarshal(body, &list) == nil {
+		return len(list), nil
+	}
+	var page struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil || page.Items == nil {
+		return 0, errors.New("the answer is neither a list nor a page of items")
+	}
+	return len(page.Items), nil
+}
+
+func (s *mixSetup) redrawProject() string {
+	best := ""
+	for _, p := range s.projects {
+		if s.spans[p]*s.copy.Multiple <= mixRedrawProbeIssues && (best == "" || s.spans[p] > s.spans[best]) {
+			best = p
+		}
+	}
+	return cmp.Or(best, s.smallestProject())
+}
+
+func (s *mixSetup) smallestProject() string {
+	smallest := ""
+	for _, p := range s.projects {
+		if smallest == "" || s.spans[p] < s.spans[smallest] {
+			smallest = p
+		}
+	}
+	return smallest
+}
+
+func (s *mixSetup) boundRedraw(c *mixChange, n int) error {
+	b := c.Redraw
+	b.N, b.projects, b.cum = n, nil, nil
+	total := 0
+	for _, p := range s.projects {
+		if s.spans[p]*s.copy.Multiple <= n {
+			total += s.spans[p]
+			b.projects = append(b.projects, p)
+			b.cum = append(b.cum, total)
+		}
+	}
+	if total == 0 {
+		p := s.smallestProject()
+		return fmt.Errorf("-mix-change %q: no project of the copy lists at most %d issues; the smallest, %s, lists %d (%d at the multiple %d)",
+			c.Text, n, p, s.spans[p]*s.copy.Multiple, s.spans[p], s.copy.Multiple)
+	}
+	return nil
+}
+
+func (s *mixSetup) listProject(r *rand.Rand, mount string) string {
+	p := s.project(r)
+	b := s.redraws[mount]
+	if b == nil || len(b.cum) == 0 || s.spans[p]*s.copy.Multiple <= b.N {
+		return p
+	}
+	x := r.IntN(b.cum[len(b.cum)-1])
+	i, _ := slices.BinarySearch(b.cum, x+1)
+	return b.projects[i]
+}
+
+func (c mixChange) reportText() string {
+	b := c.Redraw
+	switch {
+	case b == nil:
+		return c.Text
+	case b.Source == mixRedrawGiven:
+		return fmt.Sprintf("%s: N %d, given", c.Text, b.N)
+	case b.Source == mixRedrawUnmeasured:
+		return fmt.Sprintf("%s: no N, as the measurement was not made: %s", c.Text, b.Reason)
+	}
+	return fmt.Sprintf("%s: N %d from B %g bytes an issue: %s listed %d issues in %d bytes at %s",
+		c.Text, b.N, b.BytesPerIssue, b.Project, b.Issues, b.Bytes, b.ReadAt.Format(time.RFC3339))
 }

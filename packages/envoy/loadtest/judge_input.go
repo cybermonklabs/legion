@@ -709,7 +709,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 			Session: sum.Mix.SessionMultiple,
 		}
 		for _, c := range sum.Mix.Changes {
-			run.MixChanges = append(run.MixChanges, c.Text)
+			run.MixChanges = append(run.MixChanges, c.reportText())
 		}
 	}
 	return run

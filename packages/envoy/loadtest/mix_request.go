@@ -101,31 +101,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	e := d.pick(r.Float64())
-	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
-	switch req.caller {
-	case mixPersonKind:
-		callers := 1
-		if c, ok := e.source.Peers.CallerKinds[mixPersonKind]; ok && c.Callers > 0 {
-			callers = c.Callers
-		}
-		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
-		req.reader = req.who.person
-		req.conditional = e.Method == "GET" && !e.poll
-		req.browser = e.drawBrowser(r)
-	case mixAnonymousKind:
-		req.anonymous = true
-		req.reader = mixAnonymousKind
-		req.browser = e.drawBrowser(r)
-	default:
-		req.credential = req.caller
-		if req.caller == accesslog.KindSession {
-			req.credential = e.sessionCredential(r.Float64())
-		}
-		req.reader = "agent"
-		if len(d.ids) > 0 {
-			req.reader = d.ids[r.IntN(len(d.ids))]
-		}
-	}
+	req := e.drawCaller(r, d.ids)
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
@@ -246,6 +222,35 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	return req, true
 }
 
+func (e *mixEntry) drawCaller(r *rand.Rand, ids []string) mixRequest {
+	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
+	switch req.caller {
+	case mixPersonKind:
+		callers := 1
+		if c, ok := e.source.Peers.CallerKinds[mixPersonKind]; ok && c.Callers > 0 {
+			callers = c.Callers
+		}
+		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
+		req.reader = req.who.person
+		req.conditional = e.Method == "GET" && !e.poll
+		req.browser = e.drawBrowser(r)
+	case mixAnonymousKind:
+		req.anonymous = true
+		req.reader = mixAnonymousKind
+		req.browser = e.drawBrowser(r)
+	default:
+		req.credential = req.caller
+		if req.caller == accesslog.KindSession {
+			req.credential = e.sessionCredential(r.Float64())
+		}
+		req.reader = "agent"
+		if len(ids) > 0 {
+			req.reader = ids[r.IntN(len(ids))]
+		}
+	}
+	return req
+}
+
 func (e *mixEntry) drawBrowser(r *rand.Rand) bool {
 	return e.browserDraw > 0 && r.Float64() < e.browserDraw
 }
@@ -326,7 +331,7 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 		case drawSearch:
 			value = s.searchQuery(r, e)
 		case drawProject:
-			value = url.QueryEscape(s.project(r))
+			value = url.QueryEscape(s.listProject(r, e.Method+" "+e.Route))
 		case drawKeyRef:
 			value = url.QueryEscape("dispatch://" + key())
 		case drawKey:

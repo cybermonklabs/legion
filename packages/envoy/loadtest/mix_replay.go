@@ -82,7 +82,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
 	}
-	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
+	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>', which draws a list's project again among those of at most N issues at the copy: N given, or max-bytes over the bytes an issue of one list read before the load")
 	for _, c := range mixCredentialFiles {
 		f.credentialFiles[c.kind] = fs.String(c.flag, "", "file holding "+c.holds+", which each request the named day's line names caller kind "+
 			c.kind+", or names a session under a "+c.kind+" credential, presents; a run whose mix holds such requests and no such file is refused")
@@ -241,6 +241,7 @@ type mixSetup struct {
 	entries          []*mixEntry
 	liveOpens        *mixEntry
 	changes          []mixChange
+	redraws          map[string]*mixRedraw
 	leftOut          []mixLeftOut
 	sessions         int
 	pollsPerSecond   float64
@@ -390,6 +391,9 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		}
 	}
 	s.changes = changes
+	if err := s.planRedraws(); err != nil {
+		return nil, err
+	}
 	if in := o.schedule; in != nil {
 		if err := in.checkHour(o.hour, s.hour); err != nil {
 			return nil, err

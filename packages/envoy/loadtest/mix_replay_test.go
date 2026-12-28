@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -356,6 +357,194 @@ func TestAChangeMovesAShareAndKeepsTheTotal(t *testing.T) {
 	}
 	if len(s.changes) != 1 || s.changes[0].Source != "GET /api/v1/issues/{key}" || s.changes[0].Target != "GET /api/v2/issues/{key}?exclude=artifacts" {
 		t.Errorf("the record names the change as %+v", s.changes)
+	}
+}
+
+func redrawTestSetup(t *testing.T, changes []string, pools mixPools) (*mixSetup, error) {
+	t.Helper()
+	doc, _, err := readMixFile(mixFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const method, route = "GET", "/api/v1/issues"
+	class := classifyRoute(method, route)
+	list := mixRoute{Method: method, Route: route, Family: class.Family, Kind: class.Kind, RequestsPerDay: 20 * 86400, Basis: mixBasisExact,
+		CallerKinds: map[string]float64{accesslog.KindToken: 20 * 86400}, AnswerBytes: mixBytes{P50: 100, P95: 1000}}
+	for h := range list.RequestsPerHour {
+		list.RequestsPerHour[h] = 20 * 3600
+	}
+	doc.Routes = append(doc.Routes, list)
+	rec, _, err := readCopyRecordPath(copyFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.ProjectSpans = []copyProjectSpan{{Project: "ALPHA", Issues: 100}, {Project: "BRAVO", Issues: 300}, {Project: "CHARLIE", Issues: 700}, {Project: "DELTA", Issues: 1500}}
+	return planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7, changes: changes}, doc, "", rec, "", pools)
+}
+
+// TestARedrawChangeIsParsedOrRefused: a redraw names a route whose modeled query draws {project},
+// by its pattern, and one bound, max-bytes or max-issues, a whole number above 0; any other is
+// refused.
+func TestARedrawChangeIsParsedOrRefused(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		text, target  string
+		bytes, issues int
+	}{
+		{"redraw GET /api/v1/issues max-bytes=5000000", "GET /api/v1/issues", 5000000, 0},
+		{"redraw GET /api/v2/issues max-issues=2000", "GET /api/v2/issues", 0, 2000},
+	} {
+		got, err := parseMixChange(c.text)
+		if err != nil || got.Op != mixRedrawOp || got.Target != c.target || got.MaxBytes != c.bytes || got.MaxIssues != c.issues {
+			t.Errorf("%q parsed as %+v (%v), want a redraw of %s with max-bytes %d and max-issues %d", c.text, got, err, c.target, c.bytes, c.issues)
+		}
+	}
+	for _, refused := range []string{
+		"redraw GET /api/v1/issues max-bytes=0",
+		"redraw GET /api/v1/issues max-issues=-3",
+		"redraw GET /api/v1/issues max-issues=1.5",
+		"redraw GET /api/v1/issues max-bytes=many",
+		"redraw GET /api/v1/issues max-rows=10",
+		"redraw GET /api/v1/issues",
+		"redraw GET /api/v1/issues max-bytes=10 max-issues=10",
+		"redraw GET /api/v1/issues?project=ALPHA max-issues=10",
+		"redraw GET /api/v1/issues/{key} max-issues=10",
+		"redraw GET /api/v1/priorities max-issues=10",
+	} {
+		if got, err := parseMixChange(refused); err == nil {
+			t.Errorf("%q parsed as %+v, want a refusal", refused, got)
+		}
+	}
+}
+
+// TestARedrawDrawsEachListProjectAtMostItsBound: under max-issues=N, a list whose project's span
+// times the multiple is above N draws again among the projects at most N, by span. So no list
+// names a larger project, the smaller ones keep their weights to each other, and the route keeps
+// its rate and its draws. A bound no project meets, or a route the mix does not read, is refused at
+// setup.
+func TestARedrawDrawsEachListProjectAtMostItsBound(t *testing.T) {
+	t.Parallel()
+	listDraws := func(s *mixSetup) (int, map[string]int) {
+		d := newMixDrawer(s, s.sessionIDs(), 0, nil)
+		r := rand.New(rand.NewPCG(3, 9))
+		projects := map[string]int{}
+		n := 0
+		for range 60000 {
+			req, held := d.draw(r)
+			if req.entry.Name != "GET /api/v1/issues" {
+				continue
+			}
+			n++
+			u, err := url.Parse(req.path)
+			if !held || err != nil || u.Path != "/api/v1/issues" {
+				t.Fatalf("a list draw sent %q (held %v)", req.path, held)
+			}
+			projects[u.Query().Get("project")]++
+		}
+		return n, projects
+	}
+	base, err := redrawTestSetup(t, nil, dryMixPools(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := redrawTestSetup(t, []string{"redraw GET /api/v1/issues max-issues=1000"}, dryMixPools(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, got := setupEntry(t, base, "GET /api/v1/issues").total, setupEntry(t, s, "GET /api/v1/issues").total; got != b {
+		t.Errorf("the redraw moved the list's rate from %g/s to %g/s", b, got)
+	}
+	baseN, baseProjects := listDraws(base)
+	n, projects := listDraws(s)
+	if baseProjects["CHARLIE"] == 0 || baseProjects["DELTA"] == 0 {
+		t.Fatalf("UNKNOWN: with no redraw the lists drew %v, none of a project above the bound", baseProjects)
+	}
+	if math.Abs(float64(n-baseN)) > 0.04*float64(baseN) {
+		t.Errorf("the lists drew %d times under the redraw against %d without it", n, baseN)
+	}
+	if projects["ALPHA"]+projects["BRAVO"] != n {
+		t.Errorf("the redrawn lists drew %v of %d, want ALPHA (200 issues) and BRAVO (600) alone under 1,000", projects, n)
+	}
+	if share := float64(projects["ALPHA"]) / float64(n); share < 0.23 || share > 0.27 {
+		t.Errorf("ALPHA took %.3f of the lists, want 0.25: its 100 of the 400 issues of ALPHA and BRAVO", share)
+	}
+	if b := s.changes[0].Redraw; b == nil || b.N != 1000 || b.Source != mixRedrawGiven {
+		t.Errorf("the change's record holds %+v, want N 1000, given", b)
+	}
+	_, err = redrawTestSetup(t, []string{"redraw GET /api/v1/issues max-issues=199"}, dryMixPools(64))
+	if err == nil || !strings.Contains(err.Error(), "ALPHA") || !strings.Contains(err.Error(), "200") {
+		t.Errorf("a bound below the smallest project gave %v, want a refusal naming ALPHA and its 200 issues", err)
+	}
+	if _, err := redrawTestSetup(t, []string{"redraw GET /api/v2/issues max-issues=1000"}, dryMixPools(64)); err == nil {
+		t.Error("a redraw of a route the mix does not read was taken")
+	}
+}
+
+// TestARedrawMeasuresItsBoundFromOneListOfTheCopy: under max-bytes=n, loadgen lists the largest
+// project whose span times the multiple is at most 2,000 through the copy's Dispatch, with the
+// replay's query and credential, and bounds the lists at floor(n / (bytes / issues)). An answer
+// it is refused stops the run; a dry plan lists nothing and says so.
+func TestARedrawMeasuresItsBoundFromOneListOfTheCopy(t *testing.T) {
+	t.Parallel()
+	body := `[{"key":"CHARLIE-1","pad":""},{"key":"CHARLIE-2"},{"key":"CHARLIE-3"},{"key":"CHARLIE-4"}]`
+	body = strings.Replace(body, `"pad":""`, `"pad":"`+strings.Repeat("x", 1000-len(body))+`"`, 1)
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer personal-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	const change = "redraw GET /api/v1/issues max-bytes=250999"
+	s, err := redrawTestSetup(t, []string{change}, mixPools{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.credentials = mixCredentials{accesslog.KindToken: &callerCredential{token: "personal-secret"}}
+	before := time.Now()
+	if err := s.measureRedraws(context.Background(), newAPI(srv.URL, "shared", 4), newLogger("test", io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seen, []string{"GET /api/v1/issues?project=CHARLIE Bearer personal-secret"}) {
+		t.Errorf("the copy's Dispatch saw %q, want one list of CHARLIE (1,400 issues) under the personal token", seen)
+	}
+	b := s.changes[0].Redraw
+	if b == nil || b.Source != mixRedrawMeasured || b.Project != "CHARLIE" || b.Bytes != 1000 || b.Issues != 4 || b.BytesPerIssue != 250 || b.N != 1003 || b.ReadAt.Before(before) {
+		t.Fatalf("the change's record holds %+v, want CHARLIE's 4 issues in 1,000 bytes read now: 250 bytes an issue, N 1003", b)
+	}
+	line := s.changes[0].reportText()
+	for _, want := range []string{change, "1003", "250", "CHARLIE"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the report's line %q does not give %s", line, want)
+		}
+	}
+	d := newMixDrawer(s, s.sessionIDs(), 0, nil)
+	r := rand.New(rand.NewPCG(3, 9))
+	for range 20000 {
+		if req, _ := d.draw(r); req.entry.Name == "GET /api/v1/issues" && !strings.HasSuffix(req.path, "=ALPHA") && !strings.HasSuffix(req.path, "=BRAVO") {
+			t.Fatalf("a list under N 1003 sent %s", req.path)
+		}
+	}
+	refused, err := redrawTestSetup(t, []string{change}, mixPools{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.credentials = mixCredentials{accesslog.KindToken: &callerCredential{token: "another"}}
+	if err := refused.measureRedraws(context.Background(), newAPI(srv.URL, "shared", 4), newLogger("test", io.Discard)); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("a list the copy refused gave %v, want a refusal giving its 401", err)
+	}
+	dry, err := redrawTestSetup(t, []string{change}, dryMixPools(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := dry.changes[0].Redraw; b == nil || b.Source != mixRedrawUnmeasured || b.N != 0 || b.Reason == "" {
+		t.Errorf("a dry plan's record holds %+v, want the measurement not made, with its reason", b)
 	}
 }
 
