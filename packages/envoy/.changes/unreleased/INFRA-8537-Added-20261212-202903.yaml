@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  Envoy reserves `notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`) for a
+  stored notice to that project's Legion daemon that a message it sent to the role ended unread. The
+  stream stores it; no session may subscribe to it, the publish route refuses it, the kept-copy
+  sweep passes over it, and a reader takes its project from the token after `daemon.` alone. Its
+  body is `listenerwire.RoleLaneException`, now the one declaration of the listener's role-lane
+  exception too. Nothing publishes on it yet. `internal/rolenotice` builds the dead letter of a role
+  message for the listener, whose words and ids stay as they were, and for a role service
+  (`rolenotice.ServiceDeadLetter`), whose letter says that no read was recorded in 72 hours, or that
+  the holder refused the message. The daemon family of `consumernames` takes
+  `legion-go-<project>-kept` as a key, and `consumernames.DaemonDurables` lists it. The NATS auth
+  service and a GCP hub therefore refuse every user but a daemon the calls on that consumer. The
+  denies are part of a hub's rendered configuration: at its next envoy-infra pin move a VM hub that
+  sets `protectedConsumers` replaces its VM once, and a clustered hub reloads its users.
+time: 2026-12-12T20:29:03Z
+custom:
+    Issue: pr9239
