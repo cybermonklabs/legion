@@ -245,11 +245,8 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 type Traffic struct {
 	PullRequests   []PullRequest
 	KeptDeliveries []KeptDelivery
-	// APIRequests are the JetStream API requests clients sent through the proxy, in the order the
-	// proxy read them: each whole PUB or HPUB on a subject that begins with "$JS.API.", pull
-	// requests among them, read before the server judges it, so one its grant refuses is here too.
-	APIRequests []APIRequest
-	Changed     <-chan struct{}
+	APIRequests    []APIRequest
+	Changed        <-chan struct{}
 }
 
 type PullRequest struct {
@@ -269,12 +266,8 @@ type KeptDelivery struct {
 type APIRequest struct {
 	Subject string
 	Reply   string
-	// At precedes forwarding the request's final bytes on the proxy's clock, so its answer
-	// and the client's line about that answer cannot precede it.
-	At time.Time
-	// Get is what a stored-message get, $JS.API.STREAM.MSG.GET.<stream>, asks for, as its body
-	// names it; nil for every other request.
-	Get *StoredMessageGet
+	At      time.Time
+	Get     *StoredMessageGet
 }
 
 // StoredMessageGet is the part of a stored-message get's body that says which message it asks

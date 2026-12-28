@@ -179,9 +179,6 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	r.endPair(t, pair)
 }
 
-// linesMinuteSegment is the minute time the silent session's last two messages and minutePair need
-// left: those messages, minutePair's two consumers, its selected read and its message must share
-// the read's minute.
 const linesMinuteSegment = 5 * time.Second
 
 func awaitMinuteSegment(t *testing.T) {
@@ -202,11 +199,6 @@ type linesPair struct {
 	holdA, holdB listenertest.Hold
 }
 
-// minutePair stores one message beside two session consumers whose relays never pull it, so only
-// the minute's consumer-list read can make either its recipient: A, made before the selected read,
-// is; B, made after that read in the same minute, is not, as the measurement reads the list once a
-// minute. The silent session's messages silentSeqs, stored after awaitMinuteSegment, must share
-// that minute too.
 func (r *linesRun) minutePair(t *testing.T, silent string, silentSeqs ...uint64) linesPair {
 	t.Helper()
 	p := linesPair{a: "ses_lines_minute_a", b: "ses_lines_minute_b"}
@@ -279,9 +271,6 @@ func (r *linesRun) endPair(t *testing.T, p linesPair) {
 	r.listener.Control.Release(t, p.holdB.ID)
 }
 
-// handoverReceipt drives a done line with no received line before it: a session's new run, after
-// its epoch changed, takes the receipt of a message at or below its consumer's recreated boundary
-// as a handover and writes no received line, and its earlier run saw no receipt.
 func (r *linesRun) handoverReceipt(t *testing.T) {
 	t.Helper()
 	const id = "ses_lines_handover"

@@ -1295,8 +1295,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 
 // destinations separates selection from mention effects, so a write answer cannot settle an
 // attempt or keep a fallback copy. Each subject is selected once, excluding copies already
-// owned by the fallback pass. leftToAMention is the role of the owner's route where a mention
-// leaves that route's copy to the mention (suppressesCurrentRoute), and empty otherwise.
+// owned by the fallback pass.
 type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
