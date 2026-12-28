@@ -20,7 +20,8 @@ import (
 // The service adds denies to Dispatch's grant when it issues the user (issued). This reads that user, so it
 // sees a deny that natsgrant.Dispatch does not hold. A hub that lists its protected consumers gives its static
 // Dispatch user the same denies, as infra/gcp's TestCloudConfigNatsConfigurationIsCoresRenderingOfTheUsers
-// requires. A hub's own staticPublishDeny is in no test here.
+// requires. No test here reads a hub's own staticPublishDeny. A held hub's render keeps the grant of a
+// Dispatch user (infra/core's heldGrant).
 func TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares(t *testing.T) {
 	t.Parallel()
 	const machine = "example-dispatch"
@@ -78,8 +79,8 @@ func TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares(t *testing.T) {
 
 		// The listener declares notifications.> because a caller of its publish route names the topic. The list
 		// cannot show whether a program publishes on one lane inside that pattern. Reading the code of both
-		// programs found no publish that Dispatch's user reaches on a lane below. Before you add a lane here,
-		// read the code for one.
+		// programs found no publish of their own that Dispatch's user reaches on a lane below. Before you add a
+		// lane here, read the code for one.
 		const lane = bus.NotificationTopicPrefix + "envoy."
 		require.Len(t, inside, 1, "a deny reaches a part of another need: %v", inside)
 		require.ElementsMatch(t, []string{
@@ -104,8 +105,8 @@ func TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares(t *testing.T) {
 			lane + "retire.>",
 		}, inside[bus.NotificationTopicPrefix+">"], "the lanes inside notifications.> that Dispatch's user may not publish on")
 	})
-	// This control gives the same denies to a user that owns no consumer. They then refuse operations that a
-	// build of Dispatch needs, and this test must name each one.
+	// This control applies the same rules to a user that owns no consumer, which denies it more. The denies then
+	// refuse operations that a build of Dispatch needs, and this test must name each one.
 	t.Run("as the service would issue it to a user that owns no consumer", func(t *testing.T) {
 		t.Parallel()
 		decision := decided

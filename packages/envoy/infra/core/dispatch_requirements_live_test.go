@@ -109,28 +109,30 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 	// Each program runs here with the other's needs as its whole grant, so this fails if one list would serve both.
 	t.Run("each program is refused an operation of its own list under the other's", func(t *testing.T) {
 		t.Parallel()
-		requireOwnNeedRefused := func(t *testing.T, live requirementsServer, own []dispatchneeds.Need) {
+		// The operator is the only other user of these servers and may do everything, so each refusal is the program's.
+		requireOwnNeedRefused := func(t *testing.T, live requirementsServer, process *cmdtest.Process, own []dispatchneeds.Need) {
 			t.Helper()
 			testwait.Until(t, "the server to refuse an operation of the program's own list", func() (string, bool) {
 				log := live.server.Output.String()
-				return log, slices.ContainsFunc(tracedRefusal.FindAllStringSubmatch(log, -1), func(match []string) bool {
+				refused := slices.ContainsFunc(tracedRefusal.FindAllStringSubmatch(log, -1), func(match []string) bool {
 					return slices.ContainsFunc(own, func(need dispatchneeds.Need) bool { return meets(refusedOperation(match), need) })
 				})
+				return "the program's output:\n" + process.Output.String() + "\nthe server's log:\n" + log, refused
 			})
 		}
 		t.Run(dispatchneeds.Dispatch, func(t *testing.T) {
 			t.Parallel()
 			binary := buildEnvoyCommand(t, "dispatch")
 			live := startRequirementsServer(t, needs[dispatchneeds.Listener])
-			startDispatchOn(t, binary, live)
-			requireOwnNeedRefused(t, live, needs[dispatchneeds.Dispatch])
+			process, _, _ := startDispatchOn(t, binary, live)
+			requireOwnNeedRefused(t, live, process, needs[dispatchneeds.Dispatch])
 		})
 		t.Run(dispatchneeds.Listener, func(t *testing.T) {
 			t.Parallel()
 			binary := buildEnvoyCommand(t, "listener")
 			live := startRequirementsServer(t, needs[dispatchneeds.Dispatch])
-			startListenerConfig(t, binary, live.uri, "", cmdtest.HoldPort(t), core.ListenerConfig{MachineID: dispatchMachineID})
-			requireOwnNeedRefused(t, live, needs[dispatchneeds.Listener])
+			process := startListenerConfig(t, binary, live.uri, "", cmdtest.HoldPort(t), core.ListenerConfig{MachineID: dispatchMachineID})
+			requireOwnNeedRefused(t, live, process, needs[dispatchneeds.Listener])
 		})
 	})
 }
