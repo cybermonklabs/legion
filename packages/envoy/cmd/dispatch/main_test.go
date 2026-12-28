@@ -1772,7 +1772,7 @@ func TestMain(m *testing.M) {
 					return code
 				}
 				return 1
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, !set, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {

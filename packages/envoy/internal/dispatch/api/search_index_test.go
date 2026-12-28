@@ -395,26 +395,10 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		windows, cosine.NodeType, index, cosine.Filter+cosine.IndexCond)
 }
 
-func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, project string) string {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a transaction to read the fill's progress in: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	filled, err := (&server{}).embeddingProjectKeysFilled(ctx, tx)
-	if err != nil {
-		t.Fatalf("read the fill's progress: %v", err)
-	}
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, filled, false)
-	return statement
-}
-
 // TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin holds the issue arm's HNSW scan to
 // feeding its own LIMIT before any join. A join inside the limit can cause a walk of the whole
-// index and a sort instead. It explains the present's meaning statement (meaningQueryPlan) and
-// the scoped statement a search picks (meaningStatementAsSearchPicksIt).
+// index and a sort instead. It explains the two meaning statements an unfiltered search of the
+// present picks (meaningStatementFor), every project's and one project's.
 // If this test fails because it is brittle, delete it.
 func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	t.Parallel()
@@ -425,7 +409,6 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
 	createInteractionIssue(t, handler, "IARM", title, spec)
 	processAllPending(t, database, embedder)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	index := searchMeaningArmIndexes["issue"]
 
 	for _, row := range []struct {
@@ -434,7 +417,7 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 		project   string
 	}{
 		{"every project", searchKinds(0).statements().meaningEvery, ""},
-		{"one project", meaningStatementAsSearchPicksIt(t, database, "IARM"), "IARM"},
+		{"one project", searchKinds(0).statements().meaningScoped, "IARM"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			root, planJSON := meaningPlanOf(t, database, embedder, row.statement, row.project,
@@ -901,9 +884,9 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // TestEverySearchStatementReadsEachGrowingTableThroughAnIndex checks the keyword and meaning
 // statements of the present for each kind set, and their preceding BM25 reads. It checks generic
 // and value-aware plans for index conditions on growing tables, except ordered HNSW and BM25
-// scans and bitmap GIN scans. Whole reads of projects and the single-row fill markers
-// session_projects_filled and embeddings_project_key_backfill are also allowed. It checks the
-// count's search_items index and meaning arms.
+// scans and bitmap GIN scans. Whole reads of projects and of the single-row fill marker
+// session_projects_filled are also allowed. It checks the count's search_items index and meaning
+// arms.
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -973,7 +956,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				_, method = catalog.of(t, node.Index)
 			}
 			switch {
-			case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
+			case relation == "projects", relation == "session_projects_filled":
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):

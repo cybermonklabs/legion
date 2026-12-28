@@ -520,9 +520,10 @@ func TestAFailedAdoptionRunsAgainSoonAndHoldsUpNoSend(t *testing.T) {
 	`, due, "session:"+newSession, newSession, due+":steer"); err != nil {
 		t.Fatalf("seed the intent that is due: %v", err)
 	}
-	waitFor(t, "the due intent to be sent while the adoption fails", func() bool {
-		return len(listener.sendsUnder(due+":steer")) == 1
-	})
+	awaitIntentSettled(t, rig.database, intentsOfPost(t, rig.database, due)[0].ID)
+	if sends := listener.sendsUnder(due + ":steer"); len(sends) != 1 {
+		t.Fatalf("the stand-in took %v for the due intent while the adoption fails, want one send", sends)
+	}
 	if got := intentsOfPost(t, rig.database, old); len(got) != 0 {
 		t.Fatalf("the old attempt has the intents %+v while the adoption cannot read, want none", got)
 	}
