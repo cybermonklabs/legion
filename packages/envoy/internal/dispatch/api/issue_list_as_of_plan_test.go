@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -53,38 +54,38 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, other = "AOLR", "AOLQ"
 	cut, _ := writeListingPlanWorld(t, handler, database, settle, project, other, 1500)
-	unpaged := func(project string) []any { return listingAtCutPageArgs(project, 0, 0)[:17] }
+	unpaged := func(project string) []any { return listingAtCutPageArgs(project, 0, 0)[:issueListFiltersParameters] }
+	byRank := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
+	mainUnpaged := mainListingAtCut(issueListProjectFilter, issueListOrder, false)
 	texts := []struct {
-		name, text string
-		args       []any
+		name, text, main string
+		args             []any
 	}{
-		{"the page of one project", listingTextsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project", listingTextsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
-		{"the page of one project in the board order", rankProjectListingsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project in the board order", rankListingsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project", listingTextsV1.pagedAtCut, mainListingAtCut(issueListProjectFilter, issueListOrder, true), listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project", listingTextsV1.pagedAtCut, mainListingAtCut(issueListProjectFilter, issueListOrder, true), listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project in the board order", rankProjectListingsV1.pagedAtCut, mainListingAtCut(`(i.project_key = $1::text)`, byRank, true), listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project in the board order", rankListingsV1.pagedAtCut, mainListingAtCut(`($1::text = '')`, byRank, true), listingAtCutPageArgs("", 50, 0)},
+		{"the whole of one project", listingTextsV1.atCut, mainUnpaged, unpaged(project)},
+		{"the whole of every project", listingTextsV1.atCut, mainUnpaged, unpaged("")},
 	}
 	for _, text := range texts {
-		mainText := mainAtCutText(text.text)
-		if mainText == text.text {
-			continue
-		}
-		head, main := boundAtCut(t, text.text, cut), boundAtCut(t, mainText, cut)
-		answer := atCutListingRows(t, database, head, text.args)
+		head, main, headArgs := boundAtCut(t, text.text, cut), boundAtCut(t, text.main, cut), withListingCut(text.args, cut)
+		answer := atCutListingRows(t, database, head, headArgs)
 		requireSameAnswers(t, text.name+" at the cut", answer, atCutListingRows(t, database, main, text.args))
 		if len(answer) == 0 {
 			t.Errorf("%s answered no rows at the cut: the fixture did not reach the comparison", text.name)
 		}
-		headBlocks, _ := sharedBlocks(t, database, head, text.args...)
+		headBlocks, _ := sharedBlocks(t, database, head, headArgs...)
 		mainBlocks, _ := sharedBlocks(t, database, main, text.args...)
 		t.Logf("%s: %d rows, %.0f shared blocks, main's text %.0f", text.name, len(answer), headBlocks, mainBlocks)
 		atMostMains(t, text.name, headBlocks, mainBlocks)
 	}
 
-	lateral := strings.Replace(listingTextsV1.atCut, issueProgressGroupedJoin, issueProgressLateralAtCut, 1)
-	if lateral == listingTextsV1.atCut {
-		t.Fatal("the control found no grouped read in the unpaged listing at a cut to put the lateral in")
+	lateral := strings.Replace(mainUnpaged, mainListingProgressGrouped, issueProgressLateralAtCut, 1)
+	if lateral == mainUnpaged {
+		t.Fatal("the control found no grouped read in main's unpaged listing at a cut to put the lateral in")
 	}
-	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, listingTextsV1.atCut, cut)
+	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, mainUnpaged, cut)
 	requireSameAnswers(t, "the control at the cut", atCutListingRows(t, database, control, unpaged("")), atCutListingRows(t, database, main, unpaged("")))
 	controlBlocks, _ := sharedBlocks(t, database, control, unpaged("")...)
 	mainBlocks, _ := sharedBlocks(t, database, main, unpaged("")...)
