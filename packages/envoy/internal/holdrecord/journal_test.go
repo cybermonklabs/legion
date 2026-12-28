@@ -17,12 +17,16 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// rig is the broker's hold routes over a Postgres schema of the row's own (holdrecordtest).
 type rig struct{ *holdrecordtest.Broker }
 
 func newRig(t *testing.T) rig { return rig{holdrecordtest.Start(t)} }
 
+// client is the operator's client of the rig, as an operator process makes one.
 func (r rig) client(t *testing.T) *holdrecord.Client { return r.Client(t) }
 
+// once sets a hook that acts on the first request match accepts, and on no other: a write the
+// hook makes through the rig passes it, since the hook has fired by then.
 func (r rig) once(match func(*http.Request) bool, act func(http.ResponseWriter, *http.Request) bool) *atomic.Bool {
 	fired := &atomic.Bool{}
 	r.Intercept(func(w http.ResponseWriter, req *http.Request) bool {
@@ -38,6 +42,8 @@ func recordPut(req *http.Request) bool {
 	return req.Method == http.MethodPut && req.URL.Path == "/v1/nats-hold/records"
 }
 
+// lose ends the request's connection without an answer, as a process killed while it waited
+// would see it; served first, the routes commit the write and only the answer is lost.
 func lose(served http.Handler) func(http.ResponseWriter, *http.Request) bool {
 	return func(w http.ResponseWriter, req *http.Request) bool {
 		if served != nil {
@@ -51,6 +57,8 @@ func lose(served http.Handler) func(http.ResponseWriter, *http.Request) bool {
 	}
 }
 
+// row reads the hold row, writing the first one, released with no hold id, by Bootstrap when there
+// is none.
 func row(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 	t.Helper()
 	ctx := context.Background()
@@ -68,6 +76,9 @@ func row(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 	return got
 }
 
+// hold runs a workflow's start as the operator does: the row from released to prepare under
+// holdID, the journal started with step1, hold set admitted with the row prepare, the row moved to
+// held and hold set's done entry. It returns the held row.
 func hold(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workflow, step1 map[string]string) holdrecord.Row {
 	t.Helper()
 	held := prepare(t, c, holdID, w, step1)
@@ -77,6 +88,8 @@ func hold(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workfl
 	return held
 }
 
+// prepare is hold up to hold set's done entry: hold set admitted and the row held, its intent
+// pending.
 func prepare(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Workflow, step1 map[string]string) holdrecord.Row {
 	t.Helper()
 	ctx := context.Background()
@@ -101,6 +114,8 @@ func prepare(t *testing.T, c *holdrecord.Client, holdID string, w holdrecord.Wor
 	return held
 }
 
+// release ends a hold as hold release does: its admission, the row's move to released, and its
+// done entry.
 func release(t *testing.T, c *holdrecord.Client, holdID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -116,6 +131,7 @@ func release(t *testing.T, c *holdrecord.Client, holdID string) {
 	}
 }
 
+// run admits a command and writes its done entry.
 func run(t *testing.T, c *holdrecord.Client, holdID string, req holdrecord.Request, inputs, outputs map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -129,6 +145,8 @@ func run(t *testing.T, c *holdrecord.Client, holdID string, req holdrecord.Reque
 
 func cmd(command string) holdrecord.Request { return holdrecord.Request{Command: command} }
 
+// recreateStops runs a buckets-recreate hold's backup and then its recreate until its own check
+// refuses after its change, and writes the recreate's stop recording left.
 func recreateStops(t *testing.T, c *holdrecord.Client, holdID, left string) {
 	t.Helper()
 	ctx := context.Background()
@@ -141,6 +159,8 @@ func recreateStops(t *testing.T, c *holdrecord.Client, holdID, left string) {
 	}
 }
 
+// commandBackup is `envoy-infra buckets backup`, a held command of the buckets-recreate and
+// buckets-restore workflows; the package names it by this text, and exports no constant for it.
 const commandBackup = "buckets backup"
 
 func journal(t *testing.T, c *holdrecord.Client, holdID string) (holdrecord.Done, uint64) {
@@ -152,6 +172,7 @@ func journal(t *testing.T, c *holdrecord.Client, holdID string) (holdrecord.Done
 	return d, gen
 }
 
+// refused fails t unless err is target, naming what.
 func refused(t *testing.T, step string, err, target error, what string) {
 	t.Helper()
 	if !errors.Is(err, target) || !strings.Contains(err.Error(), what) {
@@ -159,6 +180,7 @@ func refused(t *testing.T, step string, err, target error, what string) {
 	}
 }
 
+// last is the journal's latest entry.
 func last(t *testing.T, d holdrecord.Done) holdrecord.Operation {
 	t.Helper()
 	if len(d.Ops) == 0 {
@@ -169,9 +191,11 @@ func last(t *testing.T, d holdrecord.Done) holdrecord.Operation {
 
 var twoDisks = map[string]string{"step1_disk_id.A": "1", "step1_disk_id.B": "2"}
 
-func TestHoldJournalRoutes(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
+// The hold's client and its journal on the broker's own routes over Postgres: every command is
+// admitted and journaled as the hold's design states, every refusal is the one it names, and every
+// answer is verified. Each row runs on a schema of its own.
+func TestTheHoldJournal(t *testing.T) {
+	ctx := context.Background()
 
 	t.Run("DeleteCohort deletes the cohort in prepare and is refused in held", func(t *testing.T) {
 		r := newRig(t)
@@ -244,20 +268,14 @@ func TestHoldJournalRoutes(t *testing.T) {
 		}
 	})
 
-}
-
-func TestHoldJournalAdmission(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-
 	t.Run("Admit refuses a command its workflow does not admit and writes nothing", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-notadmitted", holdrecord.WorkflowCutover, nil)
 		_, before := journal(t, c, "h-notadmitted")
 		writes := r.RecordWrites()
-		_, err := c.Admit(ctx, "h-notadmitted", cmd("buckets create"), nil)
-		refused(t, "Admit of buckets create in cutover", err, holdrecord.ErrNotAdmitted, "cutover")
+		_, err := c.Admit(ctx, "h-notadmitted", cmd("buckets restore"), nil)
+		refused(t, "Admit of buckets restore in cutover", err, holdrecord.ErrNotAdmitted, "cutover")
 		if _, after := journal(t, c, "h-notadmitted"); after != before || r.RecordWrites() != writes {
 			t.Fatalf("the refused admission wrote: the record's gen moved from %d to %d, %d record writes", before, after,
 				r.RecordWrites()-writes)
@@ -267,12 +285,15 @@ func TestHoldJournalAdmission(t *testing.T) {
 	t.Run("Admit writes its intent at the gen it read, and decides again after a write between", func(t *testing.T) {
 		r := newRig(t)
 		c, other := r.client(t), r.client(t)
-		hold(t, c, "h-between", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-between", holdrecord.WorkflowBucketsRestore, nil)
 		records, err := c.Records(ctx, "h-between", "done")
 		if err != nil || len(records) != 1 {
 			t.Fatalf("Records of the journal = %+v, %v", records, err)
 		}
 		before := records[0]
+		// Another process writes the record between Admit's read and its write, the record's
+		// content unchanged and its gen one up, so the write Admit read for is refused and its
+		// second decision admits it again.
 		fired := r.once(recordPut, func(http.ResponseWriter, *http.Request) bool {
 			if _, err := other.PutRecord(ctx, "h-between", "done", "hold", before.Gen, before.Value); err != nil {
 				t.Errorf("the write between: %v", err)
@@ -280,7 +301,7 @@ func TestHoldJournalAdmission(t *testing.T) {
 			return false
 		})
 		writes := r.RecordWrites()
-		if _, err := c.Admit(ctx, "h-between", cmd("buckets create"), map[string]string{"bucket": "b"}); err != nil {
+		if _, err := c.Admit(ctx, "h-between", cmd("buckets restore"), map[string]string{"bucket": "b"}); err != nil {
 			t.Fatalf("Admit after a write between its read and its write: %v", err)
 		}
 		d, gen := journal(t, c, "h-between")
@@ -288,8 +309,8 @@ func TestHoldJournalAdmission(t *testing.T) {
 			t.Fatalf("hook fired %v, the record at gen %d after %d writes; want gen %d after 3 (Admit's refused write, the write between, Admit's second)",
 				fired.Load(), gen, r.RecordWrites()-writes, before.Gen+2)
 		}
-		if e := last(t, d); e.Command != "buckets create" || e.State != "intent" || e.Inputs["bucket"] != "b" {
-			t.Fatalf("the journal's last entry is %+v, want buckets create's intent with its inputs", e)
+		if e := last(t, d); e.Command != "buckets restore" || e.State != "intent" || e.Inputs["bucket"] != "b" {
+			t.Fatalf("the journal's last entry is %+v, want buckets restore's intent with its inputs", e)
 		}
 	})
 
@@ -301,14 +322,14 @@ func TestHoldJournalAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.StartJournal(ctx, "h-set", holdrecord.WorkflowBucketsCreate, nil); err != nil {
+		if err := c.StartJournal(ctx, "h-set", holdrecord.WorkflowBucketsRestore, nil); err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.Admit(ctx, "h-set", cmd("buckets create"), nil)
-		refused(t, "Admit of buckets create with the row prepare", err, holdrecord.ErrNotHeld, "prepare")
+		_, err = c.Admit(ctx, "h-set", cmd("buckets restore"), nil)
+		refused(t, "Admit of buckets restore with the row prepare", err, holdrecord.ErrNotHeld, "prepare")
 		_, err = c.Admit(ctx, "h-other", cmd(holdrecord.CommandSet), nil)
 		refused(t, "Admit of hold set under another hold id", err, holdrecord.ErrNotHeld, "h-set")
-		if w, err := c.Admit(ctx, "h-set", cmd(holdrecord.CommandSet), nil); err != nil || w != holdrecord.WorkflowBucketsCreate {
+		if w, err := c.Admit(ctx, "h-set", cmd(holdrecord.CommandSet), nil); err != nil || w != holdrecord.WorkflowBucketsRestore {
 			t.Fatalf("Admit of hold set with the row prepare = %q, %v", w, err)
 		}
 		if _, err := c.MoveRow(ctx, prepared.Gen, natsgrant.OperatorPhaseHeld, "h-set", "set"); err != nil {
@@ -317,8 +338,8 @@ func TestHoldJournalAdmission(t *testing.T) {
 		if err := c.AppendDone(ctx, "h-set", holdrecord.CommandSet, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Admit(ctx, "h-set", cmd("buckets create"), nil); err != nil {
-			t.Fatalf("Admit of buckets create with the row held: %v", err)
+		if _, err := c.Admit(ctx, "h-set", cmd("buckets restore"), nil); err != nil {
+			t.Fatalf("Admit of buckets restore with the row held: %v", err)
 		}
 	})
 
@@ -326,11 +347,11 @@ func TestHoldJournalAdmission(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
 		for i, w := range []holdrecord.Workflow{holdrecord.WorkflowCutover, holdrecord.WorkflowRollback,
-			holdrecord.WorkflowSelectionRecovery, holdrecord.WorkflowBucketsCreate, holdrecord.WorkflowBucketsRecreate,
-			holdrecord.WorkflowBucketsRestore, holdrecord.WorkflowStreamsUpdate, holdrecord.WorkflowHubRestore,
-			holdrecord.WorkflowStreamsCensus} {
+			holdrecord.WorkflowSelectionRecovery, holdrecord.WorkflowBucketsRecreate, holdrecord.WorkflowBucketsRestore,
+			holdrecord.WorkflowStreamsUpdate, holdrecord.WorkflowHubRestore, holdrecord.WorkflowStreamsCensus} {
 			holdID := "h-order-" + strconv.Itoa(i)
 			prepare(t, c, holdID, w, twoDisks)
+			// hold set's own check refused in held: its stop entry ends its intent with no done.
 			if err := c.AppendStop(ctx, holdID, holdrecord.CommandSet, "a step of 2 to 6 failed"); err != nil {
 				t.Fatalf("%s: hold set's stop entry: %v", w, err)
 			}
@@ -338,6 +359,9 @@ func TestHoldJournalAdmission(t *testing.T) {
 			for _, command := range holdrecord.Commands(w) {
 				if command == holdrecord.CommandAbort {
 					sawAbort = true
+					// Decide is Admit's decision; an admitted abort's intent would keep hold release
+					// out below, since only a complete record or one holding hold set's entries alone
+					// admits it.
 					d, _ := journal(t, c, holdID)
 					if err := holdrecord.Decide(d, cmd(command)); err != nil {
 						t.Fatalf("%s: hold abort before hold set's done entry answered %v, want admitted", w, err)
@@ -350,15 +374,10 @@ func TestHoldJournalAdmission(t *testing.T) {
 			if !sawAbort {
 				t.Fatalf("%s's table does not name hold abort, which every workflow admits as its way out", w)
 			}
+			// With no entry but hold set's, nothing changed, and hold release is admitted.
 			release(t, c, holdID)
 		}
 	})
-
-}
-
-func TestHoldJournalCompletion(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
 
 	t.Run("AppendDone and AppendStop write at the record's gen and need the command's intent", func(t *testing.T) {
 		r := newRig(t)
@@ -423,6 +442,10 @@ func TestHoldJournalCompletion(t *testing.T) {
 	})
 
 	t.Run("selection-recovery's replay --final is admitted again after its done entry, and in a second cycle", func(t *testing.T) {
+		// SelRecFinalRepeatable: replay --final is Repeatable, so after the done entry that completed
+		// the record it is admitted again, and so is another replay and replay --final after it, each
+		// replay --final completing the record. Fails without the rule, where the rerun is refused
+		// ErrAlreadyDone: the record is complete and no final command can follow it again.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-selrec", holdrecord.WorkflowSelectionRecovery, nil)
@@ -470,46 +493,43 @@ func TestHoldJournalCompletion(t *testing.T) {
 	})
 
 	t.Run("a final command killed during its done entry leaves no entry or the completed record", func(t *testing.T) {
+		// Killed before the write reached the broker: no done entry, and the rerun is admitted and
+		// completes the record.
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-killed", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-killed", cmd("buckets create"), nil); err != nil {
+		hold(t, c, "h-killed", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-killed", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		r.once(recordPut, lose(nil))
-		if err := c.AppendDone(ctx, "h-killed", "buckets create", nil); err == nil {
+		if err := c.AppendDone(ctx, "h-killed", "buckets restore", nil); err == nil {
 			t.Fatal("an AppendDone whose request was lost answered no error")
 		}
 		if d, _ := journal(t, c, "h-killed"); d.Complete || last(t, d).State != "intent" {
 			t.Fatalf("after the lost write the record is complete %v, ending %+v", d.Complete, last(t, d))
 		}
-		run(t, c, "h-killed", cmd("buckets create"), nil, nil)
+		run(t, c, "h-killed", cmd("buckets restore"), nil, nil)
 		if d, _ := journal(t, c, "h-killed"); !d.Complete {
 			t.Fatal("the rerun's done entry did not complete the record")
 		}
+		// Killed after the broker stored the write: the record is complete, and a rerun reads it so.
 		r2 := newRig(t)
 		c2 := r2.client(t)
-		hold(t, c2, "h-killed2", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c2.Admit(ctx, "h-killed2", cmd("buckets create"), nil); err != nil {
+		hold(t, c2, "h-killed2", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c2.Admit(ctx, "h-killed2", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		r2.once(recordPut, lose(r2.Routes()))
-		if err := c2.AppendDone(ctx, "h-killed2", "buckets create", nil); err == nil {
+		if err := c2.AppendDone(ctx, "h-killed2", "buckets restore", nil); err == nil {
 			t.Fatal("an AppendDone whose answer was lost answered no error")
 		}
 		d, _ := journal(t, c2, "h-killed2")
 		if !d.Complete || last(t, d).State != "done" {
 			t.Fatalf("after the lost answer the record is complete %v, ending %+v", d.Complete, last(t, d))
 		}
-		_, err := c2.Admit(ctx, "h-killed2", cmd("buckets create"), nil)
+		_, err := c2.Admit(ctx, "h-killed2", cmd("buckets restore"), nil)
 		refused(t, "the rerun's Admit on the completed record", err, holdrecord.ErrAlreadyDone, "complete")
 	})
-
-}
-
-func TestHoldJournalRecordVerification(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
 
 	t.Run("Journal returns the verified record", func(t *testing.T) {
 		r := newRig(t)
@@ -571,12 +591,6 @@ func TestHoldJournalRecordVerification(t *testing.T) {
 		}
 	})
 
-}
-
-func TestHoldJournalRowRestore(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-
 	t.Run("a row restored held keeps a completed record complete, and hold release releases", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -604,14 +618,18 @@ func TestHoldJournalRowRestore(t *testing.T) {
 		}
 	})
 
+	// A row lost mid-hold, the log's latest entry held: RestoreRow of released, with no hold id or
+	// with one, at the gen the route named, is refused 400 bad_transition and writes nothing, and
+	// RestoreRow of the held row with its hold id still follows restore_gen once. Fails if the route
+	// restores released after a held entry: the row lands released mid-hold.
 	t.Run("RestoreRow of a released row mid-hold is refused, and the held row still follows restore_gen", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-lost", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-lost", holdrecord.WorkflowBucketsRestore, nil)
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
 		}
-		operator := r.client(t)
+		operator := r.client(t) // a new process, which has seen no row
 		var mismatch *holdrecord.RestoreGenError
 		if err := operator.Bootstrap(ctx); !errors.As(err, &mismatch) {
 			t.Fatalf("Bootstrap mid-hold answered %v, want a RestoreGenError", err)
@@ -633,16 +651,21 @@ func TestHoldJournalRowRestore(t *testing.T) {
 		}
 	})
 
+	// A released row lost after a completed hold, the log's latest entry released: Bootstrap
+	// answers a RestoreGenError, and RestoreRow of released with no hold id at its gen writes the
+	// row once, after which the next hold is set. Fails while RestoreRow refuses that shape, which
+	// left the operator to invent a hold id, and while the route refuses released after a released
+	// entry.
 	t.Run("a released row lost after a completed hold is restored released at the gen the route named", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-done", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-done", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-done", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-done", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-done")
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
 		}
-		operator := r.client(t)
+		operator := r.client(t) // a new process, which has seen no row
 		var mismatch *holdrecord.RestoreGenError
 		err := operator.Bootstrap(ctx)
 		if !errors.As(err, &mismatch) {
@@ -657,14 +680,18 @@ func TestHoldJournalRowRestore(t *testing.T) {
 		if _, err := operator.RestoreRow(ctx, mismatch.RestoreGen+1, natsgrant.OperatorPhaseReleased, "", "again"); !errors.As(err, &refusal) || refusal.Code != "row_exists" {
 			t.Fatalf("a second RestoreRow answered %v, want 409 row_exists", err)
 		}
-		hold(t, c, "h-next", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-next", holdrecord.WorkflowBucketsRestore, nil)
 	})
 
+	// A hold that has ended is not held again: with the row lost after a done hold release,
+	// RestoreRow of held with that hold's id reads the journal and is refused ErrAlreadyDone,
+	// writing nothing. Fails while RestoreRow reads no journal: the row lands held for a hold no
+	// command can be admitted to, and EndIsFinal keeps every client out.
 	t.Run("RestoreRow of held for a hold whose release is done is refused", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-ended-restore", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-ended-restore", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-ended-restore", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-ended-restore", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-ended-restore")
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
@@ -677,12 +704,9 @@ func TestHoldJournalRowRestore(t *testing.T) {
 		}
 	})
 
-}
-
-func TestHoldJournalBootstrapAndVerificationKeys(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-
+	// Bootstrap writes the first row, gen 1, released, no hold id, once. With the row there it
+	// answers row_exists; with the row deleted mid-hold, the log holds entries, and it answers the
+	// route's 409 as it is, a RestoreGenError naming restore_gen, writing nothing.
 	t.Run("Bootstrap writes the first row once and answers any 409 as it is", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -697,7 +721,7 @@ func TestHoldJournalBootstrapAndVerificationKeys(t *testing.T) {
 		if err := r.client(t).Bootstrap(ctx); !errors.As(err, &refusal) || refusal.Code != "row_exists" {
 			t.Fatalf("Bootstrap with the row there answered %v, want 409 row_exists", err)
 		}
-		hold(t, c, "h-boot", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-boot", holdrecord.WorkflowBucketsRestore, nil)
 		if _, err := r.Pool.Exec(ctx, `delete from nats_hold`); err != nil {
 			t.Fatal(err)
 		}
@@ -715,6 +739,9 @@ func TestHoldJournalBootstrapAndVerificationKeys(t *testing.T) {
 		}
 	})
 
+	// VerifyKeys answers the keys the client verifies the hold's rows under, as a copy: a caller
+	// that flips a byte of a key it got, or replaces one, changes nothing the client verifies with.
+	// Fails if VerifyKeys answers the client's own slice or keys: the row then reads as unknown.
 	t.Run("VerifyKeys answers a copy of the keys the client verifies with", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -732,12 +759,6 @@ func TestHoldJournalBootstrapAndVerificationKeys(t *testing.T) {
 			t.Fatalf("VerifyKeys answered %v after the caller's change, want the rig's one key", again)
 		}
 	})
-
-}
-
-func TestHoldJournalHubRestore(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
 
 	t.Run("in hub-restore the census needs a done prove", func(t *testing.T) {
 		r := newRig(t)
@@ -786,6 +807,7 @@ func TestHoldJournalHubRestore(t *testing.T) {
 		}
 		_, err = c.Admit(ctx, "h-moved", holdrecord.Request{Command: "hold prove", DisksMoved: moved}, nil)
 		refused(t, "a prove after completion with no disk moved", err, holdrecord.ErrAlreadyDone, "the record is complete")
+		// A restore lands on B, which the prove did not name: against the expected map that is a move.
 		moved, err = holdrecord.Moved(d, map[string]string{"A": "7", "B": "8"})
 		if err != nil || !moved {
 			t.Fatalf("Moved after a restore on B = %v, %v", moved, err)
@@ -817,11 +839,7 @@ func TestHoldJournalHubRestore(t *testing.T) {
 		}
 	})
 
-}
-
-func TestHoldJournalCutoverRecovery(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
+	hubAbortRows(t)
 
 	t.Run("a pending convert makes every other command busy until its rerun finishes", func(t *testing.T) {
 		r := newRig(t)
@@ -831,6 +849,7 @@ func TestHoldJournalCutoverRecovery(t *testing.T) {
 		if _, err := c.Admit(ctx, "h-busy", cmd("convert"), nil); err != nil {
 			t.Fatal(err)
 		}
+		// convert's process is gone, its intent pending.
 		for _, command := range []string{"replay", "streams census", holdrecord.CommandRelease, "create-bucket"} {
 			_, err := c.Admit(ctx, "h-busy", cmd(command), nil)
 			refused(t, "Admit of "+command+" with convert pending", err, holdrecord.ErrBusy, "convert")
@@ -881,16 +900,10 @@ func TestHoldJournalCutoverRecovery(t *testing.T) {
 		}
 	})
 
-}
-
-func TestHoldJournalReleaseRecovery(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-
 	t.Run("hold release killed after its admission runs again and releases", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-release", holdrecord.WorkflowBucketsCreate, nil)
+		hold(t, c, "h-release", holdrecord.WorkflowBucketsRestore, nil)
 		if _, err := c.Admit(ctx, "h-release", cmd(holdrecord.CommandRelease), nil); err != nil {
 			t.Fatal(err)
 		}
@@ -899,12 +912,6 @@ func TestHoldJournalReleaseRecovery(t *testing.T) {
 			t.Fatalf("the row is %s after the rerun", after.Phase)
 		}
 	})
-
-}
-
-func TestHoldJournalCompletedCommands(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
 
 	t.Run("after a complete cutover replay is already done", func(t *testing.T) {
 		r := newRig(t)
@@ -951,4 +958,27 @@ func TestHoldJournalCompletedCommands(t *testing.T) {
 		run(t, c, "h-oneclaim", cmd("streams census"), nil, nil)
 		release(t, c, "h-oneclaim")
 	})
+
+	wayOutRows(t)
+	answerRows(t)
+	replicaRows(t)
+	rowFloorRows(t)
+	prepareRestoreRows(t)
+	restoreLogRows(t)
+	readerRows(t)
+	prepareAbortRows(t)
+	historyRows(t)
+	clockRows(t)
+	restoreJournalRows(t)
+	endedHoldRows(t)
+	forkRows(t)
+	keyRotationRows(t)
+	repairRows(t)
+	strictEndRows(t)
+	residualRows(t)
+	keyIDRows(t)
+	journalBindingRows(t)
+	rotationRows(t)
+	normalEndRows(t)
+	everyEndingRows(t)
 }
