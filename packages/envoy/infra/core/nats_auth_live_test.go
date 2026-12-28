@@ -62,7 +62,7 @@ func (u liveUsers) render(t *testing.T) string {
 func connect(t *testing.T, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
-	conn, err := testnats.ConnectSeed(t, uri, seed, append(opts,
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(opts,
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
@@ -91,7 +91,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 		})
 		t.Run("a client with no credential is refused", func(t *testing.T) {
-			_, err := testnats.ConnectSeed(t, uri, "")
+			_, err := testnats.AwaitConnectSeed(t, uri, "")
 			require.ErrorIs(t, err, natsgo.ErrAuthorization)
 		})
 		t.Run("a publish outside the user's grant is a permissions violation", func(t *testing.T) {

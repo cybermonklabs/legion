@@ -4,7 +4,7 @@ import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright
 
 type RowSeconds = Readonly<Record<string, number>>;
 
-export function placeRows(rows: readonly string[], seconds: RowSeconds, total: number): number[] {
+function placeRows(rows: readonly string[], seconds: RowSeconds, total: number): number[] {
   const known = rows.flatMap((row) => seconds[row] ?? []).sort((a, b) => a - b);
   const median = known[Math.floor(known.length / 2)] ?? 1;
   const longestFirst = rows
