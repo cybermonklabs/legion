@@ -71,6 +71,9 @@ func TestTheStoredSessionCensusReadsTheSessionPaths(t *testing.T) {
 	const invalid = "session\u202eb"
 	if _, err := db.Exec(t.Context(), `with path as (
 		insert into session_paths (session, path, link, set_at, used_at) values ($1, 'legacy', repeat('ab', 32), '2026-01-02T03:04:05Z', '2026-01-03T03:04:05Z')
+	), refusal as (
+		insert into session_path_refusals (session, transfer, to_path, error, at, asked_by)
+			values ($1, repeat('ef', 16), 'native', 'not_offered', '2026-01-02T03:04:05Z', 'example-operator')
 	)
 	insert into session_path_changes (session, place, transfer, from_path, to_path, link, at, from_path_ends, changed_by)
 		values ($1, 2, repeat('cd', 16), 'native', 'legacy', repeat('ab', 32), '2026-01-02T03:04:05Z', '2026-01-02T03:16:05Z', 'example-operator')`, invalid); err != nil {
@@ -89,8 +92,9 @@ func TestTheStoredSessionCensusReadsTheSessionPaths(t *testing.T) {
 		rows[d.table+"."+d.column] = strings.Join(d.rows, ", ")
 	}
 	if want := map[string]string{
-		"session_paths.session":        "path=legacy used=2026-01-03T03:04:05Z",
-		"session_path_changes.session": "place=2 transfer=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd at=2026-01-02T03:04:05Z",
+		"session_paths.session":         "path=legacy used=2026-01-03T03:04:05Z",
+		"session_path_changes.session":  "place=2 transfer=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd at=2026-01-02T03:04:05Z",
+		"session_path_refusals.session": "transfer=efefefefefefefefefefefefefefefef to=native error=not_offered at=2026-01-02T03:04:05Z",
 	}; !maps.Equal(rows, want) {
 		t.Fatalf("the census describes %v, want %v", rows, want)
 	}

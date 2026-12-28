@@ -347,8 +347,8 @@ func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
 			move(t, s, Rules{}, ChangeRequest{Session: row.name, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
 			refuseChange(t, s, offered, change(row.name, i+1, Legacy, Native), RefusedProgramTooOld)
 			tell(t, s, offered, TokenRequest{Session: row.name, Holder: "service:example-actor", Programs: row.says, Actor: true})
-			refuseChange(t, s, Rules{}, change(row.name, i+1, Legacy, Native), RefusedNotOffered)
-			move(t, s, offered, change(row.name, i+1, Legacy, Native))
+			refuseChange(t, s, Rules{}, change(row.name, i+3, Legacy, Native), RefusedNotOffered)
+			move(t, s, offered, change(row.name, i+5, Legacy, Native))
 			if got := read(t, s, row.name).Programs; !reflect.DeepEqual(got, row.says) {
 				t.Fatalf("the stored programs are %v, want what the program said, %v", got, row.says)
 			}

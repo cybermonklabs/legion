@@ -12,36 +12,122 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestASessionsLoginLastsTenMinutesByTheHubsClock(t *testing.T) {
+func connectSessionAt(t *testing.T, url string, s *session, now func() time.Time) *nats.Conn {
+	t.Helper()
+	sign := func(nonce []byte) ([]byte, error) {
+		proof, err := cipherclient.ConnectionProofAt(s.key, s.token, string(nonce), now())
+		return []byte(proof), err
+	}
+	nc, err := nats.Connect(url, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(s.token),
+		nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	return nc
+}
+
+func connectWithPassword(t *testing.T, url, user, password string) *nats.Conn {
+	t.Helper()
+	nc, err := nats.Connect(url, nats.UserInfo(user, password), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	return nc
+}
+
+func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
+	t.Parallel()
+	const long, short = time.Hour, 3 * time.Minute
+	for name, moved := range map[string]time.Duration{"ahead": 2 * time.Minute, "behind": -2 * time.Minute} {
+		t.Run("the auth service's clock 2 minutes "+name, func(t *testing.T) {
+			t.Parallel()
+			keys := testnats.NewCalloutKeys(t)
+			wire := newAuthWire(t, keys)
+			url := testnats.StartWithCallout(t, keys, wire.static)
+			wire.listen(t, url)
+			now := time.Now().Add(moved).Truncate(time.Second)
+			clock := func() time.Time { return now }
+			issuer, issuerPublic := newIssuer(t)
+
+			sessions := map[time.Duration]*session{}
+			tokens := map[string]platformToken{}
+			for _, left := range []time.Duration{long, short} {
+				sessions[left] = newSession(t, "ses_"+left.String(), left)
+				sessions[left].answer.ExpiresAt = now.Add(left).Unix()
+				tokens["daemon"+left.String()] = platformToken{account: daemonAccount, issued: now, expiry: now.Add(left)}
+				tokens["operator"+left.String()] = platformToken{account: operatorAccount, issued: now, expiry: now.Add(left)}
+			}
+			service := func(kind string) func(*testing.T, time.Duration) *nats.Conn {
+				return func(t *testing.T, left time.Duration) *nats.Conn {
+					return connectWithPassword(t, url, natscred.ServiceUser, kind+left.String())
+				}
+			}
+			settings := serviceSettings(t, url, keys)
+			settings.Services = holdServices
+			startServiceWith(t, settings, Deps{Introspect: introspector(sessions[long], sessions[short]), ServiceToken: serviceTokens(tokens),
+				ClickHouseIssuer: issuerPublic, Now: clock}, Decide)
+
+			for _, row := range []struct {
+				kind    string
+				longest time.Duration
+				connect func(t *testing.T, left time.Duration) *nats.Conn
+			}{
+				{"a session", 10 * time.Minute, func(t *testing.T, left time.Duration) *nats.Conn {
+					return connectSessionAt(t, url, sessions[left], clock)
+				}},
+				{"a service", 15 * time.Minute, service("daemon")},
+				{"the operator", 10 * time.Minute, service("operator")},
+				{"ClickHouse's reader", 15 * time.Minute, func(t *testing.T, left time.Duration) *nats.Conn {
+					encoded, _ := clickHouseJWT(t, issuer, now, now.Add(left))
+					return connectWithPassword(t, url, natscred.ClickHouseUser, encoded)
+				}},
+			} {
+				for left, span := range map[time.Duration]time.Duration{long: row.longest, short: short} {
+					t.Run(row.kind+" with "+left.String()+" left", func(t *testing.T) {
+						request, user := wire.login(t, row.connect(t, left))
+						require.Equal(t, span, time.Duration(user.Expires-request.IssuedAt)*time.Second, "the login's end after the hub's request")
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
+	hub := now.Add(-20 * time.Minute)
 	for _, row := range []struct {
 		name   string
 		issued time.Time
-		life   time.Duration
+		left   time.Duration
 		want   time.Time
 	}{
-		{"one clock", now, time.Hour, now.Add(10 * time.Minute)},
-		{"a hub whose clock is 5 minutes behind", now.Add(-5 * time.Minute), time.Hour, now.Add(5 * time.Minute)},
-		{"a hub whose clock is 15 minutes behind", now.Add(-15 * time.Minute), time.Hour, now.Add(-5 * time.Minute)},
-		{"a hub whose clock is 5 minutes ahead", now.Add(5 * time.Minute), time.Hour, now.Add(10 * time.Minute)},
-		{"a request that names no time", time.Time{}, time.Hour, now.Add(10 * time.Minute)},
-		{"a token that ends before the login's life", now, 4 * time.Minute, now.Add(4 * time.Minute)},
+		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute)},
+		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
+		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
+		{"a request that names no time, and 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
+		{"nothing left", hub, 0, time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			s := newSession(t, "ses_a", 15*time.Minute)
-			s.answer.ExpiresAt = now.Add(row.life).Unix()
-			req := s.request(t, "nonce")
-			req.IssuedAt = row.issued
-			decision, err := Decide(t.Context(), Deps{Introspect: introspector(s), Now: func() time.Time { return now }}, nil, req)
+			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
-			require.True(t, row.want.Equal(decision.Expires), "the login ends at %s, want %s", decision.Expires, row.want)
+			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued}
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left)}, nil)
+			if row.want.IsZero() {
+				require.NotNil(t, refused, "admitted until %v", user)
+				require.Equal(t, labelTokenNotLive, refused.Label)
+				return
+			}
+			require.Nil(t, refused)
+			require.Equal(t, row.want.Unix(), user.Expires)
 		})
 	}
 }
@@ -78,8 +164,10 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 			fromPathEnds := wall.Now().Add(10 * time.Minute)
 			wall.Advance(time.Minute)
 			close(goOn)
-			decision := testwait.Receive(t, "the sign-in's decision", decided)
-			require.False(t, decision.Expires.After(fromPathEnds), "the login on the old path ends at %s, after from_path_ends at %s", decision.Expires, fromPathEnds)
+			user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, wall.Now(), testwait.Receive(t, "the sign-in's decision", decided), nil)
+			require.Nil(t, refused)
+			ends := time.Unix(user.Expires, 0)
+			require.False(t, ends.After(fromPathEnds), "the login on the old path ends at %s, after from_path_ends at %s", ends, fromPathEnds)
 		})
 	}
 }
@@ -95,28 +183,22 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 	t.Cleanup(func() { sessionLife = deployed })
 	for _, row := range []struct {
 		name  string
-		ahead time.Duration
+		moved time.Duration
 	}{
 		{"no clock moved", 0},
 		{"the clocks of the auth service and of the client 5 minutes ahead", 5 * time.Minute},
+		{"the clocks of the auth service and of the client 2 minutes behind", -2 * time.Minute},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			wire := newAuthWire(t, keys)
 			server, url := testnats.StartWithCalloutServer(t, keys, wire.static)
 			wire.listen(t, url)
-			ahead := func() time.Time { return time.Now().Add(row.ahead) }
+			moved := func() time.Time { return time.Now().Add(row.moved) }
 			s := newSession(t, "ses_a", time.Hour)
-			startService(t, url, keys, Deps{Introspect: introspector(s), Now: ahead, Paths: onPath(sessionpath.Legacy)}, Decide)
+			startService(t, url, keys, Deps{Introspect: introspector(s), Now: moved, Paths: onPath(sessionpath.Legacy)}, Decide)
 
-			sign := func(nonce []byte) ([]byte, error) {
-				proof, err := cipherclient.ConnectionProofAt(s.key, s.token, string(nonce), ahead())
-				return []byte(proof), err
-			}
-			nc, err := nats.Connect(url, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(s.token),
-				nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
-			require.NoError(t, err)
-			t.Cleanup(nc.Close)
+			nc := connectSessionAt(t, url, s, moved)
 			fromPathEnds := time.Now().Add(3 * time.Second)
 			cid, err := nc.GetClientID()
 			require.NoError(t, err)

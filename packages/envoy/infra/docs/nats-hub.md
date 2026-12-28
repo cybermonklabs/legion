@@ -554,12 +554,18 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 | `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
-| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run, and each change |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run, whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
 `from_path_ended` is `true`.
+
+Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
+`program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
+that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
+that change, as always. A new try takes a new `transfer`. After any other refusal, such as
+`change_open` or a 503, the same request can still succeed.
 
 **Before a stack offers `native`:**
 
@@ -580,9 +586,11 @@ hub refuses it.
 **After a restore of the broker's database** the stored paths are those of the backup. A session that
 was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
 
-1. Set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the database, also
-   while the old database still serves. No session is let in at the hub from then on. The operator and
-   the services are. Send no request of a move.
+1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
+   broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
+   database, also while the old database still serves. No session is let in at the hub from then on. The
+   operator and the services are. The tool gets 503 `try_again` to each request, and so does the
+   operator to each move, `"from": "legacy"` or `"from": "native"`.
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
 3. Set the path of each session that the listener knows, that has a record at the move tool or that
    has a list in the log. Take the first line that fits:

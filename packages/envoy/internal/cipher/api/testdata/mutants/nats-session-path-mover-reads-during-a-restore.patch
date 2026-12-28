@@ -1,0 +1,14 @@
+# nats-session-path-mover-reads-during-a-restore: the move tool reads the paths while a restore is not finished.
+# package: ./internal/cipher/api/
+# must fail: TestDuringARestoreTheMoveToolTriesAgain
+--- a/packages/envoy/internal/cipher/api/handlers_session_path.go
++++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
+@@ -210,7 +210,7 @@
+ // holdsReader refuses a read of the move tool while a restore is not finished: it would judge its
+ // moves by paths that the restore still changes. The operator's command reads them to end it.
+ func (p SessionPaths) holdsReader(w http.ResponseWriter, who pathCaller) bool {
+-	if p.Rules.Offer != sessionpath.Restoring || who.operator {
++	if true {
+ 		return false
+ 	}
+ 	refusePathForNow(w, pathsRestoring)

@@ -1,0 +1,18 @@
+# nats-session-path-every-refusal-kept: each refusal ends its move, also one that the same request can outlive.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestARefusalThatCanEndIsNotKept/change-open
+# must fail: TestARefusalThatCanEndIsNotKept/program-too-old-on-the-way-back
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -220,9 +220,9 @@
+ 	case RefusedNoPath, RefusedOtherPath:
+ 		return true
+ 	case RefusedProgramTooOld, RefusedNotOffered:
+-		return !moved
++		return true
+ 	}
+-	return false
++	return true
+ }
+ 
+ // refusedBefore answers the kept refusal of r's move. It stands for both directions, so a late request

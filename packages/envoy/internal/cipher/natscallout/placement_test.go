@@ -153,9 +153,8 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
 	req := r.request(t, occupant, tags)
-	anchor := r.deps.now()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
-	user, refused := admit(placementAccount, fixtureInventory(t), req, anchor, decision, asRefusal(err))
+	user, refused := admit(placementAccount, fixtureInventory(t), req, r.deps.now(), decision, asRefusal(err))
 	return decision, user, refused
 }
 

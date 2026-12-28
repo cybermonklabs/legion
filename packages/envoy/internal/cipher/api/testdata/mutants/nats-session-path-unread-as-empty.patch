@@ -3,9 +3,9 @@
 # must fail: TestAStoreThatCannotBeReadIsNeverAnAnswer/list
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -385,8 +385,7 @@
+@@ -413,8 +413,7 @@
  	}
- 	page, next, err := s.deps.SessionPaths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
+ 	page, next, err := paths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
  	if err != nil {
 -		refusePathUnread(w, "read the sessions whose path changed", err)
 -		return

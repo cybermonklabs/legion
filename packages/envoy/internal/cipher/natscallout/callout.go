@@ -409,7 +409,6 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
-	var anchor time.Time
 	switch {
 	case serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
@@ -420,10 +419,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		}
 		return
 	default:
-		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, a.protected, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, req, a.deps.now(), decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -480,11 +478,28 @@ func asRefusal(err error) *Refusal {
 
 const userLife = 900 * time.Second
 
+// unnamedTimeReserve shortens the login of a request that names no time: the hub's own time of it can
+// be that much earlier than the time at which the login's span is counted.
+const unnamedTimeReserve = 2 * time.Minute
+
+// loginEnd is the end of a login that is decided to last until expires, by the hub's clock, which is
+// the clock that ends it: the hub's own time of the request and what is left of the login at now, at
+// most userLife. now and expires are of the auth service's clock, whose times the hub never gets,
+// since the two clocks differ. The hub's time is cut to a whole second, so what is left is rounded up
+// to one: where the clocks agree, the login ends at expires. It is false where nothing is left.
+func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
+	left := min(userLife, expires.Sub(now))
+	if issued.IsZero() {
+		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+}
+
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
 }
 
-func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, now time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
@@ -495,9 +510,9 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires := anchor.Add(userLife)
-	if decision.Expires.Before(expires) {
-		expires = decision.Expires
+	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	if !live {
+		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account

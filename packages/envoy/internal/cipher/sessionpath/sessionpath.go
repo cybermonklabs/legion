@@ -173,13 +173,16 @@ type Changed struct {
 }
 
 // ChangeRefused is a refused ChangeRequest with the session's state as it stands: its newest change
-// and its path now. RefusedInvalid and RefusedNotOperator tell no state.
+// and its path now. RefusedInvalid, RefusedNotOperator and RefusedTryAgain tell no state. Before is
+// a request whose Transfer was refused before, by this Code: only another Transfer can succeed.
 type ChangeRefused struct {
-	Code string
+	Code   string
+	Before bool
 	Changed
 }
 
-// The codes of ChangeRefused, in the order in which they are judged.
+// The codes of ChangeRefused, in the order in which they are judged. While a restore is not finished,
+// RefusedTryAgain comes before them all (Change).
 const (
 	RefusedInvalid       = "invalid"
 	RefusedNotOperator   = "not_operator"
