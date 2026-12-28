@@ -549,20 +549,26 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			`, update.table), update.ids, update.quotes, update.orphaned, update.blocks, update.cleared)
 		}
 		var refreshed []model.Event
+		queue := func() error {
+			if err := s.events.OwnerAppends(b).QueueRun(refreshed, sink); err != nil {
+				return fmt.Errorf("append anchor refresh event: %w", err)
+			}
+			return nil
+		}
 		for _, anchor := range written {
 			if anchor.writes != RefreshWritesRowAndEvent {
 				continue
 			}
 			event, err := anchor.event(asks, scopes, comments, actor)
 			if err != nil {
+				if queued := queue(); queued != nil {
+					return queued
+				}
 				return err
 			}
 			refreshed = append(refreshed, event)
 		}
-		if err := s.events.OwnerAppends(b).QueueRun(refreshed, sink); err != nil {
-			return fmt.Errorf("append anchor refresh event: %w", err)
-		}
-		return nil
+		return queue()
 	})
 }
 
