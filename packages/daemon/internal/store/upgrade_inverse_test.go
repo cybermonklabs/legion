@@ -56,7 +56,8 @@ const representableState = `insert into issues (key, tree, project, title, phase
 		('LEGION-605', 'LEGION-605', 'legion', 'held at its own phase', 'held', 'implementing', 'escalated', 1, 'in_progress', 'E', 1),
 		('LEGION-606', 'LEGION-606', 'legion', 'a settled release', 'implementing', null, null, 1, 'in_progress', 'F', 1),
 		('LEGION-607', 'LEGION-607', 'legion', 'old encodings', 'implementing', null, null, 1, 'in_progress', 'G', 1),
-		('LEGION-608', 'LEGION-608', 'legion', 'a live attempt', 'implementing', null, null, 1, 'in_progress', 'H', 1)`
+		('LEGION-608', 'LEGION-608', 'legion', 'a live attempt', 'implementing', null, null, 1, 'in_progress', 'H', 1),
+		('LEGION-609', 'LEGION-609', 'legion', 'a stop of a project release', 'implementing', null, null, 1, 'in_progress', 'I', 1)`
 
 var representableSeed = []string{
 	representableState,
@@ -87,7 +88,11 @@ var representableSeed = []string{
 		('legion-legion-legion-607-tester', 'legion', 'LEGION-607', 'LEGION-607', 'tester', 1, 7, 'ses-w', '', 'idle',
 			0, 0, 0, 0, 1, 3, '', null, null, 0, 0),
 		('legion-legion-legion-608-implementer', 'legion', 'LEGION-608', 'LEGION-608', 'implementer', 1, 7, 'ses-live', '', 'working',
-			0, 0, 0, 0, 1, 3, '', null, '` + locatorOf("legion-legion-legion-608-implementer", "5151:1") + `', 1300, 0)`,
+			0, 0, 0, 0, 1, 3, '', null, '` + locatorOf("legion-legion-legion-608-implementer", "5151:1") + `', 1300, 0),
+		('legion-legion-legion-609-implementer', 'legion', 'LEGION-609', 'LEGION-609', 'implementer', 1, 7, 'ses-pr', '', 'suspended',
+			0, 0, 0, 0, 1, 3, 'project_release', null, null, 0, 0)`,
+	`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, phase)
+		values ('legion-legion-legion-609-implementer', 'delivery-609', 'a', '2026-12-20T14:55:00Z', 'implementing')`,
 	`insert into pod_holds (id, project, issue, reason, detail, first_at, at, passes)
 		values (71, 'legion', 'LEGION-601', 'unowned_operator_suspended', '', '2026-12-20T10:00:00Z', '2026-12-20T10:05:00Z', 2)`,
 	`insert into project_pauses (project, began_at, by_kind, by_session, reason)
@@ -166,6 +171,9 @@ func oldReaderFacts() []oldReaderFact {
 		{"the write mark sequence past every mark", `select ((select last_value from outbox_write_mark_seq) >=
 			(select max(write_mark) from outbox))::text`},
 		{"the live attempt", claim("legion-legion-legion-608-implementer")},
+		{"the phase task the claim a project release stopped keeps", `select c.state || ' ' || c.suspended_by || ' ' ||
+			d.delivery_id || ' ' || d.task || ' ' || d.phase
+			from claims c join pending_task_deliveries d on d.claim_token = c.token where c.token = 'legion-legion-legion-609-implementer'`},
 		{"the pod hold of the issue an operator suspended", `select issue || ' ' || reason || ' ' || passes::text from pod_holds where not ended`},
 		{"the open pause's held wake", `select claim || ' ' || kind || ' ' || (pause_id = (select id from project_pauses))::text
 			from pod_resumes where closed_at is null`},
@@ -204,10 +212,11 @@ func readFact(t *testing.T, st *Store, query string) string {
 }
 
 // A store the 6ca8f1c4 daemon wrote, holding an inherited pause, holds of both classes, a claims
-// stop, person holds of both forms, a release and starts in old encodings, converts and then
-// downgrades to 6ca8f1c4: each fact reads as it read on the 6ca8f1c4 store. A fact's control is
-// the converted store where the conversion changed it, and a 6ca8f1c4 store without it where the
-// conversion kept it, each reading otherwise.
+// stop, person holds of both forms, a release, a claim a project release stopped with the phase
+// task it keeps, and starts in old encodings, converts and then downgrades to 6ca8f1c4: each fact
+// reads as it read on the 6ca8f1c4 store. A fact's control is the converted store where the
+// conversion changed it, and a 6ca8f1c4 store without it where the conversion kept it, each
+// reading otherwise.
 func TestTheDowngradeTo6ca8f1c4RestoresEachFactForTheOldReader(t *testing.T) {
 	t.Parallel()
 	const project = "LEGION"
