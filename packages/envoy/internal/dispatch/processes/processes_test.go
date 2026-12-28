@@ -619,13 +619,14 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	ageHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
 	ageHeartbeat(t, database, recent.ID, 9*time.Minute)
 
+	judged := storetest.JudgedStore(t, database)
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(PruneInterval)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runPruneOn(ctx, database.Pool, leases, fake)
+		runPruneOn(ctx, judged.Pool, leases, fake)
 	}()
 	defer func() {
 		cancel()
