@@ -214,3 +214,58 @@ func TestAPassedResetOfAnIdleInstallationIsDropped(t *testing.T) {
 		}
 	}
 }
+
+// GitHub names a reset by its own clock, so its answer can name a reset that has passed by this
+// process's clock. The counter keeps no count of a passed reset, so the reading of such an answer
+// carries the used count and limit GitHub named in that answer, under that reset, and no count of
+// any other reset.
+func TestAReadingUnderAPassedResetCarriesItsOwnAnswer(t *testing.T) {
+	passed, later := clockAt(t, "11:00:00"), clockAt(t, "11:00:01")
+	for _, row := range []struct {
+		name, at    string
+		established time.Time
+		accepted    bool
+		windows     []Window
+	}{
+		{"beside a live reset one second later", "11:00:00", later, true, []Window{coreWindow(6000, later)}},
+		{"under the established reset after it passed", "11:00:03", passed, false, []Window{}},
+		{"with no window before it", "11:00:03", time.Time{}, false, []Window{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newResetRig(t, clockAt(t, "10:30:00"))
+			if !row.established.IsZero() {
+				if _, _, err := rig.answer("10:30:00", row.established, 6000); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, read, err := rig.answer(row.at, passed, 50)
+			t.Logf("at %s an answer of 50 of 15000 under 11:00:00 reads %d of %d under %s (conflict %v)",
+				row.at, read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
+			if row.accepted && err != nil {
+				t.Errorf("the answer is a conflict: %v", err)
+			}
+			if read.Used != 50 || read.Limit != 15000 || !read.Reset.Equal(passed) {
+				t.Errorf("the reading says %d of %d under %s, want GitHub's own 50 of 15000 under 11:00:00",
+					read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
+			}
+			if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, row.windows) {
+				t.Errorf("the published windows are %s, want %s", windowsText(got), windowsText(row.windows))
+			}
+		})
+	}
+}
+
+func TestAReadingCarriesNoCountOfAnotherReset(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "10:30:00"))
+	established := clockAt(t, "11:00:01")
+	if _, _, err := rig.answer("10:30:00", established, 6000); err != nil {
+		t.Fatal(err)
+	}
+	_, read, err := rig.answer("11:00:05", clockAt(t, "11:00:00"), 50)
+	t.Logf("at 11:00:05 an answer of 50 under 11:00:00 reads %d of %d under %s (conflict %v)",
+		read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
+	if !read.Reset.Equal(established) || read.Used != 0 || read.Limit != 0 {
+		t.Errorf("the reading says %d of %d under %s, want no count under 11:00:01: the counter keeps none of that passed reset, and the answer's 50 is of 11:00:00",
+			read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
+	}
+}
