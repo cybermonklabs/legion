@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
+func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, options ...bus.ConnectOption) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
 	var reader streamReader
 	switch {
@@ -29,10 +29,10 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 	case cfg.HostListener:
 		reader = hostReader
 	default:
-		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options(), options)...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return reader.present(client, start.clock, streamRead) })
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options(), options)...)
 }
 
 type streamReader struct{ mode, who string }

@@ -34,6 +34,7 @@ go_test(
         "review_test.go",
         "source_test.go",
         "store_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     embed = [":census"],
     deps = [

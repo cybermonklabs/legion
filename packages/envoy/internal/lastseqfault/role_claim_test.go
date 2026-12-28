@@ -99,7 +99,8 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 }
 
 // roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
-// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
+// harm of Envoy's code before the landing, the first claim lost under the second's write, is in
+// asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
