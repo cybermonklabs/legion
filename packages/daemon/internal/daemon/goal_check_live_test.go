@@ -1274,8 +1274,8 @@ func TestGoalLiveOrdinaryNoticesCannotBlockTheGoalFixture(t *testing.T) {
 		{"notifications.role.child", "pr-holds-close on EXPORT-2", "pr-holds-close"},
 		{root, "an ordinary non-notice message", "pr-holds-close"},
 	} {
-		if holder, err := publisher.Publish(ctx, tc.topic, tc.message, record.Notice{Kind: tc.kind}, tc.message); err != nil || holder != "real-test-listener" {
-			t.Fatalf("message %q did not reach the listener: holder %q, %v", tc.message, holder, err)
+		if published, err := publisher.Publish(ctx, tc.topic, tc.message, record.Notice{Kind: tc.kind}, tc.message); err != nil || published.Holder != "real-test-listener" {
+			t.Fatalf("message %q did not reach the listener: holder %q, %v", tc.message, published.Holder, err)
 		}
 	}
 	want := []string{"goal-check on EXPORT-1", "pr-holds-close on EXPORT-2", "an ordinary non-notice message"}
