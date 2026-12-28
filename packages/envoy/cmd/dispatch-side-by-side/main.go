@@ -191,6 +191,9 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err != nil {
 		return report{}, err
 	}
+	if err := checkExempt(mixExempt); err != nil {
+		return report{}, err
+	}
 	selection := sidebyside.Selection{Form: sidebyside.Form}
 	if given != nil {
 		selection.Plan = &given.plan
@@ -214,6 +217,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	}
 	found := newReport(selected, whole.tables, whole.log, of)
 	found.Base, found.Head = baseCommit, headCommit
+	found.mixReport = newMixReport(selected, whole.log, given, mixExempt)
 	found.Matched = append(slices.Clone(matchedNotHeldEqual), found.Matched...)
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {
 		return report{}, err
