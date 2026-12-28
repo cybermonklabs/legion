@@ -1,0 +1,6 @@
+kind: Fixed
+body: |
+  Dispatch's API schema describes the authenticated queued-notice route.
+time: 2026-12-26T08:16:06Z
+custom:
+  Issue: pr14343
