@@ -38,55 +38,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestAStoreCommandRefusesMalformedArgumentsWithoutRepeatingThem(t *testing.T) {
+func TestStorePrecheckRefusesMalformedArgumentsWithoutRepeatingThem(t *testing.T) {
 	t.Parallel()
 	const value = "postgres://fixture-login:fixture%40password@fixture-host.example/fixture-db"
-	for _, command := range []string{"precheck", "retire-writer"} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			var usages []string
-			for _, tc := range []struct {
-				name string
-				args []string
-			}{
-				{"positional", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", value}},
-				{"positional after a dash", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", "--", value}},
-				{"unknown flag", []string{"--project", "PROOF", "--secret=" + value}},
-				{"unknown shorthand", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", "-x" + value}},
-				{"invalid bool", []string{"--project", "PROOF", "--through-local-proxy=" + value}},
-				{"flag with no value", []string{"--project", "PROOF", "--postgres-dsn-file"}},
-				{"invalid project", []string{"--project", value, "--postgres-dsn-file", "unused"}},
-				{"missing flag", []string{"--project", "PROOF"}},
-				{"empty file flag", []string{"--project", "PROOF", "--postgres-dsn-file="}},
-				{"missing project", []string{"--postgres-dsn-file", "unused"}},
-				{"bad input with help", []string{value, "--help"}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					var out, stderr bytes.Buffer
-					args := append([]string{"legion", "store", command}, tc.args...)
-					if code := run(context.Background(), args, &out, &stderr); code != 1 || out.Len() != 0 {
-						t.Fatalf("invocation returned %d with %d stdout bytes; want exit 1 and empty stdout", code, out.Len())
-					}
-					for _, part := range []string{value, "fixture-login", "fixture@password", "fixture%40password", "fixture-host"} {
-						if strings.Contains(stderr.String(), part) {
-							t.Fatal("usage echoed part of the connection string")
-						}
-					}
-					if !strings.Contains(stderr.String(), "legion store "+command) {
-						t.Fatal("usage did not name the command")
-					}
-					for _, flag := range []string{"--postgres-dsn-file", "--project", "--through-local-proxy"} {
-						if !strings.Contains(stderr.String(), flag) {
-							t.Errorf("usage did not name %s", flag)
-						}
-					}
-					usages = append(usages, stderr.String())
-				})
+	var usages []string
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"positional", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", value}},
+		{"positional after a dash", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", "--", value}},
+		{"unknown flag", []string{"--project", "PROOF", "--secret=" + value}},
+		{"unknown shorthand", []string{"--project", "PROOF", "--postgres-dsn-file", "unused", "-x" + value}},
+		{"invalid bool", []string{"--project", "PROOF", "--through-local-proxy=" + value}},
+		{"flag with no value", []string{"--project", "PROOF", "--postgres-dsn-file"}},
+		{"invalid project", []string{"--project", value, "--postgres-dsn-file", "unused"}},
+		{"missing flag", []string{"--project", "PROOF"}},
+		{"empty file flag", []string{"--project", "PROOF", "--postgres-dsn-file="}},
+		{"missing project", []string{"--postgres-dsn-file", "unused"}},
+		{"bad input with help", []string{value, "--help"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			args := append([]string{"legion", "store", "precheck"}, tc.args...)
+			if code := run(context.Background(), args, &out, &stderr); code != 1 || out.Len() != 0 {
+				t.Fatalf("invocation returned %d with %d stdout bytes; want exit 1 and empty stdout", code, out.Len())
 			}
-			if len(slices.Compact(slices.Clone(usages))) != 1 {
-				t.Errorf("the usage differs between malformed invocations, so it is not one fixed text: %q", slices.Compact(usages))
+			for _, part := range []string{value, "fixture-login", "fixture@password", "fixture%40password", "fixture-host"} {
+				if strings.Contains(stderr.String(), part) {
+					t.Fatal("usage echoed part of the connection string")
+				}
 			}
+			if !strings.Contains(stderr.String(), "legion store precheck") {
+				t.Fatal("usage did not name the command")
+			}
+			for _, flag := range []string{"--postgres-dsn-file", "--project", "--through-local-proxy"} {
+				if !strings.Contains(stderr.String(), flag) {
+					t.Errorf("usage did not name %s", flag)
+				}
+			}
+			usages = append(usages, stderr.String())
 		})
+	}
+	if len(slices.Compact(slices.Clone(usages))) != 1 {
+		t.Errorf("the usage differs between malformed invocations, so it is not one fixed text: %q", slices.Compact(usages))
 	}
 }
 
@@ -109,31 +104,23 @@ func TestStorePrecheckMissingFileReportsAJSONFailure(t *testing.T) {
 	}
 }
 
-func TestAStoreCommandsHelpNeedsNoConfiguration(t *testing.T) {
+func TestStorePrecheckHelpNeedsNoConfiguration(t *testing.T) {
 	t.Parallel()
-	for _, command := range []string{"precheck", "retire-writer"} {
-		t.Run(command, func(t *testing.T) {
-			t.Parallel()
-			var helps []string
-			for _, args := range [][]string{
-				{"store", command, "--help"}, {"store", command, "-h"},
-				{"help", "store", command}, {"store", command, "--project", "PROOF", "--help"},
-			} {
-				var out, stderr bytes.Buffer
-				if code := run(context.Background(), append([]string{"legion"}, args...), &out, &stderr); code != 0 || stderr.Len() != 0 {
-					t.Fatalf("legion %s returned %d with %d stderr bytes; want exit 0 and empty stderr", strings.Join(args, " "), code, stderr.Len())
-				}
-				for _, flag := range []string{"--postgres-dsn-file", "--through-local-proxy", "--project"} {
-					if !strings.Contains(out.String(), flag) {
-						t.Errorf("legion %s did not describe %s", strings.Join(args, " "), flag)
-					}
-				}
-				helps = append(helps, out.String())
+	var helps []string
+	for _, args := range [][]string{{"store", "precheck", "--help"}, {"store", "precheck", "-h"}, {"help", "store", "precheck"}, {"store", "precheck", "--project", "PROOF", "--help"}} {
+		var out, stderr bytes.Buffer
+		if code := run(context.Background(), append([]string{"legion"}, args...), &out, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("legion %s returned %d with %d stderr bytes; want exit 0 and empty stderr", strings.Join(args, " "), code, stderr.Len())
+		}
+		for _, flag := range []string{"--postgres-dsn-file", "--through-local-proxy", "--project"} {
+			if !strings.Contains(out.String(), flag) {
+				t.Errorf("legion %s did not describe %s", strings.Join(args, " "), flag)
 			}
-			if len(slices.Compact(helps)) != 1 {
-				t.Errorf("the forms of help print different texts: %q", helps)
-			}
-		})
+		}
+		helps = append(helps, out.String())
+	}
+	if len(slices.Compact(helps)) != 1 {
+		t.Errorf("the forms of help print different texts: %q", helps)
 	}
 }
 
@@ -152,7 +139,7 @@ func TestStorePrecheckAFileItCannotUseReportsDSNFile(t *testing.T) {
 		{"missing", filepath.Join(t.TempDir(), "missing")},
 		{"empty", dsnFile(t, "")},
 		{"only whitespace", dsnFile(t, " \n\t\r\n ")},
-		{"larger than the bound", dsnFile(t, usable+strings.Repeat(" ", storeDSNFileLimit+1-len(usable)))},
+		{"larger than the bound", dsnFile(t, usable+strings.Repeat(" ", precheckDSNFileLimit+1-len(usable)))},
 		{"a directory", t.TempDir()},
 		{"a fifo no writer opens", fifo},
 	} {
@@ -161,7 +148,7 @@ func TestStorePrecheckAFileItCannotUseReportsDSNFile(t *testing.T) {
 		})
 	}
 	t.Run("control: a file at the bound", func(t *testing.T) {
-		path := dsnFile(t, usable+strings.Repeat(" ", storeDSNFileLimit-len(usable)))
+		path := dsnFile(t, usable+strings.Repeat(" ", precheckDSNFileLimit-len(usable)))
 		if got := precheckCode(t, storePrecheck(t, precheckTestSettings(refused), "--postgres-dsn-file", path, "--project", "PROOF")); got == "dsn_file" {
 			t.Fatalf("a file of exactly the bound, holding a usable DSN, reported %s", got)
 		}
@@ -247,7 +234,7 @@ func TestStorePrecheckReadsEachSettingOfTheFileAsPgxReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("pgx refuses the fixture: %v", err)
 			}
-			got, ok := storeConfig(dsn, false, precheckTestSettings(""))
+			got, ok := precheckConfig(dsn, false, precheckTestSettings(""))
 			if !ok {
 				t.Fatal("the command refused a DSN pgx reads")
 			}
@@ -313,7 +300,7 @@ func precheckDSNVerdict(dsn, account, defaultHost string) (verdict, disagreement
 	if wantErr == nil {
 		want = &parsed.Config
 	}
-	got, read := storeConfig(dsn, false, precheckTestSettings(""))
+	got, read := precheckConfig(dsn, false, precheckTestSettings(""))
 	switch {
 	case wantErr != nil && !read:
 		return "both refuse", ""
@@ -879,94 +866,8 @@ func TestStorePrecheckAMigratedStoreOfTheProjectIsCleanAndAnotherProjectsHoldRef
 	}
 }
 
-func TestStoreRetireWriterPrintsNoPartOfItsDSNOnAnyPath(t *testing.T) {
-	t.Parallel()
-	host := testport.Refused(t)
-	const secret, login, database = "fixture-secret-9c2b", "fixture-login", "fixture-db"
-	usable := "postgres://" + login + ":" + secret + "@" + host + "/" + database + "?sslmode=disable"
-	for name, tc := range map[string]struct {
-		file string
-		want string
-	}{
-		"a file that is not there": {file: filepath.Join(t.TempDir(), "missing"), want: "dsn_file"},
-		"a DSN that names no database": {file: dsnFile(t, "postgres://"+login+":"+secret+"@"+host),
-			want: "dsn_invalid"},
-		"a DSN that names a password file": {file: dsnFile(t, usable+"&passfile=/nonexistent/pgpass"),
-			want: "dsn_invalid"},
-		"a port nothing answers": {file: dsnFile(t, usable), want: "connect"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := storeRetireWriter(t, precheckTestSettings(host), "--postgres-dsn-file", tc.file, "--project", "OTHER")
-			retirement := retirementOf(t, r)
-			if retirement.Status != "unknown" || retirement.Error == nil || *retirement.Error != tc.want ||
-				retirement.Project != "OTHER" || retirement.FencedEpoch != 0 {
-				t.Fatalf("%s = %+v; want unknown for %s with no epoch", name, retirement, tc.want)
-			}
-			for _, part := range []string{secret, login, database, host} {
-				if strings.Contains(r.stdout+r.stderr, part) {
-					t.Fatalf("the command printed part of the DSN (%q)", part)
-				}
-			}
-		})
-	}
-}
-
-func TestStoreRetireWriterFencesAStoppedProjectAndRefusesALiveOne(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	dsn := testpg.Clone(t, "legion_cmd_retire")
-	st, err := testpg.OpenStore(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	if _, err := st.RecordWorkflowBoot(ctx, "PROOF", time.Now(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx,
-		`insert into daemon_boot (project, started_at, stopped_at) values ('OTHER', now(), now())`); err != nil {
-		t.Fatal(err)
-	}
-	file := dsnFile(t, dsn)
-	settings := precheckTestSettings("")
-	precheck := func(where string, want string) {
-		t.Helper()
-		r := storePrecheck(t, settings, "--postgres-dsn-file", file, "--project", "PROOF")
-		if status := decodePrecheck(t, r.stdout).Status; status != want {
-			t.Fatalf("%s the precheck of PROOF reads %s; want %s", where, status, want)
-		}
-	}
-	retire := func() printedRetirement {
-		t.Helper()
-		return retirementOf(t, storeRetireWriter(t, settings, "--postgres-dsn-file", file, "--project", "OTHER"))
-	}
-	precheck("while another project's stopped boot stands", "unknown")
-
-	hold, err := st.TakeProject(ctx, "OTHER", store.ProjectLockOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := retire()
-	if refused.Status != "refused" || refused.Project != "OTHER" || refused.Condition == "" || refused.FencedEpoch != 0 || refused.Error != nil {
-		t.Fatalf("while OTHER holds its key the retirement is %+v; want refused with no epoch", refused)
-	}
-	var rows int64
-	if err := st.Pool().QueryRow(ctx, "select count(*) from writer_retirements").Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("the refused retirement left %d rows (%v); want none", rows, err)
-	}
-	if err := hold.Release(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	retired := retire()
-	if retired.Status != "retired" || retired.Project != "OTHER" || retired.FencedEpoch != 1 || retired.Condition != "" || retired.Error != nil {
-		t.Fatalf("control: once OTHER holds nothing the retirement is %+v; want retired at epoch 1", retired)
-	}
-	precheck("once that project's writer is retired", "clean")
-}
-
-func precheckTestSettings(proxy string) storeSettings {
-	return storeSettings{proxy: proxy, connect: 10 * time.Second, run: 45 * time.Second}
+func precheckTestSettings(proxy string) precheckSettings {
+	return precheckSettings{proxy: proxy, connect: 10 * time.Second, run: 45 * time.Second}
 }
 
 type precheckRun struct {
@@ -974,82 +875,15 @@ type precheckRun struct {
 	stdout, stderr string
 }
 
-func storeRun(t *testing.T, settings storeSettings, command string, args ...string) precheckRun {
+func storePrecheck(t *testing.T, settings precheckSettings, args ...string) precheckRun {
 	t.Helper()
 	var out, errb bytes.Buffer
 	root := &cobra.Command{Use: "legion", SilenceUsage: true, SilenceErrors: true}
 	root.SetOut(&out)
 	root.SetErr(&errb)
 	root.AddCommand(storeCommand(&out, settings))
-	code := clicmd.Execute(testwait.Context(t), root, append([]string{"store", command}, args...))
+	code := clicmd.Execute(testwait.Context(t), root, append([]string{"store", "precheck"}, args...))
 	return precheckRun{code: code, stdout: out.String(), stderr: errb.String()}
-}
-
-func storePrecheck(t *testing.T, settings storeSettings, args ...string) precheckRun {
-	t.Helper()
-	return storeRun(t, settings, "precheck", args...)
-}
-
-func storeRetireWriter(t *testing.T, settings storeSettings, args ...string) precheckRun {
-	t.Helper()
-	return storeRun(t, settings, "retire-writer", args...)
-}
-
-type printedRetirement struct {
-	Status      string  `json:"status"`
-	Project     string  `json:"project"`
-	FencedEpoch int64   `json:"fenced_epoch"`
-	Condition   string  `json:"condition"`
-	Error       *string `json:"error"`
-}
-
-func (r printedRetirement) String() string {
-	code := "null"
-	if r.Error != nil {
-		code = fmt.Sprintf("%q", *r.Error)
-	}
-	return fmt.Sprintf("{status %q, project %q, fenced_epoch %d, condition %q, error %s}", r.Status, r.Project, r.FencedEpoch, r.Condition, code)
-}
-
-func printedKeys(t *testing.T, stdout string) []string {
-	t.Helper()
-	decoder := json.NewDecoder(strings.NewReader(stdout))
-	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
-		t.Fatalf("stdout opens with %v (%v), want a JSON object: %q", open, err, stdout)
-	}
-	var keys []string
-	for decoder.More() {
-		key, err := decoder.Token()
-		name, isKey := key.(string)
-		if err != nil || !isKey {
-			t.Fatalf("stdout holds %v (%v) where a key belongs: %q", key, err, stdout)
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			t.Fatalf("stdout holds no value for the key %q (%v): %q", name, err, stdout)
-		}
-		keys = append(keys, name)
-	}
-	return keys
-}
-
-func retirementOf(t *testing.T, r precheckRun) printedRetirement {
-	t.Helper()
-	if r.stderr != "" {
-		t.Fatalf("a valid invocation wrote %q on stderr, want nothing", r.stderr)
-	}
-	var result printedRetirement
-	if err := json.Unmarshal([]byte(r.stdout), &result); err != nil || strings.Count(r.stdout, "\n") != 1 || !strings.HasSuffix(r.stdout, "\n") {
-		t.Fatalf("stdout is not one JSON object and one LF (%v): %q", err, r.stdout)
-	}
-	if keys := printedKeys(t, r.stdout); !slices.Equal(keys, []string{"status", "project", "fenced_epoch", "condition", "error"}) {
-		t.Fatalf("the retirement printed the keys %q; want status, project, fenced_epoch, condition and error, in that order", keys)
-	}
-	want := map[string]int{"retired": 0, "refused": 2, "unknown": 3}
-	if exit, known := want[result.Status]; !known || exit != r.code {
-		t.Fatalf("status %q exited %d", result.Status, r.code)
-	}
-	return result
 }
 
 func dsnFile(t *testing.T, content string) string {
@@ -1175,7 +1009,7 @@ func (s precheckServer) connect(t *testing.T, dsn string) *pgx.Conn {
 
 func openedPrecheck(t *testing.T, dsn string) pgx.Tx {
 	t.Helper()
-	config, ok := storeConfig(dsn, false, precheckTestSettings(""))
+	config, ok := precheckConfig(dsn, false, precheckTestSettings(""))
 	if !ok {
 		t.Fatal("the command refused a usable DSN")
 	}
