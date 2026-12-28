@@ -121,7 +121,7 @@ func (f *fixture) sendSubjectsGranted(t *testing.T, key *ecdsa.PrivateKey, token
 		return nil, err
 	}
 	return slices.DeleteFunc(slices.Clone(decision.Grant.Publish), func(subject string) bool {
-		return !strings.HasPrefix(subject, native.RoleServicePrefix)
+		return !strings.HasPrefix(subject, native.RoleServicePrefix+native.RoleSendVerb+".")
 	}), nil
 }
 

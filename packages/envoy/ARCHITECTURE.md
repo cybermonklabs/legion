@@ -87,6 +87,19 @@ The four share one module, which pins their dependency versions, and one image; 
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
+  A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
+  The stream resolves access again before each replay batch; the graph selects source access and frame payload in one statement snapshot using the request's resolved viewer.
+  A viewer that sees every row omits project and conversation predicates, but every source must still exist.
+
+- The reads of the reference graph rest on five things that Dispatch's writes hold, and guard no state that breaks one of them.
+  A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
+  A document of an issue is made in the issue's project, and a document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
+  Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
+  Nothing that every reader may see stands under a node its author reserved.
+  A file of an agent's conversation takes no comment and no ask.
+  A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
