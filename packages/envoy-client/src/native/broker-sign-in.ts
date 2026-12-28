@@ -5,8 +5,14 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { connectNats, NATS_DIAL_PLAN, natsConnectionOptions } from "../nats-connection";
+import {
+  connectNats,
+  NATS_DIAL_PLAN,
+  type NatsDialClock,
+  natsConnectionOptions,
+} from "../nats-connection";
 import { keepNatsCredential, type SessionNatsCredential } from "../nats-credential";
+import { type NativeClock, systemClock } from "./clock";
 import type { SignedIn } from "./role-links";
 
 export interface BrokerSignInOptions {
@@ -15,10 +21,12 @@ export interface BrokerSignInOptions {
   readonly connectionName: string;
   readonly warn: (text: string) => void;
   readonly dial?: (options: ConnectionOptions) => Promise<NatsConnection>;
+  readonly clock?: NativeClock;
 }
 
 export function brokerSignIn(options: BrokerSignInOptions): () => Promise<SignedIn> {
   const { servers, connectionName, warn, dial = connect } = options;
+  const clock = dialClock(options.clock ?? systemClock);
   return async () => {
     const broker = options.credential();
     await broker.ready({ waitForReady: true });
@@ -27,7 +35,7 @@ export function brokerSignIn(options: BrokerSignInOptions): () => Promise<Signed
       dial,
       natsConnectionOptions({ servers, name: connectionName, credential }),
       NATS_DIAL_PLAN,
-      { credential }
+      { credential, clock }
     );
     const rights = rightsOf(broker);
     return {
@@ -36,6 +44,14 @@ export function brokerSignIn(options: BrokerSignInOptions): () => Promise<Signed
       follow: (changed) =>
         keepNatsCredential(connection, watched(broker, rights?.text, changed), warn),
     };
+  };
+}
+
+function dialClock(clock: NativeClock): NatsDialClock {
+  return {
+    now: () => clock.now(),
+    sleep: (ms) => new Promise((resolve) => clock.setTimer(ms, resolve)),
+    arm: (ms, expire) => clock.setTimer(ms, expire),
   };
 }
 

@@ -6,10 +6,12 @@ import {
   ROLE_AUTHORITY_HEADER,
   roleCallSubject,
   roleServiceReplyPrefix,
+  type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { headers } from "@nats-io/nats-core";
+import { errors, headers } from "@nats-io/nats-core";
 import { envelopeText } from "../../test/native/envelope-text";
+import { randomFrom } from "../../test/native/random";
 import {
   Bench,
   MINUTE,
@@ -22,6 +24,8 @@ import {
   SESSION,
   TESTER,
 } from "../../test/native/role-bench";
+import { StandInBroker } from "../../test/native/stand-in-broker";
+import { brokerSignIn } from "../native/broker-sign-in";
 
 const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 const NEVER = { never: { kind: "host_refused" } } as const;
@@ -1213,6 +1217,41 @@ describe("the connection", () => {
     const [pause = 0] = waits(named.askedAt("heartbeat"));
     expect(pause).toBeGreaterThanOrEqual(30);
     expect(pause).toBeLessThanOrEqual(40);
+  });
+
+  test("P14", async () => {
+    for (const isRefused of [true, false]) {
+      const bench = newBench();
+      const draw = randomFrom(14);
+      const dials: number[] = [];
+      const signIn = brokerSignIn({
+        credential: new StandInBroker(rightsTo("ACME") as TokenAnswer).credential,
+        servers: ["nats://127.0.0.1:4222"],
+        connectionName: "a host",
+        warn: () => {},
+        clock: bench.clock,
+        dial: () => {
+          dials.push(bench.now);
+          if (bench.now >= 10 * MINUTE) return Promise.resolve(bench.hub.connect());
+          if (isRefused) return Promise.reject(new errors.ConnectionError("connection refused"));
+          return new Promise(() => {});
+        },
+      });
+      bench.start({
+        signIn: async () => ({ ...(await signIn()), follow: () => () => {} }),
+        random: draw,
+      });
+      await bench.run(11 * MINUTE);
+      const longestDial = isRefused ? 0 : 10;
+      const pauses = waits(dials).map((gap) => gap - longestDial);
+      expect(Math.max(...pauses)).toBeLessThanOrEqual(30);
+      const long = pauses.filter((pause) => pause > 10);
+      expect(long.length).toBeGreaterThan(5);
+      expect(new Set(long).size).toBe(long.length);
+      const [connected = 0] = dials.slice(-1);
+      const [firstBeat = Number.POSITIVE_INFINITY] = bench.askedAt("heartbeat");
+      expect(firstBeat - connected).toBeLessThan(0.1);
+    }
   });
 });
 

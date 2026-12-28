@@ -17,14 +17,14 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "../../test/nats-server";
+import { StandInBroker } from "../../test/native/stand-in-broker";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/role-links";
-import type { BrokerNatsCredential, SessionNatsCredential } from "../nats-credential";
+import type { SessionNatsCredential } from "../nats-credential";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
 const directory = useNatsServerDirectory();
-const TOKEN_LIFE_MS = 60 * 60_000;
 
 function rightsTo(...projects: readonly string[]): TokenAnswer {
   return {
@@ -34,48 +34,6 @@ function rightsTo(...projects: readonly string[]): TokenAnswer {
     projects,
     binding_generation: 0,
     on_behalf_of: "person:someone",
-  };
-}
-
-class Broker {
-  token = 1;
-  authority: TokenAnswer | undefined;
-  renewals = 0;
-  due = Date.now() + TOKEN_LIFE_MS;
-
-  constructor(authority: TokenAnswer | undefined) {
-    this.authority = authority;
-  }
-
-  credential = (): BrokerNatsCredential => {
-    let held = 0;
-    let presented = 0;
-    let authority: TokenAnswer | undefined;
-    const take = async () => {
-      held = this.token;
-      authority = this.authority;
-    };
-    return {
-      ready: take,
-      renew: async () => {
-        this.renewals += 1;
-        this.due = Date.now() + TOKEN_LIFE_MS;
-        await take();
-      },
-      authenticator: () => {
-        presented = held;
-        return { auth_token: `token-${held}` };
-      },
-      authority: () => authority,
-      expiresAt: () => new Date(Date.now() + TOKEN_LIFE_MS),
-      renewsAt: () => new Date(this.due),
-      needsReconnect: () => presented !== held,
-      tokenGeneration: () => held,
-      tokenSession: () => "s1",
-      refused: () => undefined,
-      admitted: () => {},
-      admissions: () => ({ count: 0, dialedAt: undefined }),
-    };
   };
 }
 
@@ -120,19 +78,19 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a sign-in at the broker", () =>
   }
 
   test("gives the connection and the rights of the token that opened it", async () => {
-    const { connection, rights } = await signIn(new Broker(rightsTo("ACME")).credential);
+    const { connection, rights } = await signIn(new StandInBroker(rightsTo("ACME")).credential);
     expect(rights?.projects).toEqual(["ACME"]);
     expect(connection.isClosed()).toBe(false);
   });
 
   test("states no rights where the broker names none, or ones that no request can state", async () => {
-    expect((await signIn(new Broker(undefined).credential)).rights).toBeUndefined();
+    expect((await signIn(new StandInBroker(undefined).credential)).rights).toBeUndefined();
     const unknown = { ...rightsTo("ACME"), scope: "a-later-scope" };
-    expect((await signIn(new Broker(unknown).credential)).rights).toBeUndefined();
+    expect((await signIn(new StandInBroker(unknown).credential)).rights).toBeUndefined();
   });
 
   test("a renewed token with the same rights keeps the connection, which comes back with it", async () => {
-    const broker = new Broker(rightsTo("ACME"));
+    const broker = new StandInBroker(rightsTo("ACME"));
     broker.due = Date.now() + 50;
     const seen = follow(await signIn(broker.credential));
     broker.token = 2;
@@ -141,7 +99,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a sign-in at the broker", () =>
   });
 
   test("one with other rights leaves the connection as it is, and says so", async () => {
-    const broker = new Broker(rightsTo("ACME"));
+    const broker = new StandInBroker(rightsTo("ACME"));
     broker.due = Date.now() + 50;
     const signed = await signIn(broker.credential);
     const seen = follow(signed);

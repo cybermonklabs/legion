@@ -1,6 +1,6 @@
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
 import type { RoleHost, RoleWord } from "../../src/native/host";
-import { openRoleMail } from "../../src/native/role-links";
+import { openRoleMail, type SignedIn } from "../../src/native/role-links";
 import type { RoleMail } from "../../src/native/role-mail";
 import { type MemoryConnection, MemoryHub } from "./memory-nats";
 import { Timeline } from "./role-mail-runs/timeline";
@@ -72,6 +72,8 @@ export class Bench {
       readonly rights?: CanonicalScope | "none";
       readonly roles?: readonly (typeof REVIEWER)[];
       readonly previous?: string;
+      readonly signIn?: () => Promise<SignedIn>;
+      readonly random?: () => number;
     } = {}
   ): Program {
     const { session = SESSION, process = "process-1", roles = [REVIEWER], previous } = options;
@@ -83,7 +85,7 @@ export class Bench {
       process,
       host: this.#host(),
       clock: this.clock,
-      random: () => this.random,
+      random: options.random ?? (() => this.random),
       log: (level, text) => this.logged.push(`${level}: ${text}`),
       presence: () => ({
         protocol: 1,
@@ -98,18 +100,20 @@ export class Bench {
         title: "a session",
         capabilities: [],
       }),
-      signIn: async () => {
-        const made = this.hub.connect();
-        connection = made;
-        return {
-          connection: made,
-          rights,
-          follow: (tell) => {
-            changed = tell;
-            return () => {};
-          },
-        };
-      },
+      signIn:
+        options.signIn ??
+        (async () => {
+          const made = this.hub.connect();
+          connection = made;
+          return {
+            connection: made,
+            rights,
+            follow: (tell) => {
+              changed = tell;
+              return () => {};
+            },
+          };
+        }),
     });
     for (const role of roles) mail.want(role, previous);
     this.program = {
