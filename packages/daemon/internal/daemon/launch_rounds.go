@@ -12,10 +12,22 @@ type launchRounds struct {
 	read   runtime.RoundPodEnds
 	record runtime.LaunchTakes
 	finish runtime.LaunchTook
+	hold   runtime.DisplacementHolds
 }
 
 func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTakes, finish runtime.LaunchTook) {
 	l.read, l.record, l.finish = read, record, finish
+}
+
+func (l *launchRounds) bindDisplacement(hold runtime.DisplacementHolds) {
+	l.hold = hold
+}
+
+func (l *launchRounds) displaces(ctx context.Context, d runtime.Displacement) error {
+	if l.hold == nil {
+		return nil
+	}
+	return l.hold(ctx, d)
 }
 
 func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error) {

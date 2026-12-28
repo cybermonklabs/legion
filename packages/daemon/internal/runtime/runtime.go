@@ -106,6 +106,8 @@ func RoundReasons(reasons []string) string {
 type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
+	Generation uint64
+	Start      StartIdentity
 	Issue      string
 	PodUID     string
 	Repository string
@@ -114,11 +116,39 @@ type TakenPod struct {
 	WithPod    bool
 }
 
+type StartIdentity struct {
+	Phase      string `json:"phase,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	PlanTask   string `json:"plan_task,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	Episode    int64  `json:"episode,omitempty"`
+}
+
+func (s StartIdentity) IsZero() bool { return s == StartIdentity{} }
+
 // LaunchTakes records the replacement before it acts, so recovery can settle it after an
 // interrupted launch. If the record fails, the runtime does not act.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
 
 type LaunchTook func(ctx context.Context, taken TakenPod)
+
+type Displacement struct {
+	Claim      claim.Token
+	Issue      string
+	Generation uint64
+	Start      StartIdentity
+	PodUID     string
+	Live       bool
+	Round      bool
+	Taken      *TakenPod
+	Read       ActRead
+	Stands     func(ctx context.Context) error
+}
+
+type DisplacementHolds func(ctx context.Context, d Displacement) error
+
+var ErrDisplacementWaits = errors.New("the launch waits to displace its issue's Sandbox")
 
 type Takes string
 
@@ -542,6 +572,7 @@ type SpawnSpec struct {
 	Issue             string
 	Role              claim.Role
 	Generation        uint64
+	Start             StartIdentity
 	BootToken         string
 	Env               map[string]string
 	Secrets           map[string]string

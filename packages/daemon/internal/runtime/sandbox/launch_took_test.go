@@ -46,7 +46,7 @@ func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why string) {
 	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) {
 		t.Fatalf("the daemon was handed %+v, want an operation and a reason naming %q", got, why)
 	}
-	got.Operation, got.Why = "", ""
+	got.Operation, got.Why, got.Generation = "", "", 0
 	if got != want {
 		t.Fatalf("the daemon was handed %+v, want %+v", got, want)
 	}

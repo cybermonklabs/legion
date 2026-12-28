@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -44,6 +45,11 @@ type StartWork struct {
 func (start StartWork) kept() StartWork {
 	start.Agent = ""
 	return start
+}
+
+func (start StartWork) identity() runtime.StartIdentity {
+	return runtime.StartIdentity{Phase: string(start.Phase), Generation: start.Generation, PlanTask: start.PlanTask,
+		Kind: start.Obligation.Kind, Subject: start.Obligation.Subject, Episode: start.Obligation.Episode}
 }
 
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")

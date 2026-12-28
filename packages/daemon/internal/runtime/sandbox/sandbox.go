@@ -124,6 +124,7 @@ type Runtime struct {
 	roundPodEnds                             runtime.RoundPodEnds
 	launchTakes                              runtime.LaunchTakes
 	launchTook                               runtime.LaunchTook
+	displacementHolds                        runtime.DisplacementHolds
 	launchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	launchAfterTemplate, launchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	podShapes                                map[podShapeKey]string
@@ -383,7 +384,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, displacementHolds: opts.DisplacementHolds, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),

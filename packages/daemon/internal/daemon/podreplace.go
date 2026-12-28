@@ -16,11 +16,13 @@ import (
 )
 
 type replacementRecord struct {
-	Round   string      `json:"round,omitempty"`
-	Reasons string      `json:"reasons,omitempty"`
-	By      string      `json:"by,omitempty"`
-	Claim   claim.Token `json:"claim,omitempty"`
-	Why     string      `json:"why,omitempty"`
+	Round      string                 `json:"round,omitempty"`
+	Reasons    string                 `json:"reasons,omitempty"`
+	By         string                 `json:"by,omitempty"`
+	Claim      claim.Token            `json:"claim,omitempty"`
+	Generation uint64                 `json:"generation,omitempty"`
+	Start      *runtime.StartIdentity `json:"start,omitempty"`
+	Why        string                 `json:"why,omitempty"`
 }
 
 func roundRecordOf(replace podReplacement) (store.PodReplacement, error) {
@@ -32,7 +34,12 @@ func roundRecordOf(replace podReplacement) (store.PodReplacement, error) {
 }
 
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why})
+	rec := replacementRecord{Claim: taken.Claim, Generation: taken.Generation, Why: taken.Why}
+	if !taken.Start.IsZero() {
+		start := taken.Start
+		rec.Start = &start
+	}
+	encoded, err := json.Marshal(rec)
 	if err != nil {
 		return store.PodReplacement{}, err
 	}

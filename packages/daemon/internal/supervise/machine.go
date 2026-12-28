@@ -2533,6 +2533,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
+	spec.Start = m.claim.Start.identity()
 	if m.deps.WorkerEvent != nil {
 		m.claim.SessionRun.WorkerModel = spec.Model
 		if runtime.Of(spec.Backend) == runtime.BackendOmp {

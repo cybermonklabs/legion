@@ -381,6 +381,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("record what its replacement takes", err)
 			}
 		}
+		_, _, _, _, _, _, _ = bounded, l, s, pod, live, kind, taken
 		tellTook := func() {
 			if taken != nil && r.launchTook != nil {
 				r.launchTook(ctx, *taken)
@@ -684,7 +685,7 @@ func launchTaken(l *launch, s *sandbox, pod *corev1.Pod, kind replacementKind, r
 		if replacement == "" || !ownsVolume {
 			return nil
 		}
-		taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue,
+		taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Generation: l.spec.Generation, Start: l.spec.Start, Issue: l.spec.Issue,
 			Why: "the launch replaces the issue's Sandbox and the volume it keeps (" + string(replacement) + ")",
 			Act: runtime.VolumeAct(string(s.UID))}
 		if ownedBy(pod, s.UID) {
@@ -696,7 +697,7 @@ func launchTaken(l *launch, s *sandbox, pod *corev1.Pod, kind replacementKind, r
 	if ownsKeptVolume(s) && replacement == "" {
 		return nil
 	}
-	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Issue: l.spec.Issue, PodUID: string(pod.UID), Why: took,
+	taken := &runtime.TakenPod{Operation: uuid.NewString(), Claim: l.spec.Claim, Generation: l.spec.Generation, Start: l.spec.Start, Issue: l.spec.Issue, PodUID: string(pod.UID), Why: took,
 		Act: runtime.PodAct(string(pod.UID)), Repository: fetchRepositoryName(pod)}
 	if replacement != "" && ownsVolume {
 		taken.Act, taken.WithPod = runtime.VolumeAct(string(s.UID)), true

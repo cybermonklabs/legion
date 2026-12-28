@@ -202,6 +202,17 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 	return report, true, nil
 }
 
+func (s *Store) LastLaunchedGeneration(ctx context.Context, token claim.Token) (uint64, error) {
+	var generation int64
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select coalesce(max(generation), 0) from claim_launches where claim = $1`, string(token)).Scan(&generation)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the last launch of claim %s: %w", token, err)
+	}
+	return uint64(generation), nil
+}
+
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
 	worker := s.queuesWorker(c)

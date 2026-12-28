@@ -199,6 +199,7 @@ type Options struct {
 	RoundPodEnds                             runtime.RoundPodEnds
 	LaunchTakes                              runtime.LaunchTakes
 	LaunchTook                               runtime.LaunchTook
+	DisplacementHolds                        runtime.DisplacementHolds
 	LaunchMarkRefused                        func(ctx context.Context, target runtime.GatewayClassTarget)
 	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	LeakCheck                                LeakCheckReader
