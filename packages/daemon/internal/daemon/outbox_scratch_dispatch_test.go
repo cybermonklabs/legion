@@ -105,18 +105,8 @@ func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
 	const marker = "<!-- legion-outbox:74 -->"
 	postAs(t, scratch, issue, "comments", "The actor only named the daemon.\n\n"+marker, "")
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
 	session := dispatch.DaemonSession(issue)
-	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
-	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
-	requests := &requestLog{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		request := r.Clone(r.Context())
-		request.Header.Set("Authorization", "DPoP "+token)
-		return proof.RoundTrip(request)
-	})}
+	requests := provedNoticeRequests(t, session)
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session)),
@@ -147,6 +137,98 @@ func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
 	if proved != 1 || unproved != 1 {
 		t.Fatalf("the issue stored %d proved and %d unproved markers for %s, want one of each", proved, unproved, session)
 	}
+}
+
+func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	body := strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")
+	commentIssue := createScratchDispatchIssue(t, scratch.base)
+	var messageIssue struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "LEGION", "title": "A long message with an edited marker"}, &messageIssue)
+	issues := map[string]string{"comments": commentIssue, "messages": messageIssue.Key}
+	for index, route := range []string{"comments", "messages"} {
+		t.Run(route, func(t *testing.T) {
+			issue := issues[route]
+			row := record.OutboxRow{ID: 75 + int64(index), Issue: issue, CreatedAt: time.Now().UTC()}
+			session := dispatch.DaemonSession(issue)
+			requests := provedNoticeRequests(t, session)
+			seed := daemonPostRequest(t, scratch, issue, route, body, "")
+			post, err := (&http.Client{Transport: requests.base}).Do(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postBody, err := io.ReadAll(post.Body)
+			post.Body.Close()
+			if err != nil || post.StatusCode != http.StatusCreated {
+				t.Fatalf("post the authenticated long body: %s %s (%v)", post.Status, postBody, err)
+			}
+			events := postEvents(t, scratch.base, scratch.token, issue)
+			index := slices.IndexFunc(events, func(event postEvent) bool {
+				return event.Actor.Proven && event.Actor.ID == session && event.Payload.BodyTruncated
+			})
+			if index < 0 || events[index].Payload.ID == "" {
+				t.Fatal("the event feed has no authenticated cut creation")
+			}
+
+			marker := record.MessageMarker(row.ID)
+			editedBody := body + "\n\n" + marker
+			editBody, err := json.Marshal(map[string]any{"body": editedBody, "actor": map[string]string{"kind": "session", "id": session}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit, err := http.NewRequestWithContext(t.Context(), http.MethodPatch,
+				scratch.base+"/api/v1/"+route+"/"+events[index].Payload.ID, bytes.NewReader(editBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit.Header.Set("Authorization", "Bearer "+scratch.token)
+			edit.Header.Set("Content-Type", "application/json")
+			res, err := scratchDispatchClient.Do(edit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editReply, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("append the marker with the unproved edit: %s %s (%v)", res.Status, editReply, err)
+			}
+
+			client := dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session))
+			bodies, err := client.NoticeBodiesSince(t.Context(), issue, row.CreatedAt)
+			if err != nil || len(bodies) != 1 || bodies[0].Body != editedBody {
+				t.Fatalf("the cut read must reach the edited body before the retry, got %d bodies (%v)", len(bodies), err)
+			}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: client, log: quietLogger()}
+			for range 2 {
+				if err := runner.message(t.Context(), row, record.MessagePost{Body: "This is the real notice."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if posts := sentPosts(t, requests); len(posts) != 1 {
+				t.Fatalf("the proved daemon made %d posts, want one despite the edited cut marker", len(posts))
+			}
+		})
+	}
+}
+
+func provedNoticeRequests(t *testing.T, session string) *requestLog {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
+	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	return &requestLog{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		return proof.RoundTrip(request)
+	})}
 }
 
 func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatch(t *testing.T) {
@@ -794,6 +876,7 @@ type postEvent struct {
 		Proven bool   `json:"proven"`
 	} `json:"actor"`
 	Payload struct {
+		ID            string `json:"id"`
 		Body          string `json:"body"`
 		BodyTruncated bool   `json:"body_truncated"`
 	} `json:"payload"`
