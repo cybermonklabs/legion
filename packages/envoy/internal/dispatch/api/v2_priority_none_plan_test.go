@@ -53,14 +53,14 @@ type keySetRead struct {
 // priority=none, every level and none at once, which keeps every issue, the four levels without
 // none, which keep most issues but not all, and advances=none, each as keySetWalkReader, as
 // person-0 and as keySetCutReader. Each is made with pinned=true over issues every reader pinned,
-// when /api/v2 sends the walking terms, and without it, when it sends the stored texts;
-// /api/v1's listing of the largest project and of every project,
-// which reads the walking terms always, is read beside them.
+// when /api/v2 sends the walking terms, and without it, when it sends the stored texts. A page of
+// /api/v1's listing of the largest project and of every project, which reads the stored priority, is
+// read beside them.
 //
-// Each statement is run under the plan made for its arguments and under the generic plan, and again
-// under the plan made for its arguments at the work_mem the server runs it at, cut by the corpus's
-// issues over keySetTenfoldIssues: the work_mem of a plain read's transaction (inPlainReadSnapshot),
-// which a plain /api/v2 read and an /api/v1 page both run in. Postgres hashes a
+// Each statement is run under the plan made for its arguments, an /api/v2 text under the generic
+// plan too, and each again under the plan made for its arguments at the work_mem the server runs it
+// at, cut by the corpus's issues over keySetTenfoldIssues: the work_mem of a plain read's transaction
+// (inPlainReadSnapshot), which a plain /api/v2 read and an /api/v1 page both run in. Postgres hashes a
 // subplan only while its estimated rows, at their width, fit in hash_mem, a multiple of work_mem,
 // and its estimates grow with the issues, so that plan is the one the server's statement gets over
 // Tenfold's issues. Both run the plan made for their arguments alone.
@@ -171,6 +171,9 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 						t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
 					}
 					for _, plan := range keySetPlans(t, database, statement, stressed) {
+						if !v2 && plan.kind == "generic" {
+							continue
+						}
 						what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
 						if storedText && strings.Contains(read.target, "advances=none") {
 							if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {

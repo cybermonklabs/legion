@@ -23,6 +23,7 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 		{"the priorities page's parked list on /api/v2", "/api/v2/issues?advances=any&status=backlog&status=icebox&moved=true&open=true", false},
 		{"a priority's pinned issues of two projects on /api/v2",
 			"/api/v2/issues?advances=" + corpus.priorities[0] + "&pinned=true&project=PRD01&project=PRD02&updated_to=2100-01-01T00:00:00Z", true},
+		{"a page of no priority of one project", "/api/v1/issues?project=PRD01&priority=none&limit=250", false},
 		{"a page of priority 0 on /api/v2", "/api/v2/issues?priority=0&limit=250", false},
 		{"a page of priority 0 of one project on /api/v2", "/api/v2/projects/PRD01/issues?priority=0&limit=250", false},
 	} {
