@@ -314,7 +314,7 @@ func startPassOnASilentHub(t *testing.T) *silentHub {
 func (h *silentHub) goesSilent(t *testing.T) {
 	t.Helper()
 	h.relay.Freeze()
-	ctx := testwait.Context(t)
+	ctx := testnats.Context(t)
 	go func() { _ = h.conn.FlushWithContext(ctx) }()
 	h.relay.AwaitParked(t)
 }

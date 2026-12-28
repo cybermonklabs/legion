@@ -163,7 +163,7 @@ func TestASendThatRunsWhileTheServiceConnectsAgainIsAnswered(t *testing.T) {
 			status(t, r.conn, nats.RECONNECTING)
 			r.proxy.Restore()
 			status(t, r.conn, nats.CONNECTED)
-			require.NoError(t, r.conn.FlushWithContext(testwait.Context(t)), "NATS has the service's subscriptions again")
+			require.NoError(t, r.conn.FlushWithContext(testnats.Context(t)), "NATS has the service's subscriptions again")
 			r.release()
 		}, native.RoleSendOutcomeDelivered, ""},
 		{"NATS ends the login and the listener answers meanwhile", time.Second, func(t *testing.T, r running) {

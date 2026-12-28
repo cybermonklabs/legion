@@ -1064,11 +1064,8 @@ func TestAPostHandedOverAgainGoesPastItsWithdrawnForward(t *testing.T) {
 	withdrawn := withdrawLateForwardOf(t, rig, asDispatch, routedBody(t, post, map[string]any{"dispatch_post": deliveredPost}), a, b, role, message)
 	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
 
-	met := metrics.New()
-	pass := newRolePass(rig.deps, newRolePassGauge(met), newListenerRequests(met), rig.cfg().logger)
-	answer := &passedAnswer{header: http.Header{}}
-	pass.publish(answer, encodedPass(t, passOf(t, passDispatch(), post)), rig.deps.clk().Now())
-	read, err := readPassed(answer.status, 0, answer.body.Bytes())
+	answer := rig.send(rig.handOvers(rig.deps, nil), http.MethodPost, publishRoute, string(encodedPass(t, passOf(t, passDispatch(), post))))
+	read, err := readPassed(answer.Code, 0, answer.Body.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}

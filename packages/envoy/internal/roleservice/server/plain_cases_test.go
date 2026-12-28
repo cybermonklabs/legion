@@ -353,7 +353,7 @@ func (s sender) send(t *testing.T, item contracts.Envelope) native.RoleSendAnswe
 	require.NoError(t, err)
 	defer func() { _ = answers.Unsubscribe() }()
 	require.NoError(t, s.conn.PublishRequest(s.subject, reply, body))
-	require.NoError(t, s.conn.FlushWithContext(ctx))
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
 	require.NoError(t, s.conn.LastError(), "the hub's grant for a send of %s %s", s.kind, s.identity)
 	message, err := answers.NextMsgWithContext(ctx)
 	require.NoError(t, err)
@@ -465,7 +465,7 @@ func (p *programs) hold(t *testing.T, role string) *session {
 		_ = message.Respond([]byte(bus.RelayReplyDone))
 	})
 	require.NoError(t, err)
-	require.NoError(t, s.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
 	status, body := p.post(t, s, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
 		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
@@ -687,13 +687,13 @@ func (p *programs) signInAnswer(t *testing.T) {
 		subject, _ := roleSubjects(t, forger.kind, forger.identity, contextID)
 		conn := p.connect(t, forger.credential)
 		require.NoError(t, conn.Publish(subject, nil))
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 		require.ErrorContains(t, conn.LastError(), fmt.Sprintf("Permissions Violation for Publish to %q", subject))
 
 		handedOver, err := p.admin.SubscribeSync(native.RolePassSubject)
 		require.NoError(t, err)
 		defer func() { _ = handedOver.Unsubscribe() }()
-		require.NoError(t, p.admin.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, p.admin.FlushWithContext(testnats.Context(t)))
 		forged := messageOf(p.open)(t, p.role(openProject))
 		require.Equal(t, native.RoleSendAnswer{
 			PublicationID: forged.DedupeKey, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalForbiddenCaller,
@@ -843,7 +843,7 @@ func (p *programs) privateProject(t *testing.T) {
 func (p *programs) forgedHandOver(t *testing.T) {
 	refused := func(t *testing.T, conn *nats.Conn, what string) {
 		t.Helper()
-		require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 		require.ErrorContains(t, conn.LastError(), fmt.Sprintf("Permissions Violation for %s to %q", what, native.RolePassSubject))
 	}
 	for _, row := range []struct {
