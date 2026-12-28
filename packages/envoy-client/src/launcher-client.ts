@@ -365,8 +365,8 @@ export class TurnDelivery {
         continue;
       }
       this.notified = true;
-      this.handleAnswer(answer);
       this.removeAbortListener();
+      this.handleAnswer(answer);
       return;
     }
     this.cancelPendingQuietly();
@@ -743,19 +743,29 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     onError: options.onError,
     onDisconnected: options.onDisconnected,
   });
+  const watchers = new Set<ConversationWatcher>();
   let abortHandler: (() => void) | undefined;
+
+  function teardownAll(): void {
+    for (const w of watchers) w.stop();
+    watchers.clear();
+    if (abortHandler !== undefined && options.signal !== undefined) {
+      options.signal.removeEventListener("abort", abortHandler);
+      abortHandler = undefined;
+    }
+    socket.destroy();
+  }
+
   if (options.signal?.aborted) {
     socket.destroy();
   } else {
     socket.connect();
     if (options.signal !== undefined) {
-      abortHandler = () => {
-        options.signal!.removeEventListener("abort", abortHandler!);
-        socket.destroy();
-      };
+      abortHandler = () => teardownAll();
       options.signal.addEventListener("abort", abortHandler);
     }
   }
+
   return {
     socket,
 
@@ -799,13 +809,15 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       onState: (state: ConversationState) => void,
       after?: string
     ): ConversationWatcher {
-      return new ConversationWatcher({
+      const w = new ConversationWatcher({
         socket,
         after,
         onState,
         onError: options.onError ?? (() => {}),
         signal: options.signal,
       });
+      watchers.add(w);
+      return w;
     },
 
     stop(conversation: string, turn: string): Promise<StopAnswer> {
@@ -825,10 +837,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     },
 
     destroy(): void {
-      if (abortHandler !== undefined && options.signal !== undefined) {
-        options.signal.removeEventListener("abort", abortHandler);
-      }
-      socket.destroy();
+      teardownAll();
     },
   };
 }

@@ -2858,19 +2858,103 @@ describe("lifetime cleanup", () => {
     c.destroy();
   });
 
-  test("no stale watcher listener after client destroy", async () => {
+  test("client destroy stops watchers without manual stop", async () => {
     env = setup();
     const ac = new AbortController();
     const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
-    const watcher = c.watchConversation(() => {});
+    const w = c.watchConversation(() => {});
     await env.received();
     // Client + watcher = 2 listeners
     expect(getEventListeners(ac.signal, "abort").length).toBe(2);
-    watcher.stop();
-    // Watcher removed its listener
-    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    // Destroy without calling w.stop()
     c.destroy();
     expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    expect(c.socket.destroyed).toBe(true);
+  });
+
+  test("client signal abort stops watchers and clears listeners", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const c = createLauncherClient({ socketPath: env.socketPath, signal: ac.signal });
+    const w = c.watchConversation(() => {});
+    await env.received();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(2);
+    ac.abort();
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    expect(c.socket.destroyed).toBe(true);
+  });
+
+  test("resume in onBusy callback keeps abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let busyCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-reenter",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {
+        busyCount++;
+        delivery.resume();
+      },
+      onRefused() {},
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "busy", turn: "t-reenter" });
+    // Resume fires inside onBusy, reattaching the listener
+    const req2 = await env.received();
+    expect(busyCount).toBe(1);
+    // Listener should be active for the resumed request
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    // External abort during resumed request fires teardown
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
+  });
+
+  test("resume in onRefused-stopped callback keeps abort listener", async () => {
+    env = setup();
+    const ac = new AbortController();
+    const socket = new LauncherSocket(env.socketPath);
+    socket.connect();
+    let refusedCount = 0;
+    let abortedCount = 0;
+    const delivery = new TurnDelivery({
+      socket,
+      conversation: "c",
+      messageId: "m-stopped-reenter",
+      blocks: [{ type: "text", text: "test" }],
+      signal: ac.signal,
+      onConfirmed() {},
+      onBusy() {},
+      onRefused() {
+        refusedCount++;
+        delivery.resume();
+      },
+      onError() {},
+      onAborted() { abortedCount++; },
+    });
+    void delivery.request();
+    const req1 = await env.received();
+    env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
+    const req2 = await env.received();
+    expect(refusedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(1);
+    ac.abort();
+    await until("delivery aborted", () => abortedCount > 0);
+    expect(abortedCount).toBe(1);
+    expect(getEventListeners(ac.signal, "abort").length).toBe(0);
+    socket.destroy();
   });
 
   test("facade deliver: 50 settled calls leave zero listeners on shared signal", async () => {
