@@ -23,8 +23,8 @@ const unboundedMigration = "20261225111033_pull_request_heads_commit_keys.up.sql
 
 const longestLockWait = 3 * time.Second
 
-// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration behind what the runner
-// does before it, and reads its locks before it commits. None takes ACCESS EXCLUSIVE on a relation of the held list, the
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration in a transaction of
+// its own, and reads its locks before it commits. None takes ACCESS EXCLUSIVE on a relation of the held list, the
 // tables that long reads hold, but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a
 // holder of each relation whose saves or reads it holds up, and has to show one of the two lock forms (lockTrace). The
 // control is unboundedMigration, which asks for pull_request_heads under the runner's own lock_timeout.
@@ -381,7 +381,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	probe := newLockProbe(t, ctx, db, runnerConn, readRelationLocks)
+	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
 	twoWaits := `set local lock_timeout = '3s';
 		alter table public.comments add column lock_control text;
 		alter table public.messages add column lock_control text;`
@@ -603,6 +603,29 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
+// readRelationShapes gives each table and view in the current schema as its columns, its options and its policies. Rights are
+// left out: a grant takes no lock on the relation.
+func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
+	t.Helper()
+	rows, err := q.Query(ctx, `
+		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
+			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
+			(select string_agg(p.polname, ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid))
+		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shapes := map[string]string{}
+	var name, shape string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &shape}, func() error {
+		shapes[name] = shape
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return shapes
+}
+
 // saveStoppingModes are the lock modes that hold up a save, each stronger than the one before. The last stops reads too.
 var saveStoppingModes = []string{"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
@@ -629,13 +652,18 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // and waits for the next can close a circle with a save, and Postgres may end the save. So a migration that locks several
 // never waits: it is refused at once, which frees what it held, and the runner tries it again. Each try costs what the
 // migration does before that, so it asks for its locks first. It stops the reads of no busy table (busy_tables.txt), which
-// is seldom free. A partitioned table is several relations.
+// is seldom free. A partitioned table is several relations. Postgres takes the lock of an "add column if not exists" before
+// it looks for the column, so a migration names no table that it leaves as it was.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
-	// worked is true where a command ran before the first of these locks was held.
+	// worked is true where a statement other than a setting ran before the one that took the first of these locks.
 	worked bool
 	locks  map[string]string
+	// strengthened are the relations of which it takes more than one such mode.
+	strengthened []string
+	// idle are the relations whose reads it stops although it leaves them as they were.
+	idle []string
 }
 
 func (l lockTrace) several(standing map[string]standingRelation) bool {
@@ -658,6 +686,9 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 			failures = append(failures, fmt.Sprintf("stops the reads of the busy table %s beside other relations", name))
 		}
 	}
+	for _, name := range l.idle {
+		failures = append(failures, fmt.Sprintf("stops the reads of %s and leaves it as it was", name))
+	}
 	if l.worked && l.several(standing) {
 		failures = append(failures, fmt.Sprintf("runs a command before it asks for the %d relations that it locks, and again on each try", len(l.locks)))
 	}
@@ -675,39 +706,23 @@ type lockProbe struct {
 	locks  func(pid int32) (map[string][]string, error)
 }
 
-// newLockProbe installs an event trigger that notes, before each command of a migration, the relation locks that stand
-// and the lock_timeout.
-func newLockProbe(t *testing.T, ctx context.Context, db *Store, runner *pgx.Conn, locks func(pid int32) (map[string][]string, error)) lockProbe {
-	t.Helper()
-	if _, err := db.Pool.Exec(ctx, `
-		create schema lock_probe;
-		create table lock_probe.commands (at bigint generated always as identity, wait bigint not null, locks jsonb not null);
-		create function lock_probe.note() returns event_trigger language plpgsql as $$
-		begin
-			if current_setting('lock_probe.notes', true) = 'on' then
-				insert into lock_probe.commands (wait, locks)
-				select extract(epoch from current_setting('lock_timeout')::interval) * 1000, coalesce(jsonb_object_agg(held.relname, held.modes), '{}')
-				from (select c.relname, jsonb_agg(l.mode) as modes from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v')
-					group by c.relname) held;
-			end if;
-		end $$;
-		create event trigger lock_probe on ddl_command_start execute function lock_probe.note();`); err != nil {
-		t.Fatalf("install the lock probe: %v", err)
-	}
-	return lockProbe{ctx: ctx, db: db, runner: runner, locks: locks}
-}
-
 // failures runs sql alone, then while another connection holds each relation that it locks as a save does, and as a read
-// does where it stops the reads. It names what breaks the lock form.
+// does where it stops the reads. Where it takes a second mode there, a holder that the first one passes shows a wait for
+// the second. It names what breaks the lock form.
 func (p lockProbe) failures(t *testing.T, sql string, standing map[string]standingRelation) []string {
 	t.Helper()
 	trace := p.trace(t, sql, standing)
 	failures := trace.alone(standing)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
-		failures = append(failures, p.behind(t, sql, name, "row exclusive", trace, standing)...)
+		holders := []string{"row exclusive"}
 		if trace.locks[name] == "AccessExclusiveLock" {
-			failures = append(failures, p.behind(t, sql, name, "access share", trace, standing)...)
+			holders = append(holders, "access share")
+		}
+		if slices.Contains(trace.strengthened, name) {
+			holders = append(holders, "share", "row share")
+		}
+		for _, mode := range holders {
+			failures = append(failures, p.behind(t, sql, name, mode, trace, standing)...)
 		}
 	}
 	return failures
@@ -725,41 +740,45 @@ func (p lockProbe) begin(t *testing.T) pgx.Tx {
 	return tx
 }
 
+var settingStatement = regexp.MustCompile(`(?i)^set\s`)
+
 func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingRelation) lockTrace {
 	t.Helper()
 	tx := p.begin(t)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(p.ctx)) }()
-	if _, err := tx.Exec(p.ctx, "set local lock_probe.notes = 'on'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(p.ctx, sql); err != nil {
-		t.Fatalf("run %.80s alone: %v", sql, err)
-	}
-	end, err := p.locks(int32(p.runner.PgConn().PID()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := tx.Query(p.ctx, `select wait, locks from (select at, wait, locks from lock_probe.commands
-		union all select null, (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::bigint, null) command order by at nulls last`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	trace := lockTrace{locks: strongLocks(end, standing)}
-	var wait int64
-	var held map[string][]string
-	noted, locked := false, false
-	if _, err := pgx.ForEachRow(rows, []any{&wait, &held}, func() error {
-		if locked {
-			return nil
+	pid := int32(p.runner.PgConn().PID())
+	before := readRelationShapes(t, p.ctx, tx)
+	var trace lockTrace
+	modes := map[string][]string{}
+	for _, statement := range pgmigrate.Statements(sql) {
+		var wait int64
+		if err := tx.QueryRow(p.ctx, `select (extract(epoch from current_setting('lock_timeout')::interval) * 1000)::bigint`).Scan(&wait); err != nil {
+			t.Fatal(err)
 		}
-		if locked = len(strongLocks(held, standing)) > 0; !locked || !noted {
-			trace.wait = time.Duration(wait) * time.Millisecond
+		if _, err := tx.Exec(p.ctx, statement); err != nil {
+			t.Fatalf("run %.80s alone: %v", statement, err)
 		}
-		trace.worked = trace.worked || held != nil && !locked
-		held, noted = nil, true
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		held, err := p.locks(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strong := strongLocks(held, standing); len(strong) > 0 {
+			if len(trace.locks) == 0 {
+				trace.wait = time.Duration(wait) * time.Millisecond
+			}
+			trace.locks, modes = strong, held
+		} else if !settingStatement.MatchString(statement) {
+			trace.worked = true
+		}
+	}
+	after := readRelationShapes(t, p.ctx, tx)
+	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
+		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
+			trace.idle = append(trace.idle, name)
+		}
+		if len(slices.DeleteFunc(slices.Clone(saveStoppingModes), func(mode string) bool { return !slices.Contains(modes[name], mode) })) > 1 {
+			trace.strengthened = append(trace.strengthened, name)
+		}
 	}
 	return trace
 }
@@ -860,24 +879,29 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Close(ctx)
-	probe := newLockProbe(t, ctx, db, runner, nil)
+	probe := lockProbe{ctx: ctx, db: db, runner: runner}
 	probe.locks = probe.granted
 	standing := readStandingRelations(t, ctx, db)
 	for _, test := range []struct{ name, sql, want string }{
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
+		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"one, the runner's 5 s", `alter table comments add column b text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded too late", `alter table comments add column b text; set local lock_timeout = '3s'; alter table comments add column c text`, "asks for comments under a lock_timeout of 5s"},
+		{"one, bounded after its lock", `create policy p on comments using (true); set local lock_timeout = '3s'`, "asks for comments under a lock_timeout of 5s"},
 		{"one, locked by hand", `set local lock_timeout = '3s'; lock table comments in access exclusive mode; alter table comments add column b text`, ""},
 		{"one, first weak and then strong", `set local lock_timeout = '3s'; lock table comments in share row exclusive mode; alter table comments add column b text`, "waits for comments while it holds comments"},
 		{"one, not waited for", `lock table comments in access exclusive mode nowait; alter table comments add column b text`, "is refused at once while another connection holds comments in row exclusive mode"},
 		{"several, each waited for", `set local lock_timeout = '3s'; alter table quiet add column b text; alter table quiet_too add column b text`, "waits for quiet_too while it holds quiet"},
 		{"several at once", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column b text`, ""},
+		{"several at once, one for a column that stands", `lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column if not exists a text`, "stops the reads of quiet_too and leaves it as it was"},
 		{"several at once, behind a command", `create table fresh (a text); lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text`, "runs a command before it asks for the 2 relations"},
+		{"several at once, behind a row", `insert into quiet values ('work'); lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet add column b text`, "runs a command before it asks for the 2 relations"},
 		{"several, one behind the others", `lock table quiet in access exclusive mode nowait; alter table quiet add column b text; alter table quiet_too add column b text`, "waits for quiet_too while it holds quiet"},
 		{"the first and the third at once, the second waited for", `set local lock_timeout = '3s'; lock table quiet, quiet_too in access exclusive mode nowait; alter table quiet_third add column b text; alter table quiet add column b text`, "waits for quiet_third while it holds quiet, quiet_too"},
 		{"several at once, a stronger lock later", `lock table quiet, quiet_too in share row exclusive mode nowait; create table fresh (a text); alter table quiet add column b text`, "waits for quiet while it holds quiet, quiet_too"},
+		{"several at once in a weak mode, a stronger one later", `set local lock_timeout = '3s'; lock table quiet, quiet_too in share mode nowait; lock table quiet in exclusive mode`, "waits for quiet while it holds quiet, quiet_too"},
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},

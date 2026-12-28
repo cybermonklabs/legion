@@ -1,4 +1,4 @@
--- The entries of a queue read, which 20261225190405_delivery_relationships keeps equal to merge_window_queues.
+-- The entries of a queue read, as merge_window_queues holds them.
 set local lock_timeout = '3s';
 alter table public.merge_bot_queue_reads add column entries jsonb;
 

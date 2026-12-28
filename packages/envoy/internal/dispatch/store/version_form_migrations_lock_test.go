@@ -26,18 +26,8 @@ var versionFormMigrations = []string{
 	taskRunStartsMigration,
 }
 
-// beforeRequestRoles is the newest migration below the row security ones. Those lock artifact_versions and other tables by
-// design, so a test that holds such a table runs no migration above it.
-func beforeRequestRoles(t testing.TB) int {
-	t.Helper()
-	last := 0
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < 20261225163000 {
-			last = max(last, migration.Version)
-		}
-	}
-	return last
-}
+// versionKeysVersion is the first migration that stops the reads of artifact_versions, for the columns that it adds there.
+const versionKeysVersion = 20261225192506
 
 var heldTables = []string{"artifact_versions", "server_processes"}
 
@@ -115,11 +105,26 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.MigrateThrough(ctx, beforeRequestRoles(t))
-		took := time.Since(start)
-		if err != nil {
-			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
+		if err := store.MigrateThrough(ctx, migrationBefore(t, versionKeysVersion)); err != nil {
+			t.Fatalf("Migrate beside the held locks returned after %s: %v", time.Since(start).Round(time.Millisecond), err)
 		}
+		for _, problem := range heldLockProblems(t, store, holders) {
+			t.Errorf("after the migrations below %d: %s", versionKeysVersion, problem)
+		}
+		holders = slices.DeleteFunc(holders, func(holder heldLock) bool {
+			if holder.table != "artifact_versions" {
+				return false
+			}
+			var ended bool
+			if err := store.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 60000)`, int32(holder.pid)).Scan(&ended); err != nil || !ended {
+				t.Fatalf("end pid %d, which holds %s: %t, %v", holder.pid, holder.table, ended, err)
+			}
+			return true
+		})
+		if err := store.Migrate(ctx); err != nil {
+			t.Fatalf("Migrate beside the held locks of server_processes returned after %s: %v", time.Since(start).Round(time.Millisecond), err)
+		}
+		took := time.Since(start)
 		after := recordedVersions(t, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
@@ -169,7 +174,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
 			}
 
-			set := migrationsThrough(t, beforeRequestRoles(t))
+			set := migrationsThrough(t, latestVersion)
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
 			holders := holdThePreviousReleasesLocks(t, store)
 			runCtx, cancel := context.WithCancel(ctx)
@@ -368,7 +373,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, beforeRequestRoles(t))
+	applyAbove(t, store, base, below, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')
