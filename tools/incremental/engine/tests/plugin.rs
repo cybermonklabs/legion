@@ -1084,6 +1084,49 @@ fn a_record_is_stated_anew_where_only_one_of_its_answers_for_all_changed() {
     assert_eq!(asked_for_an_asker(&plugin), 1, "the record has today's answers for all since it was kept");
 }
 
+/// Contract draft 29, condition 2, for a record that is stated anew. The answer for all of `q` is the text of `in`, and the
+/// answer of `A` its first word; both say that they rest on `in`. Before the third run `in` becomes "q y z", so the answer
+/// for all is another one and `A` is asked; while it is asked, `in` becomes "x k", and `A` says "x", as in the record: `u`
+/// is kept. The engine looked at `in` before that edit. A record stated anew now would pair the answer for all of "q y z"
+/// with `A`'s answer of "x k", and once `in` is "q y z" again it would keep `u` without asking `A`, who says "q".
+#[test]
+fn a_record_is_not_stated_anew_from_two_answers_that_saw_two_states_of_what_they_rest_on() {
+    let scratch = Scratch::new();
+    scratch.write("in", "x y");
+    std::thread::sleep(Duration::from_millis(60));
+    let edit = Cell::new(false);
+    let q = own("q", "word");
+    let first = || scratch.read("in").split(' ').next().unwrap_or_default().to_owned();
+    let answer = |asker: Option<&str>, question: &Question| match question {
+        Question::Own(kind, _) if kind == "view" => steady("the same"),
+        _ if *question == q => {
+            if asker == Some("A") && edit.replace(false) {
+                scratch.write("in", "x k");
+            }
+            let text = if asker.is_none() { scratch.read("in") } else { first() };
+            let (answer, rests_on) = (Some(Answer::Found(text)), vec![file("in")]);
+            Given::Full(Full { answer, by_asker: asker.is_none(), rests_on, complete: Complete::Yes, ..full() })
+        }
+        _ => yes(question),
+    };
+    let run = |name: &str| {
+        let word = first();
+        scratch.write("u.out", &word);
+        with_path(done(name, vec![got(q.clone(), &word)]), "text", "u.out")
+    };
+    let units = vec![Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") }];
+    let mut plugin = Closures::new(units, answer, run);
+    runs_then_keeps(&scratch, &mut plugin);
+    scratch.write("in", "q y z");
+    std::thread::sleep(Duration::from_millis(60));
+    edit.set(true);
+    let ends = scratch.drive(&mut plugin);
+    assert!(!edit.get() && ends["u"] == KEPT, "{ends:?}");
+    scratch.write("in", "q y z");
+    let next = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read("u.out"), "q", "u is kept on a record of two states of `in`: {ends:?}, then {next:?}");
+}
+
 #[test]
 fn each_asker_gets_its_own_answers_from_one_request() {
     let scratch = Scratch::new();

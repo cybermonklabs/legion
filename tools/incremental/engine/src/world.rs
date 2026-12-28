@@ -9,8 +9,8 @@ use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, accepts, arguments, environment, host, variables};
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
-use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
@@ -41,7 +41,30 @@ pub struct World {
     command: Vec<OsString>,
     /// The first answer about each fact of the machine.
     hosts: RefCell<HashMap<String, Answer>>,
+    /// What was looked at since the last write that the engine knows of, or `None` while something may write.
+    looks: RefCell<Option<Looks>>,
+    /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
+    shares: Cell<bool>,
+    /// Each path that was looked at while looks are shared, and how many looks were at one of them once more.
+    looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
+    /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
+    fresh: Cell<Option<SystemTime>>,
 }
+
+/// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
+struct Looks {
+    /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
+    at: Moment,
+    /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
+    there: [HashMap<PathBuf, Look>; 2],
+    /// Where each link leads.
+    links: HashMap<PathBuf, Option<PathBuf>>,
+    /// The answers.
+    answers: HashMap<Question, Option<Answer>>,
+}
+
+/// What one look at a path found, with the time right before it.
+type Look = (std::result::Result<Metadata, ErrorKind>, SystemTime);
 
 /// While these stay the same, a file counts as unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +147,8 @@ pub enum Since {
 }
 
 /// Follows a path, and sees by the times of each part whether it led to another place since a moment.
-struct Walk {
+struct Walk<'a> {
+    world: &'a World,
     moment: Moment,
     /// Whether the answer to the question was looked up at that moment and is the same now. What came and went in between is
     /// not seen by that.
@@ -133,7 +157,7 @@ struct Walk {
     is: Since,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn see(&mut self, is: Since) {
         self.is = self.is.max(is);
     }
@@ -159,9 +183,9 @@ impl Walk {
                 Component::CurDir | Component::Prefix(_) => continue,
             };
             let is_made_up = is_made_up(&at);
-            let entries = is_made_up || fs::symlink_metadata(&at).is_ok_and(|there| self.changed(&there));
+            let entries = is_made_up || self.world.there(&at, false).is_ok_and(|there| self.changed(&there));
             at.push(name);
-            let there = match fs::symlink_metadata(&at) {
+            let there = match self.world.there(&at, false) {
                 Ok(there) => there,
                 Err(error) => {
                     let is_absent = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
@@ -178,7 +202,7 @@ impl Walk {
                 if parts.peek().is_none() && !to_the_end {
                     return Some(at);
                 }
-                let to = fs::read_link(&at).ok().filter(|_| self.links > 0);
+                let to = self.world.read_link(&at).filter(|_| self.links > 0);
                 let Some(to) = to else {
                     self.see(Since::CannotTell);
                     return None;
@@ -202,7 +226,7 @@ impl Walk {
 
     /// Looks at the content of what is at a place: a file, or a directory with all below it.
     fn all(&mut self, at: &Path) {
-        let there = fs::symlink_metadata(at);
+        let there = self.world.there(at, false);
         let Ok(there) = there else { return self.see(Since::CannotTell) };
         if self.changed(&there) {
             return self.see(Since::Changed);
@@ -226,7 +250,109 @@ impl World {
             given: None,
             command: Vec::new(),
             hosts: RefCell::default(),
+            looks: RefCell::default(),
+            shares: Cell::new(false),
+            looked: RefCell::default(),
+            fresh: Cell::new(None),
         }
+    }
+
+    /// Lets [`World::begin_looks`] keep looks: the engine starts every unit itself, so it knows when one may write.
+    pub fn share_looks(&self) {
+        self.shares.set(true);
+    }
+
+    /// Keeps each look from the moment `at` on, if [`World::share_looks`] allows it, and gives `at`. All that is decided with
+    /// them counts from `at`, which is before each of them. A look serves every later decision of the run until
+    /// [`World::moved`]: an edit that someone else makes in the meantime counts in the next run.
+    pub fn begin_looks(&self, at: Moment) -> Moment {
+        if self.shares.get() {
+            let there = [HashMap::new(), HashMap::new()];
+            *self.looks.borrow_mut() = Some(Looks { at, there, links: HashMap::new(), answers: HashMap::new() });
+        }
+        at
+    }
+
+    /// The moment from which on the looks are kept, where they are.
+    pub fn looks_moment(&self) -> Option<Moment> {
+        self.looks.borrow().as_ref().map(|looks| looks.at)
+    }
+
+    /// How many looks, while looks are shared, were at a path that had been looked at before in this process.
+    pub fn looked_again(&self) -> usize {
+        self.looked.borrow().1
+    }
+
+    /// How many paths, while looks are shared, were looked at, each counted once.
+    pub fn paths_looked_at(&self) -> usize {
+        self.looked.borrow().0.len()
+    }
+
+    /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself may write from now on, as a unit that
+    /// starts or an output that is put in its place.
+    pub fn moved(&self) {
+        *self.looks.borrow_mut() = None;
+    }
+
+    /// What is at a path, with a link at the end followed where `follow` says so.
+    fn there(&self, path: &Path, follow: bool) -> io::Result<Metadata> {
+        self.looked(path, follow).map(|(there, _)| there)
+    }
+
+    /// The same, with the time right before the look.
+    fn looked(&self, path: &Path, follow: bool) -> io::Result<(Metadata, SystemTime)> {
+        let fresh = self.fresh.get();
+        let mut is_kept = false;
+        if let Some(looks) = &*self.looks.borrow()
+            && let Some((kept, at)) = looks.there[usize::from(follow)].get(path)
+        {
+            if fresh.is_none_or(|fresh| *at >= fresh) {
+                return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
+            }
+            is_kept = true;
+        }
+        if self.shares.get() {
+            let (once, again) = &mut *self.looked.borrow_mut();
+            if !once.insert((path.to_owned(), follow)) {
+                *again += 1;
+            }
+        }
+        let at = SystemTime::now();
+        let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
+        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
+        if !is_kept && let Some(looks) = &mut *self.looks.borrow_mut() {
+            let kept = found.as_ref().map(Clone::clone).map_err(io::Error::kind);
+            looks.there[usize::from(follow)].insert(path.to_owned(), (kept, at));
+        }
+        found.map(|there| (there, at))
+    }
+
+    /// Where a link leads.
+    fn read_link(&self, path: &Path) -> Option<PathBuf> {
+        let is_fresh = self.fresh.get().is_some();
+        if let Some(looks) = &*self.looks.borrow()
+            && let Some(kept) = looks.links.get(path)
+        {
+            if !is_fresh {
+                return kept.clone();
+            }
+            return fs::read_link(path).ok();
+        }
+        let found = fs::read_link(path).ok();
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.links.insert(path.to_owned(), found.clone());
+        }
+        found
+    }
+
+    /// Runs `see` with each look that was kept from before `time` taken anew. What is kept for a later run, such as a layer,
+    /// pairs an answer of the plug-in with what the engine found of what that rests on: the plug-in read after it was asked,
+    /// so a look from before then shows nothing of an edit in between (contract, draft 29). `None` uses all kept looks.
+    pub fn anew_since<R>(&self, time: Option<SystemTime>, see: impl FnOnce() -> R) -> R {
+        let was = self.fresh.replace(time);
+        let seen = see();
+        self.fresh.set(was);
+        seen
     }
 
     /// Takes the places that a plug-in names.
@@ -295,6 +421,20 @@ impl World {
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let _span = Span::new(Class::Look);
+        if let Some(looks) = &*self.looks.borrow()
+            && let Some(kept) = looks.answers.get(question)
+        {
+            profile::note("answers_looked_at_before", 1);
+            return kept.clone();
+        }
+        let found = self.answer_now(question);
+        if let Some(looks) = &mut *self.looks.borrow_mut() {
+            looks.answers.insert(question.clone(), found.clone());
+        }
+        found
+    }
+
+    fn answer_now(&self, question: &Question) -> Option<Answer> {
         let found = match question {
             Question::File(path) => self.file(&self.place(path)),
             Question::Link(path) => link(&self.place(path)),
@@ -357,7 +497,7 @@ impl World {
         if moment.is_lost() {
             return Since::CannotTell;
         }
-        let mut walk = Walk { moment, is_known, links: LINKS, is: Since::Same };
+        let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same };
         match question {
             // An interface or a limit can change, and no time shows it.
             Question::Host(name) if self.hosts.borrow().get(name) == Some(&host(name)) => {}
@@ -365,7 +505,7 @@ impl World {
             Question::Link(path) => {
                 let at = walk.follow(self.root().to_owned(), Path::new(path), false);
                 // What is no link now can have been one.
-                if at.is_some_and(|at| fs::symlink_metadata(at).is_ok_and(|at| !at.is_symlink() && walk.changed(&at))) {
+                if at.is_some_and(|at| self.there(&at, false).is_ok_and(|at| !at.is_symlink() && walk.changed(&at))) {
                     walk.see(Since::CannotTell);
                 }
             }
@@ -384,7 +524,7 @@ impl World {
                     walk.links = LINKS;
                     let Some(at) = walk.follow(self.root().to_owned(), &dir.join(name), true) else { continue };
                     self.look(question, &at, &mut walk);
-                    if fs::metadata(&at).is_ok_and(|there| there.is_file() && runs(&there)) {
+                    if self.there(&at, true).is_ok_and(|there| there.is_file() && runs(&there)) {
                         break;
                     }
                 }
@@ -395,7 +535,7 @@ impl World {
     }
 
     fn look(&self, question: &Question, at: &Path, walk: &mut Walk) {
-        let Ok(there) = fs::symlink_metadata(at) else { return walk.see(Since::CannotTell) };
+        let Ok(there) = self.there(at, false) else { return walk.see(Since::CannotTell) };
         if is_made_up(at) {
             if !walk.is_known {
                 walk.see(Since::CannotTell);
@@ -428,7 +568,7 @@ impl World {
     }
 
     fn file(&self, path: &Path) -> io::Result<String> {
-        let there = fs::metadata(path)?;
+        let (there, looked) = self.looked(path, true)?;
         if !there.is_file() {
             return Ok(kind(there.file_type()).to_owned());
         }
@@ -438,7 +578,9 @@ impl World {
         }
         let content = content(path, &mut |object| object.digest())?;
         let is_made_up = || path.canonicalize().is_ok_and(|path| is_made_up(&path));
-        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(SystemTime::now() - TICK) && !is_made_up() {
+        // The stamp and the content are of the same look, and the time that counts is that look's: a file that changed
+        // within a tick of it can change again and keep its stamp.
+        if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
         }
         Ok(content)
@@ -460,7 +602,7 @@ impl World {
     fn program(&self, name: &str) -> io::Result<String> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         for place in std::env::split_paths(&path).map(|dir| self.root().join(dir).join(name)) {
-            if fs::metadata(&place).is_ok_and(|there| there.is_file() && runs(&there)) {
+            if self.there(&place, true).is_ok_and(|there| there.is_file() && runs(&there)) {
                 return Ok(format!("{} {}", place.display(), self.file(&place)?));
             }
         }

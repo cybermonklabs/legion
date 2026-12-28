@@ -9,8 +9,10 @@ use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 /// The number of an asker.
 pub type AskerNo = u32;
@@ -98,6 +100,8 @@ pub struct Today {
     ended: u64,
     /// Whether units run that the plug-in of this engine does not run, so that it never says when one ends.
     pub others_run: bool,
+    /// When the plug-in was last asked: what it answered may rest on what it read after then ([`World::anew_since`]).
+    asked_at: Cell<Option<SystemTime>>,
     /// What the layers did.
     pub counts: Counts,
 }
@@ -230,18 +234,33 @@ impl Today {
 
     /// The answers of this attempt that something changed since it began. An answer of the plug-in counts only where it
     /// said what that rests on.
+    ///
+    /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
+    /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
+    /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
+    /// may have read other content than the engine did, and nobody can compare that.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
         let Some(began) = self.began else { return Set::default() };
-        let mut seen = Map::default();
+        let (mut seen, mut other) = (Map::default(), Set::default());
         for key in self.found.keys() {
             let question = from.store.facts.questions.get(key.1);
             if World::answers(question) && !self.given.contains(key) {
+                // Within a run that keeps its looks, the answer is that of the look.
                 let is_same = from.world.answer(question).as_ref() == Some(&self.found[key].answer);
+                if !is_same {
+                    other.insert(*key);
+                }
                 seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
         let changed = |key: &&Key| {
-            !self.given.contains(*key) && self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+            let question = from.store.facts.questions.get(key.1);
+            !self.given.contains(*key)
+                && if World::answers(question) {
+                    other.contains(*key)
+                } else {
+                    self.since(from, **key, began, Made::Named, &mut seen) == Since::Changed
+                }
         };
         self.found.keys().filter(changed).copied().collect()
     }
@@ -412,6 +431,7 @@ impl Today {
             let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
             Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
         };
+        self.asked_at.set(Some(SystemTime::now()));
         let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
         for ((asker, asks), given) in asks.into_iter().zip(given) {
             let mut open = Set::default();
@@ -624,6 +644,7 @@ impl Today {
         let values = values.collect();
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
+        self.asked_at.set(Some(SystemTime::now()));
         match from.plugin.as_deref_mut() {
             Some(plugin) => plugin.answer(asker, questions, values),
             None => Err(Error::new("there is no plug-in to ask")),
@@ -631,7 +652,9 @@ impl Today {
     }
 
     /// Takes these answers, and keeps those as layers that rest on what is known and is the same since this attempt began.
-    /// Something that changed since then may have been looked at before, and the plug-in may have read it after.
+    /// Something that changed since then may have been looked at before, and the plug-in may have read it after. So where
+    /// the run keeps its looks, what the layer rests on is looked at anew if the kept look is older than the request: a
+    /// layer is for the next run, and an edit after the look counts there (contract, draft 29).
     fn keep(&mut self, from: &mut Sources, asker: Option<AskerNo>, mut layers: Vec<(Key, Found, Vec<QuestionNo>)>) {
         while asker.is_none() {
             let count = layers.len();
@@ -652,12 +675,16 @@ impl Today {
         }
         let mut seen = Map::default();
         let made = self.made(from);
+        let fresh = self.asked_at.get();
         for (key, found, rests_on) in layers {
             let mut steady = found.answer != Answer::Unknown || found.by_asker;
             let mut notes = Vec::with_capacity(rests_on.len());
             for rest in rests_on {
                 let answer = self.answer(asker, rest).clone();
-                let since = self.began.map(|began| self.since(from, (asker, rest), began, made, &mut seen));
+                let since = self.began.map(|began| {
+                    let from = &*from;
+                    from.world.anew_since(fresh, || self.since(from, (asker, rest), began, made, &mut seen))
+                });
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }
@@ -665,6 +692,11 @@ impl Today {
                 self.layers.insert(key, Layer { found, notes });
             }
         }
+    }
+
+    /// When the plug-in was last asked, if ever.
+    pub fn asked_at(&self) -> Option<SystemTime> {
+        self.asked_at.get()
     }
 }
 
