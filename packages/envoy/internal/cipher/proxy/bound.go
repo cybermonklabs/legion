@@ -377,7 +377,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 		return false
 	}
-	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+	if strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
 		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
 		// The enclosing grant and its rules do not change when the App's slot changes, so what the
 		// kind's and the profile's allow refuse, and a body an operation row refuses on any path,
