@@ -806,11 +806,23 @@ dispatch_release_build(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
+# The pinned jq at a fixed path of the checks' runfiles, which database-skips-check.sh,
+# backend-count-check.sh and required-cases-check.sh put first on PATH, so the scripts they run
+# take it and not the runner's.
+genrule(
+    name = "pinned_jq",
+    srcs = ["//bazel/tools:jq"],
+    outs = ["pinned-jq/jq"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
 sh_binary(
     name = "backend_count_check",
     srcs = ["backend-count-check.sh"],
     data = [
         "backend-count.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
         "//packages/envoy/internal/cipher/secretstore/backends:all_files",
     ],
@@ -825,6 +837,7 @@ sh_binary(
     srcs = ["database-skips-check.sh"],
     data = [
         "database-skips.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = [
@@ -838,18 +851,30 @@ sh_binary(
     ],
 )
 
+harness_test(
+    name = "go_test_checks_test",
+    size = "small",
+    src = "go-test-checks.test.sh",
+    data = [
+        ":backend_count_check",
+        ":database_skips_check",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 sh_binary(
     name = "required_cases_check",
     srcs = ["required-cases-check.sh"],
     data = [
         "database-skips.sh",
         "database-skips-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "required_cases_check_test",
     size = "small",
     src = "required-cases-check.test.sh",
@@ -858,9 +883,9 @@ tool_harness_test(
         "database-skips.sh",
         "database-skips-check.sh",
         "required-cases-check.sh",
+        ":pinned_jq",
         "//bazel/go:test2json",
     ],
-    tools = ["jq"],
 )
 
 sh_binary(
