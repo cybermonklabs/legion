@@ -640,7 +640,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	}
 	// One reading of the clock, taken once the object's lock is held, is both the start of the claim's
 	// lease and the earliest time its read's answer can be stored, as the request goes out after it.
-	tag, err := tx.Exec(ctx, `with claim_time as materialized (select clock_timestamp() as stamp)
+	tag, err := tx.Exec(ctx, `with claim_time as materialized (select now() as stamp)
 		update ci_receipt_debts d set claimed_through = $9, claimed_at = claim_time.stamp, lease_through = $9,
 			answer_after = claim_time.stamp
 		from claim_time
