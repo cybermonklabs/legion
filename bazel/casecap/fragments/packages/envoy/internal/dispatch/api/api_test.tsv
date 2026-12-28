@@ -4096,7 +4096,6 @@
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow"]	300
-["TestTheMaintenanceLoopResumesOwedDeliveries"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheMaintenancePassEndsAGoingRunNobodyReads"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300
@@ -4218,7 +4217,7 @@
 ["TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes"]	300
 ["TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments"]	300
 ["TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt"]	300
-["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin"]	300
+["TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAHashedRead"]	300
 ["TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks"]	300
