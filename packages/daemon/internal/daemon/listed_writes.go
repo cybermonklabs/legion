@@ -124,17 +124,21 @@ func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []jso
 	if err != nil || moved == nil || moved.Status != "todo" {
 		return todoProof{}, err
 	}
-	outdates, err := w.todoOutdatesStops(recorded, events, moved.Seq)
+	return w.todoMoveProof(recorded, events, moved.Seq, upTo)
+}
+
+func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.RawMessage, move, upTo int64) (todoProof, error) {
+	outdates, err := w.todoOutdatesStops(recorded, events, move)
 	if err != nil {
 		return todoProof{}, err
 	}
 	if !outdates {
 		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
-			"issue", recorded.Key, "todo", moved.Seq, "listed", upTo, "recorded", recorded.LastDispatchSeq)
+			"issue", recorded.Key, "todo", move, "listed", upTo, "recorded", recorded.LastDispatchSeq)
 		return todoProof{refused: true}, nil
 	}
-	replay, err := stopsAfterTodo(recorded, events, moved.Seq, upTo)
-	return todoProof{move: moved.Seq, replay: replay}, err
+	replay, err := stopsAfterTodo(recorded, events, move, upTo)
+	return todoProof{move: move, replay: replay}, err
 }
 
 func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
@@ -244,7 +248,8 @@ func todoChildMayReadmit(recorded record.Issue, listed intake.DispatchIssue) boo
 }
 
 func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
-	if recorded.StrandedTodo() && !(listed.HandedOver && !recorded.HandedOver) {
+	handedOver := listed.HandedOver && !recorded.HandedOver
+	if recorded.StrandedTodo() && !handedOver {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
 			return todoProof{}, err
@@ -257,7 +262,14 @@ func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.
 	if err != nil {
 		return todoProof{}, err
 	}
-	return w.authorizedTodoMove(recorded, events, listed.Seq)
+	if !handedOver {
+		return w.authorizedTodoMove(recorded, events, listed.Seq)
+	}
+	move, err := intake.TodoPeriodOpenedUpTo(events, listed.Seq)
+	if err != nil || move == 0 {
+		return todoProof{}, err
+	}
+	return w.todoMoveProof(recorded, events, move, listed.Seq)
 }
 
 func (w *workflowRuntime) storedTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (todoProof, error) {
