@@ -317,8 +317,9 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/cievents/workflow_runs.go": {
 		"lockAttempt": {{"from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/check_catchup.go": {
-		"fencedCheckWrite":   {{"select pr_checks_workflow_path, updated_at from delivery_settings where singleton for share", rowLockReadsItsAnswer}},
-		"lockStoredCheckRun": {{"from delivery_runs where repo = $1 and run_id = $2 for no key update", rowLockReadsItsAnswer}}},
+		"dropCheckGapOfOtherWorkflow": {{"from delivery_runs where repo = $1 and run_id = $2 for no key update", rowLockReadsItsAnswer}},
+		"fencedCheckWrite":            {{"select pr_checks_workflow_path, updated_at from delivery_settings where singleton for share", rowLockReadsItsAnswer}},
+		"lockStoredCheckRun":          {{"from delivery_runs where repo = $1 and run_id = $2 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
