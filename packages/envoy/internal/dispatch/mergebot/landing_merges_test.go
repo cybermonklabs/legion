@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +65,31 @@ func TestMergeBotLandsDirectRequiresTrailersOutsideFoundMergeRecovery(t *testing
 		if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
 			!strings.Contains(landingFailure(t, r), noTrailers) || !g.pulls[1].merged || g.pulls[2].merged {
 			t.Fatalf("a direct reply without trailers was not durably refused: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("direct squash reply when Git returns", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onMerge = func() {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+		path := os.Getenv("PATH")
+		t.Setenv("PATH", t.TempDir())
+		r.step(t)
+		id := r.first(t).ID
+		rows, err := r.s.Merges(t.Context(), stagingRepo, id)
+		if err != nil || len(rows) != 1 || rows[0].Action != mergebot.MergeSuccessPosted ||
+			!rows[0].ConfirmedAt.IsZero() || rows[0].Refused != "" || landingFailure(t, r) != "" ||
+			!slices.Equal(g.merges(), []string{"merge #1 head-1"}) || !g.pulls[1].merged {
+			t.Fatalf("the missing Git read did not leave the direct reply pending: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+		t.Setenv("PATH", path)
+		r.step(t)
+		rows, err = r.s.Merges(t.Context(), stagingRepo, id)
+		if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+			!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+			t.Fatalf("a footerless direct reply was not refused after Git returned: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
 		}
 	})
 	t.Run("found before the bot posted", func(t *testing.T) {

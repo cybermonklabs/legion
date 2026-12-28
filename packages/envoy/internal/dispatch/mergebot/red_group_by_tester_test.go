@@ -24,6 +24,92 @@ const (
 	testerFailureRecord   = "expected a ready widget, got a pending widget"
 )
 
+func TestMergeBotPreservesMainFailureEvidenceFromARefusedDirectReply(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(string) string
+	}{
+		{"wrong_run", func(m string) string { return m + "\n\nTrain-Run: wrong-run" }},
+		{"no_footer", func(string) string { return "Squash with no footer" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, records, finish := testerBuildStaging(t)
+			r.group.Members = r.group.Members[:1]
+			g.members = 1
+			r.recordGroup(t)
+			g.onMerge = func() {
+				commit := g.commits[g.main]
+				commit.Message = tc.edit(commit.Message)
+				g.commits[g.main] = commit
+			}
+			r.step(t)
+			started := r.first(t)
+			finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+			r.step(t)
+			r.step(t)
+			commit := g.pulls[1].mergeCommit
+			if !slices.Equal(g.merges(), []string{"merge #1 head-1"}) || commit == "" || g.main != commit ||
+				landed(t, r) || !strings.Contains(landingFailure(t, r), noTrailers) {
+				t.Fatalf("fixture did not reach a refused direct reply on main: commit=%q main=%q failure=%q calls=%v", commit, g.main, landingFailure(t, r), g.calls)
+			}
+			result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
+			evidence := testerFailureLink(t, r.b.BuildTester.Settings, events, result.FailedParts[0].Job)
+			for range 2 {
+				if err := finishFailureRecords(t, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := map[string]string{testerUnrelatedTarget: evidence}
+			if len(records.writes) != 1 || records.writes[0].staging != started.ID || records.writes[0].commit != commit ||
+				!maps.Equal(records.writes[0].failures, want) {
+				rows, err := r.s.Merges(t.Context(), stagingRepo, started.ID)
+				t.Fatalf("main failure writes = %+v, want one at %s with %v; journal=%+v err=%v", records.writes, commit, want, rows, err)
+			}
+		})
+	}
+}
+
+func TestMergeBotFoundBeforePostRetriesAnAtomicRefusal(t *testing.T) {
+	r, g, _, finish := testerBuildStaging(t)
+	r.group.Members = r.group.Members[:1]
+	g.members = 1
+	r.recordGroup(t)
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	g.mergeOutside(1)
+	ctx := t.Context()
+	if _, err := r.p.Exec(ctx, `create function reject_merge_refusal() returns trigger language plpgsql as $$
+		begin
+			if new.refused_kind = 'merged_outside_landing' then
+				raise exception 'planted refusal write error';
+			end if;
+			return new;
+		end $$;
+		create trigger reject_merge_refusal before insert or update on merge_bot_merges
+			for each row execute function reject_merge_refusal()`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	if !strings.Contains(r.logs.String(), "planted refusal write error") {
+		t.Fatalf("the refusal fault did not run: %s", r.logs.String())
+	}
+	before, err := r.s.Merges(ctx, stagingRepo, started.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(ctx, `drop trigger reject_merge_refusal on merge_bot_merges`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	r.step(t)
+	rows, err := r.s.Merges(ctx, stagingRepo, started.ID)
+	if len(before) != 0 || err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() ||
+		rows[0].RefusedKind != mergebot.RefusedMergedOutside || landed(t, r) || len(g.posts()) != 0 {
+		t.Fatalf("failed refusal left a journal intent or the retry accepted the outside squash: before=%+v after=%+v err=%v calls=%v", before, rows, err, g.calls)
+	}
+}
+
 func TestMergeBotRedGroupByTester(t *testing.T) {
 	requireDatabaseInCI(t)
 

@@ -40,6 +40,18 @@ func (s *Store) BindLandingTargetChecks(ctx context.Context, staging mergebot.St
 }
 
 func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
+	return s.intendMerge(ctx, repo, staging, unit, main, "", "")
+}
+
+func (s *Store) IntendRefusedMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, reason string) error {
+	if reason == "" {
+		return errors.New("a merge refusal needs a reason")
+	}
+	_, err := s.intendMerge(ctx, repo, staging, unit, main, mergebot.RefusedMergedOutside, reason)
+	return err
+}
+
+func (s *Store) intendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main, kind, reason string) (int64, error) {
 	if repo == "" || staging == uuid.Nil || len(unit) == 0 || main == "" {
 		return 0, errors.New("invalid merge intent")
 	}
@@ -62,11 +74,12 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		and not exists (select 1 from jsonb_array_elements($3::jsonb) l where not exists (
 			select 1 from jsonb_array_elements(s.members) m where (m->>'number')::integer=(l->>'number')::integer and m->>'head'=l->>'head'))
 		for update)
-		insert into merge_bot_merges(repo,staging,action,main_before,layers)
-		select $1,$2,'merge',$4,$3::jsonb from authority
+		insert into merge_bot_merges(repo,staging,action,main_before,layers,refused_kind,refused_reason,refused_at)
+		select $1,$2,'merge',$4,$3::jsonb,$5,$6,case when $6<>'' then clock_timestamp() end from authority
 		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
 		do update set main_before=excluded.main_before
-		returning id`, repo, staging, string(encoded), main).Scan(&id)
+		where excluded.refused_kind=''
+		returning id`, repo, staging, string(encoded), main, kind, reason).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errors.New("merge does not name members of a passed staging whose landing is in flight")
 	}
@@ -77,6 +90,17 @@ func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
 	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
+func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) error {
+	if commit == "" {
+		return errors.New("a direct merge reply needs its commit")
+	}
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set layers=jsonb_set(layers,'{0,direct_reply}',to_jsonb($2::text))
+		where id=$1 and action='success_posted' and confirmed_at is null and refused_reason=''
+		  and stack_request='' and jsonb_array_length(layers)=1
+		  and coalesce(layers->0->>'direct_reply',$2)=$2`, id, commit)
+	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this direct reply", id))
 }
 
 func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) error {

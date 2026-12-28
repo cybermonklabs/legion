@@ -188,6 +188,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", pulls, nil
 	}
 	parent, action := mergeParent(merges, unit, mainAt)
+	if action.RefusedKind == RefusedMergedOutside {
+		return unitStopped, "", nil, l.fail(ctx, action.Refused)
+	}
 	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers, parent)
 	if err != nil {
 		return unitOpen, "", nil, err
@@ -199,17 +202,18 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			}
 		}
 	}
-	reason, err = invalidLandTrailers(ctx, l.s, layers, commits, action.ID != 0 && action.RefusedKind != RefusedMergedOutside)
+	reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits)
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
-		if l.s.Verdict == StagingLands && action.ID == 0 {
-			id, _, err := l.journalled(ctx, merges, unit, parent)
-			if err != nil {
+		switch {
+		case l.s.Verdict == StagingLands && action.ID == 0:
+			if err := l.store.IntendRefusedMerge(ctx, l.s.Repo, l.s.ID, unit, parent, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
-			if err := l.store.RefuseMerge(ctx, id, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
+		case action.directReply() != "" && !action.settled() && action.Refused == "":
+			if err := l.store.RefuseMerge(ctx, action.ID, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
 		}
@@ -227,6 +231,21 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", nil, err
 	}
 	return unitLanded, layers[len(layers)-1].Commit, nil, nil
+}
+
+func (a MergeAction) directReply() string {
+	if len(a.Layers) == 1 {
+		return a.Layers[0].DirectReply
+	}
+	return ""
+}
+
+func recoveredLandTrailers(ctx context.Context, s Staging, action MergeAction, layers []MergeLayer, commits []Commit) (string, error) {
+	reply := action.directReply()
+	if reply != "" && layers[0].Commit != reply {
+		return fmt.Sprintf("#%d's observed squash %s does not match the direct merge reply %s", layers[0].Number, layers[0].Commit, reply), nil
+	}
+	return invalidLandTrailers(ctx, s, layers, commits, action.ID != 0 && reply == "")
 }
 
 func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
@@ -275,10 +294,14 @@ func (l *landing) ownMerge(ctx context.Context, unit []Member, pulls []PullReque
 
 func bindLayerCommits(layers []MergeLayer, commits []Commit) {
 	for i, commit := range commits {
-		layers[i].Tree = commit.Tree
-		if len(commit.Parents) == 1 {
-			layers[i].Parent = commit.Parents[0]
-		}
+		bindLayerCommit(&layers[i], commit)
+	}
+}
+
+func bindLayerCommit(layer *MergeLayer, commit Commit) {
+	layer.Tree = commit.Tree
+	if len(commit.Parents) == 1 {
+		layer.Parent = commit.Parents[0]
 	}
 }
 
@@ -321,7 +344,7 @@ func squashOn(ctx context.Context, reads LandReads, repo, parent string, number 
 func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []Member, parent string) (int64, bool, error) {
 	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() }); i >= 0 {
 		a := merges[i]
-		return a.ID, a.Request == "" || !l.merged[a.Request], nil
+		return a.ID, a.directReply() == "" && (a.Request == "" || !l.merged[a.Request]), nil
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, parent)
 	return id, true, err
@@ -423,6 +446,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
+	}
+	if err := l.store.RecordDirectMerge(ctx, id, commit); err != nil {
+		return false, "", err
 	}
 	squash, reason, err := squashOn(ctx, l.reads, l.s.Repo, mainAt, top.Number, commit)
 	if err != nil {
@@ -689,6 +715,13 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				continue
 			}
 			if a.RefusedKind == RefusedMergedOutside {
+				for i := range layers {
+					commit, err := reads.Commit(ctx, repo, layers[i].Commit)
+					if err != nil {
+						return settlement{}, err
+					}
+					bindLayerCommit(&layers[i], commit)
+				}
 				if err := store.PostedFailure(ctx, a.ID, layers); err != nil {
 					return settlement{}, err
 				}
@@ -707,7 +740,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 					reason = fmt.Sprintf("the staging %s for the merge's trailers is missing", a.Staging)
 				} else {
 					bindLayerCommits(layers, commits)
-					reason, err = invalidLandTrailers(ctx, staging, layers, commits, true)
+					reason, err = recoveredLandTrailers(ctx, staging, a, layers, commits)
 					if err != nil {
 						trailerErr = errors.Join(trailerErr, err)
 						continue
@@ -715,7 +748,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 				}
 			}
 			if reason == "" {
-				if err := store.ConfirmMerge(ctx, a.ID, layers, !found.merged[a.Request]); err != nil {
+				if err := store.ConfirmMerge(ctx, a.ID, layers, a.directReply() == "" && !found.merged[a.Request]); err != nil {
 					return settlement{}, err
 				}
 				continue
@@ -918,7 +951,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
-		reason, err = invalidLandTrailers(ctx, l.s, layers, commits, true)
+		reason, err = recoveredLandTrailers(ctx, l.s, action, layers, commits)
 		if err != nil {
 			return false, err
 		}
@@ -926,7 +959,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 			return true, l.fail(ctx, reason)
 		}
 		bindLayerCommits(layers, commits)
-		if err := l.store.ConfirmMerge(ctx, action.ID, layers, true); err != nil {
+		if err := l.store.ConfirmMerge(ctx, action.ID, layers, action.directReply() == ""); err != nil {
 			return false, err
 		}
 	}

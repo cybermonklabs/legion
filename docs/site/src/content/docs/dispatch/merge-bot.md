@@ -807,7 +807,7 @@ head by anyone who can merge, auto-merge included; [a merge found done](#a-merge
 counts it as the bot's own or stops the landing.
 
 The journal is written by
-[IntendMerge, PostedSuccess, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
+[IntendMerge, IntendRefusedMerge, PostedSuccess, RecordDirectMerge, RecordStackMerge, ConfirmMerge, RefuseMerge, PostedFailure and JournalDrained](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/landing.go),
 and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stored-records-and-reports)).
 
 ## Stored records and reports
