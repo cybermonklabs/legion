@@ -193,7 +193,8 @@ cluster ranges.
 On a file it would serve it prints every field of each kind and each profile the file adds and
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
-source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
+source, whether it is a login alias and whether it takes its source's name (`loginAlias`), tier,
+requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
 rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
