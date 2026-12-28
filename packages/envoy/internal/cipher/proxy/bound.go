@@ -1522,7 +1522,7 @@ func userAgentFamily(userAgent string) string {
 			return family
 		}
 	}
-	return "unknown"
+	return userAgent
 }
 
 // sniOf is the name the command asked for in its TLS handshake, "" for a client that sent none.
