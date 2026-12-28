@@ -201,7 +201,7 @@ func transientGitHubFailure(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	return (errors.As(err, &status) && status.Status >= 500) || errors.As(err, &limited) ||
+	return err != nil || (errors.As(err, &status) && status.Status >= 500) || errors.As(err, &limited) ||
 		errors.As(err, &unread) || errors.As(err, &network)
 }
 
