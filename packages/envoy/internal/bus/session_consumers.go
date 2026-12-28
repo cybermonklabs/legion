@@ -467,7 +467,6 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
 	defer cancel()
 	if ctx.Err() != nil {
-		// Another listener can have the session by now, and can have changed the filter since config was read.
 		current, readErr := s.info(restore, name)
 		if readErr != nil {
 			return nil, errors.Join(namedOn(ctx, s.client.Connection(), err), readErr)
@@ -484,15 +483,26 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
-// NotReturned is how many of the messages that the restart start had the server put back still await
-// an acknowledgement and were not delivered since. It holds until a message delivered since then is
-// acknowledged, so a relay asks before it hands on the first one.
-func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart) (int, error) {
+// NotReturned is how many of the messages that the restart start had the server put back can still be
+// missing, where those at the stream sequences came reached the relay. The server names only the first
+// message that awaits an acknowledgement and counts the others, so an acknowledgement of an earlier
+// delivery can be of one that came or of a missing one. It counts as the first, unless that name or the
+// counts say otherwise. A message that was delivered since the restart and is still on its way is not
+// missing. The answer holds until a message delivered since then is acknowledged, so a relay asks before
+// it hands on the first one.
+func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart, came []uint64) (int, error) {
 	info, err := s.info(ctx, start.Name)
 	if err != nil {
 		return 0, err
 	}
-	return info.NumAckPending - int(info.Delivered.Consumer-start.PriorSent), nil
+	missing := min(info.NumAckPending, start.Requeued-len(came))
+	if slices.Contains(came, ackFloor(info)+1) {
+		missing = min(missing, info.NumAckPending-1)
+	}
+	if info.Delivered.Stream == start.PriorDelivered {
+		missing = min(missing, start.Requeued-int(info.Delivered.Consumer-start.PriorSent))
+	}
+	return max(missing, 0), nil
 }
 
 func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
