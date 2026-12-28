@@ -110,6 +110,8 @@ pass
 
 begin cluster
 kind_sandbox_create "$cluster" "$work"
+pod_range=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+[ -n "$pod_range" ] || fail "the node $kind_node names no range of pod addresses"
 pass
 
 begin agent-sandbox
@@ -176,6 +178,9 @@ run_driver() {
     --entrypoint sleep "$image" infinity >/dev/null || fail "could not start the driver's container"
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
+  docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
+    ip route add "$pod_range" via "$kind_broker_node_ip" ||
+    fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \

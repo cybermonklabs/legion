@@ -1,4 +1,4 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-left_test.go 2 pending
-opening_owned_test.go 1 pending
-repair_test.go 3 pending
+left_test.go 2 timing-as-subject two pauses of a leftover case: where another client left idle_in_transaction_session_timeout at 50 ms or transaction_timeout at 100 ms, the transaction stays open for 150 ms, so PostgreSQL's own timer would end it had the opening not reset the setting.
+opening_owned_test.go 1 timing-as-subject the pooled transaction's pause: it stays open for 600 ms under a leftover transaction_timeout of 300 ms, which PostgreSQL itself measures, and must outlive it.
+repair_test.go 3 timing-as-subject the paused transactions: the control, the Read and the Replace each stay open for 600 ms under a leftover transaction_timeout of 300 ms, which PostgreSQL itself measures. It must end the control and leave the other two.

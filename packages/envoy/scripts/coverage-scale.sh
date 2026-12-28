@@ -24,8 +24,8 @@ psql "$LEGION_TEST_PG_DSN" -X -A -t -c "select name || ' = ' || current_setting(
   order by name"
 
 set +e
-env -u COVERAGE_SCALE_SERVE DISPATCH_COVERAGE_SCALE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -v -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
+DISPATCH_COVERAGE_SCALE_URL="$LEGION_TEST_PG_DSN" \
+  go test -count=1 -v -tags testhooks -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 

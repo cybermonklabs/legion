@@ -49,6 +49,8 @@
 #                           it after its clone, on the database stack.json records it last ran on
 #                           (dispatch_db) as that database stands: no clone, and NATS and the listener
 #                           keep running; its log to LOG, with reset's migration and readiness checks.
+#                           Refused, as reset is, where that database lacks a retired-fill creator
+#                           this build holds.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -100,6 +102,8 @@
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
 # dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree).
+# No seed is made or reused while bin/envoy-dispatch.json holds a dispatch_binary_sha256 other than
+# bin/envoy-dispatch's; stack.sh setup writes both again.
 #
 # Environment: LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest); LOADTEST_SRC (default: the
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
@@ -505,7 +509,7 @@ port_holder_walk() (
   local -A seen=()
   local -a links=()
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
+  listing=$(printf '%s\0' "${entries[@]}" | uniq -z | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
   while IFS= read -r line || [ -n "$line" ]; do
     rest=${line#*find: \'"$proc"/}
     [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
@@ -973,7 +977,16 @@ build_dirty() {
 
 cmd_build_info() { printf '%s %s\n' "$(build_commit)" "$(build_dirty)"; }
 
-db_exists() { [ "$(sql postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
+db_exists() {
+  local got
+  got=$(sql postgres "select count(*) from pg_database where datname = '$1'") ||
+    die "asking Postgres whether it holds database $1 failed; database presence is unknown. Run the command again once Postgres answers"
+  case $got in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) die "Postgres returned '${got:-nothing}' for database $1's presence, not 0 or 1; database presence is unknown" ;;
+  esac
+}
 
 extend_events() {
   local db=$1 n=$2
@@ -1050,6 +1063,12 @@ seed_step() {
   esac
 }
 
+stack_seed_check() {
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  seed_template_check sql "$1" "$build_versions"
+}
+
 cmd_seed() {
   local force=false min_events="" corpus="" polls=false
   while [ $# -gt 0 ]; do
@@ -1074,6 +1093,7 @@ cmd_seed() {
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
     local made
+    stack_seed_check dispatch_seed
     made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then
       die "the seed dispatch_seed holds corpus '${made:-none}', not '$corpus' (seed.meta.json corpus); stack.sh seed --force --corpus $corpus reseeds"
@@ -1104,7 +1124,7 @@ cmd_seed() {
     return 0
   fi
   loadgen seed-refs -h >/dev/null 2>&1 ||
-    die "the loadgen at $BIN was built from a checkout that has no seed-refs; seed with a loadgen that has it, then run the older build on that seed"
+    die "the loadgen at $BIN was built from a checkout that has no seed-refs; run stack.sh setup with LOADTEST_SRC at a checkout that has it, then stack.sh seed --force. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
   local command
   case $corpus in
     dispatch-seed)
@@ -1123,6 +1143,10 @@ cmd_seed() {
     loadgen seed-polls -h >/dev/null 2>&1 ||
       die "the loadgen at $BIN was built from a checkout that has no seed-polls; rebuild loadgen before running stack.sh seed --polls"
   fi
+  [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
+  local build_versions
+  build_versions=$(stack_build_migration_versions) || exit 1
+  require_build_versions "$build_versions"
   local started=$SECONDS
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
@@ -1144,7 +1168,6 @@ cmd_seed() {
   local migration migrations
   migration=$(sql dispatch 'select max(version) from schema_migrations')
   migrations=$(sql dispatch "select coalesce(json_agg(version order by version), '[]'::json) from schema_migrations")
-  [ -f "$BIN/envoy-dispatch.json" ] || die "no Dispatch build record at $BIN/envoy-dispatch.json; run stack.sh setup"
   jq -n --argjson migration "$migration" --argjson migrations "$migrations" --arg commit "$(build_commit)" \
     --argjson dirty "$(build_dirty)" --arg corpus "$corpus" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
@@ -1169,6 +1192,7 @@ cmd_reset() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
+  stack_seed_check dispatch_seed
   stop_one dispatch
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
@@ -1191,6 +1215,7 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
+  [ "$binary" != "$BIN/envoy-dispatch" ] || stack_seed_check "$db"
   stop_one dispatch
   printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
   launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
@@ -1205,6 +1230,7 @@ cmd_start_dispatch() {
   running postgres || die "Postgres is not running; stack.sh start first"
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   db_exists "$db" || die "no database $db, which $STACK records Dispatch last ran on; stack.sh reset makes one"
+  stack_seed_check "$db"
   start_dispatch "$log" "$BIN/envoy-dispatch" "$db"
 }
 

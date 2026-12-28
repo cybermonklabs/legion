@@ -15,7 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -708,6 +708,10 @@ test("a first priority whose Add the reader stopped, read made after it, leaves 
       read.resolve(body({ priorities: [priority("first", { title: "First" })] }))
     );
     await tick(1_000);
+    await onRealTurns(
+      () => screen.queryByRole("row", { name: "#1 First" }) !== null,
+      "the priorities table draws the read's first priority"
+    );
     expect(screen.getByRole("row", { name: "#1 First" })).toBeDefined();
     const focused = document.activeElement;
     const named = focused === document.body ? "the body" : focused?.textContent;

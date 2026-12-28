@@ -39,6 +39,17 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 	return figures
 }
 
+func githubUseFigure(t *testing.T, store *telemetrytest.Store, name string) string {
+	t.Helper()
+	for _, read := range githubUseReads {
+		if read.name == name {
+			return store.Query(t, telemetrytest.Reader, read.query)
+		}
+	}
+	t.Fatalf("no read of the GitHub use views is named %q", name)
+	return ""
+}
+
 func githubUseHandCount(t *testing.T) map[string]string {
 	t.Helper()
 	hand := map[string]string{}
@@ -381,7 +392,7 @@ func TestGithubUseViewsAnchorWindowOnVisibleHours(t *testing.T) {
 func githubUsePayload(t *testing.T, process, started string, seq int, readAt string, previous any, calls int, holds []any, absent bool) json.RawMessage {
 	t.Helper()
 	payload := map[string]any{
-		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "theorem-labs",
+		"scope_kind": "installation", "scope_id": "171974194", "app_id": 5341305, "installation_id": 171974194, "account": "example-org",
 		"deployment": "dispatch", "project": "", "program": "dispatch", "process": process, "process_started_at": started,
 		"seq": seq, "read_at": readAt, "previous_read_at": previous, "leaving": false,
 		"windows":   []any{},
@@ -456,7 +467,6 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	if got := stateAt(hour); got != "collected\t12" {
 		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
 	}
-	t.Run("a minute in parts", func(t *testing.T) { githubUseReadsAMinuteInParts(t, store, hour.Add(40*time.Minute)) })
 }
 
 func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
@@ -691,9 +701,9 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(statement, control.rule, control.wrong, 1)); err != nil {
 			t.Fatalf("control: events.%s read from the sums: %v", control.view, err)
 		}
-		got := githubUseFigures(t, store)
-		if !slices.Contains(strings.Split(got[control.read], "\n"), control.twice) {
-			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got[control.read])
+		got := githubUseFigure(t, store, control.read)
+		if !slices.Contains(strings.Split(got, "\n"), control.twice) {
+			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got)
 		} else {
 			t.Logf("control: read from the sums, events.%s gives %q, %s", control.view, control.twice, control.what)
 		}

@@ -682,6 +682,47 @@ export const RECEIPT_TIMEOUT_CAUSE =
  */
 export const DELETED_POST_DELIVERY_ERROR = "ended by the post's delete";
 
+interface FailedSendTimes {
+  readonly first_tried_at?: string | null | undefined;
+  readonly stopped_at?: string | null | undefined;
+}
+
+/** Whether Dispatch gave a send up without having tried it once. */
+export function sendNeverTried({ first_tried_at, stopped_at }: FailedSendTimes): boolean {
+  return stopped_at != null && first_tried_at == null;
+}
+
+/** Rounded to a minute first, since a send that ends a day after its write is first tried a moment
+ *  into that day. */
+function timeTried(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  const [count, unit] = minutes < 60 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
+ * and when it gave up. The dashboard and the `dispatch` command both read a failed attempt by
+ * these words, and each gives the way it writes a time: the page in its reader's zone, the command
+ * in UTC. An attempt that the post's delete ended gives its reason alone: the delete says when it
+ * ended.
+ */
+export function failedSendText(
+  reason: string,
+  { first_tried_at: tried, stopped_at: stopped }: FailedSendTimes,
+  moment: (at: string) => string
+): string {
+  if (stopped == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const because = `${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
+  if (tried == null) {
+    return `${because} Dispatch never tried to send it, and gave up at ${moment(stopped)}.`;
+  }
+  const ms = Date.parse(stopped) - Date.parse(tried);
+  return ms < 60_000
+    ? `${because} Dispatch tried at ${moment(tried)} and gave up within a minute.`
+    : `${because} First tried at ${moment(tried)}. Dispatch gave up after ${timeTried(ms)}, at ${moment(stopped)}.`;
+}
+
 /**
  * The cause a delivery attempt records when the listener answered its send 503 with the code that
  * says the message may be stored (`maybe_stored`): the listener published it and the message bus
@@ -1001,11 +1042,16 @@ export const sleep: Sleep = (ms, signal) => {
   return promise;
 };
 
+const JITTER = 0.25;
+
 /** `ms` jittered by ±25 %: a wait of `NO_ROUTE_RETRY_DELAYS_MS`, as a client waits it
  *  (`retryNoRoute`, and the Dispatch write client's own loop). */
 export function jitteredDelay(ms: number): number {
-  return ms * (0.75 + Math.random() * 0.5);
+  return ms * (1 - JITTER + Math.random() * 2 * JITTER);
 }
+
+export const NO_ROUTE_RETRY_LONGEST_MS =
+  NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`
