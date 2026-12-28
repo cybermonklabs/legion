@@ -1,6 +1,7 @@
 package identityprobe
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,4 +135,18 @@ func TestScriptReportsTheKernelsIdentity(t *testing.T) {
 		!strings.Contains(got[0], "No such file or directory") {
 		t.Fatalf("a missing file: Problems = %q, want the read named as failing without a permission refusal", got)
 	}
+	// The probe reports a group the kernel gave this process that the configured identity does
+	// not list, as it would for a tool that kept the executor's groups.
+	t.Run("a kept group the identity does not list", func(t *testing.T) {
+		if len(ids) == 0 {
+			t.Skip("this process holds no supplementary group, so no group of the kernel's can be left out of the identity")
+		}
+		configured := want
+		configured.Groups = ids[1:]
+		got := Problems(out, configured)
+		prefix := fmt.Sprintf("the tool's supplementary groups are %v, want exactly %v", sortedSet(ids), sortedSet(ids[1:]))
+		if len(got) != 1 || !strings.HasPrefix(got[0], prefix) {
+			t.Fatalf("an identity without group %d: Problems = %q, want one problem starting %q", ids[0], got, prefix)
+		}
+	})
 }
