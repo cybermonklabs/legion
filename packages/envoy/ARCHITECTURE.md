@@ -74,7 +74,8 @@ The three share one module, which pins their dependency versions, and one image;
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard no other state that breaks one of these rules.
+  The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
+  Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - A write commits each event's static recipients and its mark in the event's transaction, so the outbox and a keyed replay do not choose recipients from later routing state.
@@ -242,6 +243,13 @@ The three share one module, which pins their dependency versions, and one image;
   Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
   The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
 
+- Ending a session's subscription to an issue or a document belongs to the session's own program, which can register a topic again from its own list whatever the listener's record says.
+  So Dispatch's removal of a subscriber is a request: it commits one `subscription.remove_requested` event, and only then takes the topics out of the listener's record, a change whose failure leaves the request standing.
+  It leaves the record alone where the request is reported by then, since the program can have followed the topic again.
+  A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
+  A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
+  The events are the only record of a request: no table, setting or sweep holds a second copy, and `unsubscribeRequests` (`internal/dispatch/api/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -346,6 +354,11 @@ The three share one module, which pins their dependency versions, and one image;
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
+- A process started with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, changes and deletes no stream or bucket: the topology Job's table (`topology.Declared`), the hub's session listener at its start and `envoy-infra buckets create` make them, and such a process opens each store it needs and names the maker of one it finds missing.
+  A store that a later release adds to such a process holds up no start, though the process may try to open it before it is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`pace.Repeat`), so the output of a waiting process keeps showing which store it waits for.
+  The listener's wait for the merge state has such a longer period: its pause reaches one minute, and each try to open the bucket takes time of its own.
+
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps ordinary notifications and any session CI references and receipts for up to 72 hours, including while a session consumer is absent.
@@ -416,6 +429,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
   A failed read after an absent reading, a missing or unsynced bucket before the first synced listing, leaves no list at once.

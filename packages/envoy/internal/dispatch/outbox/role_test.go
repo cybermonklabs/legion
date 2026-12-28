@@ -102,18 +102,24 @@ func newRoleRig(t *testing.T) *roleRig {
 // so stream changes a row makes stay in place. A row can drive the acknowledgement clock.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
-	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.Connect([]string{url}, clientOptions...)
+	url, client := streamClient(t, clientOptions...)
+	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+}
+
+func streamClient(t *testing.T, options ...bus.ConnectOption) (string, *bus.Client) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+	return url, client
 }
 
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.

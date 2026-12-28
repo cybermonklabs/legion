@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -94,7 +95,8 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // server used by the CI verification route tests. Each merge-window harness's origin is a copy of
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
-// run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
+// run. The servers a test starts are built under cmdtest.Run, which removes them.
+// DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
@@ -111,7 +113,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
+	code := storetest.RunEagerFrom(func() int {
+		return mergewindowtest.Run(func() int { return cmdtest.Run(func() int { return testnats.Main(m) }) })
+	}, from, filled...)
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
@@ -918,10 +922,11 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
 		case "comment_deliveries", "message_deliveries":
-			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}

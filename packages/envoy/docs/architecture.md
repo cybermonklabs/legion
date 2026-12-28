@@ -130,6 +130,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -164,12 +165,13 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
   It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
+  A shared listener with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, raises and reconciles none of them and runs no keeper.
   The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
   A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
-  At each `defaultKeepInterval` (`internal/bus/keeper.go`) its keeper restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
+  At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.
   The keeper never lowers the replica count or the byte limit.
   A concurrent start can write back earlier settings because JetStream's update has no compare-and-swap, so use the same values on each shared listener.
   Edge listeners and Dispatch do not create or reconcile the notification stream.
@@ -1204,7 +1206,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
 
-- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a broker token's registration needs that list for a topic of a project the token does not name, answered 503 with `Retry-After: 1`; the listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing, or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`); fault-only
+- `private_projects_unknown` (`edgeTopicHold.answerRepositoryOutage`, `dropRefusedStored`): a listener that is not an edge holds no list of private projects it may act on, and a broker token's registration needs that list for a topic of a project the token does not name, answered 503 with `Retry-After: 1`; the listener holds no list only while no read of `envoy_private_projects` has answered since its start or for longer than 30 s, while its NATS grant refuses those reads (a grant from an auth service older than `natsgrant.PrivateProjectsRead`), once the bucket or its completion marker went missing after a synced listing (with `ENVOY_STREAMS_OPERATOR_MADE=1`, while either is missing at any read), or once a read failed after a reading that found the bucket missing or unsynced before the first synced listing, a reading no failed read keeps (`privateProjects.failed`); fault-only
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
 
@@ -2218,7 +2220,9 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation on its own agent subject (`directMessageSession`). It then
+the session in its own conversation (`directMessageSession`) or a post to the session that a later
+Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+agent subject. It then
 judges a role message by its role only when its topic is a role lane or an agent subject in the old
 form or in the new form under one of the token's projects (`roleFrameVerdict`,
 `roleMarkOnAgentSubject`); a role-marked frame with any other topic, or none, it judges by its

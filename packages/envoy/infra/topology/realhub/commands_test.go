@@ -31,6 +31,9 @@ var madeLines = []string{
 	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 	"made stream OBJ_envoy_intake_bodies",
+	"made stream KV_envoy_merge_state",
+	"made stream KV_envoy_webhook_redelivery",
+	"made stream KV_envoy_presence",
 	"made stream ENVOY_CI_COPIES",
 	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 	"made stream ENVOY_CI_RECEIPTS",
@@ -194,6 +197,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
+		}},
+		{"KV_envoy_merge_state", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age limit")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_webhook_redelivery", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_webhook_redelivery.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_presence", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_presence.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, time.Hour, got.MaxAge, "age")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
 		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)

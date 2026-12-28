@@ -57,6 +57,7 @@ const (
 	callerSignInApprove
 	callerReportSession
 	callerReportDaemon
+	callerNamedSession
 )
 
 type callerKindFacts struct {
@@ -141,7 +142,7 @@ func (kind callerKind) facts() callerKindFacts {
 			refuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case callerSubscriptionRemover:
 		return callerKindFacts{name: "callerSubscriptionRemover", auth: "any", code: apicode.OAuthScopeRequired, path: "session_id",
-			refuse: refuseRemovalOfAnotherSession, lateGate: (*server).gatePathSession}
+			refuse: refuseRemovalOfAnotherSession, lateGate: (*server).gateSubscriptionRemover}
 	case callerUnscoped:
 		return callerKindFacts{name: "callerUnscoped", auth: "any", code: apicode.ProjectScope,
 			message: "a project-scoped credential cannot list Legion admission blocks",
@@ -229,6 +230,9 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerReportDaemon:
 		return callerKindFacts{name: "callerReportDaemon", auth: "bearer", code: apicode.RunReportForbidden, browserLate: true, path: "key",
 			message: reportDaemonRefusal, lateGate: (*server).gateRunReport}
+	case callerNamedSession:
+		return callerKindFacts{name: "callerNamedSession", auth: "bearer", code: apicode.SessionScope, browserLate: true, path: "session_id",
+			message: "only the session itself reads its unsubscribe requests and reports them", lateGate: (*server).gateNamedSession}
 	}
 	return callerKindFacts{}
 }
@@ -325,7 +329,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 		refuse(name, route.Caller)
 		facts := route.Caller.Kind.facts()
 		switch oneSession := addressesOneSession(route); {
-		case oneSession && !facts.ownSession && !facts.intoAnotherSession:
+		case oneSession && !facts.ownSession && !facts.intoAnotherSession && facts.path != route.SessionPath:
 			refused = append(refused, name+": writes into the session its path names, and its caller rule is "+
 				route.Caller.Kind.String()+", which holds no session: state callerOwnSession, or callerPerson for a person's write into another session")
 		case facts.ownSession && !oneSession:
@@ -506,6 +510,15 @@ func refuseRemovalOfAnotherSession(_ *server, w http.ResponseWriter, r *http.Req
 	refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 		"a session may remove only its own subscription; removing session %s's needs the %s scope",
 		r.PathValue(rule.Kind.facts().path), model.ScopePerson))
+}
+
+func refuseUnprovenRemover(w http.ResponseWriter, r *http.Request, named string) {
+	why := "This credential proves no session"
+	if named != "" {
+		why = fmt.Sprintf("Session %s is only named by this credential and not proven by it", named)
+	}
+	refuseMissingScope(w, r, model.ScopePerson, why+", so this removal is refused. "+
+		"End the subscription in the agent's own program, or ask a person to unsubscribe the agent on the page.")
 }
 
 func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {

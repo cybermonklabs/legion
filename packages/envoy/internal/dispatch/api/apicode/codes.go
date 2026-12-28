@@ -232,13 +232,13 @@ var (
 	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
 	// build and not the document-delete capability (webcaps), to a document whose count of deletes
 	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
-	// with it as plain text. Nothing is written.
+	// with it as plain text. It also refuses an unsubscribe from a page that names its build and not
+	// the unsubscribe-request capability. Nothing is written.
 	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
 	EnvoyUnavailable           = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
-	EnvoyUnsubscribeFailed     = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
 	ExcludeIssueInput          = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
 	ExternalLinkTaken          = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
@@ -579,9 +579,14 @@ var (
 	RankContended = both("RANK_CONTENDED", http.StatusConflict)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
-	RankInput         = both("RANK_INPUT", http.StatusBadRequest)
-	ReasonRequired    = both("REASON_REQUIRED", http.StatusBadRequest)
-	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
+	RankInput      = both("RANK_INPUT", http.StatusBadRequest)
+	ReasonRequired = both("REASON_REQUIRED", http.StatusBadRequest)
+	// RecoveryUnreadable refuses a repeat of a keyed write whose recovery point names a post this
+	// build does not hold, one a later build wrote with no message side. Nothing is written and the
+	// key keeps no answer, so the caller asks again under the same key until a process of that
+	// build answers it.
+	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)
+	ReferencesTimeout  = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
 	// ReplaceFields refuses a replace with missing or null with, or with any member other
 	// than op, find, with and occurrence, whatever its value. Nothing in the batch is written.
 	// An explicit with: "" deletes the match. The refusal names the operation and every
@@ -616,8 +621,8 @@ var (
 	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
-	// SessionScope refuses a caller whose credential proved one session a write addressed to
-	// another session's own rows.
+	// SessionScope refuses a caller whose credential proved one session an operation addressed to
+	// another session's own rows, or a cookie or other session calling a session-only route.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
 	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
 	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable)
@@ -1052,6 +1057,9 @@ var (
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
 	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
+	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
+	// malformed, unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
