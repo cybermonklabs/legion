@@ -16,7 +16,8 @@ EXPECTED_SKIPS='["github.com/sjawhar/envoy/cmd/cipherd", "TestThePreviousRelease
 ["github.com/sjawhar/envoy/internal/dispatch/api", "TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost", "is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)"]
 ["github.com/sjawhar/envoy/internal/dispatch/api", "TestTwoSearchWorkersLockWaitsUnderLoad", "is a measurement of a minute, run only with DISPATCH_SEARCH_WORKERS_MEASURE=1, which CI leaves unset"]
 ["github.com/sjawhar/envoy/internal/dispatch/api", "TestRecordTheResultsCIParityURLs", "records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset"]
-["github.com/sjawhar/envoy/internal/dispatch/api", "TestSearchReadsOnCorpus", "is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset"]'
+["github.com/sjawhar/envoy/internal/dispatch/api", "TestSearchReadsOnCorpus", "is a restored-corpus buffer-read comparison run by scripts/search-reads-compare.sh with DISPATCH_BENCH_DATABASE_URL, which CI leaves unset"]
+["github.com/sjawhar/envoy/internal/dispatch/docs", "TestPruneInACopyOfThisProcess", "is a subprocess helper, which TestAPruneKilledInItsSecondTransactionLeavesTheNewGeneration starts in a copy of the test binary with DOCS_PRUNE_COPY_DATABASE_URL set"]'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
