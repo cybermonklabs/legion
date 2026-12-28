@@ -1828,7 +1828,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		) doc on true
 		`+storedJoin+`
 		where c.id = any(`+listedUUIDs+`) and (c.issue_key is null or i.project_key is not null)
-		  and `+seen+readable, args...)
+		  and `+seen+ItemComment.andOwned("c")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}

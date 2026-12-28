@@ -2720,7 +2720,8 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		return rec
 	}
 
-	set := map[string]bool{}
+	// Only a page of /api/v2 gives this field (include=billing_owner_email), and no page streams.
+	set := map[string]bool{".billing_owner_email": true}
 	for _, tc := range cases {
 		for _, trees := range []bool{false, true} {
 			sub := tc.name

@@ -105,6 +105,8 @@ var Unmodelled = map[string]map[string]string{
 		"DelegationState":       "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":        "that a delegated token may call this computation, which stores nothing",
 		"GoingExempt":           "why the going catalogue leaves its write out",
+		"OwnerRules":            "the owner-authorized database operations its request may run, which withRouteOwnerRules installs for the store's owner-rule checks",
+		"AuthorizeStoredAnswer": "the visibility check before releasing a kept keyed answer",
 	},
 	"routeRow": {
 		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
@@ -138,7 +140,7 @@ var Unmodelled = map[string]map[string]string{
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
 		"AuthorizeRequestKey":     "the caller and request checks before the route judges a key",
-		"AuthorizeStoredSuccess":  "the visibility check before releasing a kept keyed success",
+		"AuthorizeStoredAnswer":   "the visibility check before releasing a kept keyed answer",
 		"Replay":                  "how a repeat of its keyed write is answered",
 		"Reread":                  "how a repeat of its keyed write is read again",
 		"Resumes":                 "that its keyed write commits its steps one by one",
@@ -161,6 +163,7 @@ var Unmodelled = map[string]map[string]string{
 		"GoingExempt":             "why the going catalogue leaves its write out",
 		"OwnProjectOnly":          "that a project-scoped credential reaches it on its own project alone, which the project check reads",
 		"CacheControl":            "the Cache-Control its handler sets before its checks, which the caller gate writes on a refusal in the handler's place",
+		"OwnerRules":              "the owner-authorized database operations its request may run, which withRouteOwnerRules installs for the store's owner-rule checks",
 	},
 }
 

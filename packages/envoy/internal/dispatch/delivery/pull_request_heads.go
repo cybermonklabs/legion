@@ -434,6 +434,9 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
 	}
+	if written.applied {
+		projectionCommitted(ctx, projectionHead, time.Now())
+	}
 	for _, event := range written.moved {
 		broker.Publish(event)
 	}
@@ -441,8 +444,9 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 type headWritten struct {
-	repo  string
-	moved []model.Event
+	repo    string
+	applied bool
+	moved   []model.Event
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
@@ -523,7 +527,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
-	written := headWritten{repo: head.Repo}
+	written := headWritten{repo: head.Repo, applied: applied}
 	if applied {
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
