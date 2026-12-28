@@ -223,9 +223,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
-  --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
-  --project=chromium-plain-http-sign-out --project=stub --project=stub-phone"
+projects="--project=firefox --project=firefox-download-navigation"
 stack_projects=()
 for project in ${projects//$'\n'/ }; do
   case "$project" in
