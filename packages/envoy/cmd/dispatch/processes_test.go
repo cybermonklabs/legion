@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -282,11 +283,11 @@ func asReaderOfAsks(login string) http.Header {
 	return header
 }
 
-const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true' and type <> '` + model.ControllerFeedEventType + `'`
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
+	testwait.Until(t, "every event the outbox publishes to carry published_at, but the controller feeds, which wait for a controller no test starts (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events

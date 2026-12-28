@@ -83,10 +83,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 
 	testwait.Until(t, "the earlier build to publish every event the seed's writes appended", func() (withOutput[int], bool) {
 		var unpublished int
-		if err := conn.QueryRow(ctx, `
-			select count(*) from events
-			where published_at is null and (payload ->> 'pending') is distinct from 'true'
-		`).Scan(&unpublished); err != nil {
+		if err := conn.QueryRow(ctx, `select count(*) from events where `+unpublishedEventPredicate).Scan(&unpublished); err != nil {
 			t.Fatalf("count the lane database's unpublished events: %v", err)
 		}
 		return readWith(unpublished, p.Output), unpublished == 0
