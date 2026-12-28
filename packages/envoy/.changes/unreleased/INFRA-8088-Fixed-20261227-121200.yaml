@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `envoy-infra buckets` tests no longer fail on a busy machine: they run beside each other,
+  a test's own waits last until it gives up, and the package's servers keep their stores in
+  memory. `TestTheBarrierIsAnAcknowledgedPut` (`internal/holdrecord`) runs beside its package's
+  database tests. A create of one bucket takes the start guard its client was given, 36 s when
+  none was, as in the command: what the command does is unchanged.
+time: 2026-12-27T12:12:00Z
+custom:
+    Issue: INFRA-8088
