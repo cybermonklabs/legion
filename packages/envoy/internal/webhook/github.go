@@ -311,7 +311,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		bodyCopy, items := splitBodyCopy(items)
 		carried := deliveryBody{input: input, size: len(body)}
-		publish := func(item contracts.Envelope) (contracts.Envelope, bool) {
+		// publish publishes item and answers it, or, where hold is set, the envelope the stream holds
+		// for it, which costs a read of the stream when the stream already held item.
+		publish := func(item contracts.Envelope, hold bool) (contracts.Envelope, bool) {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return contracts.Envelope{}, false
@@ -321,32 +323,32 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			item = carried.prepare(answer, publisher, item)
-			held, err := publishHeld(answer, publisher, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			held, err := publishOne(answer, publisher, item, hold, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())
-				held, err = publishHeld(answer, publisher, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+				held, err = publishOne(answer, publisher, item, hold, publishedLine(item.DedupeKey, fields+carried.fields(item)))
 			}
 			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return contracts.Envelope{}, false
 			}
-			carried.copyOmitted(item)
 			return held, true
 		}
 		// original is the envelope the stream holds for the delivery's own envelope, the last of items
-		// (GithubEnvelopes puts the body copy right after it): a retry of a delivery the stream already
-		// holds answers the envelope of the attempt that stored it.
+		// (GithubEnvelopes puts the body copy right after it). It is read only where a body copy must
+		// carry it: a retry of a delivery the stream already holds answers the envelope of the attempt
+		// that stored it. Every other duplicate completes on the stream's verdict alone.
 		var original contracts.Envelope
-		for _, item := range items {
+		for i, item := range items {
 			var ok bool
-			if original, ok = publish(item); !ok {
+			if original, ok = publish(item, bodyCopy != nil && i == len(items)-1); !ok {
 				return
 			}
 		}
 		readinessPublished := false
 		if readiness {
 			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
-				if _, ok := publish(item); !ok {
+				if _, ok := publish(item, false); !ok {
 					return
 				}
 				readinessPublished = true
@@ -372,12 +374,25 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		// The body copy is the delivery's last record, after the CI copy's and the CI lane's, so a
 		// reader that takes it has every other record of the delivery before it. It is the envelope
-		// the stream holds for the delivery but for its subject.
-		if bodyCopy != nil {
-			held := *bodyCopy
-			held.EventID, held.TraceID, held.IssuedAt = original.EventID, original.TraceID, original.IssuedAt
-			if _, ok := publish(held); !ok {
+		// the stream holds for the delivery on the body subject, its body or omitted marker included,
+		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
+		// stored with no body has no copy. A copy past the hub's limit now is refused, not stored
+		// unlike its original.
+		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
+			held := original
+			held.Topic = bodyCopy.Topic
+			stored := false
+			line := publishedLine(held.DedupeKey, carried.fields(held))
+			if err := publisher.PublishEachWithin(answer, held, func(topic string, duplicate, resent bool) {
+				stored = stored || topic == held.Topic && !duplicate
+				line(topic, duplicate, resent)
+			}); err != nil {
+				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, held.Topic})
 				return
+			}
+			// A copy the stream already held logged its omission when it was stored.
+			if stored {
+				carried.copyOmitted(held)
 			}
 		}
 		effect := "ignored"
@@ -727,10 +742,10 @@ type heldPublisher interface {
 	PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error)
 }
 
-// publishHeld publishes item and answers the envelope the stream holds for it, or item where the
-// publisher cannot read what the stream holds.
-func publishHeld(ctx context.Context, publisher Publisher, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
-	if held, ok := publisher.(heldPublisher); ok {
+// publishOne publishes item and answers item, or, where hold is set and the publisher can read what
+// the stream holds, the envelope the stream holds for it.
+func publishOne(ctx context.Context, publisher Publisher, item contracts.Envelope, hold bool, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	if held, ok := publisher.(heldPublisher); ok && hold {
 		return held.PublishHeldWithin(ctx, item, published)
 	}
 	return item, publisher.PublishEachWithin(ctx, item, published)

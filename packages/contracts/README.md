@@ -229,8 +229,11 @@ readiness envelope carries `github_event` and GitHub's whole body as `github_bod
   (the incoming webhook size). It identifies the delivery and its object using the repository,
   pull request number, review ID or push ref, as applicable.
 
-The capped `payload` is unchanged. Other events and listeners with the setting off do not add
-these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
+readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
+`notifications.github.{owner}.{repo}.readiness` envelope. Other events, and listeners with the
+setting off, do not add these fields. Go readers use `githubbody.Of` to check the body against the
+envelope's subject.
 The separate CI copies do not use these fields.
 
 Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
@@ -240,10 +243,11 @@ the stream holds for the delivery, with the same `event_id`, `trace_id`, `issued
 `dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`, also when
 GitHub sends the delivery again. A `repository_ruleset` readiness envelope gets no copy. A reader
 of the whole projection takes that one copy. Only a topic that names `body` in the kind position
-receives it; the owner and repository may be wildcards. A copy
-that would not fit goes as the `github_body_omitted` marker, under the hub's limit with its
-headers, so its reader knows to read the object from GitHub; the listener logs
-`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason.
+receives it; the owner and repository may be wildcards. Where the delivery's envelope did not fit
+and went as the `github_body_omitted` marker, under the hub's limit with its headers, its copy is
+that marker, so its reader knows to read the object from GitHub; the listener logs
+`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason when it stores
+the copy. A retry's copy that no longer fits the hub is refused, not stored unlike its envelope.
 
 ### Subscription granularity
 
@@ -262,7 +266,11 @@ The `*` wildcard matches exactly one level.
 A session's topic reaches `ci`, `stream`, `readiness` or `body` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
 The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
-Dispatch's narrowed intake filters exclude both kinds.
+Dispatch's narrowed intake leaves out `ci`, `stream`, `readiness` and `body`, and names two of
+those subjects itself: `notifications.github.*.*.stream.*.merge_conflict` and
+`notifications.github.*.*.readiness`. While its NATS grant refuses those filters, Dispatch's intake
+uses the one filter `notifications.github.>`; it then receives the `body` copies too and
+acknowledges each without decoding it.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
