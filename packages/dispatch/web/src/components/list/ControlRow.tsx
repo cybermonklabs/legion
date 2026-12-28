@@ -283,6 +283,7 @@ export interface ControlRowProps<TData = unknown> {
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
   readonly main?: BarActionProps;
+  readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
   readonly search?: SearchBoxProps;
@@ -302,6 +303,7 @@ export function ControlRow<TData = unknown>({
   display,
   hint,
   main,
+  narrowClearInMore = false,
   narrowDisplayInMore = false,
   phone,
   search,
@@ -348,6 +350,11 @@ export function ControlRow<TData = unknown>({
     ? (action: BarActionProps) => action.checked !== undefined
     : keptInMore;
   const inMore = narrowControls ? actions : actions.filter(goesInMore);
+  const clearInMore = narrowClearInMore && (narrowBar || inPhone);
+  const moreActions =
+    clearInMore && clear !== undefined && trigger !== undefined
+      ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
+      : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
   const displayNow = useRef(display);
@@ -547,7 +554,7 @@ export function ControlRow<TData = unknown>({
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
     const tinted = trigger.count !== undefined && trigger.count > 0;
-    const clearShown = clear !== undefined && !narrowBar;
+    const clearShown = clear !== undefined && !narrowBar && !clearInMore;
     const fields = trigger.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
@@ -632,10 +639,10 @@ export function ControlRow<TData = unknown>({
       </span>
     );
   }
-  if (inMore.length > 0 || displayInMore) {
+  if (moreActions.length > 0 || displayInMore) {
     end.push(
       <MoreMenu
-        actions={inMore}
+        actions={moreActions}
         display={displayInMore ? display : undefined}
         key="more"
         size={size}

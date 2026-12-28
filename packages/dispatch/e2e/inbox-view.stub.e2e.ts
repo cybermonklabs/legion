@@ -13,7 +13,7 @@ import { expect } from "@playwright/test";
 
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { control, controlRow } from "./filters";
-import { inboxList, inboxPane } from "./inbox-pane";
+import { columnWidths, expectOpeningWidths, inboxPane } from "./inbox-pane";
 import {
   bandHeadings,
   bandLabel,
@@ -246,26 +246,9 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   const { rows } = scene;
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const list = inboxList(page);
-  const pane = inboxPane(page);
-  await expect(pane).toBeVisible();
+  await expect(inboxPane(page)).toBeVisible();
 
-  const widths = async (): Promise<{ list: number; pane: number }> => {
-    const [listBox, paneBox, reach] = await Promise.all([
-      list.boundingBox(),
-      pane.boundingBox(),
-      list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
-    ]);
-    if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
-    return { list: listBox.width + reach, pane: paneBox.width };
-  };
-  const opened = await widths();
-  expect(opened.list, "the list's width as it opens").toBeLessThanOrEqual(521);
-  expect(opened.pane, "the pane's width as it opens").toBeGreaterThanOrEqual(479);
-  expect(
-    opened.list >= 519 || opened.pane <= 481,
-    `the list (${opened.list} px) is at its default or the pane (${opened.pane} px) at its minimum`
-  ).toBe(true);
+  const opened = await expectOpeningWidths(page);
 
   const divider = page.getByTestId("inbox-pane-divider");
   await expect(divider).toHaveAttribute("aria-label", "Resize the list");
@@ -276,12 +259,12 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   await page.mouse.down();
   await page.mouse.move(handle.x - 120, handle.y + handle.height / 2, { steps: 8 });
   await page.mouse.up();
-  const dragged = await widths();
+  const dragged = await columnWidths(page);
   expect(dragged.pane).toBeGreaterThan(opened.pane + 50);
   expect(dragged.list).toBeLessThan(opened.list - 50);
 
   await page.reload();
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const reloaded = await widths();
+  const reloaded = await columnWidths(page);
   expect(Math.abs(reloaded.pane - dragged.pane)).toBeLessThanOrEqual(2);
 });

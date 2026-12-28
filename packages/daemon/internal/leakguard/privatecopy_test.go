@@ -317,6 +317,7 @@ func readRunRecord(t *testing.T, path string) runRecord {
 }
 
 func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
+	// Not parallel: t.Setenv changes the process's TMPDIR to check that the private copy is made outside it.
 	tmpdir := t.TempDir()
 	t.Setenv("TMPDIR", tmpdir)
 	base, err := copyBase(PrivateCopyBase, privateCopyFallback)

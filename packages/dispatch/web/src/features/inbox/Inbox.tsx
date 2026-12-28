@@ -24,7 +24,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
-import type { BarActionProps } from "../../components/BarAction";
+import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
@@ -54,7 +54,7 @@ import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
-import type { SegmentedControlProps } from "../../components/SegmentedControl";
+import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import {
   focusListStop,
   landMarkedControl,
@@ -241,6 +241,7 @@ import {
   useInboxOwnSend,
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
+import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
@@ -253,6 +254,7 @@ import {
   INBOX_REPLY_BOX,
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
+  useAnswerFocusAcrossInboxSplit,
   useReadingViewLanding,
 } from "./ReadingView";
 import { CardHeading, CardReferenceInHead } from "./reading-view-slots";
@@ -1407,6 +1409,7 @@ export function Inbox({
   scroller,
 }: InboxProps = {}): ReactNode {
   const [composing, setComposing] = useState(false);
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <InboxAskWrites>
       <InboxBody
@@ -1414,12 +1417,20 @@ export function Inbox({
         filter={filter}
         header={header}
         keymapScope={keymapScope}
-        onCompose={() => setComposing(true)}
+        onCompose={(from) => {
+          opener.current = from ?? null;
+          setComposing(true);
+        }}
         onFilterChange={onFilterChange}
         pane={pane}
         scroller={scroller}
       />
-      {composing ? <ComposeDialog onClose={() => setComposing(false)} /> : null}
+      {composing ? (
+        <ComposeDialog
+          onClose={() => setComposing(false)}
+          restoreFocusTo={() => (opener.current?.isConnected === true ? opener.current : undefined)}
+        />
+      ) : null}
     </InboxAskWrites>
   );
 }
@@ -1468,8 +1479,10 @@ function InboxBody({
 }: InboxProps & {
   /** Whether the compose dialog stands open (`ComposeDialog`). */
   readonly composing: boolean;
-  /** Opens the compose dialog: **New message** and `n`. */
-  readonly onCompose: () => void;
+  /** Opens the compose dialog: **New message**, which names itself, so the close hands the focus
+   *  back to it even where a press left it unfocused, and `n`, which names nothing, so the dialog
+   *  hands the focus back to wherever the reader was. */
+  readonly onCompose: (opener?: HTMLElement) => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
   const entryState = useNavigationState();
@@ -1477,6 +1490,7 @@ function InboxBody({
   const queryClient = useQueryClient();
   const filter = filterOverride ?? addressRoute;
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
+  const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
   /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
@@ -1638,7 +1652,7 @@ function InboxBody({
     changeFilter({ ...filter, q: next === "" ? undefined : next });
   };
   const pageSearch: SearchBoxProps = {
-    hint: phonePage ? undefined : "f",
+    hint: phonePage || tightHead ? undefined : "f",
     label: "Search asks",
     onChange: typeQuery,
     placeholder: "Search",
@@ -1646,10 +1660,13 @@ function InboxBody({
     value: filter.q ?? "",
   };
   const doneControl = <DoneControl done={done} onPress={toggleDone} />;
-  const headerLineOf = (controls?: ReactNode): ReactNode =>
-    header.kind === "page" ? (
+  const headerLineOf = (controls?: ReactNode, insideColumns = false): ReactNode =>
+    insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
-        <div className={tightHead ? "mb-2" : "mb-4"} data-inbox-head="">
+        <div
+          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          data-inbox-head=""
+        >
           <h1 className="sr-only">Inbox</h1>
           {controls ?? (
             <ControlRow search={pageSearch} searchGivesWay>
@@ -2300,6 +2317,7 @@ function InboxBody({
         ? "list"
         : "reading";
   const phoneReading = mode === "reading";
+  useAnswerFocusAcrossInboxSplit(columns, paneSelection.paneId, paneRef);
   useSearchFocusAcrossLayouts(
     phonePage,
     searchRef,
@@ -2917,7 +2935,10 @@ function InboxBody({
   // refused, a bare click - is no cause: another write's removal leaves the focus on the body. A
   // note still in the page once the column shows another question is made anew for that question
   // (`components/focus-place.ts`'s doc has the rule).
+  const wasTightHead = useRef(tightHead);
   useLayoutEffect(() => {
+    const changedStrip = columns && wasTightHead.current !== tightHead;
+    wasTightHead.current = tightHead;
     const noted = paneFocus.current;
     if (noted === null) return;
     const question = noted.question;
@@ -2945,6 +2966,7 @@ function InboxBody({
     const stepped = step !== null && step.from === question && step.to === paneSelection.paneId;
     if (
       ownLeave ||
+      (changedStrip && question === paneSelection.paneId && noted.pane === paneRef.current) ||
       (paneSelection.paneId !== question && (taken || stepped) && pressMadeIn(noted.pane))
     ) {
       stop.focus({ preventScroll: true });
@@ -3114,6 +3136,9 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
+    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+      return closestMatching(document.activeElement, "[data-ask-card]");
+    }
     if (!keysOnShownRow) return focusedRow();
     const id = paneSelection.selectedNow.current;
     if (id === undefined || paneIsBehind()) return null;
@@ -3158,6 +3183,21 @@ function InboxBody({
         : inHeldDialog()
           ? null
           : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
+  const pendingOptionAsk = () => {
+    const id = paneSelection.paneId;
+    const onSelectedStop =
+      mode === "reading"
+        ? document.activeElement === paneScroller()
+        : mode === "columns" && focusedRow()?.dataset.inboxRow === id;
+    return onSelectedStop &&
+      !composing &&
+      id !== undefined &&
+      !paneIsBehind() &&
+      inHand(PANE_DOCUMENT_LOADING_SELECTOR) !== null &&
+      focusedOptionCount() > 0
+      ? id
+      : undefined;
+  };
   /** Where `back` takes the reader one level out: from inside a row to the row, from a row off
    *  it, and from the reading column to the row it shows. Escape's order is inner first: this,
    *  then the selection the rows were marked with (`clear-selection`).
@@ -3190,8 +3230,21 @@ function InboxBody({
       keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
-      run: (event) => askOptionForKey(cardHand(), event.key)?.click(),
-      when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
+      run: (event) => {
+        const option = askOptionForKey(cardHand(), event.key);
+        if (option !== null) {
+          option.click();
+          return;
+        }
+        const id = pendingOptionAsk();
+        const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
+        if (id !== undefined && offered.some((key) => key === event.key)) {
+          landOnRow(id, { key: event.key, kind: "option" });
+        }
+      },
+      when: () =>
+        mode !== "list" &&
+        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -3221,7 +3274,7 @@ function InboxBody({
               document.activeElement === document.body ||
               document.activeElement === paneScroller()) &&
             inAnswerHand("[data-ask-answer]") !== null
-          : inAnswerHand("[data-ask-answer]") !== null),
+          : !composing && !inHeldDialog() && inAnswerHand("[data-ask-answer]") !== null),
     },
   ];
   // The lead goes in with the card's other keys, in the help's order.
@@ -3420,7 +3473,7 @@ function InboxBody({
       id: "compose",
       keys: "n",
       label: "Write a message to one or more agents",
-      run: onCompose,
+      run: () => onCompose(),
       when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
     },
     {
@@ -3944,25 +3997,18 @@ function InboxBody({
     paneScroller
   );
 
-  // The list waits for the asks and the sign-in reads, and says it could not load where a read
-  // failed, rather than drawing a list without the rows that read answers for. The header line
-  // stands over it in every state, first in one fragment, so the line is the same element from
-  // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
-  // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
-  if (inbox.isPending || whoAmI.isPending) {
-    return (
-      <>
-        {headerLineOf()}
-        <LoadingSkeleton label="Loading your inbox" />
-      </>
+  const pending = inbox.isPending || whoAmI.isPending;
+  if (pending || inbox.isError || viewer === undefined || place === undefined) {
+    const message = pending ? (
+      <LoadingSkeleton label="Loading your inbox" />
+    ) : (
+      <p className={dangerText}>Could not load your inbox.</p>
     );
-  }
-  if (inbox.isError || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf()}
-        <p className={dangerText}>Could not load your inbox.</p>
-        {header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
+        {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
   }
@@ -4674,19 +4720,32 @@ function InboxBody({
   // counts them even with the panel closed.
   const listControls = (
     <ControlRow
-      actions={actions}
+      actions={
+        tightHead
+          ? [
+              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
+              ...actions,
+            ]
+          : actions
+      }
       chips={chips}
-      clear={phonePage ? undefined : clearFilters}
+      clear={clearFilters}
       display={displayMenu}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
+      narrowClearInMore
       narrowDisplayInMore
       phone={phonePage ? { label: "Inbox options" } : undefined}
       search={header.kind === "page" ? pageSearch : undefined}
       searchGivesWay={header.kind === "page"}
-      switch={inboxSwitch}
+      switch={tightHead ? undefined : inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
-        children: renderFilterControls,
+        children: () => (
+          <>
+            {tightHead && inboxSwitch !== undefined ? <SegmentedControl {...inboxSwitch} /> : null}
+            {renderFilterControls()}
+          </>
+        ),
         count: chips.length,
         onOpenChange: setFilterOpen,
         open: filterOpen,
@@ -4705,7 +4764,17 @@ function InboxBody({
             onOpenSearch={openPhoneSearch}
             searching={phoneSearching}
           />
-        ) : header.kind === "page" ? doneControl : null
+        ) : tightHead && inboxSwitch !== undefined ? (
+          <BarAction
+            checked={blockedOnYou}
+            filled={blockedOnYou}
+            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
+            iconOnly
+            label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
+            onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
+            size="compact"
+          />
+        ) : header.kind === "page" && !tightHead ? doneControl : null
       }
     </ControlRow>
   );
@@ -4786,7 +4855,6 @@ function InboxBody({
     subject: InboxListRow | undefined,
     credentialElementTiming?: string
   ): ReactNode => {
-    const readingView = mode === "reading" && subject !== undefined;
     // A row the column or the reading view keeps for the reader's writing after it left their
     // view - a thread whose reply is under way, a question whose answer they have typed, open
     // or closed - is no row of the view's any more: the page says it left, and the row draws no
@@ -4827,6 +4895,17 @@ function InboxBody({
           />
         </HeadReviewsContext>
       );
+    return frame(listColumn, subject, readingPane, left, { credentialElementTiming, someLeft });
+  };
+
+  function frame(
+    listColumn: ReactNode,
+    subject: InboxListRow | undefined,
+    readingPane: ReactNode,
+    left: ReadonlySet<string>,
+    loaded?: { credentialElementTiming: string | undefined; someLeft: boolean }
+  ): ReactNode {
+    const readingView = mode === "reading" && subject !== undefined;
     const content = (
       // Every thread this list draws - in the column or the reading view, and in a card of the
       // drawer - draws its own Dismiss from here (`DismissControl`).
@@ -4836,60 +4915,79 @@ function InboxBody({
             bar's own Snooze write is out over its ask (`SnoozeControl`). */}
           <DoneViewContext value={doneView}>
             <BulkSnoozingContext value={bulkSnoozing}>
-              {selectionStatus}
+              {loaded === undefined ? null : selectionStatus}
               <section
                 {...pressHandlers}
                 aria-label="Inbox"
                 className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
-                  mode === "columns" || readingView
-                    ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : tightHead ? "gap-2" : "gap-4"}`
-                    : phonePage
-                      ? ""
-                      : "space-y-4"
+                  mode === "columns"
+                    ? "grid min-h-0 flex-1 grid-rows-[auto_auto_minmax(0,1fr)]"
+                    : readingView
+                      ? `flex min-h-0 flex-1 flex-col ${phonePage && bulkBarShown ? "" : "gap-4"}`
+                      : phonePage
+                        ? ""
+                        : "space-y-4"
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
+                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                <div className="contents">{selectionBar}</div>
-                <div hidden={readingView}>{aboveList(credentialElementTiming)}</div>
-                {/* Leave the phone header mounted: its navigation button tells the shell
-                not to draw a second header. */}
-                {notices(someLeft)}
+                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                <div
+                  className={columns
+                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                    : "contents"}
+                >
+                  <div className="contents">{loaded === undefined ? null : selectionBar}</div>
+                  <div hidden={readingView}>
+                    {loaded === undefined ? null : aboveList(loaded.credentialElementTiming)}
+                  </div>
+                  {loaded === undefined ? null : notices(loaded.someLeft)}
+                </div>
                 {mode === "columns" ? (
-                  // The two columns are a grid of two fractions, so the share the reader dragged the
-                  // divider to is exactly the share the pane takes, at any width; the divider is the
-                  // column between them and takes its own.
-                  //
-                  // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
-                  // column, so a long document in the pane would make the row - and with it both
-                  // columns' boxes - taller than the page, and neither column would scroll in
-                  // itself. The page would scroll instead, which is how the pane came to show a
-                  // document's top however far down it the reader's section sat.
-                  <div
-                    className="grid min-h-0 flex-1"
-                    style={{
-                      gridTemplateColumns: columnTemplate(listWidth, subject !== undefined),
-                      gridTemplateRows: "minmax(0, 1fr)",
-                    }}
-                  >
-                    {listColumn}
+                  <>
+                    <div className="col-start-1 row-start-3 flex min-h-0 min-w-0 flex-col">
+                      {listColumn}
+                    </div>
                     {subject === undefined ? null : (
                       <>
                         <PaneDivider onWidthChange={setListWidth} width={listWidth} />
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
                         <div
-                          className={`min-h-0 min-w-0 ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
+                          className={`col-start-3 flex min-h-0 min-w-0 flex-col ${
+                            tightHead
+                              ? "row-span-2 row-start-2 [&_[data-inbox-pane-body]>[data-inbox-thread-body]]:pt-0 [&_[data-inbox-thread-body]_[data-inbox-thread]]:mt-0"
+                              : "row-start-3"
+                          } ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
                           onBlur={forgetPaneReturn}
+                          onFocusCapture={(event) => {
+                            if (
+                              inboxEntryState(entryState).inboxDefaultPick &&
+                              event.target instanceof HTMLTextAreaElement &&
+                              event.target.matches(`[data-ask-answer], ${INBOX_REPLY_BOX}`)
+                            ) {
+                              paneSelection.select(rowId(subject));
+                            }
+                          }}
                           ref={holdPane}
                         >
-                          {readingPane}
+                          <PhoneReadingView
+                            itemControlsHost={null}
+                            more={phoneMore}
+                            row={subject}
+                            selectionShown={false}
+                            steps={phoneItem.steps}
+                            strip={tightHead}
+                          >
+                            {readingPane}
+                          </PhoneReadingView>
                         </div>
                       </>
                     )}
-                  </div>
+                  </>
                 ) : (
                   <>
                     <div hidden={readingView}>{listColumn}</div>
@@ -4929,7 +5027,7 @@ function InboxBody({
         </OptionDigitsContext>
       </InboxOwnSendContext>
     );
-  };
+  }
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
   // that read's cursor or offset, rather than rows this page is holding back, held while that
@@ -5159,7 +5257,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "inbox-split-list -ml-[var(--inbox-mark-gutter)] min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-[var(--inbox-mark-gutter)]"
+            ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-6"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"
@@ -5206,7 +5304,7 @@ function InboxBody({
               groupItems({
                 folded: folded.has(band.key),
                 group:
-                  phonePage && index === 0 && !folded.has(band.key)
+                  phonePage && handset && index === 0 && !folded.has(band.key)
                     ? { ...band, label: undefined }
                     : band,
                 held: folded.has(band.key) ? 0 : band.rows.length - visible.length,

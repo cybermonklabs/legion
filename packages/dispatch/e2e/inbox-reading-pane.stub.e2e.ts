@@ -31,9 +31,30 @@ import {
 } from "./inbox-reading-pane";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/80b8c9cb-0ba7-4f18-aeac-9a1e775b0f93",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885/versions/3",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  }
+);
+
 const test = stubbed(seedInbox);
+
+test.use({ abortsUnanswered });
 
 async function cardsInThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });

@@ -361,9 +361,7 @@ test("Inbox puts every ask waiting on the viewer under Waiting on you", async ()
 
   try {
     await screen.findByText("Which approach?");
-    expect(
-      screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
-    ).toEqual(["Waiting on you (2)"]);
+    expect(headings()).toEqual(["Waiting on you (2)"]);
   } finally {
     view.unmount();
     getAsk.mockRestore();
@@ -6213,7 +6211,7 @@ test("from the split width the Inbox is two columns: short rows in the list, the
   try {
     const list = await screen.findByTestId("inbox-list");
     const pane = await screen.findByTestId("inbox-pane");
-    expect(list.parentElement).toBe(pane.parentElement?.parentElement ?? null);
+    expect(screen.getByRole("separator", { name: "Resize the list" })).toBeVisible();
     expect(list.compareDocumentPosition(pane) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(list).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
     expect(within(pane).getByTestId("ask-ask-a")).toBeTruthy();
@@ -11994,6 +11992,10 @@ async function renderPhoneInbox(): Promise<() => void> {
   };
 }
 
+/** Testing Library's own `asyncUtilTimeout`, which `__tests__/setup.ts` raises to the time left in
+ *  the row: the phone bar's New message opens its dialog inside this wait, with no code to fetch. */
+const LIBRARY_WAIT_MS = 1000;
+
 test("New message is the last control in the phone bar and returns focus on close", async () => {
   const user = userEvent.setup();
   const restore = await renderPhoneInbox();
@@ -12005,7 +12007,9 @@ test("New message is the last control in the phone bar and returns focus on clos
     expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
     expect(action).toHaveAttribute("aria-label", "New message");
     await user.click(action);
-    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("dialog", { name: "New message" }, { timeout: LIBRARY_WAIT_MS })
+    ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
     await waitFor(() => expect(action).toHaveFocus());
@@ -12019,6 +12023,40 @@ test("New message is the last control in the phone bar and returns focus on clos
     await user.click(screen.getByRole("button", { name: "Close search" }));
     await user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
+  } finally {
+    restore();
+  }
+});
+
+test.each([
+  {
+    open: async (action: HTMLElement) => {
+      act(() => action.click());
+    },
+    title:
+      "a press that leaves New message unfocused, as Safari's does, still hands the focus back to it on close",
+  },
+  {
+    open: async (action: HTMLElement, user: UserEvent) => {
+      act(() => action.focus());
+      await user.keyboard("{Enter}");
+    },
+    title: "New message opened from the keyboard hands the focus back to it on close",
+  },
+])("$title", async ({ open }) => {
+  const user = userEvent.setup();
+  const restore = await renderPhoneInbox();
+  try {
+    const action = screen.getByRole("button", { name: "New message" });
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await open(action, user);
+    expect(
+      await screen.findByRole("dialog", { name: "New message" }, { timeout: LIBRARY_WAIT_MS })
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
+    await waitFor(() => expect(action).toHaveFocus());
+    expect(screen.getByRole("button", { name: "New message" })).toBe(action);
   } finally {
     restore();
   }
