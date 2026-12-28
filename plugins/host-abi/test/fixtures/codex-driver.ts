@@ -1,31 +1,26 @@
 import { existsSync } from "node:fs";
 
-const codexBin = process.env["CODEX_BIN"];
+const codexBin = process.env.CODEX_BIN;
 if (!codexBin || !existsSync(codexBin)) {
   process.stdout.write(
-    JSON.stringify({ error: `CODEX_BIN missing or not found: ${codexBin}` }) +
-      "\n",
+    `${JSON.stringify({ error: `CODEX_BIN missing or not found: ${codexBin}` })}\n`
   );
   process.exit(1);
 }
 
-const codexHome = process.env["CODEX_HOME"];
+const codexHome = process.env.CODEX_HOME;
 if (!codexHome) {
-  process.stdout.write(
-    JSON.stringify({ error: "CODEX_HOME required" }) + "\n",
-  );
+  process.stdout.write(`${JSON.stringify({ error: "CODEX_HOME required" })}\n`);
   process.exit(1);
 }
 
-const timeoutMs = Number(
-  process.env["CODEX_DRIVER_TIMEOUT_MS"] ?? "15000",
-);
+const _timeoutMs = Number(process.env.CODEX_DRIVER_TIMEOUT_MS ?? "15000");
 
 const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
   env: {
     ...process.env,
     CODEX_HOME: codexHome,
-    OPENAI_API_KEY: process.env["OPENAI_API_KEY"] ?? "sk-test-fixture",
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY ?? "sk-test-fixture",
   },
   stdin: "pipe",
   stdout: "pipe",
@@ -40,23 +35,24 @@ let stdoutBuf = "";
 
 function processStdout(chunk: string): void {
   stdoutBuf += chunk;
-  let nl: number;
-  while ((nl = stdoutBuf.indexOf("\n")) >= 0) {
+  let nl = stdoutBuf.indexOf("\n");
+  while (nl >= 0) {
     const line = stdoutBuf.slice(0, nl).trim();
     stdoutBuf = stdoutBuf.slice(nl + 1);
-    if (line.length === 0) continue;
-    try {
-      const msg = JSON.parse(line);
-      if (msg.id !== undefined) {
-        responses[String(msg.id)] = msg;
-      }
-    } catch {
+    if (line.length > 0) {
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined) {
+          responses[String(msg.id)] = msg;
+        }
+      } catch {}
     }
+    nl = stdoutBuf.indexOf("\n");
   }
 }
 
 const stdoutReader = proc.stdout.getReader();
-const readLoop = (async () => {
+const _readLoop = (async () => {
   while (true) {
     const { done, value } = await stdoutReader.read();
     if (done) break;
@@ -65,14 +61,11 @@ const readLoop = (async () => {
 })();
 
 function send(msg: Record<string, unknown>): void {
-  proc.stdin.write(JSON.stringify(msg) + "\n");
+  proc.stdin.write(`${JSON.stringify(msg)}\n`);
   proc.stdin.flush();
 }
 
-async function waitForResponse(
-  id: number,
-  maxWaitMs: number,
-): Promise<unknown> {
+async function waitForResponse(id: number, maxWaitMs: number): Promise<unknown> {
   const start = Date.now();
   while (Date.now() - start < maxWaitMs) {
     if (responses[String(id)] !== undefined) return responses[String(id)];
@@ -115,26 +108,25 @@ try {
 
   const threadResp = await waitForResponse(2, 5000);
 
-  const { promise: waitPromise, resolve: waitResolve } =
-    Promise.withResolvers<void>();
+  const { promise: waitPromise, resolve: waitResolve } = Promise.withResolvers<void>();
   setTimeout(waitResolve, 5000);
   await waitPromise;
 
   process.stdout.write(
-    JSON.stringify({
+    `${JSON.stringify({
       codexPid,
       initResponse: initResp,
       threadResponse: threadResp,
       responses,
-    }) + "\n",
+    })}\n`
   );
 } catch (error) {
   process.stdout.write(
-    JSON.stringify({
+    `${JSON.stringify({
       codexPid,
       error: error instanceof Error ? error.message : String(error),
       responses,
-    }) + "\n",
+    })}\n`
   );
 } finally {
   proc.kill();

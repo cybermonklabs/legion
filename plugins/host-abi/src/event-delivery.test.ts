@@ -2043,4 +2043,66 @@ describe("event delivery over host-abi", () => {
     connection.close();
     await server2.stop();
   });
+
+  test("server and client parse fragmented input with blank lines", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+
+    let respBuf = "";
+    const waiters: Array<(parsed: unknown) => void> = [];
+
+    function readResponse(): Promise<unknown> {
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      waiters.push(resolve);
+      drainBuffer();
+      return promise;
+    }
+
+    function drainBuffer(): void {
+      let nl = respBuf.indexOf("\n");
+      while (nl >= 0) {
+        const line = respBuf.slice(0, nl);
+        respBuf = respBuf.slice(nl + 1);
+        if (line.trim().length > 0) {
+          const resolve = waiters.shift();
+          if (resolve !== undefined) resolve(JSON.parse(line));
+        }
+        nl = respBuf.indexOf("\n");
+      }
+    }
+
+    sock.on("data", (chunk: Buffer) => {
+      respBuf += chunk.toString("utf8");
+      drainBuffer();
+    });
+
+    const bindResp = readResponse();
+    sock.write(`${JSON.stringify({ id: 1, bind: { session, major: HOST_ABI_MAJOR } })}\n`);
+    const bind = await bindResp;
+    expect(bind).toEqual(expect.objectContaining({ id: 1, ok: true }));
+
+    const resp1 = readResponse();
+    const resp2 = readResponse();
+    sock.write(
+      `\n${JSON.stringify({ id: 7, call: { method: "echo", params: "after-blank" } })}\n` +
+        `\n\n${JSON.stringify({ id: 8, call: { method: "echo", params: "after-two-blanks" } })}\n`
+    );
+    expect(await resp1).toEqual(
+      expect.objectContaining({ id: 7, ok: true, result: "after-blank" })
+    );
+    expect(await resp2).toEqual(
+      expect.objectContaining({ id: 8, ok: true, result: "after-two-blanks" })
+    );
+
+    const resp3 = readResponse();
+    const partial = JSON.stringify({ id: 9, call: { method: "echo", params: "frag" } });
+    const mid = Math.floor(partial.length / 2);
+    sock.write(partial.slice(0, mid));
+    sock.write(`${partial.slice(mid)}\n`);
+    expect(await resp3).toEqual(expect.objectContaining({ id: 9, ok: true, result: "frag" }));
+
+    sock.end();
+  });
 });

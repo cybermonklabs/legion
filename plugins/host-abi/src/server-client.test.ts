@@ -3,8 +3,8 @@ import { mkdtempSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
-import { startHostAbiServer, type HostAbiServer } from "./server";
+import { HostAbiClient, HostAbiError } from "./client";
+import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR } from "./types";
 
 describe("host-abi server and client", () => {
@@ -197,7 +197,7 @@ describe("host-abi server and client", () => {
       const nl = buf.indexOf("\n");
       if (nl >= 0) respResolve(buf.slice(0, nl));
     });
-    rawSock.write(JSON.stringify({ call: { method: "ping" } }) + "\n");
+    rawSock.write(`${JSON.stringify({ call: { method: "ping" } })}\n`);
     const resp = JSON.parse(await respPromise);
     expect(resp.ok).toBe(false);
     expect(resp.code).toBe("NOT_CONNECTED");

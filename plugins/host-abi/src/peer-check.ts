@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 
 const PS_TIMEOUT_MS = 1_000;
 
@@ -18,7 +18,7 @@ function readPpidFromProc(pid: number): number | undefined {
 
 function readPpidFromPs(pid: number): number | undefined {
   const result = spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], {
-    env: { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" },
+    env: { LC_ALL: "C", PATH: process.env.PATH ?? "/usr/bin:/bin", TZ: "UTC" },
     timeout: PS_TIMEOUT_MS,
     encoding: "utf8",
   });

@@ -1,19 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Subprocess } from "bun";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createConnection, createServer, type Socket } from "node:net";
+import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
 import { discoverSocketPath } from "../../src/discover";
 import { getPeerCredentials } from "../../src/peercred";
-import { startHostAbiServer, type HostAbiServer } from "../../src/server";
+import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
 
 const PROJECT_ROOT = resolve(import.meta.dir, "..", "..", "..", "..");
@@ -32,32 +26,30 @@ const CLAUDE_BIN = resolveClaudeBin();
 const CODEX_BIN = resolveCodexBin();
 
 function resolveClaudeBin(): string {
-  const local = process.env["CLAUDE_BIN"];
+  const local = process.env.CLAUDE_BIN;
   if (local && existsSync(local)) return local;
-  const runner = process.env["LEGION_TEST_CLAUDE"];
+  const runner = process.env.LEGION_TEST_CLAUDE;
   if (runner && existsSync(runner)) return runner;
   const which = Bun.spawnSync(["which", "claude"]);
   if (which.exitCode === 0) return which.stdout.toString().trim();
   throw new Error(
-    "Claude Code binary not found. Set CLAUDE_BIN, LEGION_TEST_CLAUDE, or add claude to PATH.",
+    "Claude Code binary not found. Set CLAUDE_BIN, LEGION_TEST_CLAUDE, or add claude to PATH."
   );
 }
 
 function resolveCodexBin(): string {
-  const local = process.env["CODEX_BIN"];
+  const local = process.env.CODEX_BIN;
   if (local && existsSync(local)) return local;
-  const runner = process.env["LEGION_TEST_CODEX"];
+  const runner = process.env.LEGION_TEST_CODEX;
   if (runner && existsSync(runner)) return runner;
   const which = Bun.spawnSync(["which", "codex"]);
   if (which.exitCode === 0) return which.stdout.toString().trim();
   throw new Error(
-    "Codex binary not found. Set CODEX_BIN, LEGION_TEST_CODEX, or add codex to PATH.",
+    "Codex binary not found. Set CODEX_BIN, LEGION_TEST_CODEX, or add codex to PATH."
   );
 }
 
-async function readFirstLine(
-  stream: ReadableStream<Uint8Array>,
-): Promise<string> {
+async function readFirstLine(stream: ReadableStream<Uint8Array>): Promise<string> {
   const reader = stream.getReader();
   let text = "";
   try {
@@ -73,7 +65,6 @@ async function readFirstLine(
   }
   return text;
 }
-
 
 interface EnvoyInfo {
   pid: number;
@@ -100,7 +91,6 @@ interface DispatchResult {
   callCode?: string;
 }
 
-
 describe("build inputs", () => {
   test("Claude Code pin file exists and declares 2.1.311", () => {
     const pinPath = join(PROJECT_ROOT, ".claude-code-pin");
@@ -119,7 +109,7 @@ describe("build inputs", () => {
   test("Claude Code binary exists and matches pin", () => {
     expect(existsSync(CLAUDE_BIN)).toBe(true);
     const result = Bun.spawnSync([CLAUDE_BIN, "--version"], {
-      env: { PATH: process.env["PATH"] ?? "", HOME: "/tmp" },
+      env: { PATH: process.env.PATH ?? "", HOME: "/tmp" },
     });
     expect(result.exitCode).toBe(0);
     const output = result.stdout.toString().trim();
@@ -129,7 +119,7 @@ describe("build inputs", () => {
   test("Codex binary exists and matches pin", () => {
     expect(existsSync(CODEX_BIN)).toBe(true);
     const result = Bun.spawnSync([CODEX_BIN, "--version"], {
-      env: { PATH: process.env["PATH"] ?? "", HOME: "/tmp" },
+      env: { PATH: process.env.PATH ?? "", HOME: "/tmp" },
     });
     expect(result.exitCode).toBe(0);
     const output = result.stdout.toString().trim();
@@ -146,28 +136,21 @@ describe("build inputs", () => {
 
   test("plugin fixture directories exist with manifests", () => {
     expect(existsSync(ENVOY_PLUGIN_DIR)).toBe(true);
-    expect(
-      existsSync(join(ENVOY_PLUGIN_DIR, ".claude-plugin", "plugin.json")),
-    ).toBe(true);
+    expect(existsSync(join(ENVOY_PLUGIN_DIR, ".claude-plugin", "plugin.json"))).toBe(true);
     expect(existsSync(join(ENVOY_PLUGIN_DIR, ".mcp.json"))).toBe(true);
     expect(existsSync(join(ENVOY_PLUGIN_DIR, "envoy-mcp.ts"))).toBe(true);
 
     expect(existsSync(DISPATCH_PLUGIN_DIR)).toBe(true);
-    expect(
-      existsSync(join(DISPATCH_PLUGIN_DIR, ".claude-plugin", "plugin.json")),
-    ).toBe(true);
+    expect(existsSync(join(DISPATCH_PLUGIN_DIR, ".claude-plugin", "plugin.json"))).toBe(true);
     expect(existsSync(join(DISPATCH_PLUGIN_DIR, ".mcp.json"))).toBe(true);
-    expect(existsSync(join(DISPATCH_PLUGIN_DIR, "dispatch-mcp.ts"))).toBe(
-      true,
-    );
+    expect(existsSync(join(DISPATCH_PLUGIN_DIR, "dispatch-mcp.ts"))).toBe(true);
   });
 
   test("getPeerCredentials works on this platform", async () => {
     const sockDir = mkdtempSync(join(tmpdir(), "peercred-test-"));
     const sockPath = join(sockDir, "test.sock");
 
-    const { promise: connPromise, resolve: connResolve } =
-      Promise.withResolvers<Socket>();
+    const { promise: connPromise, resolve: connResolve } = Promise.withResolvers<Socket>();
 
     const srv = createServer((conn) => connResolve(conn));
     await new Promise<void>((resolve) => srv.listen(sockPath, resolve));
@@ -175,9 +158,7 @@ describe("build inputs", () => {
     const clientSock = createConnection(sockPath);
     const serverConn = await connPromise;
 
-    const handle: unknown = (serverConn as unknown as Record<string, unknown>)[
-      "_handle"
-    ];
+    const handle: unknown = (serverConn as unknown as Record<string, unknown>)._handle;
     const serverFd =
       handle !== null &&
       typeof handle === "object" &&
@@ -190,7 +171,7 @@ describe("build inputs", () => {
       const creds = getPeerCredentials(serverFd);
       if (creds !== undefined) {
         expect(creds.pid).toBe(process.pid);
-        expect(creds.uid).toBe(process.getuid!());
+        expect(creds.uid).toBe(process.getuid?.());
         expect(typeof creds.gid).toBe("number");
       }
     }
@@ -200,7 +181,6 @@ describe("build inputs", () => {
     srv.close();
   });
 });
-
 
 describe("missing fixture is fatal", () => {
   test("missing Claude binary causes startup failure", async () => {
@@ -234,7 +214,6 @@ describe("missing fixture is fatal", () => {
   });
 });
 
-
 describe("real Claude Code host-spawned plugins (two sessions)", () => {
   let mockApiProc: Subprocess;
   let claudeHome: string;
@@ -245,9 +224,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const mockApiPort = await readFirstLine(
-      mockApiProc.stdout as ReadableStream<Uint8Array>,
-    );
+    const mockApiPort = await readFirstLine(mockApiProc.stdout as ReadableStream<Uint8Array>);
 
     claudeHome = mkdtempSync(join(tmpdir(), "accept-claude-host-"));
 
@@ -264,7 +241,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
       ],
       {
         env: {
-          PATH: process.env["PATH"] ?? "",
+          PATH: process.env.PATH ?? "",
           HOME: claudeHome,
           ANTHROPIC_API_KEY: "sk-ant-test-fixture-acceptance",
           ANTHROPIC_BASE_URL: `http://127.0.0.1:${mockApiPort}`,
@@ -274,7 +251,7 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
         stdout: "pipe",
         stderr: "pipe",
         stdin: "pipe",
-      },
+      }
     );
 
     await claudeProc.exited;
@@ -285,100 +262,75 @@ describe("real Claude Code host-spawned plugins (two sessions)", () => {
     await mockApiProc.exited;
   });
 
-  function readPluginData<T>(
-    pluginName: string,
-    fileName: string,
-  ): T | undefined {
+  function readPluginData<T>(pluginName: string, fileName: string): T | undefined {
     const dataPath = join(
       claudeHome,
       ".claude",
       "plugins",
       "data",
       `${pluginName}-inline`,
-      fileName,
+      fileName
     );
     if (!existsSync(dataPath)) return undefined;
     return JSON.parse(readFileSync(dataPath, "utf8")) as T;
   }
 
   test("envoy plugin was spawned and wrote data", () => {
-    const info = readPluginData<EnvoyInfo>(
-      "host-abi-test-envoy",
-      "envoy-info.json",
-    );
+    const info = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
     expect(info).toBeDefined();
-    expect(info!.pid).toBeGreaterThan(0);
-    expect(info!.ppid).toBeGreaterThan(0);
+    expect(info?.pid).toBeGreaterThan(0);
+    expect(info?.ppid).toBeGreaterThan(0);
   });
 
   test("dispatch plugin was spawned and wrote data", () => {
-    const result = readPluginData<DispatchResult>(
-      "host-abi-test-dispatch",
-      "dispatch-result.json",
-    );
+    const result = readPluginData<DispatchResult>("host-abi-test-dispatch", "dispatch-result.json");
     expect(result).toBeDefined();
-    expect(result!.pid).toBeGreaterThan(0);
-    expect(result!.ppid).toBeGreaterThan(0);
+    expect(result?.pid).toBeGreaterThan(0);
+    expect(result?.ppid).toBeGreaterThan(0);
   });
 
   test("both plugins are children of the same host (ppid match)", () => {
-    const envoy = readPluginData<EnvoyInfo>(
-      "host-abi-test-envoy",
-      "envoy-info.json",
-    );
+    const envoy = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
     const dispatch = readPluginData<DispatchResult>(
       "host-abi-test-dispatch",
-      "dispatch-result.json",
+      "dispatch-result.json"
     );
     expect(envoy).toBeDefined();
     expect(dispatch).toBeDefined();
-    expect(envoy!.ppid).toBe(dispatch!.ppid);
-    expect(envoy!.hostPid).toBe(dispatch!.ppid);
+    expect(envoy?.ppid).toBe(dispatch?.ppid);
+    expect(envoy?.hostPid).toBe(dispatch?.ppid);
   });
 
   test("envoy plugin records genuine host PID from ppid", () => {
-    const info = readPluginData<EnvoyInfo>(
-      "host-abi-test-envoy",
-      "envoy-info.json",
-    );
+    const info = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
     expect(info).toBeDefined();
-    expect(info!.hostPid).toBe(info!.ppid);
-    expect(info!.hostPid).toBeGreaterThan(1);
+    expect(info?.hostPid).toBe(info?.ppid);
+    expect(info?.hostPid).toBeGreaterThan(1);
   });
 
   test("dispatch discovered socket via pointer file walk (not env)", () => {
-    const result = readPluginData<DispatchResult>(
-      "host-abi-test-dispatch",
-      "dispatch-result.json",
-    );
+    const result = readPluginData<DispatchResult>("host-abi-test-dispatch", "dispatch-result.json");
     expect(result).toBeDefined();
-    expect(result!.discoveryMethod).toBe("pointer-file-walk");
-    expect(result!.discoveredSocket).not.toBeNull();
-    expect(result!.discoveredSocket).toContain("host-abi-test-envoy");
+    expect(result?.discoveryMethod).toBe("pointer-file-walk");
+    expect(result?.discoveredSocket).not.toBeNull();
+    expect(result?.discoveredSocket).toContain("host-abi-test-envoy");
   });
 
   test("dispatch successfully called ping on session-a", () => {
-    const result = readPluginData<DispatchResult>(
-      "host-abi-test-dispatch",
-      "dispatch-result.json",
-    );
+    const result = readPluginData<DispatchResult>("host-abi-test-dispatch", "dispatch-result.json");
     expect(result).toBeDefined();
-    expect(result!.callOk).toBe(true);
-    expect(result!.callResult).toBe("pong-session-a");
-    expect(result!.session).toBe("session-a");
+    expect(result?.callOk).toBe(true);
+    expect(result?.callResult).toBe("pong-session-a");
+    expect(result?.session).toBe("session-a");
   });
 
   test("envoy registered both sessions", () => {
-    const info = readPluginData<EnvoyInfo>(
-      "host-abi-test-envoy",
-      "envoy-info.json",
-    );
+    const info = readPluginData<EnvoyInfo>("host-abi-test-envoy", "envoy-info.json");
     expect(info).toBeDefined();
-    expect(info!.sessions).toContain("session-a");
-    expect(info!.sessions).toContain("session-b");
+    expect(info?.sessions).toContain("session-a");
+    expect(info?.sessions).toContain("session-b");
   });
 });
-
 
 describe("real Codex app-server host-spawned plugins (two threads)", () => {
   let codexHome: string;
@@ -395,7 +347,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const dispatchDataDir = join(codexHome, "dispatch-data");
 
     const configToml = [
-      '[mcp_servers.host-abi-envoy]',
+      "[mcp_servers.host-abi-envoy]",
       'command = "bun"',
       `args = ["run", ${JSON.stringify(envoyMcpPath)}]`,
       "",
@@ -403,7 +355,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       'HOST_ABI_SESSIONS = "thread-1,thread-2"',
       `HOST_ABI_FIXTURE_DIR = ${JSON.stringify(envoyDataDir)}`,
       "",
-      '[mcp_servers.host-abi-dispatch]',
+      "[mcp_servers.host-abi-dispatch]",
       'command = "bun"',
       `args = ["run", ${JSON.stringify(dispatchMcpPath)}]`,
       "",
@@ -440,54 +392,49 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     }
   }, 30_000);
 
-
   test("envoy plugin was spawned by Codex app-server", () => {
     expect(envoyInfo).toBeDefined();
-    expect(envoyInfo!.pid).toBeGreaterThan(0);
-    expect(envoyInfo!.ppid).toBe(codexPid);
+    expect(envoyInfo?.pid).toBeGreaterThan(0);
+    expect(envoyInfo?.ppid).toBe(codexPid);
   });
 
   test("dispatch plugin was spawned by Codex app-server", () => {
     expect(dispatchResult).toBeDefined();
-    expect(dispatchResult!.pid).toBeGreaterThan(0);
-    expect(dispatchResult!.ppid).toBe(codexPid);
+    expect(dispatchResult?.pid).toBeGreaterThan(0);
+    expect(dispatchResult?.ppid).toBe(codexPid);
   });
 
   test("both plugins share same parent (Codex app-server PID)", () => {
     expect(envoyInfo).toBeDefined();
     expect(dispatchResult).toBeDefined();
-    expect(envoyInfo!.ppid).toBe(dispatchResult!.ppid);
-    expect(envoyInfo!.ppid).toBe(codexPid);
+    expect(envoyInfo?.ppid).toBe(dispatchResult?.ppid);
+    expect(envoyInfo?.ppid).toBe(codexPid);
   });
-
 
   test("envoy registered both threads", () => {
     expect(envoyInfo).toBeDefined();
-    expect(envoyInfo!.sessions).toContain("thread-1");
-    expect(envoyInfo!.sessions).toContain("thread-2");
+    expect(envoyInfo?.sessions).toContain("thread-1");
+    expect(envoyInfo?.sessions).toContain("thread-2");
   });
 
   test("dispatch bound to thread-1 and called ping successfully", () => {
     expect(dispatchResult).toBeDefined();
-    expect(dispatchResult!.callOk).toBe(true);
-    expect(dispatchResult!.callResult).toBe("pong-thread-1");
-    expect(dispatchResult!.session).toBe("thread-1");
+    expect(dispatchResult?.callOk).toBe(true);
+    expect(dispatchResult?.callResult).toBe("pong-thread-1");
+    expect(dispatchResult?.session).toBe("thread-1");
   });
-
 
   test("dispatch discovered socket via pointer file walk (not env)", () => {
     expect(dispatchResult).toBeDefined();
-    expect(dispatchResult!.discoveryMethod).toBe("pointer-file-walk");
-    expect(dispatchResult!.discoveredSocket).not.toBeNull();
-    expect(dispatchResult!.discoveredSocket).toContain("envoy-data");
+    expect(dispatchResult?.discoveryMethod).toBe("pointer-file-walk");
+    expect(dispatchResult?.discoveredSocket).not.toBeNull();
+    expect(dispatchResult?.discoveredSocket).toContain("envoy-data");
   });
-
 
   test("Codex home is isolated from other test instances", () => {
     expect(codexHome).toContain("accept-codex-host-");
     expect(existsSync(join(codexHome, "config.toml"))).toBe(true);
   });
-
 
   test("test runner child is refused by Codex-hosted server (wrong parent)", async () => {
     if (!envoyInfo) {
@@ -513,7 +460,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-
   test("wrong major is refused on Codex-hosted server", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-major-"));
     const server = await startHostAbiServer({
@@ -536,7 +482,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await server.stop();
   });
 
-
   test("dispatch fails when envoy sibling is missing", async () => {
     const isolatedHome = mkdtempSync(join(tmpdir(), "accept-codex-nosib-"));
     const noSibDataDir = join(isolatedHome, "dispatch-only-data");
@@ -556,7 +501,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     });
 
     proc.stdin.write(
-      JSON.stringify({
+      `${JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
@@ -565,7 +510,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
           capabilities: {},
           clientInfo: { name: "test", version: "1" },
         },
-      }) + "\n",
+      })}\n`
     );
     proc.stdin.flush();
     const resultPath = join(noSibDataDir, "dispatch-result.json");
@@ -575,13 +520,10 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     await proc.exited;
 
     expect(existsSync(resultPath)).toBe(true);
-    const result: DispatchResult = JSON.parse(
-      readFileSync(resultPath, "utf8"),
-    );
+    const result: DispatchResult = JSON.parse(readFileSync(resultPath, "utf8"));
     expect(result.callOk).toBe(false);
     expect(result.callError).toContain("not discovered");
   });
-
 
   test("same process can serve two threads concurrently", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-threads-"));
@@ -605,10 +547,7 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     const conn1 = await client.connect("thread-1");
     const conn2 = await client.connect("thread-2");
 
-    const [r1, r2] = await Promise.all([
-      conn1.call("ping"),
-      conn2.call("ping"),
-    ]);
+    const [r1, r2] = await Promise.all([conn1.call("ping"), conn2.call("ping")]);
 
     expect(r1).toBe("pong-thread-1");
     expect(r2).toBe("pong-thread-2");
@@ -617,7 +556,6 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
     conn2.close();
     await server.stop();
   });
-
 
   test("unknown thread is refused", async () => {
     const freshDir = mkdtempSync(join(tmpdir(), "accept-codex-unknown-"));
@@ -632,16 +570,12 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       capabilities: [],
     });
 
-    const result = await callFromChild(
-      server.socketPath,
-      "thread-nonexistent",
-    );
+    const result = await callFromChild(server.socketPath, "thread-nonexistent");
     expect(result.ok).toBe(false);
     expect(result.code).toBe("UNKNOWN_SESSION");
 
     await server.stop();
   });
-
 
   test("dispatch discovers socket via Codex sibling walk without env", async () => {
     const parentDir = mkdtempSync(join(tmpdir(), "accept-codex-sib-"));
@@ -662,24 +596,21 @@ describe("real Codex app-server host-spawned plugins (two threads)", () => {
       capabilities: [],
     });
 
-    const savedSocket = process.env["HOST_ABI_SOCKET"];
-    const savedPointer = process.env["HOST_ABI_POINTER_FILE"];
-    delete process.env["HOST_ABI_SOCKET"];
-    delete process.env["HOST_ABI_POINTER_FILE"];
+    const savedSocket = process.env.HOST_ABI_SOCKET;
+    const savedPointer = process.env.HOST_ABI_POINTER_FILE;
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
     try {
       const discovered = await discoverSocketPath(dispatchDir);
       expect(discovered).toBe(server.socketPath);
     } finally {
-      if (savedSocket !== undefined)
-        process.env["HOST_ABI_SOCKET"] = savedSocket;
-      if (savedPointer !== undefined)
-        process.env["HOST_ABI_POINTER_FILE"] = savedPointer;
+      if (savedSocket !== undefined) process.env.HOST_ABI_SOCKET = savedSocket;
+      if (savedPointer !== undefined) process.env.HOST_ABI_POINTER_FILE = savedPointer;
     }
 
     await server.stop();
   });
 });
-
 
 describe("wrong host and unrelated caller refusal (real binaries)", () => {
   let claudeHost: Subprocess;
@@ -702,9 +633,7 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
       stderr: "pipe",
       stdin: "pipe",
     });
-    const claudeLine = await readFirstLine(
-      claudeHost.stdout as ReadableStream<Uint8Array>,
-    );
+    const claudeLine = await readFirstLine(claudeHost.stdout as ReadableStream<Uint8Array>);
     claudeInfo = JSON.parse(claudeLine);
 
     codexHost = Bun.spawn(["bun", "run", CODEX_HOST_FIXTURE], {
@@ -718,17 +647,17 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
       stderr: "pipe",
       stdin: "pipe",
     });
-    const codexLine = await readFirstLine(
-      codexHost.stdout as ReadableStream<Uint8Array>,
-    );
+    const codexLine = await readFirstLine(codexHost.stdout as ReadableStream<Uint8Array>);
     codexInfo = JSON.parse(codexLine);
   });
 
   afterAll(async () => {
     const claudeStdin = claudeHost.stdin;
     const codexStdin = codexHost.stdin;
-    if (typeof claudeStdin === "object" && claudeStdin !== null && "end" in claudeStdin) claudeStdin.end();
-    if (typeof codexStdin === "object" && codexStdin !== null && "end" in codexStdin) codexStdin.end();
+    if (typeof claudeStdin === "object" && claudeStdin !== null && "end" in claudeStdin)
+      claudeStdin.end();
+    if (typeof codexStdin === "object" && codexStdin !== null && "end" in codexStdin)
+      codexStdin.end();
     await Promise.all([claudeHost.exited, codexHost.exited]);
   });
 
@@ -749,10 +678,7 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   });
 
   test("child of test runner is refused by Claude Code host server (UNAUTHORIZED_CALLER)", async () => {
-    const result = await callFromChild(
-      claudeInfo.socketPath,
-      "cross-session-claude",
-    );
+    const result = await callFromChild(claudeInfo.socketPath, "cross-session-claude");
     expect(result.ok).toBe(false);
     expect(result.code).toBe("UNAUTHORIZED_CALLER");
     expect(result.error).toBeDefined();
@@ -763,10 +689,7 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   });
 
   test("child of test runner is refused by Codex host server (UNAUTHORIZED_CALLER)", async () => {
-    const result = await callFromChild(
-      codexInfo.socketPath,
-      "cross-thread-codex",
-    );
+    const result = await callFromChild(codexInfo.socketPath, "cross-thread-codex");
     expect(result.ok).toBe(false);
     expect(result.code).toBe("UNAUTHORIZED_CALLER");
   });
@@ -798,11 +721,10 @@ describe("wrong host and unrelated caller refusal (real binaries)", () => {
   });
 });
 
-
 async function callFromChild(
   socketPath: string,
   session: string,
-  extra?: Record<string, string>,
+  extra?: Record<string, string>
 ): Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }> {
   const proc = Bun.spawn(["bun", "run", CLIENT_FIXTURE], {
     env: {

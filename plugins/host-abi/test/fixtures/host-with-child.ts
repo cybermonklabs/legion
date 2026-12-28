@@ -2,16 +2,16 @@ import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR } from "../../src/types";
 
-const socketDir = process.env["HOST_ABI_DIR"];
+const socketDir = process.env.HOST_ABI_DIR;
 if (!socketDir) {
-  process.stdout.write(JSON.stringify({ error: "HOST_ABI_DIR required" }) + "\n");
+  process.stdout.write(`${JSON.stringify({ error: "HOST_ABI_DIR required" })}\n`);
   process.exit(1);
 }
 
-const session = process.env["HOST_ABI_SESSION"] ?? "test-session";
-const callSocket = process.env["HOST_ABI_CALL_SOCKET"];
-const callSession = process.env["HOST_ABI_CALL_SESSION"] ?? session;
-const method = process.env["HOST_ABI_METHOD"] ?? "ping";
+const session = process.env.HOST_ABI_SESSION ?? "test-session";
+const callSocket = process.env.HOST_ABI_CALL_SOCKET;
+const callSession = process.env.HOST_ABI_CALL_SESSION ?? session;
+const method = process.env.HOST_ABI_METHOD ?? "ping";
 
 const server = await startHostAbiServer({
   hostPid: process.pid,
@@ -49,10 +49,10 @@ try {
 await server.stop();
 
 process.stdout.write(
-  JSON.stringify({
+  `${JSON.stringify({
     hostPid: process.pid,
     childPid: child.pid,
     socketPath: server.socketPath,
     childResult,
-  }) + "\n",
+  })}\n`
 );

@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startHostAbiServer, type HostAbiServer } from "./server";
 import { discoverSocketPath } from "./discover";
+import { type HostAbiServer, startHostAbiServer } from "./server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "./types";
 
 describe("discoverSocketPath", () => {
@@ -22,19 +22,19 @@ describe("discoverSocketPath", () => {
   });
 
   test("HOST_ABI_SOCKET env takes precedence", async () => {
-    process.env["HOST_ABI_SOCKET"] = "/tmp/fake.sock";
+    process.env.HOST_ABI_SOCKET = "/tmp/fake.sock";
     const result = await discoverSocketPath();
     expect(result).toBe("/tmp/fake.sock");
   });
 
   test("HOST_ABI_POINTER_FILE env reads pointer file", async () => {
-    delete process.env["HOST_ABI_SOCKET"];
+    delete process.env.HOST_ABI_SOCKET;
     const dir = mkdtempSync(join(tmpdir(), "discover-ptr-"));
     const pointerFile = join(dir, "pointer");
     const server = await startHostAbiServer({ hostPid: process.pid, socketDir: dir });
     writeFileSync(pointerFile, server.socketPath);
 
-    process.env["HOST_ABI_POINTER_FILE"] = pointerFile;
+    process.env.HOST_ABI_POINTER_FILE = pointerFile;
     const result = await discoverSocketPath();
     expect(result).toBe(server.socketPath);
     await server.stop();
@@ -76,22 +76,22 @@ describe("discoverSocketPath", () => {
     });
 
     test("session A's data directory discovers A's socket", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
       const result = await discoverSocketPath(dataDirA);
       expect(result).toBe(serverA.socketPath);
     });
 
     test("session B's data directory discovers B's socket", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
       const result = await discoverSocketPath(dataDirB);
       expect(result).toBe(serverB.socketPath);
     });
 
     test("A and B discover different sockets", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
       const resultA = await discoverSocketPath(dataDirA);
       const resultB = await discoverSocketPath(dataDirB);
       expect(resultA).not.toBe(resultB);
@@ -100,13 +100,13 @@ describe("discoverSocketPath", () => {
     });
 
     test("CLAUDE_PLUGIN_DATA env scopes to that session", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
-      process.env["CLAUDE_PLUGIN_DATA"] = dataDirA;
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
+      process.env.CLAUDE_PLUGIN_DATA = dataDirA;
       const result = await discoverSocketPath();
       expect(result).toBe(serverA.socketPath);
 
-      process.env["CLAUDE_PLUGIN_DATA"] = dataDirB;
+      process.env.CLAUDE_PLUGIN_DATA = dataDirB;
       const result2 = await discoverSocketPath();
       expect(result2).toBe(serverB.socketPath);
     });
@@ -139,15 +139,15 @@ describe("discoverSocketPath", () => {
     });
 
     test("dispatch plugin discovers envoy's socket via sibling walk", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
       const result = await discoverSocketPath(dispatchDataDir);
       expect(result).toBe(server.socketPath);
     });
 
     test("two Codex instances with different parents are isolated", async () => {
-      delete process.env["HOST_ABI_SOCKET"];
-      delete process.env["HOST_ABI_POINTER_FILE"];
+      delete process.env.HOST_ABI_SOCKET;
+      delete process.env.HOST_ABI_POINTER_FILE;
 
       const parent2 = mkdtempSync(join(tmpdir(), "discover-codex2-"));
       const envoy2Dir = join(parent2, "codex-envoy-data");
@@ -174,8 +174,8 @@ describe("discoverSocketPath", () => {
   });
 
   test("undefined when no pointer file exists", async () => {
-    delete process.env["HOST_ABI_SOCKET"];
-    delete process.env["HOST_ABI_POINTER_FILE"];
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
     const dir = mkdtempSync(join(tmpdir(), "discover-empty-"));
     const result = await discoverSocketPath(dir);
     expect(result).toBeUndefined();

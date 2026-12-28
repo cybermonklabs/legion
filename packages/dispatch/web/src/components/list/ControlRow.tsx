@@ -68,14 +68,35 @@ interface LineLayout {
 
 type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
 
+function chipRoom(box: HTMLElement, row: HTMLElement): number {
+  const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
+  const items = Array.from(row.children).filter((item) => item.getClientRects().length > 0);
+  let room = row.clientWidth - gap * Math.max(0, items.length - 1);
+  for (const item of items) {
+    if (item === box) continue;
+    if (item.hasAttribute("data-row-search")) {
+      const widths = Array.from(item.querySelectorAll("[data-row-search-floor]"), (floor) =>
+        floor.getBoundingClientRect().width
+      );
+      room -= Math.ceil(Math.max(0, ...widths)) + 2;
+    } else {
+      room -= item.getBoundingClientRect().width;
+    }
+  }
+  return Math.max(0, room);
+}
+
 function readLine(
   box: HTMLElement,
   more: HTMLElement | null,
-  drawn: readonly string[]
+  drawn: readonly string[],
+  searchGivesWay: boolean
 ): LineReading | null {
-  const room = box.getBoundingClientRect().width;
+  const width = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (room === 0 || !(strip instanceof HTMLElement)) return null;
+  if (width === 0 || !(strip instanceof HTMLElement)) return null;
+  const row = box.parentElement;
+  const room = searchGivesWay && row !== null ? chipRoom(box, row) : width;
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
   const moreWidth = more?.getBoundingClientRect().width;
   strip.style.flex = "none";
@@ -262,9 +283,11 @@ export interface ControlRowProps<TData = unknown> {
   readonly display?: DisplayMenuProps;
   readonly hint?: ViewPanelProps;
   readonly main?: BarActionProps;
+  readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
   readonly search?: SearchBoxProps;
+  readonly searchGivesWay?: boolean;
   readonly size?: ControlSize;
   readonly switch?: SegmentedControlProps;
   readonly trigger?: FilterTriggerProps;
@@ -280,9 +303,11 @@ export function ControlRow<TData = unknown>({
   display,
   hint,
   main,
+  narrowClearInMore = false,
   narrowDisplayInMore = false,
   phone,
   search,
+  searchGivesWay = false,
   size = "comfortable",
   switch: segments,
   trigger,
@@ -325,6 +350,11 @@ export function ControlRow<TData = unknown>({
     ? (action: BarActionProps) => action.checked !== undefined
     : keptInMore;
   const inMore = narrowControls ? actions : actions.filter(goesInMore);
+  const clearInMore = narrowClearInMore && (narrowBar || inPhone);
+  const moreActions =
+    clearInMore && clear !== undefined && trigger !== undefined
+      ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
+      : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
   const displayNow = useRef(display);
@@ -337,14 +367,14 @@ export function ControlRow<TData = unknown>({
     measure.current = () => {
       const box = boxRef.current;
       if (box === null) return;
-      const reading = readLine(box, moreRef.current, drawn);
+      const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
       setLayout((before) => merged(before, reading, keys));
     };
     if (boxRef.current === null) {
       measuredFor.current = "";
       return;
     }
-    const drawing = `${inPanel.length}\n${drawn.join("\n")}`;
+    const drawing = JSON.stringify([inPanel.length, drawn, searchGivesWay ? search?.value : null]);
     if (drawing === measuredFor.current) return;
     measuredFor.current = drawing;
     measure.current();
@@ -353,8 +383,15 @@ export function ControlRow<TData = unknown>({
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    return observeStrip(box, () => measure.current(), { childList: true });
-  }, [inPhone]);
+    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    const row = searchGivesWay ? rowRef.current : null;
+    const stopRow =
+      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    return () => {
+      stopBox();
+      stopRow?.();
+    };
+  }, [inPhone, searchGivesWay]);
   useLayoutEffect(() => {
     const pending = handOff.held();
     if (pending === undefined || pending.from.isConnected) return;
@@ -418,7 +455,11 @@ export function ControlRow<TData = unknown>({
   const chipsBox = (
     <div
       className={`flex min-w-0 flex-nowrap items-center gap-2 ${
-        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
+        narrowBar && inPanel.length > 0
+          ? "shrink-0"
+          : searchGivesWay
+            ? "flex-auto [flex-shrink:0.001]"
+            : "flex-1"
       }`}
       ref={boxRef}
     >
@@ -446,7 +487,7 @@ export function ControlRow<TData = unknown>({
           ref={moreRef}
           size={size}
         >
-          {`+${inPanel.length} more`}
+          {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
         </Chip>
       )}
       {open ? (
@@ -481,19 +522,31 @@ export function ControlRow<TData = unknown>({
 
   const searchBox =
     search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
+  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "mr-px self-start" : "max-xl:text-base"} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
 
   const searchSlot =
     inPhone || search === undefined ? null : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-slot="">
+      <div
+        className="flex flex-1 basis-64 flex-col"
+        data-row-search={searchGivesWay ? "" : undefined}
+        data-row-slot=""
+      >
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            className={searchFloorClass}
+            data-row-search-floor={searchGivesWay ? "" : undefined}
           >
             {search.placeholder}
           </span>
         )}
+        {searchGivesWay && search.value !== "" ? (
+          <div aria-hidden="true" className="absolute size-0 overflow-hidden">
+            <span className={`${searchFloorClass} inline-block`} data-row-search-floor="">
+              {search.value}
+            </span>
+          </div>
+        ) : null}
         {searchBox}
       </div>
     );
@@ -501,7 +554,7 @@ export function ControlRow<TData = unknown>({
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
     const tinted = trigger.count !== undefined && trigger.count > 0;
-    const clearShown = clear !== undefined && !narrowBar;
+    const clearShown = clear !== undefined && !narrowBar && !clearInMore;
     const fields = trigger.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
@@ -586,10 +639,10 @@ export function ControlRow<TData = unknown>({
       </span>
     );
   }
-  if (inMore.length > 0 || displayInMore) {
+  if (moreActions.length > 0 || displayInMore) {
     end.push(
       <MoreMenu
-        actions={inMore}
+        actions={moreActions}
         display={displayInMore ? display : undefined}
         key="more"
         size={size}
@@ -645,6 +698,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
+          <Slot>{children?.("lead")}</Slot>
           {switchSlot}
           {segments === undefined ? null : (
             <span
