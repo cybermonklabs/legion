@@ -219,7 +219,7 @@ func (p *planner) build(ctx context.Context, order []int) (Chain, bool, error) {
 }
 
 func (p *planner) link(ctx context.Context, chain *Chain, in bitset, i int) (Merge, error) {
-	m, err := p.chainMerge(ctx, chain.Head, p.cands[i].Head, p.mergeBase(i, in))
+	m, _, err := p.mergeHead(ctx, chain.Head, i, p.mergeBase(i, in))
 	if err != nil {
 		return Merge{}, fmt.Errorf("merge #%d onto round 1's chain: %w", p.cands[i].Number, err)
 	}
@@ -284,7 +284,7 @@ func (p *planner) mergeOntoChain(ctx context.Context, head string, list []int, i
 	out := make([]Merge, len(list))
 	err := p.each(ctx, len(list), func(ctx context.Context, k int) error {
 		i := list[k]
-		m, err := p.chainMerge(ctx, head, p.cands[i].Head, p.mergeBase(i, in))
+		m, _, err := p.mergeHead(ctx, head, i, p.mergeBase(i, in))
 		if err != nil {
 			return fmt.Errorf("merge #%d onto round 1's chain head: %w", p.cands[i].Number, err)
 		}
@@ -345,8 +345,8 @@ func (p *planner) laterStatus(i, round int, inFirst bitset, onHead *Merge) Statu
 			members = p.sortedNumbers(touching)
 			reason += "; " + numberList(members) + " made changes to those files or their directories"
 		}
-		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoMergeChainHead, Members: members, Files: onHead.Conflicts,
-			Reason: reason + ": merge round 1's chain head"}
+		return Status{Number: c.Number, Round: round, Class: ClassRound1Conflict, Do: DoWait, Members: members, Files: onHead.Conflicts,
+			Reason: reason + ": merge the default branch once round 1 has landed on it"}
 	}
 	waits := p.anc[i].clone()
 	waits.andNot(inFirst)

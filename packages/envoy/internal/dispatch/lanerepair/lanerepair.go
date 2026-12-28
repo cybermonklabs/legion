@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,8 +38,6 @@ type Object struct {
 	Name                string
 }
 
-// answerKind is the CI-lane kind of an answer that names o itself, a failed read's: o's kind, and
-// for SuiteRuns the suite's, check_suite, since the listing is read by the suite's id.
 func (o Object) answerKind() string {
 	if o.Kind == SuiteRuns {
 		return "check_suite"
@@ -62,10 +59,12 @@ type Answer struct {
 }
 
 // Reader reads o from GitHub once with token, an installation token of o's repository, through
-// client. A short suite's runs listing answers one Answer for each listed run; every other reader
-// answers one. A read GitHub answers with another status than 200 answers one Answer with that
-// status and no body. An error is a read that got no answer from GitHub (a transport failure, or a
-// rate limit the client holds), which publishes nothing.
+// client. A short suite's runs listing answers one Answer for each listed run, and where GitHub
+// answers a page of it with another status than 200, the runs listed before that page and one
+// Answer of the suite with that status and no body; every other reader answers one. A read GitHub
+// answers with another status than 200 answers one Answer with that status and no body. An error is
+// a read that got no answer from GitHub (a transport failure, or a rate limit the client holds),
+// which publishes nothing.
 type Reader func(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error)
 
 // Read is one read of an object: the object, the notification stream's last sequence when the read
@@ -87,31 +86,48 @@ type Fields struct {
 	Cut                                   []contracts.Cut
 }
 
-// ReadCheckRun is the Reader of a check run: GET /repos/{owner}/{repo}/check-runs/{id}. An answer
-// past the client's response limit is a 200 with TooLarge and no body; any other status than 200
-// is an answer with that status and no body.
+// ReadCheckRun is the Reader of a check run: GET /repos/{owner}/{repo}/check-runs/{id}
+// (githubapp's CheckRunJSON), its answer AnswerOf's.
 func ReadCheckRun(ctx context.Context, client *githubapp.Client, token string, o Object) ([]Answer, error) {
+	owner, repo, err := o.OwnerRepo()
+	if err != nil {
+		return nil, err
+	}
+	body, status, err := client.CheckRunJSON(ctx, token, owner, repo, o.ID)
+	answer, err := AnswerOf(contracts.GithubCheckRun, o.ID, body, status, err)
+	if err != nil {
+		return nil, fmt.Errorf("lanerepair: read check run %d of %s: %w", o.ID, o.Repo, err)
+	}
+	return []Answer{answer}, nil
+}
+
+// OwnerRepo is o's repository's owner and name.
+func (o Object) OwnerRepo() (owner, repo string, err error) {
 	owner, repo, ok := strings.Cut(o.Repo, "/")
 	if !ok {
-		return nil, fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
+		return "", "", fmt.Errorf("lanerepair: the repository %q is no owner/repo", o.Repo)
 	}
-	body, status, _, err := client.Read(ctx, token, githubapp.RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(o.ID, 10))
-	answer := Answer{Kind: contracts.GithubCheckRun, ID: o.ID, Status: status, Phase: contracts.RepairPhaseObject}
+	return owner, repo, nil
+}
+
+// AnswerOf is the Answer of kind and id that one of githubapp's raw CI reads made (CheckRunJSON
+// and its kin answer body, status and err): GitHub's body where it answered 200; a 200 with
+// TooLarge and no body where the body was past the client's limit; GitHub's status with no body
+// where it answered another. Any other err is a read GitHub gave no answer to, returned as it came.
+func AnswerOf(kind string, id int64, body []byte, status int, err error) (Answer, error) {
+	answer := Answer{Kind: kind, ID: id, Status: status, Phase: contracts.RepairPhaseObject}
 	var tooLarge *githubapp.ResponseTooLargeError
 	switch {
 	case errors.As(err, &tooLarge):
 		answer.Status, answer.TooLarge = http.StatusOK, true
 	case err != nil:
-		return nil, fmt.Errorf("lanerepair: read check run %d of %s: %w", o.ID, o.Repo, err)
+		return Answer{}, err
 	case status == http.StatusOK:
 		answer.Body = body
 	}
-	return []Answer{answer}, nil
+	return answer, nil
 }
 
-// withoutOutputText is body, a check run as GitHub answers it, without its output.text, GitHub's
-// long text of up to 65,535 characters that no reader of the record keeps (plan D8), so an answer
-// fits the hub's payload. The other members keep their order and their bytes.
 func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {
 	return withoutMember(body, func(key string, value json.RawMessage) (json.RawMessage, bool, error) {
 		if key != "output" || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
@@ -124,8 +140,6 @@ func withoutOutputText(body json.RawMessage) (json.RawMessage, error) {
 	})
 }
 
-// withoutMember is object, a JSON object, with each member keep answers with false left out and
-// each other member's value replaced with the value keep answers, in the object's order.
 func withoutMember(object json.RawMessage, keep func(key string, value json.RawMessage) (json.RawMessage, bool, error)) (json.RawMessage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(object))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -153,7 +167,6 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 		if out.Len() > 1 {
 			out.WriteByte(',')
 		}
-		// A string always encodes.
 		name, _ := json.Marshal(key)
 		out.Write(name)
 		out.WriteByte(':')
@@ -166,10 +179,6 @@ func withoutMember(object json.RawMessage, keep func(key string, value json.RawM
 	return out.Bytes(), nil
 }
 
-// inputs are the repair messages of r with f, one for each answer in r's order: each answer's kind
-// and id under r's object, read time, boundary and epoch, with f's reason (contracts.RepairReadFailed
-// for an answer that is no 200 or failed at the token), need and W1-D's delivery and cuts, and on a
-// SuiteRuns read's last answer listing_last and f's listing result. traceID is the read's.
 func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	inputs := make([]contracts.RepairInput, len(r.Answers))
 	for i, answer := range r.Answers {
@@ -202,11 +211,8 @@ func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 	return inputs
 }
 
-// newID is 32 lowercase hex digits from the system's random source, an envelope's event or trace
-// id as every other producer of the lane writes one.
 func newID() string {
 	var b [16]byte
-	// crypto/rand.Read never returns an error (Go 1.24).
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }

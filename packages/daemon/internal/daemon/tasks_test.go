@@ -1,9 +1,14 @@
+// Whole-daemon tests of an example plan and its legacy tester-only variant: tasks a and b
+// `implementer:cd reviewer:r`, and e, which needs d, runs `implementer tester`.
+// E's implementer prepares the branch and opens its pull request without changing the tree.
+// Each test boots the daemon under the Kubernetes runtime's fake with a real git repository
+// behind the fake GitHub, then walks the plan to its merge (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// D begins its work with A's and C's final commits as ancestors. E's implementer starts after D
+// passes its own steps, and prepares a head that contains every input's final commit.
 func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -44,6 +51,11 @@ func TestTheExamplePlanRunsItsTasksAtOneTime(t *testing.T) {
 	r.inOnePod()
 }
 
+// legion/<KEY>.b. D joins a and c before committing, and e starts with the last commit of
+// each other task. Each launch is in the issue's one pod. E's implementer opens its pull request
+// before its tester runs.
+// Its controls: leaving c's input out of d's task leaves its work without c's last commit
+// (startsFrom fails); and `legion working-copy` naming no branch
 func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
@@ -61,55 +73,82 @@ func TestEachTaskOfTheExamplePlanWorksInItsOwnCopyFromItsJoin(t *testing.T) {
 	if b, want := r.told["b"], r.copyFor(claim.TaskBranch(r.key, "b")); b != want {
 		t.Fatalf("task b was told the working copy %+v, want its own, %+v", b, want)
 	}
+	for _, test := range []struct{ task, input string }{{"c", "b"}, {"d", "a"}} {
+		branch := claim.TaskBranch(r.key, test.task)
+		if made, ok := r.copyOf(branch); !ok || r.lasts[test.input] == "" || made.start != r.lasts[test.input] {
+			t.Fatalf("the first working copy of %s started at %s, want task %s's passed head %s", test.task, made.start, test.input, r.lasts[test.input])
+		}
+	}
 	r.startsFrom("d", "a", "c")
 	r.startsFrom("e", "a", "b", "c", "d")
 	r.inOnePod()
 	r.readsTheJoinedTree(map[string]string{"x.txt": tasksMainLine})
-	r.legionOpensThePullRequestOf("e")
+	r.examplePreparation()
 }
 
+// The first step of d is given the exact input revisions of a and c. Both changed the same
+// line of x.txt, so the agent's merge on d's branch conflicts. The agent resolves it before
+// writing its own work; e's implementer opens a pull request for that tree, which e's tester reads.
 func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, true)
 	r.walk()
 
-	join := claim.TaskBranch(r.key, "d") + claim.JoinBranchSuffix
-	if !slices.Equal(r.conflictsAtStart["d"], []string{"c"}) {
-		t.Fatalf("when the first step of d was given, the store held %v as the needs GitHub refused to join, want c", r.conflictsAtStart["d"])
+	branch := claim.TaskBranch(r.key, "d")
+	if r.conflictedInput != "c" {
+		t.Fatalf("d's agent hit a conflict merging %q, want c", r.conflictedInput)
 	}
 	for _, task := range []string{"a", "c"} {
 		if !r.ancestor(r.lasts[task], r.joinRepaired) {
-			t.Fatalf("the join branch %s of d stands at %s once d's implementer pushed its work, which lacks the last commit %s of %s", join, r.joinRepaired, r.lasts[task], task)
+			t.Fatalf("the repair on %s at %s lacks task %s's last commit %s", branch, r.joinRepaired, task, r.lasts[task])
 		}
 	}
 	joined := r.fileAt(r.joinRepaired, "x.txt")
 	for _, line := range []string{"the line task a wrote\n", "the line task c wrote\n"} {
 		if !strings.Contains(joined, line) {
-			t.Fatalf("x.txt on the join branch %s holds %q, want the line of a and the line of c", join, joined)
+			t.Fatalf("x.txt in the repair on %s holds %q, want the lines of a and c", branch, joined)
 		}
 	}
 	for _, marker := range []string{"<<<<<<<", "=======", ">>>>>>>"} {
 		if strings.Contains(joined, marker) {
-			t.Fatalf("x.txt on the join branch %s holds the conflict marker %q: %q", join, marker, joined)
+			t.Fatalf("x.txt in the repair on %s holds the conflict marker %q: %q", branch, marker, joined)
 		}
 	}
 	if !r.ancestor(r.joinRepaired, r.lasts["d"]) {
 		t.Fatalf("the own work of d, %s, does not start from the repaired join %s", r.lasts["d"], r.joinRepaired)
 	}
-	if told := "GitHub could not join the work of task c into the join branch " + join; !strings.Contains(r.repair, told) {
-		t.Fatalf("the task of the first step of d, %q, does not tell its agent %q and how to repair it", r.told["d"], told)
-	}
+	r.startsFrom("d", "a", "c")
 	r.readsTheJoinedTree(map[string]string{"x.txt": "the line task a wrote\nthe line task c wrote\n"})
-	r.legionOpensThePullRequestOf("e")
+	r.examplePreparation()
 	r.inOnePod()
 }
 
+// A recorded legacy plan can still run a task with no built-in preparation step. An external
+// agent pushes its joined head and opens its pull request. The daemon restarts during e's original
+// tester step. After the tester passes, the daemon starts the merger and gives e's retro beside
+// it (workflow's giveRetroBesideMerge). The issue's architect completes the retro with a rating
+// of the plan, the daemon takes that completion (retroOf holds it to 200), and the issue reaches
+// done after the merge. The daemon promises no order between
 func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveExamplePlan()
+	legacy := examplePlan
+	legacy.steps = maps.Clone(examplePlan.steps)
+	legacy.steps["e"] = "tester"
+	legacy.text = nil
+	r.seedLegacyTasksPlan(legacy)
 	r.openGate(phase.Implementing)
-	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
+	r.walkOn(func() bool { return r.took("d", phase.Reviewing) == 1 })
+	tester, test := r.nextStep("the legacy tester of task e")
+	if test.task != "e" || test.phase != string(phase.Testing) || test.place != 1 || tester.role != claim.RoleTester {
+		t.Fatalf("the first legacy step of e went to %s: %+v; want step 1 of the original tester", tester.token, test)
+	}
+	r.prepareLegacyTask(tester, test, r.lasts["d"])
+	r.restartAttestation()
+	if task := r.taskRows()["e"]; task.state != record.TaskRunning || !task.open {
+		t.Fatalf("after the restart, task e stands %+v; want its already-running tester step", task)
+	}
+	r.workStep(tester, test)
 	owner, retro := r.stepWhere("the retro of task e", func(s taskStep) bool {
 		return s.task == "e" && s.phase == string(phase.Retro)
 	})
@@ -159,13 +198,17 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	if !ok {
 		r.t.Fatalf("no `legion working-copy` made the working copy of %s on %s", task, branch)
 	}
+	head := made.start
+	if prepared := r.preparedHeads[task]; prepared != "" {
+		head = prepared
+	}
 	for _, need := range from {
 		last := r.lasts[need]
 		if last == "" {
 			r.t.Fatalf("the implementer of %s pushed no commit", need)
 		}
-		if !r.ancestor(last, made.start) {
-			r.t.Fatalf("the working copy of %s, %s, started at %s, which lacks the last commit %s of %s", task, made.dir, made.start, last, need)
+		if !r.ancestor(last, head) {
+			r.t.Fatalf("the work of %s, in %s, started at %s, which lacks the last commit %s of %s", task, made.dir, head, last, need)
 		}
 	}
 }
@@ -201,18 +244,33 @@ func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	}
 }
 
-func (r *tasksRig) legionOpensThePullRequestOf(task string) {
+func (r *tasksRig) examplePreparation() {
 	r.t.Helper()
-	branch := claim.TaskBranch(r.key, task)
+	prep, test := r.stepOf("e", phase.Implementing, 1), r.stepOf("e", phase.Testing, 1)
+	if prep.place != 1 || test.place != 2 || r.indexOf(prep) >= r.indexOf(test) || prep.token == test.token {
+		r.t.Fatalf("e must run its implementer and then its original tester in separate claims: %v", r.walkedLines())
+	}
+	branch := claim.TaskBranch(r.key, "e")
+	d, head := r.lasts["d"], r.lasts["e"]
+	remote, tested := r.repo.Head(r.t, branch), r.inPod(test.dir, "rev-parse", "HEAD")
+	if d == "" || prep.branch != branch || test.branch != branch || head != d || remote != d || tested != d {
+		r.t.Fatalf("e must prepare and test %s at d's passed head %q: prep on %s pushed %q, origin holds %q, tester on %s read %q",
+			branch, d, prep.branch, head, remote, test.branch, tested)
+	}
+	wantOpener := "agent-of-" + string(prep.token)
+	var seen int
 	for _, pull := range r.repo.PullRequests() {
-		if pull.Head == branch {
-			if pull.Base != "main" || pull.OpenedWith != workflowAppToken {
-				r.t.Fatalf("the pull request #%d of %s is against %s, opened with %q: want against main, opened by Legion with %q", pull.Number, task, pull.Base, pull.OpenedWith, workflowAppToken)
-			}
-			return
+		if pull.Head != branch {
+			continue
+		}
+		seen++
+		if pull.Base != "main" || pull.OpenedWith != wantOpener {
+			r.t.Fatalf("the pull request #%d of e is against %s, opened with %q: want against main, opened by %s", pull.Number, pull.Base, pull.OpenedWith, wantOpener)
 		}
 	}
-	r.t.Fatalf("no pull request was opened on %s; GitHub holds %+v", branch, r.repo.PullRequests())
+	if seen != 1 {
+		r.t.Fatalf("GitHub holds %d pull requests on %s, want one opened by %s", seen, branch, wantOpener)
+	}
 }
 
 func (r *tasksRig) inOnePod() {

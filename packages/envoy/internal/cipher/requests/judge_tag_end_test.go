@@ -111,9 +111,9 @@ func TestAValueRefusedBetweenTheCaptureAndTheChainCheckPausesAJudgedGrant(t *tes
 	t.Parallel()
 	m, session, key := newJudgeFixture(t)
 	retag(t, m, policytest.Judged(requestTypeSecret("LOGIN_KEY", policy.TypeGoogleLogin, policy.TierHuman, ""), 900, ""))
-	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		return secrets.Minted{}, fmt.Errorf("%w: the fixture's minter refuses it", secrets.ErrMintStoredValue)
-	}}
+	}}}
 	judged := judgedGrant(t, m, session, key, 600, "LOGIN_KEY")
 	capture := captureRecords(m)
 	arm := armedFetch(m, func(ctx context.Context) {

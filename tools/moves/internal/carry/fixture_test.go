@@ -3,15 +3,105 @@ package carry_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/splittest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
+
+var shared struct {
+	sync.Mutex
+	dir   string
+	built map[string]*sharedRepo
+}
+
+type sharedRepo struct {
+	once sync.Once
+	dir  string
+	revs []string
+}
+
+func TestMain(m *testing.M) {
+	code := testwait.Run(m)
+	if shared.dir != "" {
+		_ = os.RemoveAll(shared.dir)
+	}
+	os.Exit(code)
+}
+
+type sharedTB struct{ testing.TB }
+
+func (s sharedTB) TempDir() string {
+	s.Helper()
+	shared.Lock()
+	defer shared.Unlock()
+	if shared.dir == "" {
+		dir, err := os.MkdirTemp("", "carry-test-shared-")
+		if err != nil {
+			s.Fatal(err)
+		}
+		shared.dir = dir
+	}
+	dir, err := os.MkdirTemp(shared.dir, "")
+	if err != nil {
+		s.Fatal(err)
+	}
+	return dir
+}
+
+func copyOfShared(t testing.TB, key any, build func(tb testing.TB) (string, []string)) (string, []string) {
+	t.Helper()
+	k, err := json.Marshal(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared.Lock()
+	if shared.built == nil {
+		shared.built = map[string]*sharedRepo{}
+	}
+	r := shared.built[string(k)]
+	if r == nil {
+		r = &sharedRepo{}
+		shared.built[string(k)] = r
+	}
+	shared.Unlock()
+	r.once.Do(func() { r.dir, r.revs = build(sharedTB{t}) })
+	if r.dir == "" {
+		t.Fatal("the shared repository failed where another test built it")
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(r.dir)); err != nil {
+		t.Fatal(err)
+	}
+	return dir, r.revs
+}
+
+func movedHistory(t testing.TB, files map[string]string, splits, later []manifest.Manifest) (dir, base, moved string) {
+	t.Helper()
+	dir, revs := copyOfShared(t, []any{"moved", files, splits, later}, func(tb testing.TB) (string, []string) {
+		dir := testrepo.Init(tb, files)
+		r := openRepo(tb, dir)
+		base := testrepo.Git(tb, dir, "rev-parse", "HEAD")
+		moved := base
+		for _, m := range splits {
+			moved = splittest.MoveCommit(tb, r, moved, m)
+		}
+		for _, m := range later {
+			moved = testrepo.MoveCommit(tb, r, moved, m)
+		}
+		return dir, []string{base, moved}
+	})
+	return dir, revs[0], revs[1]
+}
 
 const (
 	asksID  = "20261201120000-asks"
@@ -47,7 +137,6 @@ func asksMap() manifest.Manifest {
 
 type rename struct {
 	dir, base, upstream, head string
-	repo                      *gitx.Repo
 }
 
 func baseFiles() map[string]string {
@@ -65,18 +154,11 @@ func baseFiles() map[string]string {
 
 func newRename(t *testing.T, branch map[string]string) rename {
 	t.Helper()
-	ctx := context.Background()
-	dir := testrepo.Init(t, baseFiles())
-	r, err := gitx.Open(ctx, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
-	upstream := testrepo.MoveCommit(t, r, base, asksMap())
+	dir, base, upstream := movedHistory(t, baseFiles(), nil, []manifest.Manifest{asksMap()})
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	head := testrepo.Commit(t, dir, branch, nil, "branch work")
-	return rename{dir: dir, base: base, upstream: upstream, head: head, repo: r}
+	return rename{dir: dir, base: base, upstream: upstream, head: head}
 }
 
 func branchWork() map[string]string {
@@ -108,8 +190,13 @@ type outcome struct {
 
 func runCarry(t *testing.T, o carry.Options) outcome {
 	t.Helper()
+	return runCarryContext(t, testrepo.Context(t.Context()), o)
+}
+
+func runCarryContext(t *testing.T, ctx context.Context, o carry.Options) outcome {
+	t.Helper()
 	var stdout, printed bytes.Buffer
-	result, err := carry.Run(context.Background(), o, &stdout)
+	result, err := carry.Run(ctx, o, &stdout)
 	code := refuse.Print(&printed, err)
 	if err == nil {
 		code = result.Exit
@@ -121,22 +208,27 @@ func (o outcome) String() string {
 	return "exit " + string(rune('0'+o.code)) + "\nstdout:\n" + o.stdout + "\nerror:\n" + o.printed
 }
 
-func openRepo(t *testing.T, dir string) *gitx.Repo {
+func openRepo(t testing.TB, dir string) *gitx.Repo {
 	t.Helper()
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(t.Context()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-func noLeftovers(t *testing.T, ws string) {
+func revParse(t *testing.T, dir string, revs ...string) []string {
 	t.Helper()
-	refs, err := openRepo(t, ws).Line(context.Background(), "for-each-ref", "refs/heads/legion-carry/")
+	return strings.Split(testrepo.Git(t, dir, append([]string{"rev-parse"}, revs...)...), "\n")
+}
+
+func noLeftovers(t *testing.T, ws *gitx.Repo) {
+	t.Helper()
+	refs, err := ws.Line(context.Background(), "for-each-ref", "refs/heads/legion-carry/")
 	if err != nil || refs != "" {
 		t.Fatalf("refs under refs/heads/legion-carry/ are left: %q, %v", refs, err)
 	}
-	if bookmarks := testrepo.JJ(t, ws, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(bookmarks, "legion-carry") {
+	if bookmarks := testrepo.JJ(t, ws.Dir, "bookmark", "list", "--all", "-T", `name ++ "\n"`); strings.Contains(bookmarks, "legion-carry") {
 		t.Fatalf("legion-carry bookmarks are left:\n%s", bookmarks)
 	}
 }

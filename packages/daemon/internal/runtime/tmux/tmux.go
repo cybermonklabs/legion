@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -42,6 +43,7 @@ type Options struct {
 	NatsURLs                []string
 	DispatchURL             string
 	DispatchTokenFile       string
+	DispatchTokenBroker     bool
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
 	GH                      string
@@ -90,6 +92,7 @@ type Runtime struct {
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
+	pipeDrainDelay          time.Duration
 	conns                   runtime.Conns
 	paneEnv                 map[string]string
 	environ                 []string
@@ -109,6 +112,9 @@ type Runtime struct {
 	roleConfigFiles         map[claim.Role][]string
 	takeOver                string
 	leakCheckManifestSHA256 string
+	paneBroker              *paneBroker
+	paneMu                  sync.Mutex
+	paneSessions            map[claim.Token]*paneSession
 
 	run         func(ctx context.Context, argv []string) (result, error)
 	readProc    func(path string) ([]byte, error)
@@ -132,6 +138,7 @@ type trackedProcess struct {
 }
 
 func New(opts Options) (*Runtime, error) {
+	brokerOnly := opts.DispatchTokenBroker && opts.DispatchURL != "" && runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Keys(opts.Launchers)))
 	switch {
 	case opts.Project == "":
 		return nil, errors.New("tmux runtime: no project")
@@ -149,7 +156,7 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: the stop grace and probe interval must be positive")
 	case opts.Conns == nil:
 		return nil, errors.New("tmux runtime: no connection directory")
-	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
+	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == "") && !brokerOnly:
 		return nil, errors.New("tmux runtime: the Dispatch URL and token file must be configured together")
 	case opts.DispatchTokenFile != "" && !filepath.IsAbs(opts.DispatchTokenFile):
 		return nil, errors.New("tmux runtime: the Dispatch token file's path is not absolute")
@@ -192,8 +199,14 @@ func New(opts Options) (*Runtime, error) {
 			return nil, err
 		}
 	}
-	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchTokenFile != ""); err != nil {
+	if err := CheckOperatorNames(environ, opts.PaneUser.Account(), opts.PaneEnv, providerKeys, opts.DispatchURL != "", opts.DispatchTokenBroker); err != nil {
 		return nil, err
+	}
+	var broker *paneBroker
+	if opts.DispatchTokenBroker {
+		if broker, err = newPaneBroker(environ, opts.Log); err != nil {
+			return nil, err
+		}
 	}
 	overlays := slices.Clone(opts.PiConfigFiles)
 	for _, files := range opts.RoleConfigFiles {
@@ -257,6 +270,8 @@ func New(opts Options) (*Runtime, error) {
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
 		paneReplaced:            map[string]paneReplacement{},
+		paneBroker:              broker,
+		paneSessions:            map[claim.Token]*paneSession{},
 	}
 	if r.commandTimeout == 0 {
 		r.commandTimeout = defaultCommandTimeout
@@ -312,6 +327,9 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
 	cmd.WaitDelay = pipeDrainDelay
+	if r.pipeDrainDelay > 0 {
+		cmd.WaitDelay = r.pipeDrainDelay
+	}
 	killed := procgroup.KilledByContext(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -424,7 +442,7 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

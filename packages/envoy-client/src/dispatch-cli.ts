@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import type { RequestCredential } from "./bearer";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -48,7 +48,6 @@ import {
   DispatchClient,
   DispatchWriteLandedError,
   finishedWriteText,
-  readingTokenExpiry,
   stillRunningText,
 } from "./dispatch-http";
 import { LOGIN_COMMAND } from "./dispatch-login-command";
@@ -70,6 +69,7 @@ import {
   writePicture,
 } from "./dispatch-session-state";
 import { followedAsk, followNoticeText } from "./dispatch-subscribe";
+import { tokenExpiryWarningFetch } from "./dispatch-token-expiry-warning";
 import { DISPATCH_WARNING_PREFIX } from "./dispatch-warning";
 import { messageFor } from "./errors";
 import { nearestAncestorNamed } from "./process-ancestry";
@@ -132,8 +132,6 @@ const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_config",
   "dispatch_delivery_rank",
 ]);
-
-const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
 
 const NOT_CALLED = new RegExp(`^dispatch (${commandNamePattern(" ")}) was not called: `);
 const NOT_A_REFUSAL = [
@@ -214,6 +212,9 @@ function commandHost(
   env: Readonly<Record<string, string>>,
   nearest: (names: readonly string[]) => string | undefined
 ): string | undefined {
+  if (env.LEGION_CODEX_THREAD_FILE !== undefined || env.LEGION_CODEX_PANE_RECEIPT !== undefined) {
+    return "codex";
+  }
   const inherited =
     (env.DISPATCH_HOST !== undefined && env.DISPATCH_HOST !== "codex") ||
     env.CLAUDE_CODE_CHILD_SESSION === "1";
@@ -309,19 +310,7 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
-  let expiryWarned = false;
-  const dispatchFetch = (credential: RequestCredential): typeof fetch => {
-    const fetchImpl = io.fetchImpl ?? fetch;
-    if (credential.scheme !== "Bearer") return fetchImpl;
-    return readingTokenExpiry(fetchImpl, ({ text, at }) => {
-      const left = at - (io.now ?? Date.now)();
-      if (expiryWarned || left <= 0 || left > TOKEN_EXPIRY_WARNING_MS) return;
-      expiryWarned = true;
-      io.stderr(
-        `dispatch: warning: this personal token expires at ${text}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.\n`
-      );
-    });
-  };
+  const dispatchFetch = tokenExpiryWarningFetch(io);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
     if (value !== undefined && value !== "") env[name] = value;
@@ -437,6 +426,12 @@ export async function runDispatchCli(
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
+  const privateReservation =
+    parsed.tool === "dispatch_api" &&
+    parsed.args.method === "POST" &&
+    typeof parsed.args.path === "string" &&
+    isSessionMoveAPIPath(parsed.args.path);
+  const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
@@ -449,7 +444,7 @@ export async function runDispatchCli(
       return refuse(new ToolInputError(parsed.tool, problems).message, USAGE, parsed.tool);
     }
     if (parsed.dryRun) {
-      print(JSON.stringify(parsed.args, null, 2));
+      print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
       return OK;
     }
     const resolved = await unhostedDispatch(env, commandName(parsed.tool));
@@ -537,7 +532,7 @@ export async function runDispatchCli(
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
     }
-    print(JSON.stringify(parsed.args, null, 2));
+    print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
     return OK;
   }
   const resolved = await callDispatch(session, env, {

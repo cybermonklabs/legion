@@ -144,7 +144,7 @@ func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 		handler := GitHubHandler(secret, "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		stall := make(chan struct{})
 		var senders []*testBody
-		for _, n := range []int{sent, sent, sent, 0} {
+		for _, n := range []int{sent, sent, sent, 1, 0} {
 			senders = append(senders, &testBody{remaining: githubMaxBody, stallAfter: n, stall: stall})
 		}
 		_, done := serveUnsigned(handler, senders)
@@ -152,8 +152,8 @@ func TestGitHubHandlerServesADeliveryBehindSlowSenders(t *testing.T) {
 			close(stall)
 			<-done
 		}()
-		requireBudget(t, bodies, 3*2*sent, false)
-		requireServedPushes(t, handler, secret, "three trickling senders and one that sent only headers", 1)
+		requireBudget(t, bodies, 2*(3*sent+1), false)
+		requireServedPushes(t, handler, secret, "five stalled senders", 1)
 	})
 }
 

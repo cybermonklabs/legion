@@ -38,6 +38,7 @@ export function rig(
     readonly claim?: (sessionID: string) => ClaimCapability | undefined;
     readonly answer?: (attempt: number) => Response;
     readonly cyberPolicyRefusal?: (message: unknown) => Promise<boolean>;
+    readonly carried?: () => string | undefined;
   } = {}
 ): Rig {
   const classified: unknown[] = [];
@@ -68,6 +69,7 @@ export function rig(
       classified.push(message);
       return options.cyberPolicyRefusal === undefined ? false : options.cyberPolicyRefusal(message);
     },
+    ...(options.carried === undefined ? {} : { carried: options.carried }),
   });
   return {
     report: reporter.report,

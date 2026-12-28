@@ -49,51 +49,45 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 	return types, nil
 }
 
-func checkDeploymentRoleKeys(cfg Config) ([]string, error) {
+func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
-		return nil, err
+		return err
 	}
 	if err := namedRoles(cfg.RoleConfigFiles, "role_config_files", "a Legion role", RoleConfigRoles); err != nil {
-		return nil, err
+		return err
 	}
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
-		return nil, err
+		return err
 	}
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {
 			if !slices.Contains(hookRoles, role) {
-				return nil, fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
+				return fmt.Errorf("%s[%d].roles names %q, which is not a role a hook takes (%s)", hooksKey, index, role, runtime.JoinRoles(hookRoles))
 			}
 		}
 	}
 	return checkDefaultSteps(cfg)
 }
 
-func checkDefaultSteps(cfg Config) ([]string, error) {
+func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
 	deployment.DefaultSteps = true
-	var warnings []string
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
 		steps := cfg.Projects[key].DefaultSteps
 		if steps == nil {
 			continue
 		}
-		field := projectField(key, cfg.Projects[key])
 		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
 		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
 			reasons := make([]string, len(refusals))
 			for i, refusal := range refusals {
 				reasons[i] = refusal.Reason
 			}
-			return nil, fmt.Errorf("%s.default_steps: %s", field, strings.Join(reasons, " "))
-		}
-		if len(plan.Unattested(task, deployment)) > 0 {
-			warnings = append(warnings, field+".default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. "+
-				"A later release refuses these default steps.")
+			return fmt.Errorf("%s.default_steps: %s", projectField(key, cfg.Projects[key]), strings.Join(reasons, " "))
 		}
 	}
-	return warnings, nil
+	return nil
 }
 
 func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {

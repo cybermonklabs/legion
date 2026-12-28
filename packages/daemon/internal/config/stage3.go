@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -60,9 +59,7 @@ func (g Gates) Steps() []record.DesignStep {
 }
 
 type Project struct {
-	SlackChannels           []string
 	CommitIssueTrailerRepos []ghrepo.Repository
-	WatchedWorkflows        []WatchedWorkflow
 	Memory                  Memory
 	Experiments             []Experiment
 	ProductionCheck         claim.Role
@@ -117,10 +114,6 @@ type GitHubApps struct {
 
 const missingDispatchTokenFile = "dispatch_token_file is required when dispatch_url is configured"
 
-var (
-	slackChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
-)
-
 func CheckProjectKey(project string) error {
 	if claim.IsProjectKey(project) {
 		return nil
@@ -134,11 +127,6 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 	}
 	projects := make(map[string]Project, len(value.Content)/2)
 	var warnings []string
-	type channelEntry struct {
-		field string
-		index int
-	}
-	channelOwner := map[string]channelEntry{}
 	for index := 0; index+1 < len(value.Content); index += 2 {
 		keyNode, entryNode := value.Content[index], value.Content[index+1]
 		name := keyNode.Value
@@ -165,18 +153,6 @@ func readProjects(value *yaml.Node, key string) (map[string]Project, []string, e
 		}
 		project.place = place
 		warnings = append(warnings, raised...)
-		for entry, channel := range project.SlackChannels {
-			owner, taken := channelOwner[channel]
-			switch {
-			case taken && tokenShaped(channel):
-				return nil, nil, fmt.Errorf("%s.slack_channels entry %d names the channel %s.slack_channels entry %d names: a channel's mentions reach one project's controller",
-					field, entry+1, owner.field, owner.index+1)
-			case taken:
-				return nil, nil, fmt.Errorf("%s.slack_channels names %q, which %s.slack_channels already names: a channel's mentions reach one project's controller",
-					field, channel, owner.field)
-			}
-			channelOwner[channel] = channelEntry{field: field, index: entry}
-		}
 		projects[name] = project
 	}
 	if len(projects) == 0 {
@@ -208,18 +184,8 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		warnings = []string{fmt.Sprintf("%s.deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml", key)}
 	}
 	var project Project
-	if channels := fields["slack_channels"]; channels != nil {
-		if project.SlackChannels, err = readSlackChannels(channels, key+".slack_channels"); err != nil {
-			return Project{}, nil, err
-		}
-	}
 	if repos := fields["commit_issue_trailer_repos"]; repos != nil {
 		if project.CommitIssueTrailerRepos, err = readCommitIssueTrailerRepos(repos, key+".commit_issue_trailer_repos"); err != nil {
-			return Project{}, nil, err
-		}
-	}
-	if workflows := fields["watched_workflows"]; workflows != nil {
-		if project.WatchedWorkflows, err = readWatchedWorkflows(workflows, key+".watched_workflows"); err != nil {
 			return Project{}, nil, err
 		}
 	}
@@ -305,25 +271,6 @@ func readDefaultSteps(value *yaml.Node, key string) ([]plan.Step, error) {
 }
 
 const defaultStepEntry = "an entry is one step, a role or role:key, each"
-
-func readSlackChannels(value *yaml.Node, key string) ([]string, error) {
-	channels, err := readStrings(value, key)
-	if err != nil || len(channels) == 0 {
-		return nil, err
-	}
-	for index, channel := range channels {
-		if !slackChannelPattern.MatchString(channel) {
-			return nil, fmt.Errorf("%s is not a Slack channel id (C or G, then capital letters and digits, such as C0123ABCD)", entryNamed(key, index, channel))
-		}
-		if earlier := slices.Index(channels[:index], channel); earlier >= 0 {
-			if tokenShaped(channel) {
-				return nil, fmt.Errorf("%s entry %d names the channel entry %d names: a channel is named once", key, index+1, earlier+1)
-			}
-			return nil, fmt.Errorf("%s names %q twice", key, channel)
-		}
-	}
-	return channels, nil
-}
 
 func readCommitIssueTrailerRepos(value *yaml.Node, key string) ([]ghrepo.Repository, error) {
 	names, err := readStrings(value, key)
@@ -847,8 +794,8 @@ func resolveDispatchTokenBroker(file fileConfig, configDir string, cfg *Config) 
 		return errors.New("dispatch_token_file and dispatch_token_broker are both set: under runtime kubernetes the daemon's Dispatch credential is its own pod identity traded at the secrets broker, and each role trades its pod's identity for its own, so nothing reads the file; remove dispatch_token_file")
 	case kubernetes && (file.Kubernetes.AgentSecrets == nil || file.Kubernetes.AgentSecrets.ExchangeAudience == ""):
 		return errors.New("dispatch_token_broker needs runtime.kubernetes.agent_secrets.exchange_audience: under the setting a launch carries no Dispatch token, and each role trades its pod's exchange identity for its own, which no pod carries while exchange_audience is unset")
-	case !kubernetes && file.DispatchTokenFile == nil:
-		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token")
+	case !kubernetes && file.DispatchTokenFile == nil && !runtime.TmuxDispatchUsesOnlyBroker(slices.Collect(maps.Values(file.WorkerBackends))):
+		return errors.New("dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token")
 	}
 	cfg.DispatchTokenBroker = true
 	if file.DispatchTokenTransitionFile != nil {
@@ -909,6 +856,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.StalledTreeNotice != nil {
 		cfg.StalledTreeNotice = *file.StalledTreeNotice
+	}
+	if file.GoalCheckInterval != nil {
+		cfg.GoalCheckInterval = *file.GoalCheckInterval
 	}
 	if file.WorkerSilence != nil {
 		cfg.WorkerSilence = *file.WorkerSilence

@@ -212,13 +212,10 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				reach(carried, response, nil)
 			}
-		}
-		if route.decoded() {
-			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
 		}
 	}
 	openAPIReach(reflect.TypeFor[errorBody](), response, nil)
@@ -359,10 +356,19 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil {
-		p.PropertySchema.RemoveType(jsonschema.Null)
+	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
+		if p.Field.Tag.Get("nullable") == "true" {
+			p.PropertySchema.AddType(jsonschema.Null)
+		} else {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 	}
 	return nil
+}
+
+func openAPIStatesItsSchema(goType reflect.Type) bool {
+	return goType.Kind() != reflect.Pointer && goType.Implements(reflect.TypeFor[jsonschema.RawExposer]()) &&
+		goType.Implements(reflect.TypeFor[json.Marshaler]())
 }
 
 func openAPIThroughPointer(parent reflect.Type, field reflect.StructField) bool {
@@ -534,7 +540,7 @@ func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 				openAPIReach(reflect.TypeOf(value), reached, nil)
 			}
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				if carried != nil {
 					openAPIReach(reflect.TypeOf(carried), reached, nil)
@@ -645,15 +651,15 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	operation.WithID(openAPIOperationID(route.Method, route.Pattern))
 	operation.WithDescription(route.Description)
 
-	extensions := map[string]any{"x-auth": string(route.Auth)}
+	extensions := map[string]any{"x-auth": route.Caller.auth()}
 	if route.Scope != "" {
 		extensions["x-write-scope"] = string(route.Scope)
 	}
-	if len(route.OAuthScopes) > 0 {
-		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
+	if scopes := route.Caller.scopes(); len(scopes) > 0 {
+		extensions["x-oauth-scopes"] = []string(scopes)
 	}
-	if route.OAuthAlternative != noScopeRule {
-		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
+	if alternative := route.Caller.alternative(); alternative != noScopeRule {
+		extensions["x-oauth-alternative"] = alternative.String()
 	}
 	if hook {
 		extensions["x-test-hook"] = true
@@ -688,7 +694,7 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 		}
 		operation.RequestBody = &openapi31.RequestBodyOrReference{RequestBody: body}
 	case shape.hasRequestBody() || shape.OptionalRequest:
-		body, err := e.requestBody(shape, name)
+		body, err := e.requestBody(shape, name, route.WritesContent)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -745,7 +751,6 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// refuseUnstorableParameters), and the server's own fault (INTERNAL);
 func openAPIOperationCodes(route apiRoute) map[string]any {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
@@ -769,11 +774,14 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
-	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+	if !route.DeploysScope {
+		codes = append(codes, apicode.DeploysOnlyToken)
+	}
+	if route.Caller.Kind == callerBrowserSignIn || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
 	}
-	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-	if route.Auth != authPublic || gated {
+	gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+	if !route.Caller.Kind.facts().noCredential || gated {
 		codes = append(codes, callerCodes...)
 	}
 	if query, err := compileV2Query(route.Query); err == nil {
@@ -789,8 +797,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if gated {
 		codes = append(codes, apicode.OAuthScopeRequired)
 	}
-	if ids := route.IDs; ids != nil && (ids.Kind != "" || ids.Blocks) {
+	if route.answersAmbiguousID() {
 		codes = append(codes, apicode.IDAmbiguous)
+	}
+	if ids := route.IDs; ids != nil && ids.resolves() {
 		for _, notFound := range []apicode.Code{ids.NotFound, ids.BlockNotFound} {
 			if !notFound.IsZero() {
 				codes = append(codes, notFound)
@@ -847,7 +857,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable)
 	}
-	actsAsPerson, namesWriter := slices.Contains(route.OAuthScopes, model.ScopePerson), bodyNamesWriter(route.Body)
+	actsAsPerson, namesWriter := slices.Contains(route.Caller.scopes(), model.ScopePerson), bodyNamesWriter(route.Body)
 	if namesWriter || actsAsPerson {
 		codes = append(codes, apicode.ActorSessionMismatch)
 	}
@@ -958,6 +968,9 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if route.NoSession {
+		return parameters, nil
+	}
 	session := openapi31.Parameter{
 		Name:   "session",
 		In:     openapi31.ParameterInQuery,
@@ -1125,7 +1138,7 @@ func (s routeShape) hasRequestBody() bool {
 	return s.Request != nil || s.Multipart || s.OpaqueRequest != ""
 }
 
-func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.RequestBody, error) {
+func (e *openAPIEmitter) requestBody(shape routeShape, name string, writesContent bool) (*openapi31.RequestBody, error) {
 	if !shape.hasRequestBody() {
 		return nil, fmt.Errorf("%s has no body to leave out: OptionalRequest is read only for a "+
 			"row with a Request, a Multipart or an OpaqueRequest", name)
@@ -1149,7 +1162,7 @@ func (e *openAPIEmitter) requestBody(shape routeShape, name string) (*openapi31.
 		body.Content["application/json"] = openapi31.MediaType{Schema: schema}
 	}
 	if shape.Multipart {
-		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchema}
+		body.Content["multipart/form-data"] = openapi31.MediaType{Schema: openAPIMultipartSchemaFor(writesContent)}
 	}
 	if !shape.OptionalRequest {
 		body.WithRequired(true)
@@ -1359,11 +1372,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if err != nil {
 		return nil, err
 	}
-	refusals := shape.Refusals
-	if route.decoded() {
-		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
-	}
-	for _, refusal := range refusals {
+	for _, refusal := range route.richRefusals(shape) {
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
@@ -1417,6 +1426,17 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
 	return responses, nil
+}
+
+func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
+	refusals := slices.Clip(shape.Refusals)
+	if route.decoded() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	if route.answersAmbiguousID() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	}
+	return refusals
 }
 
 func (e *openAPIEmitter) advisedAnswer(body, advice any, otherAdvice []any) (map[string]any, error) {

@@ -18,6 +18,7 @@ type Launcher interface {
 type Host struct {
 	StateDir, Legion string
 	Modes            paneuser.Modes
+	Session          string
 }
 
 func NewOmpLauncher(prefix []string, invocation string) Launcher {
@@ -29,12 +30,12 @@ type ompLauncher struct {
 	invocation string
 }
 
-func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (string, []string, error) {
+func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
 	var pairs []string
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	}
-	return innerCommand(l.prefix, l.invocation, spec, promptFile), pairs, nil
+	return innerCommand(l.prefix, l.invocation, spec, host.Session, promptFile), pairs, nil
 }
 
 func (ompLauncher) Marker() string { return "omp" }

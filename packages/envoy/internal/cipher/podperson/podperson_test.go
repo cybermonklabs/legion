@@ -25,12 +25,13 @@ const (
 )
 
 type fakeCluster struct {
-	mu       sync.Mutex
-	reviews  map[string]podperson.Review
-	pods     map[string]podperson.Pod
-	down     error
-	reviewed []reviewCall
-	read     []string
+	mu        sync.Mutex
+	reviews   map[string]podperson.Review
+	pods      map[string]podperson.Pod
+	sandboxes map[string]podperson.Sandbox
+	down      error
+	reviewed  []reviewCall
+	read      []string
 }
 
 type reviewCall struct {
@@ -39,7 +40,10 @@ type reviewCall struct {
 }
 
 func newFakeCluster() *fakeCluster {
-	return &fakeCluster{reviews: map[string]podperson.Review{}, pods: map[string]podperson.Pod{}}
+	return &fakeCluster{
+		reviews: map[string]podperson.Review{}, pods: map[string]podperson.Pod{},
+		sandboxes: map[string]podperson.Sandbox{},
+	}
 }
 
 func (c *fakeCluster) ReviewToken(_ context.Context, token string, audiences []string) (podperson.Review, error) {
@@ -64,6 +68,20 @@ func (c *fakeCluster) Pod(_ context.Context, namespace, name string) (podperson.
 		return podperson.Pod{}, podperson.ErrPodNotFound
 	}
 	return pod, nil
+}
+
+func (c *fakeCluster) Sandbox(_ context.Context, namespace, name string) (podperson.Sandbox, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.read = append(c.read, "sandbox "+namespace+"/"+name)
+	if c.down != nil {
+		return podperson.Sandbox{}, c.down
+	}
+	box, ok := c.sandboxes[namespace+"/"+name]
+	if !ok {
+		return podperson.Sandbox{}, podperson.ErrPodNotFound
+	}
+	return box, nil
 }
 
 type rig struct {

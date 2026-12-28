@@ -828,7 +828,7 @@ func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing
 	}
 }
 
-func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
+func TestAMergeReadDoesNotUseTheCandidatesBase(t *testing.T) {
 	t.Parallel()
 	stacked := mergeReadStart.Add(-24 * time.Hour)
 	rig := func(t *testing.T) *mergeReadRig {
@@ -839,7 +839,7 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 		r.github.pulls["acme/widgets#42"] = mergeReadPull{branch: "legion/ACME-1", head: "h42", merge: "m42", base: otherIssuesBranch, merged: true, at: stacked}
 		return r
 	}
-	t.Run("beside the issue's own merge into main", func(t *testing.T) {
+	t.Run("newer than the issue's merge into main", func(t *testing.T) {
 		t.Parallel()
 		r := rig(t)
 		own := mergeReadStart.Add(-48 * time.Hour)
@@ -847,10 +847,10 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 		r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", merged: true, at: own}
 		r.queue()
 		r.drain(20)
-		want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 41, Head: "h41", SHA: "m41", Base: "main",
-			Repo: "acme/widgets", MergedAt: own}}}
+		want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 42, Head: "h42", SHA: "m42", Base: otherIssuesBranch,
+			Repo: "acme/widgets", MergedAt: stacked}}}
 		if got := r.facts(); !slices.Equal(got, want) {
-			t.Fatalf("the read posted %+v, want %+v: the later merge into %s is no merge of the issue", got, want, otherIssuesBranch)
+			t.Fatalf("the read posted %+v, want the newest merged candidate %+v", got, want)
 		}
 	})
 	t.Run("alone", func(t *testing.T) {
@@ -858,11 +858,13 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 		r := rig(t)
 		r.queue()
 		r.drain(20)
-		if got := r.facts(); len(got) != 0 {
-			t.Fatalf("the read posted %+v, want nothing: its one merged candidate went into %s", got, otherIssuesBranch)
+		want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 42, Head: "h42", SHA: "m42", Base: otherIssuesBranch,
+			Repo: "acme/widgets", MergedAt: stacked}}}
+		if got := r.facts(); !slices.Equal(got, want) {
+			t.Fatalf("the read posted %+v, want its one merged candidate %+v", got, want)
 		}
-		if progress, _, standing := r.pending(); !standing || progress.State != record.MergeReadStateUnread {
-			t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
+		if _, _, standing := r.pending(); standing {
+			t.Fatal("the merge read still stands after its answer")
 		}
 	})
 }
@@ -889,7 +891,7 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 		name, branch, base string
 		posts              bool
 	}{
-		{"its own pull request into another issue's branch", "legion/ACME-1", otherIssuesBranch, false},
+		{"its own pull request into another issue's branch", "legion/ACME-1", otherIssuesBranch, true},
 		{"another issue's pull request into main", "legion/ACME-2", "main", false},
 		{"its own pull request into main", "legion/ACME-1", "main", true},
 	} {
@@ -907,7 +909,7 @@ func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
 			}
 			if tc.posts {
 				want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 70, Head: "reviewed", SHA: "m70",
-					Base: "main", Repo: "acme/widgets", MergedAt: merged}}}
+					Base: tc.base, Repo: "acme/widgets", MergedAt: merged}}}
 				if got := r.facts(); !slices.Equal(got, want) {
 					t.Fatalf("the read posted %+v, want %+v", got, want)
 				}

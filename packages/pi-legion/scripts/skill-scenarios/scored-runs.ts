@@ -88,11 +88,12 @@ import {
   transcriptFiles,
   transcriptsOf,
 } from "./run-files";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 import {
   CellLine,
   ControllerP0Captured,
   ControllerP0Fixture,
+  ControllerP0Judgment,
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
@@ -1854,7 +1855,7 @@ export function scoreControllerP0Run(
     ? jsonLines(dir, podFile, PodCallLine, true)
     : [];
   const judgment = existsSync(path.join(dir, "judgment.json"))
-    ? controllerRecord(dir, "judgment.json", Judgment)
+    ? controllerRecord(dir, "judgment.json", ControllerP0Judgment)
     : undefined;
   const exit = readFileSync(path.join(dir, "out.txt"), "utf8").trimEnd().split("\n").at(-1);
   if (exit !== "exit=0" && exit !== "exit=bound")

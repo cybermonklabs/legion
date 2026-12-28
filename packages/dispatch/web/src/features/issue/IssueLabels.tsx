@@ -2,12 +2,12 @@ import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-a
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
-import { projectIssuesQuery } from "../../api/queries";
+import { projectLabelsQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
@@ -15,7 +15,6 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
@@ -100,7 +99,7 @@ export function labelsControlName(
 }
 
 export interface IssueLabelsProps {
-  readonly chipClassName?: string;
+  readonly chip?: LabelChipShape;
   readonly disabled: boolean;
   readonly externalLinks: readonly ExternalLink[];
   readonly issueKey?: string;
@@ -112,7 +111,7 @@ export interface IssueLabelsProps {
 }
 
 export function IssueLabels({
-  chipClassName,
+  chip,
   disabled,
   externalLinks,
   issueKey,
@@ -126,22 +125,18 @@ export function IssueLabels({
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<string[]>([]);
   const [inputError, setInputError] = useState<string | null>(null);
-  const issues = useQuery({ ...projectIssuesQuery(project, []), enabled: open });
+  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open });
   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
   const options = useMemo(
     () =>
-      uniqueLabels([
-        ...draft,
-        ...labels,
-        ...(issues.data ?? []).flatMap((issue) => issue.labels ?? []),
-      ])
+      uniqueLabels([...draft, ...labels, ...(projectLabels.data ?? [])])
         .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
         .sort((left, right) => {
           const selectedOrder =
             Number(includesLabel(draft, right)) - Number(includesLabel(draft, left));
           return selectedOrder === 0 ? left.localeCompare(right) : selectedOrder;
         }),
-    [draft, issues.data, labels, ownLabelKey]
+    [draft, labels, ownLabelKey, projectLabels.data]
   );
   const displayLabels = open ? draft : labels;
   const triggerName = labelsControlName(
@@ -188,24 +183,6 @@ export function IssueLabels({
     }
     changeDraft([...draft, label]);
   };
-  const chips = displayLabels.map((label) => (
-    <span
-      className={
-        page === null
-          ? chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
-            : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
-          : chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
-      }
-      key={label}
-      {...page?.authorText}
-    >
-      {label}
-    </span>
-  ));
-
   return (
     <>
       <div
@@ -216,18 +193,12 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        {page === null ? (
-          <CappedGroup className="contents" label="labels" name="labels">
-            {chips}
-          </CappedGroup>
-        ) : (
-          chips
-        )}
+        <EditorLabels chip={chip} labels={displayLabels} />
         <MultiSelect
           ariaDisabled={saving}
           disabled={disabled}
           emptyMessage="No labels yet."
-          error={inputError}
+          error={inputError ?? (projectLabels.isError ? "Could not load project labels." : null)}
           label="Labels"
           onChange={changeDraft}
           onCreate={createLabel}

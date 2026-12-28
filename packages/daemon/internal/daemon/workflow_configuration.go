@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -26,7 +27,9 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
+		GoalCheckInterval:   cfg.GoalCheckInterval,
+		TaskPluginFloor:     api.TaskPluginFloor(),
 		LaunchFailureLimit:  cfg.LaunchFailureLimit,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
@@ -47,6 +50,9 @@ func promptReview(cfg config.Config) prompts.Review {
 }
 
 func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	if len(cfg.CodexIssues) != 0 {
+		records = codexAdmissionRecords{Store: records, cfg: cfg}
+	}
 	engine := workflow.New(records, engineCfg, log, core)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
 	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)

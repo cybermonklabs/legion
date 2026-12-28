@@ -2,20 +2,22 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { stubProjects } from "../configurations";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
+  captureReads,
   type Har,
   normalise,
   READS_ROUTE,
+  REPLAYED_ROUTES,
   readsBatchedAnotherWay,
+  recordable,
   retargeted,
   written,
 } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
-
-const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
 
 async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
@@ -92,10 +94,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
         await answerTheLiveSocket(page);
+        const unanswered: string[] = [];
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          if (!recordable(request.method(), request.url())) return route.continue();
+          unanswered.push(`${request.method()} ${request.url()}`);
+          return route.abort();
+        });
         await page.routeFromHAR(retargetedHar, {
-          notFound: "abort",
+          notFound: "fallback",
           update: false,
-          url: replayedRoutes,
+          url: REPLAYED_ROUTES,
         });
         await answerTheBuildPoll(page);
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
@@ -116,6 +125,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
         );
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
+        if (
+          unanswered.length > 0 &&
+          test.status !== "skipped" &&
+          stubProjects[test.project.name]?.engine !== "chromium"
+        ) {
+          throw new Error(
+            `${har} answers none of these requests, which ${test.project.name} made and the ` +
+              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
+              "A request whose URL changes from run to run has no recording that answers it: make " +
+              "that read the same in every run, or keep the row out of the WebKit and Firefox " +
+              "projects.\n  " +
+              unanswered.join("\n  ")
+          );
+        }
         return;
       }
 
@@ -127,14 +150,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       const scene = recordingPath(test, ".scene.json");
       mkdirSync(dirname(scene), { recursive: true });
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
-      const fresh = test.outputPath("recorded.har");
       await answerTheLiveSocket(page);
-      await page.routeFromHAR(fresh, {
-        update: true,
-        updateContent: "embed",
-        updateMode: "full",
-        url: replayedRoutes,
-      });
+      const recorded = await captureReads(page);
       await use(value);
       await context.close();
       if (test.status === "skipped") {
@@ -142,7 +159,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         rmSync(recordingPath(test, ".har"), { force: true });
         return;
       }
-      const recorded = JSON.parse(readFileSync(fresh, "utf8")) as Har;
       writeFileSync(
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))

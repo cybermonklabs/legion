@@ -78,6 +78,7 @@ var settingsPathKeys = map[string]string{
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
+	t.Parallel()
 	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+"role_types: [security]\nmodels: [checker-model]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -93,7 +94,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
 		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls",
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
-		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
+		"pod_update_grace_minutes", "stalled_tree_notice_hours", "goal_check_interval_minutes", "worker_silence_minutes",
 		"worker_background_hours",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
@@ -109,13 +110,10 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
 		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
-		"repository_cache", "idle_release", "memory_guard", "volume_trim", "sandbox",
+		"repository_cache", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
-	})
-	assertKeys(t, "settings.runtime.kubernetes.idle_release", keysOf(t, kubernetesKeys["idle_release"]), []string{
-		"idle_minutes", "backstop_minutes",
 	})
 	memoryGuardKeys := keysOf(t, kubernetesKeys["memory_guard"])
 	assertKeys(t, "settings.runtime.kubernetes.memory_guard", memoryGuardKeys, []string{"issue_pods", "controller_pod"})
@@ -133,7 +131,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	projects := keysOf(t, top["projects"])
 	assertKeys(t, "settings.projects", projects, []string{"LEGION", "WIDGETS"})
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(top["role_types"]); got != `["security"]` {
 		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
@@ -218,9 +216,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if issue := settings.Runtime.Kubernetes.Resources.Issue; issue != (ReservationSettings{CPU: "4", CPURequest: "4", Memory: "24Gi", MemoryRequest: "24Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}) {
 		t.Errorf("resources.issue = %+v, want the file's cpu and memory, each requested in full, with the default disk bound", issue)
-	}
-	if want := []string{"C0123ABCD", "C0123ABCE"}; !slices.Equal(settings.Projects["LEGION"].SlackChannels, want) {
-		t.Errorf("projects.LEGION.slack_channels = %q, want %q", settings.Projects["LEGION"].SlackChannels, want)
 	}
 	if want := map[string]string{"pool-capacity": "the pool is sized by hand for the admission cap"}; !maps.Equal(settings.Capabilities.Decided, want) {
 		t.Errorf("capabilities.decided = %q, want %q", settings.Capabilities.Decided, want)
@@ -390,7 +385,28 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	}
 }
 
+func TestSettingsShowTheGoalCheckIntervalInMinutes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, line, want string }{
+		{"default", "", "60"},
+		{"decimal", "goal_check_interval_minutes: 1.5\n", "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.line))
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(keysOf(t, encoded)["goal_check_interval_minutes"]); got != tc.want {
+				t.Errorf("settings.goal_check_interval_minutes = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSettingsOfServesTheListedModels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, want string }{
 		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
 	} {
@@ -449,6 +465,7 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 }
 
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
+	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
 	if want := []string{"models entry 1", "models entry 2", "critic-model"}; !slices.Equal(settings.Models, want) {
@@ -541,37 +558,6 @@ func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	}
 }
 
-func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	const repository, file = "acme/watched", "nightly-only.yaml"
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n    watched_workflows:\n      - "+repository+"/"+file+"@schedule,push\n", 1)
-	if body == settingsFixtureFile {
-		t.Fatal("the fixture's WIDGETS project was not given the key")
-	}
-	cfg := apifixture.LoadSettings(t, body)
-	if got := cfg.Projects["WIDGETS"].WatchedWorkflows; len(got) != 1 || got[0].Repository.String() != repository || got[0].File != file {
-		t.Fatalf("the fixture's project carries %v, want %s/%s: the assertions below would prove nothing", got, repository, file)
-	}
-	encoded, err := json.Marshal(SettingsOf(cfg))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var document any
-	if err := json.Unmarshal(encoded, &document); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	for _, key := range everyKey(document, "settings") {
-		if strings.HasSuffix(key, ".watched_workflows") {
-			t.Errorf("settings carry the key %s: %s", key, encoded)
-		}
-	}
-	for _, named := range []string{repository, file} {
-		if bytes.Contains(encoded, []byte(named)) {
-			t.Errorf("settings carry the configured %s: %s", named, encoded)
-		}
-	}
-}
-
 func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	t.Parallel()
 	const declared = `    experiments:
@@ -616,7 +602,7 @@ func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	}
 	projects := keysOf(t, keysOf(t, encoded)["projects"])
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(keysOf(t, projects["LEGION"])["experiments"]); got != "[]" {
 		t.Errorf("a project that declares no experiment under the key carries experiments = %s, want []: the key always rides the wire, so a reader tells such a project from a daemon too old to know it (contract 141)", got)
@@ -901,6 +887,7 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 }
 
 func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		on   bool
 		want string

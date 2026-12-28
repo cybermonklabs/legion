@@ -290,7 +290,7 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 		var whole bool
 		switch event.Kind {
 		case "change":
-			whole = claim.IsIssueKey(event.Issue) && len(event.Changes) > 0 && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
+			whole = claim.IsIssueKey(event.Issue) && event.Changes != nil && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "admission":
 			whole = isJSONObject(event.Admission) && event.Issue == "" && event.Changes == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "boot":
@@ -736,8 +736,12 @@ func (r *admissionStateRig) servedBlock(t *testing.T) any {
 	if _, served := admission["slots"]; !served {
 		t.Fatalf("the state's admission %s carries no slots, so leaving them out proves nothing", state["admission"])
 	}
+	if _, served := admission["flow"]; !served {
+		t.Fatalf("the state's admission %s carries no flow, so leaving it out proves nothing", state["admission"])
+	}
 	delete(admission, "p0Bound")
 	delete(admission, "slots")
+	delete(admission, "flow")
 	block, err := json.Marshal(admission)
 	if err != nil {
 		t.Fatalf("encode the state's admission: %v", err)

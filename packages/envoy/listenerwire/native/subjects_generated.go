@@ -5,11 +5,12 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up, role service and reply
-// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
-// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the prefixes of the four forms that
+// carry a copy for one session, the catch-up, role service and reply prefixes, the sync token and
+// subject of the context records, and the KV buckets. Generated from ENVOY_*_PREFIX,
+// DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
@@ -23,14 +24,21 @@ const (
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
+	MarkOwnerPrefix          = "notifications.envoy.mark.owner."
+	OwnerWakePrefix          = "notifications.envoy.ownerwake."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
 	RoleServicePrefix        = "envoy.roles.v1."
+	RoleHoldersPrefix        = "envoy.roles.v1.holders.dispatch."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
 	CatchupVisibilitySubject = "notifications.envoy.catchup.visibility"
+	BrokerWakePrefix         = "notifications.envoy.brokerwake."
+	NoticePrefix             = "notifications.envoy.notice."
+	DispatchAgentPrefix      = "notifications.dispatch.agent."
+	GithubMergeStatePrefix   = "notifications.github._._.merge_state."
 	PresenceBucket           = "envoy_presence"
 	PositionsBucket          = "envoy_session_positions"
 	TransfersBucket          = "envoy_transfers"
@@ -67,9 +75,13 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
-// sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
-// holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
+// SessionIDShape is the characters of a session id of either path, which a NATS KV key token
+// holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
+// Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
+// its derivation.
+const SessionIDShape = `[-/_=A-Za-z0-9]+`
+
+var sessionIDPattern = regexp.MustCompile(`^` + SessionIDShape + `$`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -78,6 +90,50 @@ var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
+
+// The role service's verbs of a session that holds a role or claims one, each a token of its request
+// subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
+const (
+	RoleCallVerbClaim   = "claim"
+	RoleCallVerbRead    = "read"
+	RoleCallVerbCatchup = "catchup"
+	RoleCallVerbReceipt = "receipt"
+	RoleCallVerbRefuse  = "refuse"
+	RoleCallVerbRelease = "release"
+)
+
+// roleCallVerbs is every verb, in ENVOY_ROLE_CALL_VERBS's order.
+var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCatchup, RoleCallVerbReceipt, RoleCallVerbRefuse, RoleCallVerbRelease}
+
+// RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
+// envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
+const RoleChainVerb = "successors"
+
+// The callers of the chain endpoint, each a token of its request subject and reply prefix.
+// Generated from ENVOY_ROLE_CHAIN_CALLERS.
+const (
+	RoleChainCallerCatchup  = "catchup"
+	RoleChainCallerListener = "listener"
+)
+
+// roleChainCallers is every caller, in ENVOY_ROLE_CHAIN_CALLERS's order.
+var roleChainCallers = []string{RoleChainCallerCatchup, RoleChainCallerListener}
+
+// inboxRoot opens each reply prefix of a native client, and a chain caller's reply prefix is
+// <root><caller>.<identity>. It is unexported because natsgrant.ReplyRoot already names the
+// root. Generated from ENVOY_INBOX_ROOT.
+const inboxRoot = "_INBOX_envoy."
+
+// RoleChainIdentityMaxBytes is the most bytes a chain caller's identity holds: the largest
+// identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
+// HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
+// verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
+// HPUB <subject> <reply> <header size> <total size>\r\n with the request subject, 35 bytes besides
+// the identity (envoy.roles.v1.successors.listener.), the reply subject, 88
+// besides it (_INBOX_envoy.listener. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
+// 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+const RoleChainIdentityMaxBytes = 1972
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and

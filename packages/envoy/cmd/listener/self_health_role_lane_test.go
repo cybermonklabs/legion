@@ -13,8 +13,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -72,7 +72,7 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 		t.Fatalf("before any grant changes: /healthz = %d %v, want 200 healthy", code, body)
 	}
 
-	probe := func() error { return checkSelfHealth(deps.caches, lane, nil) }
+	probe := func() error { return checkSelfHealth(deps.caches, lane, nil, nil) }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -995,10 +996,11 @@ func TestARateLimited422IsGitHubsTroubleAndNotAGrant(t *testing.T) {
 		name    string
 		headers map[string]string
 		body    string
+		wait    time.Duration
 	}{
-		{"the remaining header", map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"Validation failed"}`},
-		{"a retry-after", map[string]string{"Retry-After": "60"}, `{"message":"Validation failed"}`},
-		{"the secondary limit in the body", nil, `{"message":"You have exceeded a secondary rate limit."}`},
+		{"the remaining header", map[string]string{"X-RateLimit-Remaining": "0"}, `{"message":"Validation failed"}`, time.Minute},
+		{"a retry-after", map[string]string{"Retry-After": "90"}, `{"message":"Validation failed"}`, 90 * time.Second},
+		{"the secondary limit in the body", nil, `{"message":"You have exceeded a secondary rate limit."}`, time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, privatePEM := testAppKey(t)
@@ -1039,6 +1041,10 @@ func TestARateLimited422IsGitHubsTroubleAndNotAGrant(t *testing.T) {
 			}
 			if errors.Is(err, ErrNarrowingRefused) {
 				t.Errorf("a rate limit = %v, want it never read as the permissions the installation holds", err)
+			}
+			var waits *runtime.CredentialWaits
+			if !errors.As(LaunchFailure(err), &waits) || waits.RetryAfter != tc.wait {
+				t.Errorf("a launch reads the rate-limited 422 %v as %v, want a wait of %s", err, LaunchFailure(err), tc.wait)
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -1350,8 +1356,8 @@ func TestEveryGitHubCallOfTheStartsMintKeepsGitHubsAnswer(t *testing.T) {
 			if answer == nil || answer.Method != tc.method || answer.Path != tc.path || answer.Status != tc.status || answer.Body != tc.body || answer.Limit != tc.limit {
 				t.Fatalf("the answer kept = %+v, want %s %s answered %d with %s and headers %+v", answer, tc.method, tc.path, tc.status, tc.body, tc.limit)
 			}
-			if wantLimited := tc.status == http.StatusForbidden; answer.RateLimited != wantLimited {
-				t.Errorf("the answer kept reads as a rate limit: %v, want %v, as githubrest reads it", answer.RateLimited, wantLimited)
+			if wantLimited := tc.status == http.StatusForbidden || tc.status == http.StatusUnprocessableEntity; answer.RateLimited != wantLimited {
+				t.Errorf("the answer kept reads as a rate limit: %v, want %v", answer.RateLimited, wantLimited)
 			}
 		})
 	}

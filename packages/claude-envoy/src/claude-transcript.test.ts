@@ -20,7 +20,7 @@ import {
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "../tests/dispatch-frames"
 import {
@@ -589,6 +589,7 @@ test.each([
     }).read()
     expect(read?.liveFrom(through)).toBe(cut)
   },
+  150_000,
 )
 
 test("a batch of parallel tool calls comes back with every call and every result", async () => {
@@ -1593,7 +1594,7 @@ test("a row reported before its native transcript exists keeps its live identity
   const stats = spyOn(fs, "stat").mockImplementation(observeMissing as typeof realStat)
   try {
     source.noteRow({ at: AT, place: AT + 42, uuid: "first", visible: true })
-    await missing.promise
+    await settled("the persistence seeing the native transcript missing", missing.promise)
     await nextTurn()
     await expect(fs.stat(index)).rejects.toMatchObject({ code: "ENOENT" })
   } finally {
@@ -1616,7 +1617,7 @@ test("a row reported before its native transcript exists keeps its live identity
   try {
     const firstRead = await source.read()
     expect(placesOf(firstRead)).toEqual([{ at: AT + 42, tag: "first" }])
-    await stored.promise
+    await settled("the index identity write through the spied writeFile", stored.promise)
     const resumed = await createClaudeTranscript(options).read()
     expect(placesOf(resumed)).toEqual([{ at: AT + 42, tag: "first" }])
   } finally {
@@ -2140,6 +2141,7 @@ test.each([
       { dispatchMessageId: undefined, id: "u:person-typed", parts: words, role: "user" },
     ])
   },
+  150_000,
 )
 
 test.each([
@@ -2193,6 +2195,7 @@ test.each([
     await restarted.restore()
     expect(restarted.replayed()).toEqual(drawn)
   },
+  150_000,
 )
 
 test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
@@ -2514,6 +2517,10 @@ test.each([
     5_000,
     { chain: { lastSlot: undefined, placed: 5_000 }, place: 5_000, slot: false },
   ],
-] as const)("%s", (_label, chain, kept, takesPlace, time, expected) => {
-  expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
-})
+] as const)(
+  "%s",
+  (_label, chain, kept, takesPlace, time, expected) => {
+    expect(timelineStep(chain, kept, takesPlace, time)).toEqual(expected)
+  },
+  150_000,
+)

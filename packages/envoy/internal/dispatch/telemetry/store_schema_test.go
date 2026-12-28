@@ -353,10 +353,16 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
-	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
+	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
+	storedBlockerObjects)
+
+var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
+	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
+
+var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -405,7 +411,8 @@ var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures",
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it
@@ -572,20 +579,18 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 	})
 }
 
-// The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
-// (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
-// which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
-// On ClickHouse 26.8 that grant alone would let a leaked schema password make a profile of
-// readonly = 1 TO ALL, which makes every login read-only, is kept in Keeper, and the default user
-// cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
-// migration that makes the profile and a schema login that holds the grant, fails each check here,
-// and the migration alone, under the login's grants, fails to apply.
+// The schema login holds no CREATE SETTINGS PROFILE: Dispatch's read limits are the role
+// legion_dispatch_reader's own settings, which TestTheReaderRolesReadTheStoreUnderTheirLimits
+// reads, and no settings profile holds them. On ClickHouse 26.8 that grant alone would let a
+// leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
+// is kept in Keeper, and the default user cannot drop. Under the current grants, building
+// //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
+// migration that creates a settings profile with ACCESS_DENIED (497). A SchemaGrants change that
+// names SETTINGS PROFILE fails SHOW GRANTS on the restored store; a wider right (such as ACCESS
+// MANAGEMENT) that omits those words fails the live CREATE SETTINGS PROFILE probe below.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
-	}
-	if profiles := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.settings_profiles WHERE name = 'legion_dispatch_reader'"); profiles != "0" {
-		t.Errorf("the migrations made %s settings profiles named legion_dispatch_reader, want none: the limits are the role's own settings", profiles)
 	}
 	t.Cleanup(func() {
 		if err := store.Client(telemetrytest.Admin).Exec(context.Background(), "DROP SETTINGS PROFILE IF EXISTS legion_schema_probe"); err != nil {
@@ -613,6 +618,7 @@ const (
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
+	memoryLimitExceeded = 241
 )
 
 // TestTheReferencePageListsEveryColumn holds REFERENCE.md to the store the migrations make: each

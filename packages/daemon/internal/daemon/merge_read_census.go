@@ -12,15 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type CensusIssue struct {
-	Key           string
-	Repo          string
-	DefaultBranch string
-	Class         record.MergeHistoryClass
-	Evidence      record.MergeEvidence
+	Key      string
+	Repo     string
+	Class    record.MergeHistoryClass
+	Evidence record.MergeEvidence
 }
 
 type CensusProgress struct {
@@ -36,7 +34,6 @@ type CensusRead struct {
 	Tokens    appauth.Tokens
 	GitHubAPI string
 	Pool      *store.Pool
-	Engine    *workflow.Engine
 	Now       func() time.Time
 	MaxGets   int
 	Save      func(CensusProgress) error
@@ -116,9 +113,6 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 				state = mergeReadFailed(state, sendErr, read.Now().UTC(), false)
 			} else {
 				state = applyMergeAnswer(issue.Key, recorded, state, request, answer)
-				if err := judgeCandidateBase(ctx, read.Pool, read.Engine, issue.Key, issue.DefaultBranch, &state, request); err != nil {
-					return progress, nil, fmt.Errorf("judge the base of a merge candidate of %s: %w", issue.Key, err)
-				}
 			}
 			progress.Issues[issue.Key] = state
 			if err := read.Save(progress); err != nil {

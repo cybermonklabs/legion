@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 var ErrNoIssue = errors.New("dispatch holds no issue with this key")
@@ -21,7 +19,6 @@ const maxDispatchAnswer = 1 << 20
 
 type Dispatch struct {
 	BaseURL string
-	Account ciphertoken.Account
 	HTTP    *http.Client
 	Commit  string
 }
@@ -33,29 +30,28 @@ type Issue struct {
 }
 
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return Issue{}, err
-	}
 	base := issueURL(d.BaseURL, key)
 	var row struct {
 		Key    string `json:"key"`
 		Title  string `json:"title"`
 		Status string `json:"status"`
 	}
-	if err := d.readIssue(ctx, base, token, key, &row); err != nil {
+	if err := d.readIssue(ctx, base, key, &row); err != nil {
 		return Issue{}, err
 	}
 	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
 
 	var doc struct {
-		Markdown string `json:"markdown"`
+		Markdown *string `json:"markdown"`
 	}
-	switch status, err := d.get(ctx, base+"/artifacts/spec/text", token, &doc); {
+	switch status, err := d.get(ctx, base+"/artifacts/spec/text", &doc); {
 	case err != nil:
 		return Issue{}, err
 	case status == http.StatusOK:
-		issue.Spec, issue.HasSpec = doc.Markdown, true
+		if doc.Markdown == nil {
+			return Issue{}, errors.New("dispatch's spec answer contains no markdown")
+		}
+		issue.Spec, issue.HasSpec = *doc.Markdown, true
 	case status == http.StatusNotFound, status == http.StatusBadRequest:
 	default:
 		return Issue{}, fmt.Errorf("dispatch answered %d for the spec of issue %s", status, key)
@@ -64,14 +60,10 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 }
 
 func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return "", err
-	}
 	var row struct {
 		Assignee string `json:"assignee"`
 	}
-	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), token, key, &row); err != nil {
+	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), key, &row); err != nil {
 		return "", err
 	}
 	return row.Assignee, nil
@@ -81,8 +73,8 @@ func issueURL(baseURL, key string) string {
 	return strings.TrimSuffix(baseURL, "/") + "/api/v1/issues/" + url.PathEscape(key)
 }
 
-func (d Dispatch) readIssue(ctx context.Context, endpoint, token, key string, into any) error {
-	switch status, err := d.get(ctx, endpoint, token, into); {
+func (d Dispatch) readIssue(ctx context.Context, endpoint, key string, into any) error {
+	switch status, err := d.get(ctx, endpoint, into); {
 	case err != nil:
 		return err
 	case status == http.StatusNotFound:
@@ -103,10 +95,6 @@ type Ask struct {
 }
 
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return Ask{}, err
-	}
 	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/asks/" + url.PathEscape(id)
 	var row struct {
 		Ask struct {
@@ -124,7 +112,7 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 			} `json:"answer"`
 		} `json:"ask"`
 	}
-	switch status, err := d.get(ctx, endpoint, token, &row); {
+	switch status, err := d.get(ctx, endpoint, &row); {
 	case err != nil:
 		return Ask{}, err
 	case status == http.StatusNotFound:
@@ -148,23 +136,21 @@ func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 	return ask, nil
 }
 
-func (d Dispatch) get(ctx context.Context, endpoint, token string, into any) (int, error) {
+func (d Dispatch) get(ctx context.Context, endpoint string, into any) (int, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return 0, fmt.Errorf("the judge's Dispatch read could not be built: %w", err)
 	}
-	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	commit := d.Commit
 	if commit == "" {
 		commit = "(devel)"
 	}
 	request.Header.Set("User-Agent", "envoy-broker-judge/"+commit)
-	client := d.HTTP
-	if client == nil {
-		client = http.DefaultClient
+	if d.HTTP == nil {
+		return 0, errors.New("the judge's Dispatch transport is not configured")
 	}
-	answer, err := client.Do(request)
+	answer, err := d.HTTP.Do(request)
 	if err != nil {
 		return 0, fmt.Errorf("dispatch did not answer: %w", err)
 	}
@@ -173,8 +159,13 @@ func (d Dispatch) get(ctx context.Context, endpoint, token string, into any) (in
 		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, maxDispatchAnswer))
 		return answer.StatusCode, nil
 	}
-	if err := json.NewDecoder(io.LimitReader(answer.Body, maxDispatchAnswer)).Decode(into); err != nil {
+	bounded := &io.LimitedReader{R: answer.Body, N: maxDispatchAnswer + 1}
+	decoder := json.NewDecoder(bounded)
+	if err := decoder.Decode(into); err != nil {
 		return answer.StatusCode, fmt.Errorf("dispatch's answer could not be read: %w", err)
+	}
+	if err := decoder.Decode(new(struct{})); !errors.Is(err, io.EOF) || bounded.N == 0 {
+		return answer.StatusCode, errors.New("dispatch's answer is too large or contains trailing data")
 	}
 	return answer.StatusCode, nil
 }

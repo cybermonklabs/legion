@@ -8,7 +8,7 @@ import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { codexDispatchClient } from "../src/codex/codex-server"
 
-afterEach(() => jest.useRealTimers())
+afterEach(() => jest.useRealTimers(), 150_000)
 
 test("the Codex accept client names its own deadline and reports a write still running", async () => {
   jest.useFakeTimers()

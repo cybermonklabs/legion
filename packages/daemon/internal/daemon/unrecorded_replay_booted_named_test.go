@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -130,6 +132,29 @@ func replayNamedSubtests(t *testing.T) {
 		"no-sequence":       b.row(replayRowSpec{name: "no-sequence", at: phase.Reviewing, reviewer: true}),
 		"epoch":             b.row(replayRowSpec{name: "epoch", at: phase.Reviewing, reviewer: true}),
 	}
+	order := rows["order"]
+	forwardRoute := "/api/v2/repositories/" + order.repo + "/forward-merge"
+	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != forwardRoute {
+			b.serveDispatch(w, req)
+			return
+		}
+		query := req.URL.Query()
+		if query.Get("base") != "main" || query.Get("from") != order.moved || query.Get("to") != order.live {
+			t.Errorf("the forward read of the live synchronize = %s, want %s..%s against main", req.URL.RawQuery, order.moved, order.live)
+			http.Error(w, "wrong commit pair", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(dispatch.ForwardMergeAnswer{
+			Read: true, Base: liveBaseSHAOf(order.repo), From: order.moved, To: order.live,
+			BaseMergesOnly: new(false), ConflictMerges: []string{},
+		}); err != nil {
+			t.Errorf("write the forward read of the live synchronize: %v", err)
+		}
+	}))
+	t.Cleanup(dispatchServer.Close)
+	b.cfg.DispatchURL = dispatchServer.URL
 	var lockTrace replayIdentityTrace
 	b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
 
@@ -369,6 +394,9 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		r.pull.moveTold(r.moved)
 		b.stop()
+		if _, err := b.pool.Exec(t.Context(), `update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where issue = $1 and number = $2`, r.key, r.number); err != nil {
+			t.Fatalf("record the merge-state read still owed after the restart: %v", err)
+		}
 		b.boot(nil)
 		testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "#"+r.key+" at the head the start's read follows", func() bool {
 			return r.record().Head == "moved"

@@ -64,19 +64,12 @@ func (c Client) GraphQL(ctx context.Context, query string, variables map[string]
 	if err != nil {
 		return err
 	}
-	if answer.Errors.rateLimited(headers) {
-		path := "/graphql"
-		if target, err := url.Parse(c.API); err == nil {
-			path = c.answerPath(target)
-		}
-		body, budget := answer.Errors.Error(), spent(headers, []byte(answer.Errors.Error()))
-		if budget == BudgetCore {
-			budget = BudgetGraphQL
-		}
-		limit := limitHeaders(headers)
-		wait, _ := limit.WaitAt(time.Now())
-		return &Answer{Method: http.MethodPost, Path: path, Status: http.StatusOK, Body: body, RateLimited: true,
-			RetryAfter: wait, Budget: budget, Limit: limit}
+	path := "/graphql"
+	if target, err := url.Parse(c.API); err == nil {
+		path = c.answerPath(target)
+	}
+	if limited := GraphQLRateLimit(answer.Errors, headers, path); limited != nil {
+		return limited
 	}
 	data := len(answer.Data) > 0 && string(answer.Data) != "null"
 	if data {
@@ -91,4 +84,18 @@ func (c Client) GraphQL(ctx context.Context, query string, variables map[string]
 		return errors.New("GitHub answered the GraphQL query with no data")
 	}
 	return nil
+}
+
+func GraphQLRateLimit(answered GraphQLErrors, headers http.Header, path string) *Answer {
+	if !answered.rateLimited(headers) {
+		return nil
+	}
+	body, budget := answered.Error(), spent(headers, []byte(answered.Error()))
+	if budget == BudgetCore {
+		budget = BudgetGraphQL
+	}
+	limit := limitHeaders(headers)
+	wait, _ := limit.WaitAt(time.Now())
+	return &Answer{Method: http.MethodPost, Path: path, Status: http.StatusOK, Body: body, RateLimited: true,
+		RetryAfter: wait, Budget: budget, Limit: limit}
 }

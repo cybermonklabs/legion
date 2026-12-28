@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
@@ -90,6 +89,19 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 	return wakes, nil
 }
 
+func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
+	if s.supervisor == nil {
+		return nil
+	}
+	var watched []supervise.RegistrationWatch
+	for _, m := range s.supervisor.supervised() {
+		if watch, watching := m.RegistrationWatch(); watching {
+			watched = append(watched, watch)
+		}
+	}
+	return watched
+}
+
 type source struct {
 	store           *store.Store
 	records         record.Store
@@ -107,6 +119,7 @@ type source struct {
 	reports         func() map[claim.Token]capabilities.Report
 	wakes           func() []supervise.WaitingWake
 	catchUps        *catchUpPacing
+	registrations   func() []supervise.RegistrationWatch
 	repositories    *repositories
 	caches          func() []sandbox.CacheStatus
 	gatedSteps      []record.DesignStep
@@ -114,6 +127,8 @@ type source struct {
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
 	architectStalls architectStallReader
+	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
+	flowVersion     func() [2]uint64
 	stateRun        string
 }
 
@@ -141,12 +156,13 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		reports:         s.capabilityReports,
 		wakes:           s.waitingWakes,
 		catchUps:        catchUps,
+		registrations:   s.registrationWatches,
 		repositories:    p.repositories,
 		caches:          s.cacheStatuses,
 		gatedSteps:      cfg.Gates.Steps(),
 		experiments:     cfg.ExperimentsDeclared(),
 		settings:        api.SettingsOf(cfg),
-		noPluginInstall: noPluginInstall(cfg),
+		noPluginInstall: noPluginInstallWithAdmission(cfg, s.plan.codexIssues),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		dispatchSession: dispatch.DaemonSession(cfg.Project),
@@ -171,16 +187,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	records := projectRecords{Store: s.records, project: s.project}
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, claims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims, resumes, now)
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -196,15 +204,22 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	paused, lastPause, err := api.PauseStateTx(ctx, tx, s.project, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Paused: paused != nil,
 	})
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, claims, s.registrations())
+	}
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {
@@ -252,12 +267,13 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 	}
 	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
-	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, s.project, now); err != nil {
-		return api.State{}, nil, err
-	}
+	state.Paused, state.LastPause = paused, lastPause
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+		return api.State{}, nil, err
+	}
+	if state.Admission.Flow, err = s.flowState(ctx, tx, now); err != nil {
 		return api.State{}, nil, err
 	}
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
@@ -316,18 +332,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		now = s.now().UTC()
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	issueClaims, err := s.store.IssueClaimsTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	resumes, err := strandedReleaseWakes(ctx, s.store, tx, s.projectToken, issueClaims, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims, resumes, now)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err
@@ -340,16 +344,27 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	var entryClaims []supervise.Claim
+	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, s.project)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Paused: found && !pause.Ended(),
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			entryClaims = claims
+			return claims, err
 		},
 	})
 	if err != nil {
 		return api.State{}, nil, err
+	}
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
 	view, shown := state.Issues[key]
 	if !shown {
@@ -459,6 +474,9 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
 		return api.State{}, nil, err
 	}
+	if observed.Admission.Flow, err = s.flowState(ctx, tx, now); err != nil {
+		return api.State{}, nil, err
+	}
 	return observed, claims, nil
 }
 
@@ -495,4 +513,37 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 		return counter.DispatchTokens
 	}
 	return nil
+}
+
+func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.FlowAdmission, error) {
+	var reasons map[string][]string
+	var err error
+	if s.flowReasons != nil {
+		reasons, err = s.flowReasons(ctx, tx, at)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if reasons == nil {
+		w := workflowRuntime{pool: s.store.Pool(), dispatchProject: s.project}
+		reasons, err = w.flowReadingReasons(ctx, tx, at)
+		if err != nil {
+			return nil, err
+		}
+	}
+	runs, readings, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
+	if err != nil {
+		return nil, err
+	}
+	if runs == nil {
+		runs = []record.FlowRun{}
+	}
+	return &api.FlowAdmission{Repositories: readings, Runs: runs}, nil
+}
+
+func (s *source) StateSnapshotVersion() [2]uint64 {
+	if s.flowVersion == nil {
+		return [2]uint64{}
+	}
+	return s.flowVersion()
 }

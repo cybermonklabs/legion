@@ -500,7 +500,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	authors, err := pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
+	authors, err := r.service.pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
 	if err != nil {
 		return err
 	}

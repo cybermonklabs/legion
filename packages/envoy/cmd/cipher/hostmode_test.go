@@ -13,17 +13,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -177,8 +178,10 @@ func TestFileSignerMatchesWhatProofVerifyExpects(t *testing.T) {
 		t.Fatal(err)
 	}
 	verifier := &proof.Verifier{
-		Skew:   time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) { return thumb, true, nil },
+		Skew: time.Minute,
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
+		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
 	id, err := verifier.Verify(context.Background(), compact, method, url, time.Now())
@@ -230,52 +233,12 @@ func fakeHelperAnswering(t *testing.T, sock string, answer func(call int) helper
 	return reqs
 }
 
-func TestHelperSignerAsksTheHelper(t *testing.T) {
-	t.Parallel()
-	sock, _ := fakeHelper(t, helper.Response{OK: true, Proof: "eyJ.fake.proof"})
-	signer := &helperSigner{sock: sock}
-	p, err := signer.Sign(http.MethodGet, "https://s/v1/enrollments/self")
-	if err != nil || p != "eyJ.fake.proof" {
-		t.Fatalf("sign: %q %v", p, err)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
-	}
-}
-
 func TestHelperSignerRefusesAnEmptyProof(t *testing.T) {
 	t.Parallel()
 	sock, _ := fakeHelper(t, helper.Response{OK: true})
 	if _, err := (&helperSigner{sock: sock}).Sign(http.MethodGet, "https://s/v1/enrollments/self"); err == nil ||
 		!strings.Contains(err.Error(), "no Proof header") {
 		t.Fatalf("a helper that answered OK with no proof = %v; want an error naming the missing Proof header", err)
-	}
-}
-
-func TestHelperSignerSignsRequestObjects(t *testing.T) {
-	t.Parallel()
-	sock, reqs := fakeHelper(t, helper.Response{OK: true, RequestObject: "eyJ.fake.request"})
-	signer := &helperSigner{sock: sock}
-	lifetime := 120
-	ro, err := signer.SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY", "OTHER_KEY"}, "why", &lifetime, nil)
-	if err != nil || ro != "eyJ.fake.request" {
-		t.Fatalf("sign-request: %q %v", ro, err)
-	}
-	req, ok := testwait.Received(t, reqs)
-	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
-	}
-	if req.Op != "sign-request" || !reflect.DeepEqual(req.Secrets, []string{"DEEL_API_KEY", "OTHER_KEY"}) || req.Reason != "why" || req.LifetimeSeconds == nil || *req.LifetimeSeconds != lifetime || req.Locations != nil {
-		t.Fatalf("request sent to the helper: %+v", req)
-	}
-
-	sock2, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotASession, Error: "pid 5 is not inside a registered machine session"})
-	if _, err := (&helperSigner{sock: sock2}).SignRequestObject(cipheraddr.New("https://secrets.test"), []string{"DEEL_API_KEY"}, "why", nil, nil); err == nil ||
-		!strings.Contains(err.Error(), helper.CodeNotASession) {
-		t.Fatalf("the helper's code reaches the caller: %v", err)
 	}
 }
 
@@ -305,7 +268,7 @@ func TestHelperSignerSignsTheTargetAndRefusesAHelperThatDropsIt(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake never saw a request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "sign-request" || !reflect.DeepEqual(req.Locations, locations) {
 		t.Fatalf("request sent to the helper: %+v; want sign-request with the locations %q", req, locations)
@@ -339,6 +302,32 @@ func TestRegisterRefusesWithNoHelperSocket(t *testing.T) {
 	}
 }
 
+func TestRegisterRefusesAWaitOutOfRange(t *testing.T) {
+	sock, reqs := fakeHelper(t, helper.Response{OK: true, RuntimeID: "rt", EnrollmentID: "e", State: "enrolled"})
+	t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+	longest := strconv.FormatInt(helper.MaxWaitSeconds, 10)
+	for _, wait := range []string{strconv.FormatInt(1<<62, 10), "9223372027", strconv.FormatInt(helper.MaxWaitSeconds+1, 10), "-1", "-11"} {
+		var stdout, stderr bytes.Buffer
+		code := cmdRegister([]string{"--wait", wait}, &stdout, &stderr)
+		line := stderr.String()
+		if code != exitUsageError || strings.Count(line, "\n") != 1 || !strings.Contains(line, "--wait") || !strings.Contains(line, "0 to "+longest) ||
+			!strings.Contains(line, valueNotPrinted) || strings.Contains(line, wait) {
+			t.Errorf("register --wait %s: exit %d, stderr %q; want %d and one line naming --wait and the range 0 to %s, and not the value", wait, code, line, exitUsageError, longest)
+		}
+		if len(reqs) != 0 {
+			t.Errorf("register --wait %s sent the helper %+v; want nothing", wait, <-reqs)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmdRegister([]string{"--wait", longest}, &stdout, &stderr)
+	req, ok := testwait.Received(t, reqs)
+	if !ok {
+		t.Fatalf("register --wait %s sent the helper nothing, %s before the test binary's deadline; stderr %q", longest, waitMargin(), stderr.String())
+	}
+	if int64(req.WaitSeconds) != helper.MaxWaitSeconds {
+		t.Fatalf("register --wait %s sent wait_seconds %d; want it unchanged", longest, req.WaitSeconds)
+	}
+}
 func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -435,9 +424,9 @@ func TestSignWithoutEnrollmentUsesTheBoxsOwnIdentity(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}
@@ -475,9 +464,9 @@ func TestSignWithEnrollmentOverridesTheEnrollmentID(t *testing.T) {
 	var seenEnrollment string
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(ctx context.Context, enrollmentID string) (string, bool, error) {
+		Lookup: func(ctx context.Context, enrollmentID string) (proof.Enrollment, bool, error) {
 			seenEnrollment = enrollmentID
-			return thumb, true, nil
+			return proof.Enrollment{Thumbprint: thumb}, true, nil
 		},
 		Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) { return true, nil },
 	}

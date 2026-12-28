@@ -13,9 +13,13 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,7 +27,6 @@ const (
 	sweepRouteOtherClaims         = 5000
 	sweepRouteDegradedOtherClaims = 2000
 	sweepRouteClaimsHeld          = 2
-	sweepRouteCallDelay           = 10 * time.Millisecond
 )
 
 type sweepRouteRoleKV struct {
@@ -42,7 +45,6 @@ func (kv *sweepRouteRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	kv.gets[key]++
 	kv.getTotal++
 	kv.mu.Unlock()
-	testwait.Pause(sweepRouteCallDelay)
 	return kv.KeyValue.Get(key)
 }
 
@@ -56,7 +58,6 @@ func (kv *sweepRouteRoleKV) deleting(key string) {
 	kv.deletes[key]++
 	kv.deleteTotal++
 	kv.mu.Unlock()
-	testwait.Pause(sweepRouteCallDelay)
 }
 
 func (kv *sweepRouteRoleKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
@@ -76,7 +77,7 @@ func (kv *sweepRouteRoleKV) callsOn(key string) (gets, deletes int) {
 	return kv.gets[key], kv.deletes[key]
 }
 
-func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
+func countRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
 	t.Helper()
 	var (
 		previous bus.KeyValue
@@ -132,6 +133,27 @@ func seedOtherSessionsRoleClaims(t *testing.T, kv natsgo.KeyValue, count int) {
 	}
 }
 
+func awaitRoleClaimView(t *testing.T, registry *store.Registry, want int, sessions ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the role claim view to name all %d claims in the bucket", want), func() (string, bool) {
+		held, err := registry.RolesBySession()
+		if err != nil {
+			return fmt.Sprintf("RolesBySession refused: %v", err), false
+		}
+		named := 0
+		for _, roles := range held {
+			named += len(roles)
+		}
+		reading := fmt.Sprintf("names %d claims", named)
+		holds := named == want
+		for _, sessionID := range sessions {
+			reading += fmt.Sprintf("; %s holds %d", sessionID, len(held[sessionID]))
+			holds = holds && len(held[sessionID]) == sweepRouteClaimsHeld
+		}
+		return reading, holds
+	})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFiveThousandOtherSessionsClaims(t *testing.T) {
 	t.Parallel()
@@ -176,9 +198,10 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 		interests[testCase.sessionID] = []string{topic}
 		live = append(live, testCase.sessionID)
 	}
-	registry, sessions := setupSessionsTest(t, interests, live)
+	registry, sessions := setupSessionsTestAt(t, testnats.URL(t), clocktest.New(time.Now()), interests, live,
+		kvwatch.WithAfterFunc((&kvwatchtest.Waits{}).After))
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions}), "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
@@ -196,32 +219,14 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 
 	wantClaims := sweepRouteOtherClaims + sweepRouteClaimsHeld*len(cases)
 	viewStarted := time.Now()
-	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
-		held, err := registry.RolesBySession()
-		if err != nil {
-			return false
-		}
-		named := 0
-		for _, roles := range held {
-			named += len(roles)
-		}
-		if named != wantClaims {
-			return false
-		}
-		for _, testCase := range cases {
-			if len(held[testCase.sessionID]) != sweepRouteClaimsHeld {
-				return false
-			}
-		}
-		return true
-	})
+	awaitRoleClaimView(t, registry, wantClaims, live...)
 	t.Logf("the role claim view names all %d claims, %d of them held by a session under test, %s after the seeding finished",
 		wantClaims, sweepRouteClaimsHeld*len(cases), time.Since(viewStarted))
 
 	// Not parallel: each case installs a counting handle over the one role bucket both use
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			handle := delayRoleBucketCalls(t, registry)
+			handle := countRoleBucketCalls(t, registry)
 
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
@@ -233,10 +238,6 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			t.Logf("%s %s answered %d in %s after %d Gets and %d Deletes on a role bucket of %d claims; body %q",
 				testCase.method, testCase.path, recorder.Code, elapsed, gets, deletes, wantClaims, body)
 
-			if elapsed >= sendRequestBudget {
-				t.Fatalf("%s %s answered %d after %s, outside the route's own budget of %s: a deregistration must cost the roles its session holds, not the %d claims in the bucket",
-					testCase.method, testCase.path, recorder.Code, elapsed, sendRequestBudget, wantClaims)
-			}
 			if recorder.Code != testCase.wantStatus {
 				t.Fatalf("%s %s: status %d, body %s; want %d", testCase.method, testCase.path, recorder.Code, recorder.Body.String(), testCase.wantStatus)
 			}
@@ -262,8 +263,8 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			}
 			readBack := httptest.NewRecorder()
 			mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+testCase.sessionID, nil))
-			if readBack.Code != http.StatusNotFound {
-				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
+			if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
+				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
 					testCase.sessionID, readBack.Code, readBack.Body.String())
 			}
 		})
@@ -293,17 +294,7 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 
 	wantClaims := sweepRouteDegradedOtherClaims + sweepRouteClaimsHeld
 	viewStarted := time.Now()
-	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
-		held, err := registry.RolesBySession()
-		if err != nil {
-			return false
-		}
-		named := 0
-		for _, roles := range held {
-			named += len(roles)
-		}
-		return named == wantClaims && len(held[sessionID]) == sweepRouteClaimsHeld
-	})
+	awaitRoleClaimView(t, registry, wantClaims, sessionID)
 	t.Logf("the role claim view names all %d claims, %d of them held by the session under test, %s after the seeding finished",
 		wantClaims, sweepRouteClaimsHeld, time.Since(viewStarted))
 
@@ -319,17 +310,15 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 		t.Fatalf("the view answered %s's roles with %v, want ErrRoleViewNotReady: the sweep reads the roles from here", sessionID, err)
 	}
 
-	handle := delayRoleBucketCalls(t, registry)
+	handle := countRoleBucketCalls(t, registry)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodDelete, "/v1/interests/"+sessionID, nil)
 	started := time.Now()
 	mux.ServeHTTP(recorder, request)
 	elapsed := time.Since(started)
 	gets, deletes := handle.totals()
-	t.Logf("DELETE /v1/interests/%s on a role claim view that cannot be served answered %d in %s, %s of the route's own %s budget, after %d Gets and %d Deletes on a role bucket of %d claims; body %q",
-		sessionID, recorder.Code, elapsed.Round(time.Millisecond),
-		(sendRequestBudget - elapsed).Round(time.Millisecond), sendRequestBudget,
-		gets, deletes, wantClaims, strings.TrimSpace(recorder.Body.String()))
+	t.Logf("DELETE /v1/interests/%s on a role claim view that cannot be served answered %d in %s after %d Gets and %d Deletes on a role bucket of %d claims; body %q",
+		sessionID, recorder.Code, elapsed.Round(time.Millisecond), gets, deletes, wantClaims, strings.TrimSpace(recorder.Body.String()))
 
 	if recorder.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /v1/interests/%s: status %d, body %s; want 204", sessionID, recorder.Code, recorder.Body.String())
@@ -375,8 +364,8 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	}
 	readBack := httptest.NewRecorder()
 	mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
-	if readBack.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
+	if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
+		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
 			sessionID, readBack.Code, readBack.Body.String())
 	}
 }

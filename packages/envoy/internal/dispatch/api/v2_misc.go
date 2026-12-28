@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,41 +19,20 @@ import (
 )
 
 var (
-	sessionGroupMissingRefusal = apicode.Refusal{Condition: apicode.SessionGroupMissing, Code: apicode.SessionGroupNotFound}
 	goingRequestMissingRefusal = apicode.Refusal{Condition: apicode.GoingRequestMissing, Code: apicode.GoingRequestNotFound}
-	deployRunMissingRefusal    = apicode.Refusal{Condition: apicode.DeployRunMissing, Code: apicode.DeployRunNotFound}
-	runIDMalformedRefusal      = apicode.Refusal{Condition: apicode.RunIDMalformed, Code: apicode.RunIDInput}
 )
 
 var (
 	searchAuthorInvalidRefusal      = apicode.Refusal{Condition: apicode.SearchAuthorInvalid, Code: apicode.InvalidAuthor}
 	numberProjectMalformedRefusal   = apicode.Refusal{Condition: apicode.NumberProjectMalformed, Code: apicode.InvalidNumberProject}
 	searchCoverageTimedOutRefusal   = apicode.Refusal{Condition: apicode.SearchCoverageTimedOut, Code: apicode.SearchCoverageTimeout}
-	searchCoverageNotFilledRefusal  = apicode.Refusal{Condition: apicode.SearchCoverageCountsUnfilled, Code: apicode.SearchCoverageNotFilled}
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
-	sessionGroupInvalidRefusal      = apicode.Refusal{Condition: apicode.SessionGroupInvalid, Code: apicode.SessionGroupInput}
-	sessionAlreadyGroupedRefusal    = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
-	sessionGroupNameHeldRefusal     = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
-	sessionGroupNameTitledRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
 )
-
-func sessionGroupWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, sessionGroupInvalidRefusal, sessionAlreadyGroupedRefusal, sessionGroupNameHeldRefusal, sessionGroupNameTitledRefusal)
-}
-
-var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnconfigured, Code: apicode.DeliveryNotConfigured}
-
-const sessionGroupText = "The Delivery page " +
-	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
-	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
-	"one project is refused, since a group belongs to none."
-
-func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
 type agentsV2Query struct {
 	pageQuery
@@ -84,9 +62,8 @@ type sessionAnswersV2 struct {
 }
 
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	session, err := requestSessionID(r)
@@ -146,9 +123,13 @@ type blockLinksV2 struct {
 }
 
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return
+	}
+	caller, err := s.graphReader(r.Context(), caller)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
@@ -157,7 +138,7 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -171,14 +152,13 @@ type referenceTargetsV2Query struct {
 }
 
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Reader(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -199,14 +179,21 @@ func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 }
 
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
+	"messages: every match ranked on one list across the kinds, the keyword list ranked %s and the meaning "+
 	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
 	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
 	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
+	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
+	"(off by default), adds there, as a row of kind issue, an issue that is "+
+	"not itself a hit, where the issue meets status=, author=, from and to and q writes no \"phrase\", -word "+
+	"or OR, since the issue's own text is not read to test it against them; where one or more of those "+
+	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
+	"the page, not its title. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -214,7 +201,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
-	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
+	"matches an item holding any of them, and BM25, where it ranks the answer, weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
 	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
@@ -233,7 +220,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
@@ -360,14 +347,11 @@ type goingActionsV2Query struct {
 }
 
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))
 }
 
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.goingAsker(w, r)
+	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -379,9 +363,6 @@ type usersV2Query struct {
 }
 
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -400,9 +381,6 @@ type dashboardBuildV2 struct {
 }
 
 func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	entries, err := s.liveDashboardEntries(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -415,40 +393,11 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(builds, v2Query[dashboardBuildsV2Query](r).pageQuery))
 }
 
-func (s *server) createSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	s.createDeliverySessionGroupFrom(w, r, v2Body[createDeliverySessionGroupInput](r))
-}
-
-func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups where id = $1::uuid)`,
-		errorf(apicode.SessionGroupNotFound, "no session group %s", id))
-}
-
-func (s *server) deleteSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.deleteDeliverySessionGroupAs(w, r, v2Body[actorInput](r))
-}
-
-func (s *server) updateSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.updateDeliverySessionGroupFrom(w, r, v2Body[updateDeliverySessionGroupInput](r))
-}
-
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerMarkdownRoundTrip(w, r, v2Body[markdownRoundTripInput](r))
 }
 
 func (s *server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.answerFileRoundTrip(w, r, v2Body[fileRoundTripInput](r))
 }
 
@@ -459,19 +408,16 @@ type ciReconcilePassesV2Query struct {
 }
 
 func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[ciReconcilePassesV2Query](r)
 	from := query.From
 	if from == nil && query.To != nil {
-		from = new(query.To.Add(-cireconcile.PassWindow))
+		from = new(query.To.Add(-ciPassWindow))
 	}
 	if from != nil && query.To != nil && !from.Before(*query.To) {
 		writeError(w, r, apicode.InvalidQuery, "from must be before to")
 		return
 	}
-	passes, err := cireconcile.Passes(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
+	passes, err := ciPassesWithin(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow(), from, query.To)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

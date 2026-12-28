@@ -2,258 +2,133 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
-	"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
-
-type unattestedShape struct {
-	name              string
-	plan              tasksPlan
-	removeWhileAWorks string
-	ownerAccepts      bool
-	control           bool
-}
-
-var unattestedShapes = []unattestedShape{
-	{name: "no_reader", plan: tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}},
-	{name: "reader_attests_itself", plan: tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
-	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
-	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
-	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
-}
-
-func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *testing.T) {
+func TestPlanWithLoneImplementerRuns(t *testing.T) {
 	t.Parallel()
-	for _, shape := range unattestedShapes {
-		t.Run(shape.name, func(t *testing.T) {
+	r := newTasksRig(t, false)
+	artifact := r.document("plan.md", r.planText(tasksPlan{
+		order: []string{"a"},
+		steps: map[string]string{"a": "implementer"},
+	}))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
+	}
+	r.openGate(phase.Implementing)
+	start := r.takeStarts("a")["a"]
+	step, _ := taskStepOf(start.prompt)
+	if step.phase != string(phase.Implementing) {
+		t.Fatalf("task a started in %s, want %s", step.phase, phase.Implementing)
+	}
+	r.workStep(start.agent, step)
+}
+
+func TestPlanVersionCanDeleteOnlyReader(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	p := independentReaderPlan()
+	artifact := r.document("plan.md", inputCheckRole+r.planText(p))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan version 1 = %d %s, want 200", status, body)
+	}
+	r.openGate(phase.Implementing)
+	start := r.takeStarts("a")["a"]
+	p.order = []string{"a", "m"}
+	p.needs = map[string][]string{"m": {"a"}}
+	if replaced := r.upload("plan.md", inputCheckRole+r.planText(p), r.live(artifact).Token); replaced.id != artifact || replaced.version != 2 {
+		t.Fatalf("the replacement of plan.md stored %+v, want version 2 of %s", replaced, artifact)
+	}
+	if status, body := r.registerPlan(artifact, 2); status != http.StatusOK {
+		t.Fatalf("register_plan version 2 = %d %s, want 200", status, body)
+	}
+	if states := r.taskStates(); len(states) != 2 || states["a"] != record.TaskRunning || states["m"] != record.TaskWaiting {
+		t.Fatalf("tasks after version 2 = %v, want a still running and m waiting for it", states)
+	}
+	step, _ := taskStepOf(start.prompt)
+	r.workStep(start.agent, step)
+}
+
+func independentReaderPlan() tasksPlan {
+	return tasksPlan{
+		order: []string{"a", "c", "m"},
+		needs: map[string][]string{"c": {"a"}, "m": {"c"}},
+		steps: map[string]string{"a": "implementer", "c": "input-check", "m": "implementer tester"},
+		text:  map[string]string{"c": "Check a's committed work and report pass or fail."},
+	}
+}
+
+func TestAnImplementationTaskWaitsForItsIndependentAttester(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []struct {
+		name  string
+		phase phase.Phase
+	}{
+		{"read_only_checker", phase.Step},
+		{"externally_prepared_legacy_tester", phase.Testing},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			artifact := r.document("plan.md", r.planText(shape.plan))
-			before := r.planRecordNow()
-			status, body := r.registerPlan(artifact, 1)
-			refusedAt1 := !shape.control && shape.removeWhileAWorks == ""
-			switch {
-			case refusedAt1 && r.assertUnattestedRefusal(shape.name, 1, status, body, before):
-				if rows := r.taskStates(); len(rows) != 0 {
-					t.Errorf("the refused plan left the tasks %v on %s, want none", rows, r.key)
-				}
-				return
-			case !refusedAt1 && status != http.StatusOK:
-				t.Fatalf("register_plan version 1 of %s = %d %s, want 200: a has an attesting reader", shape.name, status, body)
+			if reader.phase == phase.Testing {
+				r.seedLegacyTasksPlan(tasksPlan{
+					order: []string{"a", "c"},
+					needs: map[string][]string{"c": {"a"}},
+					steps: map[string]string{"a": "implementer", "c": "tester"},
+				})
+			} else {
+				r.giveTasksPlanWithInputCheck(independentReaderPlan())
 			}
 			r.openGate(phase.Implementing)
 			if !r.runAttests() {
-				t.Fatalf("UNKNOWN: run_retros.task_attestations is false for %s, so no attestation rule applies to this run", r.key)
+				t.Fatalf("the run of %s has task attestations disabled", r.key)
 			}
-			starts := r.takeStarts("a")
-			if shape.removeWhileAWorks != "" {
-				r.editPlan(artifact, map[string]any{"op": "delete", "block": shape.removeWhileAWorks}, 2)
-				before = r.planRecordNow()
-				status, body = r.registerPlan(artifact, 2)
-				if r.assertUnattestedRefusal(shape.name, 2, status, body, before) {
-					if _, kept := r.taskStates()[shape.removeWhileAWorks]; !kept {
-						t.Fatalf("version 2 was refused, and task %s left the plan in force: %v", shape.removeWhileAWorks, r.taskStates())
-					}
+			start := r.takeStarts("a")["a"]
+			step, _ := taskStepOf(start.prompt)
+			r.workStep(start.agent, step)
+
+			checker, check := r.stepWhere("c's attesting step", func(step taskStep) bool {
+				return step.task == "c" && step.phase == string(reader.phase)
+			})
+			r.assertAWaitedForC(reader.phase)
+			head := r.lasts["a"]
+			if reader.phase == phase.Testing {
+				r.prepareLegacyTask(checker, check, head)
+				r.workStep(checker, check)
+			} else {
+				if checker.role != "input-check" || check.dir != r.issueDir() || check.branch != claim.IssueBranch(r.key) ||
+					head == "" || !strings.Contains(check.text, "Input revisions: a at `"+head+"`.") {
+					t.Fatalf("c got %+v as %s; want the input checker in the issue's working copy pinned to a at %s", check, checker.role, head)
+				}
+				r.inPod(check.dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", head)
+				if got := r.inPod(check.dir, "show", head+":a.txt"); got != strings.TrimSpace(r.workOf("a")["a.txt"]) {
+					t.Fatalf("c read a.txt at %s as %q; want a's committed work", head, got)
+				}
+				req := api.HandoffCompleteRequest{Summary: "a's work passes", Verdict: "pass", Commit: head}
+				if status, body := r.complete(checker, req); status != http.StatusOK {
+					t.Fatalf("c's custom reader completion = %d %s, want 200", status, body)
+				}
+				checker.endTurn()
+			}
+			r.walkOn(nil)
+			if reader.phase == phase.Step {
+				branch := claim.TaskBranch(r.key, "c")
+				if _, made := r.copyOf(branch); made || r.repo.Head(t, branch) != "" || r.openPullOf(branch) != 0 {
+					t.Fatalf("the read-only checker acquired a branch, working copy, or pull request for %s", branch)
 				}
 			}
-			step, _ := taskStepOf(starts["a"].prompt)
-			r.workStep(starts["a"].agent, step)
-			walkOn := true
-			if shape.ownerAccepts {
-				r.waitPhase(phase.Accepting)
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "c's acceptance step to open after its join", func() bool {
-					row := r.taskRows()["c"]
-					return row.open && row.wait == record.StepWaitNone
-				})
-				_ = testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool { return r.taskStates()["a"] == record.TaskDone })
-				owner := r.worker(claim.RoleArchitect)
-				owner.ownTurn()
-				status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": owner.grant(), "issue": r.key}, false)
-				owner.endTurn()
-				t.Logf("c stands at the owner's acceptance; a is %s with passing attestations %v; the owner's sign-off of c = %d %s",
-					r.taskStates()["a"], r.attestationsOf("a"), status, body)
-				walkOn = status == http.StatusOK
-			}
-			for walkOn && !r.done {
-				c, next := r.nextStep("the next step of " + r.key)
-				r.workStep(c, next)
-			}
-			aDone := r.taskStates()["a"] == record.TaskDone
-			passes := r.attestationsOf("a")
-			t.Logf("OUTCOME %s: a done = %v, passing attestations of a = %v, a at each step taken: %s", shape.name, aDone, passes, r.statesOf("a"))
-			if aDone && len(passes) == 0 {
-				t.Errorf("R24: implementation task a reached done with no attestation of it recorded")
-			}
-			if shape.control || shape.removeWhileAWorks != "" {
-				r.assertAWaitedForC()
-				if !aDone || !slices.Equal(passes, []string{"c@1"}) {
-					t.Errorf("a ended done = %v with passing attestations %v, want done and attested by c's tester (c@1)", aDone, passes)
-				}
+			if state, passes := r.taskStates()["a"], r.attestationsOf("a"); state != record.TaskDone || !slices.Equal(passes, []string{"c@1"}) {
+				t.Errorf("task a ended %s with passing attestations %v, want done and attested by c's first step (c@1)", state, passes)
 			}
 		})
-	}
-}
-
-func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, body string, before planRecord) bool {
-	r.t.Helper()
-	if status != http.StatusConflict {
-		r.t.Errorf("R24: register_plan version %d of %s = %d %s, want 409 PLAN_REFUSED with the reason %+v", version, shape, status, body, unattestedReason)
-		return false
-	}
-	var refusal api.PlanRefusal
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-		r.t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
-	}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, []api.PlanReason{unattestedReason}) {
-		r.t.Fatalf("register_plan version %d of %s = %d %s, want PLAN_REFUSED with the one reason %+v", version, shape, status, body, unattestedReason)
-	}
-	after := r.planRecordNow()
-	if !slices.Equal(after.versions, before.versions) || after.tasks != before.tasks || after.steps != before.steps {
-		r.t.Errorf("register_plan refused version %d of %s, and the store holds versions %v, %d task rows and %d step rows of %s, want %v, %d and %d as before the give",
-			version, shape, after.versions, after.tasks, after.steps, r.key, before.versions, before.tasks, before.steps)
-	}
-	if warned := after.warned[len(before.warned):]; len(warned) != 0 {
-		r.t.Errorf("the refused version %d of %s logged %q, want no plan_would_refuse line", version, shape, warned)
-	}
-	if refused := after.refused[len(before.refused):]; len(refused) != 1 || !strings.Contains(refused[0], fmt.Sprintf(`"version":%d`, version)) {
-		r.t.Errorf("the refused version %d of %s logged %q, want one plan_refused_unattested line naming the version", version, shape, refused)
-	}
-	r.t.Logf("OUTCOME %s: register_plan version %d = %d %s, reasons %+v; stored versions %v", shape, version, status, refusal.Code, refusal.Reasons, after.versions)
-	return true
-}
-
-func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
-	t.Parallel()
-	r := newTasksRig(t, false)
-	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}))
-	r.seedUnattestedPlan(artifact)
-	r.restartAttestation()
-	give := func(version int) (int, string, []string, planRecord) {
-		t.Helper()
-		before := r.planRecordNow()
-		status, body := r.registerPlan(artifact, version)
-		return status, body, r.planEventLines("plan_would_refuse")[len(before.warned):], before
-	}
-	warned := func(what string, version, status int, body string, lines []string) {
-		t.Helper()
-		if status != http.StatusOK {
-			t.Errorf("%s: register_plan = %d %s, want 200", what, status, body)
-		}
-		if len(lines) != 1 || !strings.Contains(lines[0], `"level":"WARN"`) || !strings.Contains(lines[0], fmt.Sprintf(`"version":%d`, version)) ||
-			!strings.Contains(lines[0], `"tasks":["a"]`) || !strings.Contains(lines[0], unattestedReason.Reason) {
-			t.Errorf("%s: the daemon logged %q, want exactly one plan_would_refuse line at Warn for version %d naming a with the reason %q", what, lines, version, unattestedReason.Reason)
-			return
-		}
-		t.Logf("OUTCOME %s: register_plan = %d; the line: %s", what, status, lines[0])
-	}
-	stored := func(what string, want ...int) {
-		t.Helper()
-		if versions, _, _ := r.storedPlans(); !slices.Equal(versions, want) {
-			t.Errorf("%s: the store holds versions %v of %s, want %v", what, versions, r.key, want)
-		}
-	}
-
-	status, body, lines, _ := give(1)
-	warned("a give again of version 1 after the restart", 1, status, body, lines)
-	stored("after the give again", 1)
-
-	r.editPlan(artifact, map[string]any{"op": "replace", "find": "Write a.txt, the work of task a.", "with": "Write a.txt, the work of task a, as before."}, 2)
-	for _, change := range []struct {
-		what, steps string
-		version     int
-	}{
-		{what: "version 2, which changes only a's text", version: 2},
-		{what: "version 3, which changes a's steps to implementer planner", steps: "implementer planner", version: 3},
-		{what: "version 4, which gives a's implementer a key", steps: "implementer:solo", version: 4},
-	} {
-		if change.steps != "" {
-			r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": change.steps}}, change.version)
-		}
-		var before planRecord
-		status, body, _, before = give(change.version)
-		r.assertUnattestedRefusal(change.what, change.version, status, body, before)
-		stored("after "+change.what, 1)
-	}
-
-	r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"}}, 5)
-	status, body, lines, _ = give(5)
-	if status != http.StatusOK || len(lines) != 0 {
-		t.Errorf("control: version 5, which attests a, = %d %s with the lines %q, want 200 and no plan_would_refuse line", status, body, lines)
-	}
-	stored("control: after version 5", 1, 5)
-}
-
-type planRecord struct {
-	versions        []int
-	tasks, steps    int
-	refused, warned []string
-}
-
-func (r *tasksRig) planRecordNow() planRecord {
-	r.t.Helper()
-	versions, tasks, steps := r.storedPlans()
-	return planRecord{versions: versions, tasks: tasks, steps: steps,
-		refused: r.planEventLines("plan_refused_unattested"), warned: r.planEventLines("plan_would_refuse")}
-}
-
-func (r *tasksRig) planEventLines(event string) []string {
-	var lines []string
-	for _, line := range strings.Split(r.logs.String(), "\n") {
-		if strings.Contains(line, `"event":"`+event+`"`) && strings.Contains(line, `"issue":"`+r.key+`"`) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
-	r.t.Helper()
-	ctx := context.Background()
-	rows, err := r.st.Pool().Query(ctx, `select version from issue_plans where issue = $1 order by generation, version`, r.key)
-	if err != nil {
-		r.t.Fatalf("read the versions of %s: %v", r.key, err)
-	}
-	if versions, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-		r.t.Fatalf("read the versions of %s: %v", r.key, err)
-	}
-	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from plan_tasks where issue = $1), (select count(*) from plan_steps where issue = $1)`,
-		r.key).Scan(&tasks, &steps); err != nil {
-		r.t.Fatalf("count the plan rows of %s: %v", r.key, err)
-	}
-	return versions, tasks, steps
-}
-
-func (r *tasksRig) seedUnattestedPlan(artifact string) {
-	r.t.Helper()
-	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact), Source: record.PlanSourceOwner,
-			GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		task := record.PlanTask{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Write a.txt, the work of task a.", State: record.TaskWaiting}
-		steps := []record.PlanStep{{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
-		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
-	}); err != nil {
-		r.t.Fatalf("store version 1 of the plan of %s as a release before the check took it: %v", r.key, err)
 	}
 }
 
@@ -289,23 +164,15 @@ func (r *tasksRig) attestationsOf(task string) []string {
 	return passes
 }
 
-func (r *tasksRig) statesOf(task string) string {
-	var out strings.Builder
-	for _, step := range r.walked {
-		fmt.Fprintf(&out, "%s/%s/%d=%s ", step.task, step.phase, step.place, step.tasks[task].state)
-	}
-	return out.String()
-}
-
-func (r *tasksRig) assertAWaitedForC() {
+func (r *tasksRig) assertAWaitedForC(at phase.Phase) {
 	r.t.Helper()
 	for _, step := range r.walked {
-		if step.task == "c" && step.phase == string(phase.Testing) {
+		if step.task == "c" && step.phase == string(at) {
 			if got := step.tasks["a"].state; got != record.TaskPassed {
-				r.t.Errorf("a stood %s when c's tester was taken, want passed: a waits for its attester", got)
+				r.t.Errorf("a stood %s when c's reader was taken, want passed: a waits for its attester", got)
 			}
 			return
 		}
 	}
-	r.t.Error("the walk took no tester step of c")
+	r.t.Errorf("the walk took no %s step of c", at)
 }

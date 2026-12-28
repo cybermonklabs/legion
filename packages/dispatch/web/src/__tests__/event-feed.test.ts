@@ -1,5 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -267,11 +272,13 @@ const READS = {
     key: askThreadQuery("ask-6").queryKey,
   },
   unrelatedDetail: { key: issueQuery("CORE-9").queryKey },
+  unrelatedFullDetail: { key: issueQuery("CORE-9", true).queryKey },
   unrelatedMap: { key: issueMapQuery("CORE-9").queryKey },
   unrelatedPanel: {
     data: { edges: [], node: { id: "CORE-9", kind: "issue" } },
     key: ["references", "to", "dispatch://CORE-9"],
   },
+  unrelatedReferencesTab: { key: ["issue", "CORE-9", "references"] },
   userState: { key: userStateQuery().queryKey },
 } satisfies Record<string, { data?: unknown; key: QueryKey }>;
 
@@ -352,6 +359,54 @@ function refreshedReads(event: DispatchEvent, page: Partial<PageOptions> = {}): 
   refreshQueries(queryClient, eventRefreshTargets(event, "alice"));
   return names.filter((name) => queryClient.getQueryState(READS[name].key)?.isInvalidated);
 }
+
+test("only an ask reply that changes a listed question refreshes the full Inbox", () => {
+  const reply = event("comment.created", { anchor: null, ask_id: "ask-1", id: "comment-2" });
+  expect(refreshedReads(reply)).toContain("inbox");
+  const closedReply = refreshedReads(reply, { inboxHolds: false });
+  expect(closedReply).toContain("asks");
+  expect(closedReply).not.toContain("inbox");
+});
+
+test("a new question can enter the Inbox, but an edit to an unlisted question cannot", () => {
+  const payload = { anchor: null, id: "ask-1", kind: "question" };
+  const page = { inboxHolds: false };
+  expect(refreshedReads(event("ask.opened", payload), page)).toContain("inbox");
+  const edit = refreshedReads(event("ask.edited", payload), page);
+  expect(edit).toContain("ask");
+  expect(edit).not.toContain("inbox");
+});
+
+test("an ask handed to the viewer can enter an Inbox that did not list it", async () => {
+  const viewer = "alice@example.com";
+  const entered = issueAsk({ asked_of: viewer, id: "handed-on", waiting_on_person: viewer });
+  const client = new QueryClient();
+  const options = inboxQuery();
+  client.setQueryData(options.queryKey, []);
+  const read = spyOn(api, "getInbox").mockResolvedValue([entered]);
+  const observer = new QueryObserver(client, { ...options, staleTime: Infinity });
+  const stop = observer.subscribe(() => {});
+  try {
+    expect(read).not.toHaveBeenCalled();
+    refreshQueries(
+      client,
+      eventRefreshTargets(
+        event("ask.asked_of", {
+          asked_of: viewer,
+          id: entered.id,
+          thread_logins: ["bob@example.com", viewer],
+        }),
+        viewer
+      )
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+  } finally {
+    stop();
+    client.clear();
+    read.mockRestore();
+  }
+});
 
 function event(
   type: DispatchEvent["type"],
@@ -691,19 +746,18 @@ const rules: Record<string, Rule> = {
       refreshes: ["detail"],
       spares: ["inbox", "replies", "inboxThreads"],
     },
-  "a blocker change refreshes the detail of each blocker it names, whose Referenced by count moved":
-    {
-      event: event(
-        "issue.updated",
-        issue({
-          ancestors: [],
-          changed: ["blocked_by"],
-          references_changed: [{ id: "CORE-9", kind: "issue" }],
-        })
-      ),
-      refreshes: ["detail", "unrelatedDetail"],
-      spares: ["parent", "grandparent", "summary"],
-    },
+  "a blocker change refreshes the references of each blocker it names, and not its detail": {
+    event: event(
+      "issue.updated",
+      issue({
+        ancestors: [],
+        changed: ["blocked_by"],
+        references_changed: [{ id: "CORE-9", kind: "issue" }],
+      })
+    ),
+    refreshes: ["detail", "unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["parent", "grandparent", "summary", "unrelatedDetail", "unrelatedFullDetail"],
+  },
   "an advances change refreshes the priorities body, the summary and the work under a priority, and no backlink panel":
     {
       event: event("issue.updated", issue({ ancestors: [], changed: ["advances"] })),
@@ -912,13 +966,13 @@ const rules: Record<string, Rule> = {
     refreshes: ["ask", "inbox"],
     spares: ["projects", "pinned"],
   },
-  "a citation refreshes the cited issue's count, its references and its panel": {
+  "a citation refreshes the cited issue's references and its panel, and not its detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed: [{ id: "CORE-9", kind: "issue" }],
     }),
-    refreshes: ["unrelatedDetail", "unrelatedPanel"],
-    spares: ["issuePanel", "parentPanel", "inbox"],
+    refreshes: ["unrelatedReferencesTab", "unrelatedPanel"],
+    spares: ["unrelatedDetail", "unrelatedFullDetail", "issuePanel", "parentPanel", "inbox"],
   },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
@@ -1011,12 +1065,12 @@ const rules: Record<string, Rule> = {
     refreshes: ["summary"],
     spares: ["specBlock", "specBlockPinned", "otherSpecBlock"],
   },
-  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue and ask count and panel, and no document's":
+  "an event cut past the server's cap that names no kinds (an older server) refreshes every issue's references, every ask count and every panel of both, and no document's":
     {
       event: event("message.created", { id: "message-2", references_changed_truncated: true }),
       refreshes: [
-        "unrelatedDetail",
-        "parent",
+        "referencesTab",
+        "unrelatedReferencesTab",
         "issuePanel",
         "unrelatedPanel",
         "ask",
@@ -1024,7 +1078,15 @@ const rules: Record<string, Rule> = {
         "askPanel",
         "inbox",
       ],
-      spares: ["projects", "documentPanel", "specBlock", "commentBlock"],
+      spares: [
+        "unrelatedDetail",
+        "unrelatedFullDetail",
+        "parent",
+        "projects",
+        "documentPanel",
+        "specBlock",
+        "commentBlock",
+      ],
     },
   "an event that cut only documents refreshes every document panel and still the issue it names": {
     event: event("message.created", {
@@ -1037,27 +1099,46 @@ const rules: Record<string, Rule> = {
       "documentPanel",
       "specPanel",
       "specPanelBySlug",
-      "unrelatedDetail",
+      "unrelatedReferencesTab",
       "unrelatedPanel",
     ],
-    spares: ["parent", "issuePanel", "inbox", "asks", "askPanel", "docAsks", "specBlock"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "issuePanel",
+      "inbox",
+      "asks",
+      "askPanel",
+      "docAsks",
+      "specBlock",
+    ],
   },
-  "an event that cut only issues refreshes every issue detail and issue panel": {
+  "an event that cut only issues refreshes every issue's references and panel, and no detail": {
     event: event("message.created", {
       id: "message-2",
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["issue"],
     }),
     refreshes: [
-      "unrelatedDetail",
-      "parent",
-      "grandparent",
       "referencesTab",
+      "unrelatedReferencesTab",
       "issuePanel",
       "unrelatedPanel",
       "parentPanel",
     ],
-    spares: ["inbox", "asks", "askPanel", "documentPanel", "specBlock", "docAsks"],
+    spares: [
+      "unrelatedDetail",
+      "unrelatedFullDetail",
+      "parent",
+      "grandparent",
+      "inbox",
+      "asks",
+      "askPanel",
+      "documentPanel",
+      "specBlock",
+      "docAsks",
+    ],
   },
   "an event that cut only asks refreshes every ask read, ask list and panel, and the Inbox": {
     event: event("message.created", {
@@ -1836,9 +1917,11 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(own, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
   const child = event("result.recorded", {
     check_block_id: "k1",
@@ -1850,10 +1933,12 @@ test("a recorded result refreshes the results of the check's issue and of the re
   });
   expect(eventRefreshTargets(child, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1867,9 +1952,11 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   });
   expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues", "board", "CORE"],
   ]);
 });
 
@@ -1877,8 +1964,10 @@ test("closing a pull request does not refresh verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
 
@@ -1892,11 +1981,27 @@ test("a retracted result refreshes the results of the check's issue and of the r
   });
   expect(eventRefreshTargets(retracted, "alice").map((target) => target.queryKey)).toEqual([
     ["issue", "CORE-1"],
+    ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues", "board", "CORE"],
   ]);
+});
+
+test("a result without a visible recording issue refreshes only the check's results", () => {
+  for (const kind of ["result.recorded", "result.retracted"] as const) {
+    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
+    expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+      ["issue", "CORE-1"],
+      ["issue", "CORE-1", "full"],
+      ["events", "CORE-1"],
+      ["issues", "project", "CORE"],
+      ["issue", "CORE-1", "results"],
+      ["issues", "board", "CORE"],
+    ]);
+  }
 });
 
 test("a document version refreshes the issue's coverage and its recorded results", () => {
@@ -2030,8 +2135,15 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project.access_changed refreshes none of this page's reads, which hold no question map", () => {
-  expect(refreshedReads(eventsByType["project.access_changed"])).toEqual([]);
+test("a project access change refreshes only that project's access panel", () => {
+  const queryClient = new QueryClient();
+  const changed = ["project-access", "PROJ"];
+  const unchanged = ["project-access", "OTHER"];
+  queryClient.setQueryData(changed, { owner: "previous@example.com" });
+  queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
+  expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2089,6 +2201,18 @@ test("references.published refreshes nothing and requests no reload", () => {
   const incoming = eventsByType["references.published"];
   expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a controller feed copy refreshes no reads and requests no reload", () => {
+  const incoming = eventsByType["controller.feed"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
 test.each(["step.recorded", "plan.recorded"] as const)(
@@ -2257,6 +2381,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "controller.feed": event(
+    "controller.feed",
+    {
+      project: "PROJ",
+      write: { event_type: "issue.created", event_id: 41, actor: { kind: "user", id: "alice" } },
+      changes: [{ kind: "created", issue: "PROJ-2", title: "First issue" }],
+      text: "Created PROJ-2: First issue",
+    },
+    { issue_key: null, project: "PROJ" }
+  ),
   "plan.recorded": event(
     "plan.recorded",
     { id: "plan-1", issue: "CORE-1", changed: ["issue"] },
@@ -2358,6 +2492,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {

@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,8 +96,8 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	}
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return sessionThumbprint, id == "enrollment-of-the-pod", nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sessionThumbprint}, id == "enrollment-of-the-pod", nil
 		},
 		LookupLauncher: func(_ context.Context, id string) (string, bool, error) {
 			return login.Thumbprint, id == "credential-for-the-pod", nil

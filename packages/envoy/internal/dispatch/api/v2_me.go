@@ -100,12 +100,12 @@ type meV2 struct {
 	Cut            *string  `json:"cut"`
 	MemberKind     *string  `json:"member_kind" enum:"full,restricted"`
 	SignInRequired bool     `json:"sign_in_required"`
+	Admin          bool     `json:"admin"`
 }
 
 func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -114,7 +114,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
-		MemberKind: memberKindOf(viewer, resolved)}
+		MemberKind: memberKindOf(viewer, resolved), Admin: s.adminReaches(r, viewer, "")}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
@@ -130,7 +130,12 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
+	_, required, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me.SignInRequired = required
 	WriteJSON(w, http.StatusOK, me)
 }
 
@@ -818,14 +823,14 @@ func lockMarkThreads(
 		return nil, nil, err
 	}
 	if len(read.agentRoots) > 0 {
-		if _, err := tx.Exec(ctx, inboxDismissLockAgentRoots, read.agentRoots); err != nil {
-			return nil, nil, fmt.Errorf("lock the agent threads' roots: %w", err)
+		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
+			return nil, nil, err
 		}
 	}
 	var held markHeld
 	if len(read.threads) > 0 {
-		if _, err := tx.Exec(ctx, inboxReadLockThreads, login, read.threads); err != nil {
-			return nil, nil, fmt.Errorf("lock the caller's threads: %w", err)
+		if err := lockInboxThreads(ctx, tx, login, read.threads); err != nil {
+			return nil, nil, err
 		}
 		held = make(markHeld, len(read.threads))
 		for _, thread := range read.threads {

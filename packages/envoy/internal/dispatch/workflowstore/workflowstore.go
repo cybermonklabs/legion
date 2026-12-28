@@ -30,11 +30,11 @@
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
-// made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task, as one KindAttestation node.
-// Writes compare attempt first, then entry, and replace the fact only within that node's key
-// (PutAttestation). A read uses the registered plan of each generation to select the visible
-// evidence (IssueAttestations).
+// made it (Step.MadeBy), which tells the two apart.
+//
+// An attestation that names a pull request uses a distinct node kind so an older reader cannot
+// mistake it for an unnamed verdict. Per-run nodes keep each source's corrections and give the
+// verification writer a node change even when that source's newest attestation stays unchanged.
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -49,15 +49,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the three nodes this store writes, a step's run, a plan and an
-// attestation, and the kinds of the nodes their relations reach: the issue each is part of and the
-// handoff a run reported.
+// The workflow node kinds and the kinds their relations reach.
 const (
-	KindStep        = "step"
-	KindPlan        = "plan"
-	KindAttestation = "attestation"
-	KindIssue       = "issue"
-	KindHandoff     = "handoff"
+	KindStep                   = "step"
+	KindPlan                   = "plan"
+	KindAttestation            = "attestation"
+	KindPullRequestAttestation = "pull_request_attestation"
+	KindAttestationRun         = "attestation_run"
+	KindIssue                  = "issue"
+	KindHandoff                = "handoff"
 )
 
 // RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the
@@ -137,6 +137,7 @@ const (
 	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
+	AttributeStartOrdinal = "start_ordinal"
 	AttributeEndedAt      = "ended_at"
 	AttributeResult       = "result"
 	AttributeReturnedTo   = "returned_to"
@@ -164,9 +165,11 @@ const (
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject, which only the node holds.
+// but AttributeProject and AttributeStartOrdinal, which only the node holds.
 func RecordFields(set []string) []string {
-	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
+		return name == AttributeProject || name == AttributeStartOrdinal
+	})
 }
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
@@ -229,6 +232,7 @@ type Step struct {
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
+	StartOrdinal                                                                                         *int64
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -286,6 +290,7 @@ type StepWrite struct {
 	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
+	StartOrdinal                                                                              *int64
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of

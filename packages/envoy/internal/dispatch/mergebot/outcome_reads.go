@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 var errOutcomeReadBudget = errors.New("the outcome step's GitHub read budget is exhausted")

@@ -5,15 +5,16 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type startingGate struct {
-	name   string
-	logger *logging.Logger
-	mux    atomic.Pointer[http.ServeMux]
+	name     string
+	logger   *logging.Logger
+	mux      atomic.Pointer[http.ServeMux]
+	refusals *registrationRefusals
 }
 
 func newStartingGate(name string, logger *logging.Logger) *startingGate {
@@ -53,7 +54,7 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
 	} else {
-		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+		g.refusals.writeError(w, r, refusedNotReady, http.StatusServiceUnavailable, "service starting")
 	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)

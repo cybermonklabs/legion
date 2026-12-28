@@ -11,11 +11,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -487,7 +488,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 		if changed.RowsAffected() != oldSuggestions {
 			t.Fatalf("set %d swept suggestions to %s; want %d", changed.RowsAffected(), outcome, oldSuggestions)
 		}
-		if _, err := database.Pool.Exec(ctx, `vacuum analyze write_suggestions`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze write_suggestions`); err != nil {
 			t.Fatalf("vacuum write_suggestions: %v", err)
 		}
 		return measureTouchedPass(t, database.Pool, safe, source, target)

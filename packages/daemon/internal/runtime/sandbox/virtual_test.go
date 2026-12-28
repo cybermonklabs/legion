@@ -8,9 +8,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,12 +21,54 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+const (
+	goldenMetadataDenialLabel = "example.com/metadata"
+	testVirtualGitCache       = "https://git-cache.example.test"
+)
+
 func testVirtual() *Virtual {
-	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
+	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
 }
 
 func virtualSandbox(v *Virtual) SandboxConfig {
 	return SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM(), Virtual: v}
+}
+
+func TestVirtualAndCheckoutDisksInOneProject(t *testing.T) {
+	t.Parallel()
+	v := testVirtual()
+	v.Issues = []string{"LEGION-209"}
+	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM(), Virtual: v})
+	checkGolden(t, "root-microvm-kept", manifestOf(t, r, rootSpec(t)))
+
+	l := launchOf(t, r, childSpec(t))
+	s := r.sandboxManifest(l)
+	if len(s.Spec.VolumeClaimTemplates) != 0 {
+		t.Errorf("virtual Sandbox owns %+v, want no claim template", s.Spec.VolumeClaimTemplates)
+	}
+	pod := s.Spec.PodTemplate
+	if pod.Metadata.Labels[labelWorkspace] != workspaceVirtual {
+		t.Fatal("child pod is not virtual")
+	}
+	podDisk(t, pod.Spec)
+	i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == "vws-disk" })
+	if i < 0 || pod.Spec.Volumes[i].Ephemeral == nil || pod.Spec.Volumes[i].PersistentVolumeClaim != nil {
+		t.Fatal("the virtual workspace's block device is not an ephemeral pod volume")
+	}
+	withoutKeep := sandboxRuntime(t, virtualSandbox(v))
+	want := withoutKeep.sandboxManifest(launchOf(t, withoutKeep, childSpec(t))).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
+	if got := pod.Metadata.Annotations[podShapeAnnotation]; got != want {
+		t.Errorf("virtual pod recorded a different shape under keep_volume: got %s, want %s", got, want)
+	}
+	object, err := encodeSandbox(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disks := goldenOptions().IssueDisks()
+	disks.Sandbox = r.sandboxConfig
+	if refused, replacement := treeVolumeLayout(*object, issuePod{}, testProject, disks); refused != "" || replacement != "" {
+		t.Errorf("the census says the virtual Sandbox is refused (%q) or needs replacement (%q)", refused, replacement)
+	}
 }
 
 const virtualWorkspace = "/vws/workspaces/sjawhar/legion-smoke/legion-208"
@@ -39,7 +84,7 @@ func TestVirtualPodShape(t *testing.T) {
 		t.Errorf("the template's %s label = %q, want virtual", labelWorkspace, got)
 	}
 	pod := template.Spec
-	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
+	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels[goldenMetadataDenialLabel] != "denied" {
 		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
 	}
 	if got, present := template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; present {
@@ -58,7 +103,7 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 	vws := pod.InitContainers[0]
 	wantCommand := []string{"/opt/lattice/bin/vwsd", "pod", "--device", "/dev/vws-disk", "--run", "/vws/run", "--owner", "1000:1000",
-		"--git-cache", "https://git-cache-serving.git-cache.svc.cluster.local", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
+		"--git-cache", "https://git-cache.example.test", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
 		"--git-token-file", ProvisionDir + "/LEGION_PROVISION_TOKEN", "--repo", "sjawhar/legion-smoke"}
 	if !slices.Equal(vws.Command, wantCommand) {
 		t.Errorf("vws runs %q, want %q", vws.Command, wantCommand)
@@ -93,7 +138,7 @@ func TestVirtualPodShape(t *testing.T) {
 	for _, e := range init.Env {
 		initEnv[e.Name] = e.Value
 	}
-	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke" {
+	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache.example.test/sjawhar/legion-smoke" {
 		t.Errorf("workspace-init is told %s %q, want the repository's address on the git cache", workspace.GitCacheURLVariable, got)
 	}
 	if got := initEnv[workspace.GitCacheCAFileVariable]; got != ProvisionDir+"/LEGION_GIT_CACHE_CA" {
@@ -161,7 +206,7 @@ func TestVirtualPodShape(t *testing.T) {
 
 func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	t.Parallel()
-	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
+	for _, base := range []string{testVirtualGitCache, "https://git-cache.example:8443/mirror"} {
 		v := testVirtual()
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
@@ -194,7 +239,7 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
 	virtual := launchOf(t, r, rootSpec(t))
-	if virtual.gitCacheURL != DefaultGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
+	if virtual.gitCacheURL != testVirtualGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
 		t.Errorf("a virtual pod's launch reads the git cache %q and the repository cache %q, want the git cache alone", virtual.gitCacheURL, virtual.cacheURL)
 	}
 	checkout := launchOf(t, sandboxRuntime(t, virtualSandbox(nil)), rootSpec(t))
@@ -208,13 +253,16 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 
 func TestCheckoutPodUnchanged(t *testing.T) {
 	t.Parallel()
-	others := &Virtual{Issues: []string{"LEGION-209"}, Repositories: []string{"sjawhar/other"}, DiskSize: resource.MustParse("64Gi")}
+	others := testVirtual()
+	others.Issues, others.Repositories = []string{"LEGION-209"}, []string{"sjawhar/other"}
 	r := sandboxRuntime(t, virtualSandbox(others))
 	checkGolden(t, "root-microvm", manifestOf(t, r, rootSpec(t)))
 	gvisor := sandboxRuntime(t, SandboxConfig{CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM(), Virtual: others})
 	checkGolden(t, "root", manifestOf(t, gvisor, rootSpec(t)))
 
-	named := sandboxRuntime(t, virtualSandbox(&Virtual{Repositories: []string{"SJAWHAR/Legion-Smoke"}, DiskSize: resource.MustParse("64Gi")}))
+	other := testVirtual()
+	other.Issues, other.Repositories = nil, []string{"SJAWHAR/Legion-Smoke"}
+	named := sandboxRuntime(t, virtualSandbox(other))
 	want, err := os.ReadFile(filepath.Join("testdata", "golden", "root-microvm.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +284,7 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 		"a gVisor project":                   {SandboxConfig{MicroVM: testMicroVM(), Virtual: block}, false},
 		"a canary moved into gVisor":         {SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: block}, false},
 		"a microVM project with no block":    {SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, false},
-		"a microVM project naming the other": {virtualSandbox(&Virtual{Issues: []string{"LEGION-209"}, DiskSize: block.DiskSize}), false},
+		"a microVM project naming the other": {virtualSandbox(&Virtual{Issues: []string{"LEGION-209"}, DiskSize: block.DiskSize, MetadataDenialLabel: goldenMetadataDenialLabel}), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -254,6 +302,58 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 	}
 }
 
+func TestOnlyCheckoutIssuePodsWaitForTheRepositoryCache(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Sandbox = virtualSandbox(testVirtual())
+	}))
+	repo := rootSpec(t).Repository
+	const checkout = "LEGION-209"
+	if err := g.r.IssueRepositoryCacheWait(testTree, repo); err != nil {
+		t.Fatalf("virtual workspace %s waits for the repository cache it does not use: %v", testTree, err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its missing repository cache", checkout)
+	}
+	if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, repo)
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its unready repository cache", checkout)
+	}
+	cache := CacheSandboxName(testProject, repo)
+	g.update(g.pod(cache), readyCacheSince(*g.now.Load()))
+	g.eventually("a checkout workspace's cache is ready for pod replacement", func() bool {
+		return g.r.IssueRepositoryCacheWait(checkout, repo) == nil
+	})
+
+	object, err := g.r.storedObject(cache)
+	if err != nil || object == nil {
+		t.Fatalf("read the ready cache's Sandbox: %v, %v", object, err)
+	}
+	suspended := object.DeepCopy()
+	if err := unstructured.SetNestedField(suspended.Object, modeSuspended, "spec", "operatingMode"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.sandboxes.GetStore().Update(suspended); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a suspended Sandbox")
+	}
+
+	deleting := object.DeepCopy()
+	at := metav1.NewTime(*g.now.Load())
+	deleting.SetDeletionTimestamp(&at)
+	if err := g.r.sandboxes.GetStore().Update(deleting); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a deleting Sandbox")
+	}
+}
+
 func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -267,6 +367,37 @@ func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 	}
 }
 
+func TestVirtualRuntimeRefusesMissingMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Sandbox = virtualSandbox(&Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi")})
+	for _, label := range []string{"", " ", "unqualified", "legion.dev/sandbox"} {
+		opts.Sandbox.Virtual.MetadataDenialLabel = label
+		if _, err := configure(opts); err == nil || !strings.Contains(err.Error(), MetadataDenialLabelVariable) {
+			t.Errorf("metadata denial label %q: configure = %v", label, err)
+		}
+	}
+}
+
+func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
+	t.Parallel()
+	v := testVirtual()
+	v.MetadataDenialLabel = "example.org/metadata"
+	r := sandboxRuntime(t, virtualSandbox(v))
+	l := launchOf(t, r, rootSpec(t))
+	s := r.sandboxManifest(l)
+	if got := s.Spec.PodTemplate.Metadata.Labels["example.org/metadata"]; got != "denied" {
+		t.Fatalf("deployment label = %q, want denied", got)
+	}
+	if _, exists := s.Spec.PodTemplate.Metadata.Labels[goldenMetadataDenialLabel]; exists {
+		t.Fatal("virtual pod carries the label of another deployment")
+	}
+	delete(s.Spec.PodTemplate.Metadata.Labels, "example.org/metadata")
+	if drift := r.shapeDrift(&s, l.shapeKey()); len(drift) == 0 {
+		t.Error("previous virtual pod missing the deployment label was not marked for replacement")
+	}
+}
+
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
 	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
@@ -275,23 +406,37 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		before, after *Virtual
+		keep          bool
 		kept, next    string
+		nextKept      bool
 	}{
-		"a checkout pod kept after the issue became virtual": {nil, testVirtual(), checkout, virtualWorkspace},
-		"a virtual pod kept after the issue left the block":  {testVirtual(), nil, virtualWorkspace, checkout},
+		"a checkout pod kept after the issue became virtual":   {nil, testVirtual(), false, checkout, virtualWorkspace, false},
+		"a virtual pod kept after the issue left the block":    {testVirtual(), nil, false, virtualWorkspace, checkout, false},
+		"a checkout survives while its issue is selected":      {nil, testVirtual(), true, checkout, checkout, true},
+		"a virtual pod needs no kept volume until replacement": {testVirtual(), nil, true, virtualWorkspace, checkout, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			block := func(v *Virtual) func(*Options) {
 				return func(o *Options) {
 					o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: v}
+					o.Sandbox.MicroVM.KeepVolume = tc.keep
 				}
 			}
 			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
 			g := newRig(t, []k8sruntime.Object{ca}, withOptions(block(tc.before)))
 			testerLoc := g.spawn(workerSpec(t))
+			before := g.sandbox(testerLoc.Sandbox.Name)
+			kept := tc.keep && tc.before == nil
+			since := before.CreationTimestamp.Add(time.Second)
 			r2 := secondRuntime(t, g, block(tc.after))()
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			if got := driftOf(t, g, r2, testerLoc); len(got) != 0 {
+				t.Errorf("the selector alone caused pod drift: %v", got)
+			}
+			if got := r2.IssueKeepsVolume(testTree, since); got != kept {
+				t.Errorf("IssueKeepsVolume after changing the selector = %t, want %t", got, kept)
+			}
 			reviewerLoc := g.spawn(reviewer)
 			if reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
 				t.Fatalf("the reviewer's launch replaced the pod %s, so it shows nothing of a kept pod", testerLoc.Sandbox.PodUID)
@@ -316,8 +461,22 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			if got := startEnv(lastStart(t, g, otherToken))["LEGION_WORKSPACE"]; got != tc.next {
 				t.Errorf("the reviewer in the issue's next pod is told LEGION_WORKSPACE %q, want %s", got, tc.next)
 			}
-			if actual, err := r2.VirtualWorkspaceOf(next); err != nil || actual != (tc.after != nil) {
-				t.Errorf("next pod virtual = %t, %v; want %t", actual, err, tc.after != nil)
+			wantVirtual := tc.next == virtualWorkspace
+			if actual, err := r2.VirtualWorkspaceOf(next); err != nil || actual != wantVirtual {
+				t.Errorf("next pod virtual = %t, %v; want %t", actual, err, wantVirtual)
+			}
+			after := g.sandbox(next.Sandbox.Name)
+			if got := ownsKeptVolume(after); got != tc.nextKept {
+				t.Errorf("the next pod's Sandbox owns a kept volume = %t, want %t", got, tc.nextKept)
+			}
+			if kept && (after.UID != before.UID || !slices.EqualFunc(after.Spec.VolumeClaimTemplates, before.Spec.VolumeClaimTemplates, sameClaimTemplate)) {
+				t.Fatalf("selecting virtual changed the Sandbox or its kept claim template: %s -> %s", before.UID, after.UID)
+			}
+			if tc.nextKept {
+				disk := podDiskSource(t, g.pod(next.Sandbox.Name).Spec)
+				if disk.PersistentVolumeClaim == nil || disk.PersistentVolumeClaim.ClaimName != IssueClaimName(otherToken) {
+					t.Errorf("next pod's issue disk = %+v, want claim %s", disk, IssueClaimName(otherToken))
+				}
 			}
 			if _, err := r2.VirtualWorkspaceOf(reviewerLoc); err == nil {
 				t.Error("a locator for the replaced pod was accepted")

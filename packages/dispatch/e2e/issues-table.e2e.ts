@@ -314,7 +314,12 @@ test("merging an epic moves open descendants through closed intermediates and pr
       .getByRole("dialog", { name: "Merge this epic?" })
       .getByRole("button", { name: "Merge", exact: true })
       .click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     expect((await getIssue(open.key)).parent).toBe(target.key);
     expect((await getIssue(grandchild.key)).parent).toBe(target.key);
     const closedAfter = await getIssue(closed.key);
@@ -938,11 +943,15 @@ test("a live insertion above a vertically and horizontally scrolled reader keeps
     const original = await scroller.elementHandle();
     const ancestorRequested = Promise.withResolvers<void>();
     const ancestorReady = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      ancestorRequested.resolve();
-      await ancestorReady.promise;
-      await route.continue();
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        ancestorRequested.resolve();
+        await ancestorReady.promise;
+        await route.continue();
+      }
+    );
     await scroller.evaluate((element) => {
       element.scrollTop = 1600;
       element.scrollLeft = 600;
@@ -1487,10 +1496,14 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
     const page = await context.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
     let attempts = 0;
-    await page.route(`**/api/v1/issues/${parent.key}`, async (route) => {
-      attempts++;
-      await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${parent.key}`,
+      async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        attempts++;
+        await route.fulfill({ status: 503, json: { error: "Ancestor unavailable" } });
+      }
+    );
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("alert")).toContainText("Could not load 1 ancestor");
     expect(attempts).toBe(3);
@@ -1716,7 +1729,10 @@ test("reload mid merge moves current open descendants then records one reason an
       .getByRole("button", { name: "Merge", exact: true })
       .click();
     await expect
-      .poll(() => getIssue(completedChild.key).then((issue) => issue.parent))
+      .poll(() => getIssue(completedChild.key).then((issue) => issue.parent), {
+        message: `the merge into ${target.key} did not move ${completedChild.key} there`,
+        timeout: 0,
+      })
       .toBe(target.key);
     mode = "refuse";
     await page.reload();
@@ -1729,9 +1745,15 @@ test("reload mid merge moves current open descendants then records one reason an
       parent: bridge.key,
       title: "New descendant created during interruption",
     });
+    await expect(page.getByRole("region", { name: "Pending changes" })).toContainText("Not saved");
     mode = "through";
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `Finish of the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     for (const child of [pendingChild, completedChild, added])
       expect((await getIssue(child.key)).parent).toBe(target.key);
     expect((await getIssue(bridge.key)).parent).toBe(source.key);
@@ -1739,6 +1761,12 @@ test("reload mid merge moves current open descendants then records one reason an
       expect.stringContaining(`Merged into ${target.key}`),
     ]);
     expect(distinctKeys(completed)).toEqual([expect.any(String)]);
+    await expect(
+      page
+        .getByRole("region", { name: "Project issues", exact: true })
+        .getByText("Finished the interrupted action."),
+      "the page did not say that it finished the interrupted merge"
+    ).toBeVisible({ timeout: 0 });
     await expect(interrupted).toHaveCount(0);
     await page.reload();
     await expect(interrupted).toHaveCount(0);
@@ -1806,7 +1834,12 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
     await expect(asked).toContainText(target.key);
     await expect(asked).toContainText("closes as done");
     await asked.getByRole("button", { name: "Merge", exact: true }).click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     expect((await getIssue(child.key)).parent).toBe(target.key);
   } finally {
     await context.close();

@@ -19,6 +19,9 @@
       },
       "type": "array"
     },
+    "artifact_count": {
+      "type": "integer"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactWithTrees"

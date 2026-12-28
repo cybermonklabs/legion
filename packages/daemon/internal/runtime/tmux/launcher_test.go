@@ -38,7 +38,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 		if !slices.Equal(pairs, wantPairs) {
 			t.Errorf("Launch(resume %q) carries the pairs %q, want %q", resume, pairs, wantPairs)
 		}
-		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, promptFile); inner != want {
+		if want := innerCommand(prefix, "/opt/oh-my-pi/18.0.3/omp", runtime.SpawnSpec{ResumeSessionFile: resume}, "", promptFile); inner != want {
 			t.Errorf("Launch(resume %q) = %q, want %q", resume, inner, want)
 		}
 	}
@@ -226,8 +226,8 @@ func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {
 		t.Errorf("New with no launcher = %v", err)
 	}
-	opts.Launchers = map[runtime.Backend]Launcher{"codex": NewOmpLauncher(nil, "omp")}
-	if _, err := New(opts); err == nil || err.Error() != `tmux runtime: a launcher for "codex", which the tmux runtime does not launch` {
+	opts.Launchers = map[runtime.Backend]Launcher{"no-such-backend": NewOmpLauncher(nil, "omp")}
+	if _, err := New(opts); err == nil || err.Error() != `tmux runtime: a launcher for "no-such-backend", which the tmux runtime does not launch` {
 		t.Errorf("New with an unknown backend's launcher = %v", err)
 	}
 }

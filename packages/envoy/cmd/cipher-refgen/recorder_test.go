@@ -23,6 +23,8 @@ func writePageRefusal(w http.ResponseWriter, status int, code, msg, approveURL s
 
 func writeHoldRefusal(w http.ResponseWriter, status int, code, msg string) { writeJSON(w, status) }
 
+func writeHoldNoRow(w http.ResponseWriter, status int, code, msg string, holdRead bool) { writeJSON(w, status) }
+
 func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) { writeJSON(w, status) }
 
 func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }
@@ -60,11 +62,15 @@ type Server struct{}
 
 type statusWriter struct{ http.ResponseWriter }
 
+type plainWriter struct{ http.ResponseWriter }
+
 type answerWriter struct{ http.ResponseWriter }
 
 func (s *Server) refuse(w http.ResponseWriter, status int) { http.Error(w, "refused", status) }
 
 func (w *statusWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
+
+func (w plainWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
 
 func (w *answerWriter) WriteHeader(status int) { w.ResponseWriter.WriteHeader(status) }
 

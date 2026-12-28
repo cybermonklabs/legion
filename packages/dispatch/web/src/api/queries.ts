@@ -2,7 +2,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -14,6 +13,7 @@ import type { AdvancesListing, IssueListing } from "../features/project/issues-t
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
+  ApiError,
   api,
   isFinalGitHubProxyError,
   REFERENCE_TARGETS_MAX,
@@ -22,10 +22,9 @@ import {
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
+import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -41,6 +40,51 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+export const goingCapabilityQuery = () =>
+  queryOptions({
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
+  });
+
+const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
+const inboxRowTimes = new WeakMap<InboxRow, number>();
+
+export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
+  return inboxRowTimes.get(row);
+}
+
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  const answeredAt = inboxAnswerTimes.get(incoming);
+  if (previous === undefined) {
+    if (answeredAt !== undefined) {
+      for (const row of incoming) {
+        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
+      }
+    }
+    return incoming;
+  }
+  if (previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    if (shared !== before) {
+      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
+      if (time !== undefined) inboxRowTimes.set(shared, time);
+    }
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
+
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -49,11 +93,16 @@ export const inboxQuery = () =>
       let asks: InboxRow[] | undefined;
       try {
         asks = await api.getInbox();
+        inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
+    refetchOnWindowFocus: false,
+    meta: { refreshAfterSettle: true },
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 export const userStateQuery = () =>
@@ -76,27 +125,56 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-export const issueQuery = (key: string | undefined) =>
+export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
-    queryKey: ["issue", key],
+    queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      return api.getIssue(key, {
+        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
+        referenced_by_count: "none",
+      });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
-export const issueCoverageQuery = (key: string) =>
+export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
-    queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryKey: ["artifacts", key],
+    queryFn: () => {
+      if (key === undefined) throw new Error("An artifact list needs the issue's key.");
+      return api.listArtifacts(key, { versions: "latest" });
+    },
+  });
+
+export const issueCoverageQuery = (key: string, trees = true) =>
+  queryOptions({
+    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
+    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+export const standingResultsQuery = (key: string, trees: boolean) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "standing", trees],
+    queryFn: () =>
+      api.getIssueResults(
+        key,
+        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
+        trees
+      ),
+  });
+
+export const checkHistoryQuery = (key: string, check: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "check", check],
+    queryFn: () => api.getIssueResults(key, { check }),
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
@@ -114,11 +192,23 @@ export const issueStepsQuery = (key: string) =>
     queryFn: () => api.listSteps(key),
   });
 
+export const issueCommentsKey = (key: string) => ["comments", key] as const;
+
 export const issueAsksQuery = (key: string) =>
   queryOptions({
     queryKey: ["asks", key],
     queryFn: () => api.listIssueAsks(key, "all"),
   });
+
+export const issueOpenAsksQuery = (key: string) => ({
+  queryKey: ["asks", key, "open"],
+  queryFn: () => api.listIssueAsks(key, "open"),
+});
+
+export const issueDocumentAsksQuery = (key: string, document: string) => ({
+  queryKey: ["asks", key, "document", document, "include-open"],
+  queryFn: () => api.listIssueAsks(key, "all", document, true),
+});
 
 export const handoffsQuery = (key: string) =>
   queryOptions({
@@ -247,6 +337,13 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+  queryOptions({
+    enabled: messageId !== undefined,
+    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
+    queryFn: () => api.getMessageThread(messageId ?? ""),
+  });
+
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],
@@ -257,6 +354,26 @@ export const projectsQuery = () =>
   queryOptions({
     queryKey: ["projects"],
     queryFn: () => api.listProjects(),
+  });
+
+export const projectAccessQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-access", project],
+    queryFn: () => api.getProjectAccess(project),
+  });
+
+export const membersQuery = (limit: number, offset = 0) =>
+  queryOptions({
+    queryKey: ["members", limit, offset],
+    queryFn: () => api.listMembers({ limit, offset }),
+    retry: (count, error) =>
+      !(error instanceof ApiError && error.status === 403) && queryRetry(count, error),
+  });
+
+export const meQuery = () =>
+  queryOptions({
+    queryKey: ["me"],
+    queryFn: () => api.getMe(),
   });
 
 export const newIssueSettingsQuery = () =>
@@ -284,35 +401,16 @@ export const projectArchitectureSourcesQuery = (project: string) =>
     queryFn: () => api.listProjectArchitectureSources(project),
   });
 
-const PROJECT_FLOW_POLL_MS = 60_000;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "delivery", window],
-    queryFn: () => {
-      if ("from" in window) return api.getProjectDelivery(project, window);
-      const to = Date.now();
-      return api.getProjectDelivery(project, {
-        from: new Date(to - window.preset * DAY_MS).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-    },
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
-export const projectPipelineQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "pipeline"],
-    queryFn: () => api.getProjectPipeline(project),
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
 export const projectDefaultAssigneesQuery = () =>
   queryOptions({
     queryKey: ["project-default-assignees"],
     queryFn: () => api.listProjectDefaultAssignees(),
+  });
+
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
   });
 
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
@@ -342,7 +440,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+export function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
   if (!anyPendingMutation(client, filters)) {
@@ -443,7 +541,6 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
   readonly legion_issue: LegionIssueResponse;
 }
 
@@ -457,20 +554,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
 
 export const deliverySettingsQuery = () =>
   queryOptions({

@@ -282,6 +282,46 @@ func TestServiceAccountBindingSettingIsRead(t *testing.T) {
 	}
 }
 
+func TestGoogleMintSourceRequiresADeployedTarget(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "OTHER=other-target@example-project.iam.gserviceaccount.com"
+	e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = "MISSING=" + source
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "MISSING has no target") {
+		t.Fatalf("config for an unbound mint source: %v; want a refusal before the broker starts", err)
+	}
+}
+
+func TestGoogleMintSourceConfiguration(t *testing.T) {
+	const source = "broker-source@example-project.iam.gserviceaccount.com"
+	const target = "target-reader@example-project.iam.gserviceaccount.com"
+	e := validEnv()
+	e["BROKER_SERVICE_ACCOUNT_SECRETS"] = "READER=" + target
+	for _, tc := range []struct {
+		setting string
+		wantErr string
+		want    string
+	}{
+		{setting: ""},
+		{setting: "READER=" + source, want: source},
+		{setting: "READER=" + target, wantErr: "its own target"},
+		{setting: "READER=service-123456789012@gcp-sa-example.iam.gserviceaccount.com", wantErr: "Google-managed service agent"},
+		{setting: "READER=" + source + " READER=" + source, wantErr: "names the secret READER twice"},
+	} {
+		e["BROKER_SERVICE_ACCOUNT_MINT_SOURCES"] = tc.setting
+		cfg, err := Load(env(e))
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Load with mint source %q = %v, want %q", tc.setting, err, tc.wantErr)
+			}
+			continue
+		}
+		if got := cfg.GoogleMintSources["READER"]; err != nil || got != tc.want {
+			t.Errorf("Load with mint source %q = %q, %v; want %q", tc.setting, got, err, tc.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestKMSAppBindingSettingIsRead(t *testing.T) {
 	const version = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/legion/cryptoKeyVersions/1"
@@ -641,6 +681,35 @@ func TestLoadReadsTheTestSecond(t *testing.T) {
 	e["BROKER_LEASE_TEST_SECONDS"] = "30"
 	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") || !strings.Contains(err.Error(), "removed") || !strings.Contains(err.Error(), "BROKER_TEST_SECOND") {
 		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30) = %v, want removed refusal naming BROKER_LEASE_TEST_SECONDS and BROKER_TEST_SECOND", err)
+	}
+}
+
+func TestLoadReadsTheTestGiveUp(t *testing.T) {
+	t.Parallel()
+	if cfg, err := Load(env(validEnv())); err != nil || !cfg.TestGiveUp.IsZero() {
+		t.Fatalf("Load with BROKER_TEST_GIVE_UP unset = (TestGiveUp %q, %v), want the zero deadline and nil", cfg.TestGiveUp, err)
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if cfg, err := Load(env(e)); err != nil || cfg.TestGiveUp.String() != raw {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: got (TestGiveUp %q, %v), want (%q, nil)", raw, cfg.TestGiveUp, err, raw)
+		}
+	}
+	for _, bad := range []string{" ", "tomorrow", "12s", "2026-12-23 12:00:00"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: err = %v, want a refusal naming BROKER_TEST_GIVE_UP", bad, err)
+		}
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["KUBERNETES_SERVICE_HOST"] = "34.118.224.1"
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q in a cluster: err = %v, want a refusal naming BROKER_TEST_GIVE_UP and KUBERNETES_SERVICE_HOST", raw, err)
+		}
 	}
 }
 
@@ -1297,6 +1366,59 @@ func TestAPrivateUpstreamNeedsOneBindingEntry(t *testing.T) {
 	}
 }
 
+func TestRestrictedWorkerServicesRequireOneListedRegistrar(t *testing.T) {
+	const target = "system:serviceaccount:remote-work:review-worker"
+	const launcher = "system:serviceaccount:source-work:review-launcher"
+	const other = "system:serviceaccount:source-work:other-launcher"
+	const binding = "example-service=" + target
+	const workerEntry = target + "=EXAMPLE=ada@example.test"
+	const separateRegistration = "example-service=system:serviceaccount:source-work:other-worker"
+	const restricted = "BROKER_RESTRICTED_POD_SERVICES"
+	for _, tt := range []struct {
+		name, restricted, pairs, services, exchangeEntry, exchangeIssuers, wantIssuer, wantSetting, want string
+	}{
+		{"exact", binding + "=" + launcher, "", separateRegistration, workerEntry + "==second", "first,second", "second", "", ""},
+		{"omitted issuer defaults to first OIDC issuer", binding + "=" + launcher, "", separateRegistration, workerEntry, "second,first", "first", "", ""},
+		{"first OIDC issuer not allowed by exchange", binding + "=" + launcher, "", separateRegistration, workerEntry, "second", "", "BROKER_EXCHANGE_ACCOUNTS", "it takes the first issuer of BROKER_K8S_OIDC_ISSUER"},
+		{"login service without registration", binding + "=" + launcher, "", "", workerEntry + "==second", "first,second", "", restricted, "must name an existing service"},
+		{"no registrar", binding, "", separateRegistration, workerEntry + "==second", "first,second", "", restricted, "service=pod account=registrar account"},
+		{"second registrar", binding + "=" + launcher + " " + binding + "=" + other, "", separateRegistration, workerEntry + "==second", "first,second", "", restricted, "twice"},
+		{"legacy registration", binding + "=" + launcher, other + "=" + target, separateRegistration, workerEntry + "==second", "first,second", "", restricted, "BROKER_POD_REGISTRARS"},
+		{"broad binding", binding + "=" + launcher, "", separateRegistration + " " + binding, workerEntry + "==second", "first,second", "", restricted, "BROKER_SERVICES"},
+		{"no worker exchange entry", binding + "=" + launcher, "", separateRegistration, "", "first,second", "", restricted, "exactly one pod issuer"},
+		{"two issuers", binding + "=" + launcher, "", separateRegistration, workerEntry + "==first,second", "first,second", "", restricted, "exactly one pod issuer"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_K8S_OIDC_ISSUER"] = "first=https://first.example.test,second=https://second.example.test"
+			e["BROKER_K8S_OIDC_AUDIENCE"] = "pods"
+			e["BROKER_EXCHANGE_K8S_ISSUER"] = tt.exchangeIssuers
+			e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "exchange"
+			e["BROKER_EXCHANGE_ACCOUNTS"] = strings.TrimSpace("system:serviceaccount:source-work:other-worker=EXAMPLE=ada@example.test==second " + tt.exchangeEntry)
+			e["BROKER_SERVICE_LOGINS"] = "example-service=" + launcher + "=first example-service=" + other + "=first"
+			e["BROKER_RESTRICTED_POD_SERVICES"] = tt.restricted
+			e["BROKER_POD_REGISTRARS"] = tt.pairs
+			e["BROKER_SERVICES"] = tt.services
+			cfg, err := Load(env(e))
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantSetting) || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("config error = %v, want %s and %s", err, tt.wantSetting, tt.want)
+				}
+				return
+			}
+			if err != nil || cfg.ServicesByAccount[target] != "example-service" || cfg.PodEnrollmentRegistrars[target] != launcher ||
+				!cfg.PodRegistrars.Lists(launcher, target) {
+				t.Fatalf("restricted config = %v, %v; error %v", cfg.ServicesByAccount, cfg.PodEnrollmentRegistrars, err)
+			}
+			accounts := podsOf(cfg).Accounts
+			i := slices.IndexFunc(accounts, func(a kubernetes.AccountEntry) bool { return a.Account == target })
+			if i < 0 || !slices.Equal(accounts[i].Issuers, []string{tt.wantIssuer}) {
+				t.Errorf("worker exchange entries = %v, want %s mapped only to %q", accounts, target, tt.wantIssuer)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestLoadReadsTheRegisteredServices(t *testing.T) {
 	cfg, err := Load(env(validEnv()))
@@ -1483,7 +1605,7 @@ func TestVMServicesNeedTheGoogleAudience(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
-	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller: a google: entry in BROKER_API_ACCOUNTS, a VM service in BROKER_VM_SERVICES or a google: edge-listener entry in BROKER_NATS_SERVICES"
+	const noGoogleCaller = "BROKER_GOOGLE_OIDC_AUDIENCE needs a Google caller"
 	for _, row := range []struct {
 		name                                string
 		api, kubernetes, audience, services bool
@@ -1746,18 +1868,6 @@ func TestTheEnrollersSettingIsRead(t *testing.T) {
 	}
 }
 
-// TestRegistrarSettings pins BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE. Unset,
-// the broker loads with no entry and no audience, a registration route that admits nothing. Each
-// malformed entry of the list — one without exactly one "=", an account that is no ServiceAccount
-// subject (a google: one included), a namespace's default account on either side — and a pair
-// given twice are refused naming the setting and the entry, and the list is refused with no
-// cluster issuer. The audience is refused naming it and the other setting when it equals an
-// audience the broker's own BROKER_K8S_OIDC_AUDIENCE lists, the first or a later one, the token
-// exchange's or the NATS auth service's, each set beside it, and refused with no cluster issuer.
-// A registrar with two pod accounts, a pod account with two registrars and an account paired
-// with itself load as exactly those pairs beside an audience of its own, with no
-// BROKER_SERVICE_LOGINS at all: a registrar the logins do not list is not refused, since it can
-// register nothing and the boot names it instead.
 // If this test fails because it is brittle, delete it.
 func TestRegistrarSettings(t *testing.T) {
 	const (
@@ -1771,6 +1881,7 @@ func TestRegistrarSettings(t *testing.T) {
 		e := withK8sIssuer()
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
 		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
 		maps.Copy(e, set)
@@ -1900,12 +2011,14 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 		return e
 	}
 	natsAudience := map[string]string{
-		"BROKER_NATS_URLS":             "nats://hub-a:4222, nats://hub-b:4222",
-		"BROKER_NATS_SEED_FILE":        user,
-		"BROKER_NATS_ISSUER_SEED_FILE": account,
-		"BROKER_NATS_XKEY_SEED_FILE":   curve,
-		"BROKER_NATS_SERVICES":         "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener",
-		"BROKER_NATS_K8S_AUDIENCE":     "example-envoy-nats",
+		"BROKER_NATS_URLS":                 "nats://hub-a:4222, nats://hub-b:4222",
+		"BROKER_NATS_LEGION_PROJECTS":      "FIXTURE",
+		"BROKER_NATS_LISTENER_MACHINE_IDS": "dev-stack",
+		"BROKER_NATS_SEED_FILE":            user,
+		"BROKER_NATS_ISSUER_SEED_FILE":     account,
+		"BROKER_NATS_XKEY_SEED_FILE":       curve,
+		"BROKER_NATS_SERVICES":             "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener",
+		"BROKER_NATS_K8S_AUDIENCE":         "example-envoy-nats",
 	}
 	everyOther := maps.Clone(natsAudience)
 	everyOther["BROKER_EXCHANGE_K8S_AUDIENCE"] = "example-exchange"
@@ -2001,6 +2114,7 @@ func TestLoadRefusesTheIssuerAsAudience(t *testing.T) {
 		e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets " + issuer + "/broker"
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = issuer + "/exchange"
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
 		e["BROKER_NATS_K8S_AUDIENCE"] = issuer + "/nats"
 		e["BROKER_POD_REGISTRATION_AUDIENCE"] = issuer + "/registration"
@@ -2131,7 +2245,43 @@ func TestSessionAccountPairsRefuseABadEntry(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+func TestPaneRegistrarsAreRead(t *testing.T) {
+	for _, value := range []string{"", " \t\n "} {
+		e := validEnv()
+		e["BROKER_PANE_REGISTRARS"] = value
+		cfg, err := Load(env(e))
+		if err != nil || cfg.PaneRegistrars != nil {
+			t.Errorf("Load(BROKER_PANE_REGISTRARS=%q) = %v, %v; want no refusal and no registrar", value, cfg.PaneRegistrars, err)
+		}
+	}
+	account := func(subject string) identity.Account {
+		t.Helper()
+		read, err := ParseAccount("BROKER_PANE_REGISTRARS", subject, subject)
+		if err != nil {
+			t.Fatalf("ParseAccount(%s): %v", subject, err)
+		}
+		return read
+	}
+	want := []identity.Account{account(sharedWorkerAccount), account(projectWorkerAccount)}
+
+	e := validEnv()
+	e["BROKER_PANE_REGISTRARS"] = " " + sharedWorkerAccount + "\n" + projectWorkerAccount + "\t" + sharedWorkerAccount + " "
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatalf("Load(an account given twice) = %v, want no refusal: the account is listed once", err)
+	}
+	if !slices.Equal(cfg.PaneRegistrars, want) {
+		t.Errorf("PaneRegistrars with an account given twice = %v, want %v, each account once in the order given", cfg.PaneRegistrars, want)
+	}
+
+	const malformed = "example-daemon"
+	e = validEnv()
+	e["BROKER_PANE_REGISTRARS"] = sharedWorkerAccount + " " + malformed + " " + projectWorkerAccount
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PANE_REGISTRARS") || !strings.Contains(err.Error(), malformed) {
+		t.Errorf("Load(BROKER_PANE_REGISTRARS naming %q) = %v, want a refusal naming the setting and the entry", malformed, err)
+	}
+}
+
 func TestLoadRefusesTheRulesFileVariables(t *testing.T) {
 	for name, value := range map[string]string{
 		"BROKER_RULES_FILE":           "/r.yaml",
@@ -2929,6 +3079,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 	natsGoogleOnly := func() map[string]string {
 		e := validEnv()
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"] = natsUser
 		e["BROKER_NATS_ISSUER_SEED_FILE"] = natsAccount
 		e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
@@ -3745,7 +3896,7 @@ func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
 		delete(e, name)
 	}
 	e["BROKER_SIGNIN"] = "off"
-	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE) or BROKER_SIGNIN"
+	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE) or BROKER_SIGNIN"
 	if _, err := Load(env(e)); err == nil || err.Error() != want {
 		t.Fatalf("Load(BROKER_SIGNIN=off beside the judge) = %v, want %q", err, want)
 	}
@@ -3805,9 +3956,69 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
+func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
+	t.Parallel()
+	e := signInOffEnv()
+	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.example"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JudgeModelURL != "" || cfg.JudgeDispatchURL != "https://dispatch.example" {
+		t.Fatalf("got judge model URL %q and Dispatch URL %q; want Dispatch without a model", cfg.JudgeModelURL, cfg.JudgeDispatchURL)
+	}
+}
+
+func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
+	t.Parallel()
+	const check = "EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
+	for _, tc := range []struct {
+		name, access, check string
+		wantError           bool
+	}{
+		{"different URL while enabled", "https://access.example", check, true},
+		{"same URL while enabled", "https://judge.example/", check, false},
+		{"different URL while disabled", "https://access.example", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_JUDGE_DISPATCH_URL"] = "https://judge.example"
+			e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+			e["BROKER_PROJECT_ACCESS_URL"] = tc.access
+			e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+			e["BROKER_JUDGE_DISPATCH_CHECK"] = tc.check
+			_, err := Load(env(e))
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL") {
+					t.Fatalf("Load returned %v; want the diagnostic to refuse differing URLs before startup", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesMalformedJudgeDispatchCheck(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"EX-42", "EX-42,fixture", "EX-42,00000000-0000-0000-0000-000000000000",
+		"ex-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", "EX-42,0CA0C519-0940-43A0-8D2D-EA8E99A2A34A",
+		"EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a,extra",
+	} {
+		e := judgeEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = e["BROKER_JUDGE_DISPATCH_URL"]
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+		e["BROKER_JUDGE_DISPATCH_CHECK"] = input
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID") {
+			t.Errorf("Load with startup check %q returned %v; want a format refusal", input, err)
+		}
+	}
+}
+
 var judgeSettings = []string{
 	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
 }
 
 func judgeEnv() map[string]string {
@@ -3816,7 +4027,7 @@ func judgeEnv() map[string]string {
 	e["BROKER_JUDGE_MODEL"] = "claude-opus-4-5"
 	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
 	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
-	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/secrets/exchange/token"
 	return e
 }
 
@@ -3826,7 +4037,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != "" ||
-		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" || cfg.JudgeModelAccount != "" {
+		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchExchangeTokenFile != "" || cfg.JudgeModelAccount != "" {
 		t.Fatalf("with none of them set the judge reads %+v; want every field empty", cfg)
 	}
 
@@ -3839,7 +4050,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		{"BROKER_JUDGE_MODEL", cfg.JudgeModel},
 		{"BROKER_JUDGE_MODEL_AUDIENCE", cfg.JudgeModelAudience},
 		{"BROKER_JUDGE_DISPATCH_URL", cfg.JudgeDispatchURL},
-		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile},
+		{"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", cfg.JudgeDispatchExchangeTokenFile},
 	} {
 		if row.got != e[row.setting] {
 			t.Errorf("%s reads %q; want %q", row.setting, row.got, e[row.setting])

@@ -109,7 +109,7 @@ export interface RoleTopicFollows {
   readonly open: (role: string, sessionID: string) => readonly string[];
   readonly close: () => readonly string[];
   readonly refuse: (subjects: readonly string[]) => void;
-  readonly claimOwn: (topic: string) => boolean;
+  readonly claimOwn: (topic: string) => readonly string[];
   readonly releaseOwn: (subject: string) => boolean;
   readonly role: () => { readonly role: string; readonly sessionID: string } | undefined;
   readonly has: (subject: string) => boolean;
@@ -164,9 +164,9 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
       }
     },
     claimOwn: (topic) => {
-      let claimed = false;
+      const claimed: string[] = [];
       for (const subject of expandSubscriptionTopics([topic])) {
-        if (onlyRole.delete(subject)) claimed = true;
+        if (onlyRole.delete(subject)) claimed.push(subject);
       }
       return claimed;
     },

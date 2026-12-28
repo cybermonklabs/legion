@@ -1,8 +1,8 @@
 package telemetry_test
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -20,12 +21,7 @@ import (
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := testwait.Run(m)
-	if err := sharedStore.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
-		status = 1
-	}
-	os.Exit(status)
+	os.Exit(testwait.Run(m))
 }
 
 func migratedStore(t *testing.T) *telemetrytest.Store {
@@ -36,12 +32,31 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
+func migratedStoreNoReader(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.Migrate(t.Context(), store.Client(telemetrytest.Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
+		t.Fatalf("apply the event store's migrations: %v", err)
+	}
+	store.GrantReaders(t)
+	return store
+}
+
 func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
 	t.Helper()
 	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
 	return store
+}
+
+func migrateThrough(t *testing.T, store *telemetrytest.Store, version int) []int {
+	t.Helper()
+	applied, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), version+1)
+	if err != nil {
+		t.Fatalf("apply the migrations through %d: %v", version, err)
+	}
+	return applied
 }
 
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {

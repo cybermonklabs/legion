@@ -19,8 +19,8 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	head_updated_at, draft, draft_at, draft_changed_at, failing, cancelled, check_runs,
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
-	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
+	evidence_read_at, state_read_at, merge_read_fence,
+	conflicting_head, merge_sha, conflict_read, forward_read, conflict_notice, merged_at, merged_as_own,
 	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
@@ -296,8 +296,6 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 const (
 	pullRequestsOnBranch = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
 		and state = 'open' order by number`
-	pullRequestsOnBranchInEveryState = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
-		order by state = 'open' desc, merged_at desc nulls last, number`
 	pullRequestByNumber = "select " + pullRequestColumns + " from pull_requests where lower(repo) = lower($1) and number = $2"
 )
 
@@ -468,15 +466,6 @@ func (s *Postgres) OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, r
 		"OpenPullRequestRowsOnBranch")
 }
 
-func (s *Postgres) PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
-	describe := fmt.Sprintf("read the pull request rows of %s on %s", repo, branch)
-	rows, err := tx.Query(ctx, pullRequestsOnBranchInEveryState, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "PullRequestRowsOnBranch")
-}
-
 func (s *Postgres) openPullRequestsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch, describe, readBy string) ([]PullRequest, error) {
 	rows, err := tx.Query(ctx, pullRequestsOnBranch, repo, branch)
 	if err != nil {
@@ -560,55 +549,6 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
-}
-
-const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and base = $2
-	and state = 'merged' and merged_into_issue_base order by issue, branch, number`
-
-func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	if base == "" {
-		return nil, nil
-	}
-	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
-	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "StackedMergesOnBase")
-}
-
-func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr
-		join issues i on i.key = pr.issue
-		where i.project = $1 and lower(pr.repo) = lower($2) and pr.stacked_check_base = $3 and pr.stacked_check_base <> ''
-		order by pr.issue, pr.branch`, project, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
-	if err != nil {
-		return nil, fmt.Errorf("read stacked check waits on %s %s: %w", repo, branch, err)
-	}
-	return waits, nil
-}
-
-func (s *Postgres) StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error) {
-	rows, err := tx.Query(ctx, `select issue, branch, stacked_check_after, stacked_check_base from pull_requests
-		where issue = $1 and lower(repo) = lower($2) and stacked_check_base <> '' order by branch`, issue, repo)
-	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
-	}
-	waits, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackedCheckWait])
-	if err != nil {
-		return nil, fmt.Errorf("read the stacked check waits of %s in %s: %w", issue, repo, err)
-	}
-	return waits, nil
 }
 
 func collectPullRequests(rows pgx.Rows, describe, readBy string) ([]PullRequest, error) {
@@ -896,15 +836,15 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest
-	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var plan, failing, cancelled, checkRuns, statuses, pushes, moves, run, conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	var mergedAt, draftAt, draftChangedAt *time.Time
 	if err := row.Scan(&pr.Issue, &plan, &pr.Linked, &pr.Repo, &pr.Number, &pr.Branch, &pr.Base, &pr.BaseMoved, &pr.HeadSHA,
 		&pr.HeadUpdatedAt, &pr.Draft, &draftAt, &draftChangedAt, &failing, &cancelled, &checkRuns, &pr.Generation, &pr.Snapshot, &statuses,
 		&pushes, &moves, &run, &pr.ReviewSeen.ID, &pr.ReviewSeen.SubmittedAt, &pr.State,
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
-		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase, &pr.MergedAsOwn, &reviewDecision,
+		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
+		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
 		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
 		return nil, err
 	}
@@ -969,11 +909,6 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	if conflictRead != nil {
 		if err := json.Unmarshal(conflictRead, &pr.ConflictRead); err != nil {
 			return nil, fmt.Errorf("decode the first conflicting read: %w", err)
-		}
-	}
-	if mergeForward != nil {
-		if err := json.Unmarshal(mergeForward, &pr.MergeForward); err != nil {
-			return nil, fmt.Errorf("decode the ask to merge forward: %w", err)
 		}
 	}
 	if forwardRead != nil {

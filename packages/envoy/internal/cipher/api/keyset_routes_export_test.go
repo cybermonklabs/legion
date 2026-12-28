@@ -1,12 +1,16 @@
 package api
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	KeySetAccount      = "account"
 	KeySetService      = "service"
 	KeySetEdgeListener = "edge listener"
 	KeySetOperator     = "operator"
+	KeySetHoldRead     = "hold read"
 )
 
 var keySetClasses = map[routeAuth]string{
@@ -14,6 +18,7 @@ var keySetClasses = map[routeAuth]string{
 	authService:      KeySetService,
 	authEdgeListener: KeySetEdgeListener,
 	authOperator:     KeySetOperator,
+	authHoldRead:     KeySetHoldRead,
 }
 
 type KeySetRoute struct {
@@ -26,6 +31,16 @@ func KeySetRoutes() []KeySetRoute {
 	for _, route := range routes() {
 		if class, ok := keySetClasses[route.Handler.auth]; ok {
 			rows = append(rows, KeySetRoute{Method: route.Method, Pattern: route.Pattern, Class: class, Bound: route.Handler.bound})
+		}
+	}
+	return rows
+}
+
+func BucketIsolationRoutes() []KeySetRoute {
+	rows := KeySetRoutes()
+	for _, route := range routes() {
+		if route.Handler.auth == authSignIn || route.Handler.auth == authNone && strings.HasPrefix(route.Pattern, signInRoutes) {
+			rows = append(rows, KeySetRoute{Method: route.Method, Pattern: route.Pattern})
 		}
 	}
 	return rows

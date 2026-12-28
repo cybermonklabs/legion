@@ -54,34 +54,8 @@ func secretClaimReportBody(t *testing.T, route string, token claim.Token, sessio
 	}
 }
 
-func TestSuspendedClaimRetainsLastLaunchSecretOnRetirement(t *testing.T) {
-	h := newHarness(t)
-	const session = "ses_report"
-	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	registered := h.registered(boot, session)
-	h.suspend(token)
-	if got := h.stored(token); got.State != supervise.StateSuspended || len(got.CapabilityHash) != 0 {
-		t.Fatal("suspension did not clear the live capability")
-	}
-	wantRefusal(t, secretClaimReport(h, "owed", token, session, registered.Secret, registered.Generation),
-		claim.InvalidSecret.Status, claim.InvalidSecret.Message)
-	h.retire(token)
-	h.evict(token)
-	for _, route := range []string{"activity", "turn-outcome", "owed"} {
-		t.Run(route, func(t *testing.T) {
-			got := secretClaimReport(h, route, token, session, registered.Secret, registered.Generation)
-			if route == "owed" {
-				if got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) != `{"owes":false,"work":""}` {
-					t.Fatalf("owed = %d %s, want 200 with nothing owed", got.Code, got.Body)
-				}
-			} else {
-				refused(t, got, http.StatusConflict, claim.RetiredClaimCode)
-			}
-		})
-	}
-}
-
 func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -102,6 +76,7 @@ func TestTerminalClaimRejectsTheRetainedSecretOfAnEarlierGeneration(t *testing.T
 }
 
 func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -154,6 +129,7 @@ func TestUnauthenticatedClaimReportsGiveTheSameStoreFailure(t *testing.T) {
 }
 
 func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	liveRegistration := h.registered(liveBoot, "ses_live")
@@ -203,6 +179,7 @@ func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
 }
 
 func TestRetiredClaimReportsRequireTheLaunchSecret(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const session = "ses_report"
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -235,14 +212,15 @@ func retiredBeforeTerminalHash(t *testing.T, h *harness) (claim.Token, claim.Reg
 	registration := h.registered(boot, "ses_legacy")
 	c := h.stored(token)
 	h.evict(token)
-	c.State, c.Locator, c.CapabilityHash = supervise.StateRetired, nil, nil
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatalf("store a pre-upgrade retired claim: %v", err)
+	c.State, c.Locator, c.CapabilityHash = supervise.StateQueued, nil, nil
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatalf("store a pre-upgrade queued claim: %v", err)
 	}
 	return token, registration
 }
 
 func TestTerminalClaimOwedRequiresSecretAndRecordedSession(t *testing.T) {
+	t.Parallel()
 	t.Run("retired", retiredClaimOwesNothingToItsSession)
 	t.Run("failed", failedClaimOwesNothingToItsSession)
 	t.Run("retired before the upgrade", func(t *testing.T) {
@@ -272,8 +250,8 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	wrong.Secret = "wrong secret"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", wrong, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	h.retire(token)
-	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != request.SessionID {
-		t.Fatalf("claim after close = %+v, want retired with its session", got)
+	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != request.SessionID {
+		t.Fatalf("claim after close = %+v, want queued with its session kept", got)
 	}
 	check := func(report OwedRequest) {
 		t.Helper()
@@ -304,13 +282,13 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{
 		Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999",
-		Role: claim.RoleImplementer, State: supervise.StateRetired, Session: request.SessionID,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Session: request.SessionID,
 		Generation: registered.Generation, TerminalCapabilityGeneration: registered.Generation,
 		TerminalCapabilityHash: capabilityHash(request.Secret),
 	}); err != nil {
-		t.Fatalf("store another project's retired claim: %v", err)
+		t.Fatalf("store another project's queued claim: %v", err)
 	}
 	otherProject := request
 	otherProject.ClaimToken = foreign
@@ -339,9 +317,9 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 		t.Fatal(err)
 	}
 	const foreignBoot = "foreign boot token"
-	if err := h.store.PutClaim(h.ctx, supervise.Claim{
+	if _, err := h.store.PutClaim(h.ctx, supervise.Claim{
 		Token: foreign, Project: "outside", Tree: "LEGION-999", Issue: "LEGION-999",
-		Role: claim.RoleImplementer, State: supervise.StateRetired, Generation: 1,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
 		BootTokenHash: supervise.HashBootToken(foreignBoot), Session: "ses_other",
 	}); err != nil {
 		t.Fatalf("store another project's retired claim: %v", err)
@@ -360,7 +338,7 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
 	h.evict(token)
-	if got := h.stored(token); got.State == supervise.StateRetired || got.Session != "ses_implementer" || got.Generation != registered.Generation {
+	if got := h.stored(token); got.State == supervise.StateQueued || got.Session != "ses_implementer" || got.Generation != registered.Generation {
 		t.Fatalf("stored claim = %+v, want a live claim with its session at generation %d", got, registered.Generation)
 	}
 	owed := OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong secret"}
@@ -437,6 +415,10 @@ func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
 		{"owed", "/legion/v1/claims/owed", "could not read the claim of an owed request", "could not read the claim of the owed request",
 			func(token claim.Token, _ string) any {
 				return OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
+			}},
+		{"task", "/legion/v1/claims/task", "could not read the claim of a task request", "could not read the claim of the task request",
+			func(token claim.Token, _ string) any {
+				return ClaimTaskRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}
 			}},
 		{"activity", "/legion/v1/claims/activity", "could not read the claim of a report", "could not read the claim of the report",
 			func(token claim.Token, _ string) any {

@@ -56,6 +56,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 }
 
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -143,6 +144,42 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 			}
 			if strings.Contains(err.Error(), token[:10]) {
 				t.Errorf("checkPaneResumeInCWD = %q, which quotes the launch prefix's argument", err)
+			}
+		})
+	}
+}
+
+func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
+	t.Parallel()
+	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"
+	const neither = "printf '      --resume=<value>  Resume a session\\n'"
+	broker := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
+	for _, tc := range []struct {
+		name, help, want string
+	}{
+		{"no --session-id under the broker", resumeOnly, ""},
+		{"neither flag under the broker", neither, ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp := filepath.Join(dir, "omp")
+			script := "#!/bin/sh\ncase \"$*\" in\n--help) " + tc.help + " ;;\n--version) echo omp/18.18.6 ;;\n*) exit 64 ;;\nesac\n"
+			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			image := capabilities.Image{Launch: omp, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+
+			err := checkPaneResumeInCWD(context.Background(), broker, image)
+
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("the boot gate under dispatch_token_broker = %v, want a pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the boot gate under dispatch_token_broker = %v, want a refusal holding %q", err, tc.want)
 			}
 		})
 	}

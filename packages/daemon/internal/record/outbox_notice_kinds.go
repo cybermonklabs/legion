@@ -9,8 +9,6 @@ import (
 
 type NoticeKind string
 
-const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
-
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -104,10 +102,8 @@ type ArchitectStall struct {
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 func NoticePerClaim(kind NoticeKind) bool {
-	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
+	return kind == TreeStalledNotice
 }
-
-const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
@@ -117,13 +113,7 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-const BaseMergedNotice NoticeKind = "base-merged"
-
-const TaskJoinFailedNotice NoticeKind = "task-join-failed"
-
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
-
-const BranchRefusedNotice NoticeKind = "branch-refused"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 

@@ -19,13 +19,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 type Server struct {
@@ -57,12 +57,21 @@ func (s *Server) clock() clock.Clock {
 
 func (s *Server) exchangeBound() time.Duration {
 	if s.ExchangeBound > 0 {
-		return s.ExchangeBound
+		return min(s.ExchangeBound, maxExchangeBound)
 	}
 	return DefaultExchangeBound
 }
 
-func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
+// UnixListener is where Serve takes its connections from. *net.UnixListener is one.
+// agent-secrets-helper hands Serve a listener that moves to the socket it binds again
+// when the path is swept out from under it, so one Serve, with one count of the calls
+// it owes answers, spans every socket the helper listens on.
+type UnixListener interface {
+	AcceptUnix() (*net.UnixConn, error)
+	Close() error
+}
+
+func (s *Server) Serve(ctx context.Context, ln UnixListener) error {
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
@@ -144,6 +153,11 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	var resp Response
 	switch req.Op {
 	case "register":
+		if req.WaitSeconds < 0 || int64(req.WaitSeconds) > MaxWaitSeconds {
+			peer.Close()
+			resp = Response{Code: CodeBadRequest, Error: fmt.Sprintf("wait_seconds is out of range: a register waits 0 to %d seconds", MaxWaitSeconds)}
+			break
+		}
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
 			deadline.set(wait + s.exchangeBound())
@@ -780,7 +794,44 @@ func restrictedMemberRefusal(err error) (*BrokerError, bool) {
 	return nil, false
 }
 
-const heldRetryCap = 5 * time.Minute
+const (
+	heldRetryCap   = time.Hour
+	heldChangePoll = 30 * time.Second
+)
+
+func (s *Server) signedIn() string {
+	if s.Broker.SignIns == nil {
+		return ""
+	}
+	person, thumbprint, err := s.Broker.SignIns.SignedIn()
+	if err != nil {
+		return "unreadable: " + err.Error()
+	}
+	return person + "\x00" + thumbprint
+}
+
+func (s *Server) awaitHeldChange(ctx context.Context, sess *Session, wait time.Duration, installed <-chan struct{}, signedIn string) {
+	c := s.clock()
+	until := c.NewTimer(wait)
+	defer until.Stop()
+	for {
+		poll := c.NewTimer(heldChangePoll)
+		select {
+		case <-poll.C():
+			if s.signedIn() == signedIn && s.Broker.CredentialInstalled() == installed {
+				continue
+			}
+		case <-sess.wakeCh():
+			sess.wakeEnroll()
+		case <-until.C():
+		case <-installed:
+		case <-sess.stop:
+		case <-ctx.Done():
+		}
+		poll.Stop()
+		return
+	}
+}
 
 type sessionHeldUnder struct {
 	operator string
@@ -934,6 +985,8 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 		renamed := false
 		heldAs := ""
 		heldDelay := time.Second
+		var installed <-chan struct{}
+		signedIn := ""
 		pass := sess.identity().Generation
 		enrolled := retryUntilStop(ctx, s.clock(), sess.stop, s.Broker.CredentialInstalled, sess.wakeCh, 0, time.Second, time.Minute, func(attempt int, err error, delay time.Duration, retrying bool) {
 			if renamed {
@@ -948,18 +1001,17 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			sess.setError(err.Error())
 			if principal, held := heldPrincipal(err); held {
 				if principal != heldAs {
-					heldAs = principal
-					s.Log.Error("session cannot enroll yet: the broker holds this session name for another principal, so it refuses the authority this box enrols under. This session keeps asking and signs nothing until it enrols; the person who holds the name signing in on this box (agent-secrets login) makes the next attempt theirs, and that one enrols, within five minutes of the sign-in",
+					heldAs, heldDelay = principal, time.Second
+					s.Log.Error("session cannot enroll yet: the broker holds this session name for another principal, so it refuses the authority this box enrols under. This session signs nothing until it enrols; the person who holds the name signing in on this box (agent-secrets login) makes the next attempt theirs, and that one enrols, within two minutes of the sign-in",
 						"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "held_by_other", true, "enrolling_as", principal, "in", heldDelay, "error", err)
+				} else if heldDelay != heldRetryCap {
+					heldDelay = heldRetryCap
+					s.Log.Warn("session still cannot enroll: the broker refused this session name again under the same principal, so the helper asks again only when this box's machine login or sign-in changes, when the session is renamed, or an hour after it last asked",
+						"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "enrolling_as", principal, "in", heldDelay)
 				}
 				if rest := heldDelay - delay; rest > 0 {
-					select {
-					case <-s.clock().After(rest):
-					case <-sess.stop:
-					case <-ctx.Done():
-					}
+					s.awaitHeldChange(ctx, sess, rest, installed, signedIn)
 				}
-				heldDelay = min(heldDelay*2, heldRetryCap)
 				return
 			}
 			if s.lacksCredential(err) {
@@ -974,6 +1026,7 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 				return errRenamed
 			}
 			var err error
+			installed, signedIn = s.Broker.CredentialInstalled(), s.signedIn()
 			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
 			if _, final := restrictedMemberRefusal(err); final {
 				return fmt.Errorf("%w: %w", err, errFinal)

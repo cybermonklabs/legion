@@ -73,6 +73,13 @@ func (r *RecordedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	return r.Tx.Exec(ctx, sql, args...)
 }
 
+func (r *RecordedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, query := range batch.QueuedQueries {
+		r.Sent = append(r.Sent, Statement{SQL: query.SQL, Args: query.Arguments})
+	}
+	return r.Tx.SendBatch(ctx, batch)
+}
+
 func (r *RecordedTx) Holding(t testing.TB, marker string) Statement {
 	t.Helper()
 	var found []Statement
@@ -91,8 +98,10 @@ var preparedPlans atomic.Int64
 
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
-	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
-		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+	for _, setting := range []string{"set local statement_timeout = 0", "set local plan_cache_mode = " + mode} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
 	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))

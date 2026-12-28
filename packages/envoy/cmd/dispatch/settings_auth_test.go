@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -252,7 +253,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("router", func(t *testing.T) {
 			issuer := oidctest.New(t)
 			key := issuer.PublishKey(t, "service-token-key")
-			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch")
+			verifier := oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, "dispatch", oidc.WithWaitArm(testwait.BoundArm(t)))
 			token := issuer.Mint(t, key, issuer.Claims(reader, "dispatch"))
 			database := storetest.Open(t)
 			read := func(boot bootConfig) (int, string) {
@@ -269,6 +270,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("unset: the read answered %d %s, want 403 PROJECT_REPOSITORY_READER_REQUIRED", status, code)
 			}
 		})
+	},
+	"DISPATCH_SESSION_MOVE_CONSUMERS": func(t *testing.T) {
+		const watch = "system:serviceaccount:agent-sessions:agent-session-watch"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " " + watch + " "}); !slices.Equal(boot.SessionMoveConsumers, []api.ServiceSubject{{Subject: watch}}) {
+			t.Errorf("SessionMoveConsumers = %q, want the one subject, of no named issuer", boot.SessionMoveConsumers)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": " "}); boot.SessionMoveConsumers != nil {
+			t.Errorf("a blank value: SessionMoveConsumers = %q, want none", boot.SessionMoveConsumers)
+		}
+		refusedWith(t, map[string]string{"DISPATCH_SESSION_MOVE_CONSUMERS": watch + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
 	},
 })
 

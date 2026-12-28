@@ -13,11 +13,21 @@ import (
 )
 
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, false, roleFiles)
+}
+
+func specifiedRefusals(p Plan, d Deployment, recorded bool, roleFiles []Refusal) []Refusal {
 	var files reasons
 	for _, file := range roleFiles {
 		files.add(roleFile, file.Task, func() string { return file.Reason })
 	}
-	return slices.Concat(Supported(p, d), Validate(p, d), files.refusals())
+	return slices.Concat(supported(p, d, recorded), Validate(p, d), files.refusals())
+}
+
+// RefusalsBeforePlanComparison checks the requirements that do not depend on the plan in force.
+// The workflow judges preparation under the fact lock, where it knows which tasks still run.
+func RefusalsBeforePlanComparison(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
+	return specifiedRefusals(p, d, true, roleFiles)
 }
 
 const MostReasons = 20
@@ -85,7 +95,6 @@ const (
 	joinKey
 	needsItself
 	roleFile
-	unattested
 	causes
 )
 
@@ -109,7 +118,7 @@ var causeWords = [causes]string{
 	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
 	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	slotVolume:             "agents of the plan whose slot would collide with an operator volume in the earlier issue-pod layout",
 	ghDirectory:            "names that would take the path of another agent's GitHub directory",
 	unlistedModel:          "roles whose model the deployment does not list",
 	agentModel:             "steps whose role runs on another model than their agent's",
@@ -123,7 +132,6 @@ var causeWords = [causes]string{
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
 	roleFile:               "role files of the issue's repository that define no role",
-	unattested:             "tasks with a step of the type implementation that no step attests",
 }
 
 type reasons struct {
@@ -274,16 +282,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 	return found.refusals()
 }
 
-func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
-
-func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
-	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
-		task.add(p, &found)
-	}
-	return found.refusals()
-}
-
 func numberedRoleRefusals(p Plan, d Deployment, found *reasons) {
 	own := roleNames(p, d)
 	if len(own) == 0 {
@@ -355,8 +353,7 @@ func slotReasons(agents []planAgent, d Deployment, found *reasons) {
 				continue
 			}
 			found.add(slotVolume, "", func() string {
-				return fmt.Sprintf("the role %s has the agent %s, whose slot would hold the volume %s, the name of a volume of the operator's pods "+
-					"(runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.",
+				return fmt.Sprintf("the role %s has the agent %s, whose slot in the earlier issue-pod layout would hold the volume %s, already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods.",
 					quoted(agent.role), quoted(string(agent.name)), quoted(volume))
 			})
 		}
@@ -672,25 +669,30 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 }
 
 func Supported(p Plan, d Deployment) []Refusal {
+	return supported(p, d, false)
+}
+
+func supported(p Plan, d Deployment, recorded bool) []Refusal {
 	var found reasons
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	merging := Merging(p.Tasks)
+	if len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, &found)
+		taskReasons(task, roles, len(merging) == 1 && merging[0] == task.ID, recorded, &found)
 	}
 	return found.refusals()
 }
 
-func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -701,6 +703,6 @@ func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, found)
+		stepReasons(t, roles, merges, recorded, found)
 	}
 }

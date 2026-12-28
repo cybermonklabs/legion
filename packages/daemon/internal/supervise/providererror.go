@@ -36,22 +36,31 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 	if err != nil || failed {
 		return err
 	}
-	return m.providerErrorClears(ctx, cause)
+	return m.providerErrorClears(ctx, cause, false)
 }
 
-func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
-	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
-	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
+func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {
+	turn := providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
 		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
 		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
 			"background job's result), so the daemon sends no task again for it",
-	})
+	}
+	if back != askBackNone {
+		turn.line = "supervise: a turn that carried a task the plugin was answered ended in a provider error; the task is kept and sent again"
+		turn.next = fmt.Sprintf("the last of them carried a task its plugin was answered, which the daemon keeps and sends again every %s at most", promptRetryMax)
+		turn.before = func(ctx context.Context) error { return m.takeBackAsked(ctx, back) }
+	}
+	cause, failed, err := m.providerErrorTurnEnded(ctx, turn)
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
 		return err
+	}
+	if back != askBackNone {
+		restored := back == askBackRetired && m.claim.RecordedSessionBackend() == runtime.BackendCodex
+		return m.providerErrorClears(ctx, cause, restored)
 	}
 	return m.persist(ctx)
 }
@@ -112,17 +121,25 @@ func classifyProviderError(status int, code string) providerErrorClass {
 	return class
 }
 
-func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
+func (m *Machine) providerErrorClears(ctx context.Context, cause string, restored bool) error {
 	p := m.claim.Pending
 	p.ProviderErrorRetries++
 	p.ProviderErrorNote = providerErrorTask(cause)
-	written := m.putClaimAndDelivery(ctx, m.stored(), *p)
-	m.recorded(ctx, written)
+	after := promptRetryDelay(p.ProviderErrorRetries)
+	var written error
+	if restored {
+		m.arm(TimerPromptRetry, after, p.ID)
+		written = m.putClaimAndPending(ctx)
+	} else {
+		written = m.putClaimAndDelivery(ctx, m.stored(), *p)
+		m.recorded(ctx, written)
+	}
 	if err := m.saved(m.claimWriteFailed("PutClaimAndDelivery", written)); err != nil {
 		return err
 	}
-	after := promptRetryDelay(p.ProviderErrorRetries)
-	m.arm(TimerPromptRetry, after, p.ID)
+	if !restored {
+		m.arm(TimerPromptRetry, after, p.ID)
+	}
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
 	return nil
@@ -136,8 +153,8 @@ func promptRetryDue(m *Machine, ctx context.Context, _ Event) error {
 
 func providerErrorTask(cause string) string {
 	return "Your previous turn on this task stopped because of " + cause + ". Your work did not cause it. " +
-		"The daemon sends you the task again. Read what that turn already did in your workspace and on the " +
-		"issue's branch. Then continue the task."
+		"The daemon sends you the task again. Read what that turn already did in your working copy and on your " +
+		"task's branch. Then continue the task."
 }
 
 func (m *Machine) tellOfProviderErrors(model, cause, next string) {

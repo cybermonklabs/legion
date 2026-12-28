@@ -21,9 +21,13 @@ type CoreEvents interface {
 	Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 		begun record.WaitedStart) (record.StartAnswer, error)
 	Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.EffectID) error
+	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
+	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	TaskVerifies(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
+	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
 	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
 }
 

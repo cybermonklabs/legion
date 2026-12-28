@@ -12,7 +12,7 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 - `frontdoor-tailscale/servetest` is a Go module of its own, outside `go.work`, on Tailscale's newer Go, and only the front-door image's build runs it (`frontdoor-tailscale/frontdoor-tailscale.Dockerfile`).
   Do not add it to `go.work`: its `tailscale.com` requirement would move the versions every workspace module builds with.
 
-- Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes: CI refuses a `go.mod` that does not hold the workspace's versions (`.github/scripts/check-go-work-sum.sh`).
+- Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes.
   Pulumi shares those versions with the Legion daemon, the Envoy binaries and `tools`: a Pulumi upgrade that needs a newer version of a shared dependency moves theirs too, and a newer version one of them needs moves Pulumi's.
 
 - Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.

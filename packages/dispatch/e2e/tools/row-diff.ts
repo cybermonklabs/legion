@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { stubProjectNames } from "../configurations";
+import { type StubProject, stubProjects } from "../configurations";
 import { type RowMove, rowMoves } from "../row-moves";
 import {
   IDENTITY_SEPARATOR,
@@ -100,25 +100,36 @@ function normalMoves(moves: Readonly<Record<string, RowMove>>): Map<string, RowM
   return normal;
 }
 
-export function diffRows(input: {
+function diffRows(input: {
   readonly base: readonly ReportRow[];
   readonly head: readonly ReportRow[];
   readonly moves: Readonly<Record<string, RowMove>>;
-  readonly baseMoves?: Readonly<Record<string, RowMove>>;
+  readonly baseMoves: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
-  readonly stubProjects: readonly string[];
+  readonly stubProjects: Readonly<Record<string, Pick<StubProject, "takes">>>;
 }): RowDiff {
   const moves = normalMoves(input.moves);
-  const base = byIdentity(input.base);
-  const head = byIdentity(input.head);
-  if (input.baseMoves !== undefined) {
-    const carried = normalMoves(input.baseMoves);
-    const strays = [...moves.keys()].filter((id) => !carried.has(id) && !base.has(id));
-    if (strays.length > 0) {
+  for (const [id, move] of moves) {
+    if (move.kind !== "stub") continue;
+    const from = parseRowIdentity(id).project;
+    if (!input.stubProjects[move.project]?.takes.includes(from)) {
+      const twins = Object.entries(input.stubProjects)
+        .filter(([, project]) => project.takes.includes(from))
+        .map(([name]) => name);
       throw new Error(
-        `UNKNOWN: e2e/row-moves.ts adds ${strays.length} key${strays.length === 1 ? "" : "s"} that name${strays.length === 1 ? "s" : ""} no row of the base report, so what ${strays.length === 1 ? "it moves is" : "they move is"} not known: ${strays.sort().join(", ")}`
+        `e2e/row-moves.ts moves ${id}, a ${from} row, to ${move.project}, which runs another ` +
+          `engine or device: move it to ${twins.join(" or ") || "no stub project, and keep it on the real stack"}`
       );
     }
+  }
+  const base = byIdentity(input.base);
+  const head = byIdentity(input.head);
+  const carried = normalMoves(input.baseMoves);
+  const strays = [...moves.keys()].filter((id) => !carried.has(id) && !base.has(id));
+  if (strays.length > 0) {
+    throw new Error(
+      `UNKNOWN: e2e/row-moves.ts adds ${strays.length} key${strays.length === 1 ? "" : "s"} that name${strays.length === 1 ? "s" : ""} no row of the base report, so what ${strays.length === 1 ? "it moves is" : "they move is"} not known: ${strays.sort().join(", ")}`
+    );
   }
   const lost: Finding[] = [];
   let kept = 0;
@@ -155,7 +166,7 @@ export function diffRows(input: {
   const stillReal: Finding[] = [];
   for (const [id, rows] of head) {
     const project = rows[0].parts.project;
-    if (input.stubProjects.includes(project) || !ran(rows)) continue;
+    if (Object.hasOwn(input.stubProjects, project) || !ran(rows)) continue;
     const move = moves.get(id);
     if (move !== undefined) {
       stillReal.push({
@@ -315,7 +326,7 @@ if (import.meta.main) {
       head,
       movedTable,
       moves: rowMoves,
-      stubProjects: stubProjectNames,
+      stubProjects,
     });
   } catch (error) {
     console.error((error as Error).message);

@@ -20,9 +20,10 @@ nothing. `dispatch artifact` and its dry run refuse alike, with exit 1, a docume
 are checked and before anything that needs
 Dispatch, so with Dispatch off too. Then the dry run asks Dispatch, as the call does.
 For text given inline, in `--content-file` or on stdin, it asks how Dispatch would store the
-text, and refuses a text that Dispatch would store under another spelling. For a Markdown `--path`
-file, it asks Dispatch to check the file's bytes, and never refuses their spelling. In both cases it
-also refuses what an upload refuses for the text alone, such as a text that makes more elements than
+text, and refuses a text that Dispatch would store under another spelling.
+Differences in a typed block's attribute order or escaping do not cause a refusal if the attribute values stay the same.
+For a Markdown `--path` file, it asks Dispatch to check the file's bytes, and never refuses their spelling.
+In both cases it also refuses what an upload refuses for the text alone, such as a text that makes more elements than
 one write may, or that holds markdown the parser refuses. Without `--force` that includes what
 Dispatch refuses only of a new document, such as an ask block that breaks its content rule or a
 block id written twice. With `--force`, which may replace a document Dispatch judges by looser
@@ -125,7 +126,10 @@ Where neither sign-in serves the work, a person mints a personal token:
    as well. An agent that reaches Dispatch at an address people cannot open, such as a Legion pod's
    in-cluster one, also needs `DISPATCH_PUBLIC_URL`, Dispatch's dashboard as people open it: every
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
-   resolves.
+   resolves. Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and
+   `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof
+   names when `DISPATCH_URL` is a Kubernetes Service name (a host that ends in
+   `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start.
 
    The same file holds the agent's `envoy` section, the listener its session connects to.
 
@@ -142,9 +146,13 @@ supplies it. A time-cut token cannot read the present-only directory.
 
 ## The commands
 
+Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
+It follows all pages and identifies each task by its issue and block ID.
+It lists tasks after their prerequisites, groups cycles, and marks unscheduled tasks.
+
 | Area | Commands |
 | --- | --- |
-| Issues | `dispatch issue` creates one; `--blocked-by <key>`, repeated, names up to 20 issues it waits on, each of any project. `dispatch issue blocker add --issue <KEY> --blocked-by <key>`, repeated, adds blocked-by links to an issue that exists, and `dispatch issue blocker remove` removes them. Each changes only the links it names and keeps every other link, inside Dispatch's own write, so the agent reads no list first; on a Dispatch server older than the command, it exits 1 and changes nothing. To move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker. `dispatch issue-update` changes status, title, labels, priority, assignee, parent, links, components, or the priorities the issue advances, and refuses `--blocked-by` and `--clear-blocked-by` (exit 2, naming the two blocker commands); `--assignee <email>` sets the issue's assignee and `--clear-assignee` clears it. Asks without an explicit recipient follow that assignee, or the project's default while the issue is unassigned. `--parent <key>` sets its parent and `--clear-parent` clears it; `--expected-sequence <n>` sends the issue's `last_seq` from the agent's own read of it (`dispatch api --path /api/v1/issues/<KEY>` answers it), and Dispatch then refuses the write with 409 ISSUE_CHANGED when the issue changed since that read; a sequence that is stale when the call arrives changes nothing, but with `--include-children` or `--unlink-children` the status change route checks the sequence again at each step, so another writer's event between two steps stops the call at the next step with 409 ISSUE_CHANGED, the steps that committed before it stay, and the refusal names them; the command refuses `--expected-sequence` beside `--reason` or `--status done` before it sends anything (exit 2), since a close posts its reason first and that moves the sequence; `--advance <id>`, repeated, replaces the priorities the issue states itself, and `--clear-advances` drops them all; without `--advances-revision <n>`, Dispatch adds or removes one priority at a time and refuses a change of two or more with 409 ADVANCES_REVISION; `<n>` is the revision that the `Advances:` line of `dispatch read --issue <KEY>` prints and the refusal names, sent with the whole set; `--before <KEY>` and `--after <KEY>` move it in the one board order across every project (rank, then creation time, then key), directly above that issue, below it, or between the two, each an issue of any project the agent may see. In a project where Dispatch enforces the [parent-status rule](/legion/dispatch/issues-and-projects/#statuses), a closed issue cannot have open issues below it. A `PARENT_STATUS_CONFLICT` lists the visible issues that block the write and what to do next. Reopening an issue also moves closed ancestors in listed projects to `in_progress`. `--include-children` moves the open issues below the issue with it, including when closing them; `--unlink-children` unlinks only its open direct children. These flags go with `--status` alone, with `--reason` beside `done`, and with `--expected-sequence` beside any other status. `dispatch claim` claims an issue before work starts. `dispatch issues` lists a project's issues, or with no `--project` every project's issues in the one board order, a page at a time, each line naming its project; `--json` prints the list as one JSON object for a program to read. |
+| Issues | `dispatch issue` creates one; `--blocked-by <key>`, repeated, names up to 20 issues it waits on, each of any project. `dispatch issue blocker add --issue <KEY> --blocked-by <key>`, repeated, adds blocked-by links to an issue that exists, and `dispatch issue blocker remove` removes them. Each changes only the links it names and keeps every other link, inside Dispatch's own write, so the agent reads no list first; on a Dispatch server older than the command, it exits 1 and changes nothing. To move a wait to another issue, add the new link first, then remove the old one, so the issue always has a blocker. `dispatch issue-update` changes status, title, labels, priority, assignee, parent, links, components, or the priorities the issue advances, and refuses `--blocked-by` and `--clear-blocked-by` (exit 2, naming the two blocker commands); `--assignee <email>` sets the issue's assignee and `--clear-assignee` clears it. Asks without an explicit recipient follow that assignee, or the project's default while the issue is unassigned. `--parent <key>` sets its parent and `--clear-parent` clears it; `--expected-sequence <n>` sends the issue's `last_seq` from the agent's own read of it (`dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'` answers it), and Dispatch then refuses the write with 409 ISSUE_CHANGED when the issue changed since that read; a sequence that is stale when the call arrives changes nothing, but with `--include-children` or `--unlink-children` the status change route checks the sequence again at each step, so another writer's event between two steps stops the call at the next step with 409 ISSUE_CHANGED, the steps that committed before it stay, and the refusal names them; the command refuses `--expected-sequence` beside `--reason` or `--status done` before it sends anything (exit 2), since a close posts its reason first and that moves the sequence; `--advance <id>`, repeated, replaces the priorities the issue states itself, and `--clear-advances` drops them all; without `--advances-revision <n>`, Dispatch adds or removes one priority at a time and refuses a change of two or more with 409 ADVANCES_REVISION; `<n>` is the revision that the `Advances:` line of `dispatch read --issue <KEY>` prints and the refusal names, sent with the whole set; `--before <KEY>` and `--after <KEY>` move it in the one board order across every project (rank, then creation time, then key), directly above that issue, below it, or between the two, each an issue of any project the agent may see. In a project where Dispatch enforces the [parent-status rule](/legion/dispatch/issues-and-projects/#statuses), a closed issue cannot have open issues below it. A `PARENT_STATUS_CONFLICT` lists the visible issues that block the write and what to do next. Reopening an issue also moves closed ancestors in listed projects to `in_progress`. `--include-children` moves the open issues below the issue with it, including when closing them; `--unlink-children` unlinks only its open direct children. These flags go with `--status` alone, with `--reason` beside `done`, and with `--expected-sequence` beside any other status. `dispatch claim` claims an issue before work starts. `dispatch issues` lists a project's issues, or with no `--project` every project's issues in the one board order, a page at a time, each line naming its project; `--json` prints the list as one JSON object for a program to read. |
 | Priorities | `dispatch priorities` lists every live priority the deployment works towards, in rank order, with the work under each — its open issues by status, how many are claimed, their open asks, what closed in the last seven days, and when anything under it last moved — then the two faults: the work in flight under no priority and the work under a priority parked in backlog or icebox. `--project <KEY>`, repeated, narrows the counts and both lists to those projects. A priority belongs to no project, so this reads the whole deployment, and the id each row names is what `--advance` takes. |
 | Projects | `dispatch project` creates a project from a key and a name; a key that is already taken is refused. `--default-assignee <email>` names the person the project's unowned work lands on, and without it the project takes the person creating it, else the person the agent acts for; an agent that acts for nobody must name one. `dispatch projects` lists every project's key and name, and adds `proven sessions on` to a project whose proven-sessions setting is on. `dispatch config set proven-sessions true --project <KEY>` enables proven sessions. Only a Legion daemon's own broker token can publish role holders: the project's daemon, or another project's daemon on a token that names its own project. A stored holder grants no authority without that proof. An agent must also use its own session credential for Dispatch to count its role on a child status change, on a new child under a priority-zero parent without the `p0` scope, or on a result. Only the project's rollout issue turns the setting on, once the project's daemon and pods use tokens of their own. Until then, enabling it refuses shared-token role-holder publications and records shared-token results without a role. After all Dispatch replicas have the update, restart the project's Legion daemon with its own broker token. Wait for its boot publications to record proof for live holders before enabling the setting. `dispatch config unset proven-sessions --project <KEY>` turns it off. Both need the `settings` scope, which the shared token and a pod's token do not hold, or the project's registered Legion controller on a broker credential that proves its session, which Dispatch registers only when the project's daemon, running under `dispatch_token_broker`, publishes it. |
 | Asks | `dispatch ask` opens one. `dispatch edit-ask` rewords an open one. `dispatch resolve-ask` retracts or resolves one; an approval request is closed only by the session that asked for it or by a credential holding the person scope, and any other session is refused `403 NOT_AUTHOR`. A reword or a close of another session's ask made with a credential holding the person scope, other than a person's pod's token, is recorded in the name of the person the credential names, as an answer is; one of the session's own ask is recorded as the session. `dispatch answer --ask <id> --edited-at <time\|null>` answers an open one in the name of the person the credential names, with `--option <label>`, repeated for a multi-select ask, `--text-file <path>`, or both. `--edited-at` is the time the ask's `Edited:` line in `dispatch read` shows, or `null` for an ask with no such line; Dispatch refuses the answer with `409 ASK_EDITED` when the ask changed since, and records nothing. The credential must hold the person scope. An approval request is refused: the person reviews the document on its page in Dispatch. `dispatch follow --ask <id>` follows an ask's thread and `dispatch unfollow --ask <id>` leaves it; `--comment <id>` in place of `--ask` does the same for a comment thread. `dispatch open-asks` lists open asks. `dispatch answers` lists, in full and newest first, every answer, comment and message a person wrote to the session in the last 72 hours. |
@@ -329,6 +337,10 @@ draft to send as-is.
 
 An upload that does replace a document the owner already holds under that name says which version it replaces.
 Read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload with `--force --precondition-json '{"document":"sha256:…"}'`: `--force` asks the command for the document's next version, which it otherwise refuses before it sends the upload, and Dispatch checks the token against the live document under the write's own lock.
+The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
+The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
+`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
+A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; name it anyway, because Dispatch will refuse a replacement naming none again once every deployed command sends one.
 An upload that replaces a file or a picture names the token of the version it replaces the same way: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.
@@ -417,6 +429,13 @@ every reply reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
+When a `dispatch comment` or `dispatch suggest` of yours first makes you follow a thread, by
+starting it or by your first reply in it, the answer says so and gives the command that leaves it.
+A later reply in the same thread says nothing more, unless you had left it. A comment that reaches
+you because you follow its thread says so too: its card carries `why`, with that command. A
+mention's own delivery carries none, and neither does the copy you get for holding the issue's claim
+or for being its route, which leaving the thread would not stop.
+
 To see who a thread reaches, run `dispatch followers --comment <id>`, where `<id>` is any comment
 of the thread or its `dispatch://` reference. It prints one line for each session a person's later
 reply in the thread reaches in one of four ways, with how the session follows it: `explicit` for a
@@ -448,6 +467,13 @@ Dispatch records it as failed though it may have reached you, so the comment can
 once as the mention and once directly. Treat the second copy as the same comment. And while a new
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
+
+Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
+A higher number means a new request for the same post, as **Retry** sends.
+The card shows the number as `attempt`; a card without one counts as attempt 1.
+Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Read the comment by its ID before you act, also when the attempt number is higher.
+A comment that was never edited has no edit time.
 
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
@@ -493,6 +519,14 @@ stop. While you hold it, a person's answers, comments and messages on the issue 
 working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it.
+
+An issue with a merged pull request stays open until every check in its Verification document
+passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
+which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
+other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
+Verification document to remove any check that no longer applies. An issue with no merged pull
+request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
+codes.
 
 ## References
 
@@ -566,8 +600,7 @@ route does not declare is refused
 `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
 never read as no filter,
 and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
-`GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
+`GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
@@ -656,6 +689,10 @@ and a second command records the handoff under a new key.
 Apart from a running ending at a deadline, every other ending, a last answer that is Dispatch's own 5xx among them (which it sends when a write fails,
 and can send after the write committed), says the write may or may not have taken effect: read it
 back before you run the command again, since a new command is a new key.
+The two 503s of the bound of one server transaction say what they mean instead: after
+`503 TRANSACTION_TIMEOUT` the command says the attempt was stopped before its commit and wrote
+nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown, and after either
+it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
 Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch config` settings, the `DELETE` of
@@ -669,7 +706,9 @@ old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
-so and to check whether it did before retrying it.
+so and to check whether it did before retrying. A document `DELETE` that returns
+`503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
+is unknown and that sending the delete again is safe.
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
@@ -678,10 +717,11 @@ passes, at most three sends within the command's deadline, and otherwise once mo
 Dispatch calls the token it presented dead.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE` and `503 CHECK_STATES_UNSETTLED`, and the
+`503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the
 command says so: read what the write would have changed before you send it again.
 A `test` handoff it sends that a Dispatch answers `503 CHECK_STATES_UNSETTLED` recorded nothing, and the
-command prints that refusal with none of those words.
+command prints that refusal with none of those words; the same holds for a write Dispatch answers
+`503 TRANSACTION_TIMEOUT`, which wrote nothing.
 Its `GET` never ends that way.
 The markdown round trip `dispatch artifact` asks before
 it uploads inline text, and the search `dispatch related` runs, are `POST`s that store nothing: they

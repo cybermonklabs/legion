@@ -10,7 +10,7 @@ export interface GoCommand {
 export async function goOutput(
   args: readonly string[],
   command: GoCommand & {
-    readonly env?: Readonly<Record<string, string>>;
+    readonly env?: Readonly<Record<string, string | undefined>>;
     readonly signal?: AbortSignal;
   }
 ): Promise<string> {
@@ -107,7 +107,10 @@ function failure(
   stderr: string
 ) {
   const out = stdout === "" || stdout.endsWith("\n") ? stdout : `${stdout}\n`;
-  return new Error(
-    `go ${args.join(" ")} in ${command.cwd} exited ${code}:\n${out}--- standard error ---\n${stderr}`
+  return Object.assign(
+    new Error(
+      `go ${args.join(" ")} in ${command.cwd} exited ${code}:\n${out}--- standard error ---\n${stderr}`
+    ),
+    { stderr }
   );
 }

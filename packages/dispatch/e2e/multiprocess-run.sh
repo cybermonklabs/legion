@@ -14,76 +14,79 @@ if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
   done
   export DISPATCH_E2E_PG_BIN=$PGBIN
 fi
+export DISPATCH_E2E_CHROMIUM_NETLINK="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK:?the target must declare the library Chromium preloads}"
 
-output=e2e/test-results/e2e_multiprocess
-if [[ -n "${RUNNER_TEMP:-}" ]]; then
-  previous=$RUNNER_TEMP/dispatch-previous
-else
-  : "${TEST_TMPDIR:?e2e/multiprocess-run.sh prepares its builds under TEST_TMPDIR, which Bazel sets}"
-  previous=$TEST_TMPDIR/dispatch-previous
-  ../envoy/scripts/dispatch-build-prepare.sh prepare previous "$previous"
-  report=$TEST_TMPDIR/retention-pair.txt
-  set +o pipefail
-  bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:-web/dist}" --b "$previous/web" \
-    --out "$TEST_TMPDIR/dispatch-retention" | tee "$report"
-  status=${PIPESTATUS[0]}
-  set -o pipefail
-  [[ "$status" -eq 0 ]] || exit "$status"
-  DISPATCH_E2E_RETENTION_BUILD=$(tail -n 1 "$report")
-  export DISPATCH_E2E_RETENTION_BUILD
-  export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
-fi
+: "${TEST_TMPDIR:?Bazel must supply a scratch directory}"
+: "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
+output=$TEST_UNDECLARED_OUTPUTS_DIR/test-results
+shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 
-env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
-  bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
-stall_root=
-if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
-  mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
-  stall_root=$(mktemp -d "$DISPATCH_E2E_PG_STALL_DIR/multiprocess.XXXXXXXX")
-  mkdir -p "$stall_root/1" "$stall_root/2"
-fi
-pids=()
-cleanup_dashboard() {
-  for pid in "${pids[@]}"; do
-    kill "$pid" 2>/dev/null || true
-  done
-  for pid in "${pids[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
-}
-trap cleanup_dashboard EXIT
-cancelled=0
-trap 'exit 143' TERM
-for shard in 1 2; do
-  shard_env=()
-  if [[ -n "$stall_root" ]]; then
-    shard_env+=("DISPATCH_E2E_PG_STALL_DIR=$stall_root/$shard")
-  fi
-  if [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
-    report_dir="$TEST_UNDECLARED_OUTPUTS_DIR/dashboard-shard-$shard"
-    mkdir -p "$report_dir"
-    shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
-  fi
-  trap 'cancelled=1' TERM
-  env "${shard_env[@]}" \
-    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
-  pids+=("$!")
-  trap 'exit 143' TERM
-  if ((cancelled)); then exit 143; fi
-done
-dashboard_status=0
-for i in "${!pids[@]}"; do
-  wait "${pids[i]}" || {
-    printf 'dashboard shard %s/2 failed (status %s)\n' "$((i + 1))" "$?" >&2
-    dashboard_status=1
-  }
-done
-pids=()
-cleanup_dashboard
-trap - EXIT TERM
-if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
-  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
-  e2e/signin.multiprocess.e2e.ts
+case "${1:-}" in
+  dashboard)
+    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    export DISPATCH_E2E_DASHBOARD_SHARD=1
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" "$2"
+    ;;
+  disk-stall)
+    [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" e2e/read-marker-disk-stall.multiprocess.e2e.ts
+    ;;
+  define-recovery|define-repeated-recovery)
+    [[ $# == 1 ]] || exit 2
+    filter=--grep-invert
+    if [[ $1 == define-repeated-recovery ]]; then filter=--grep; fi
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" "$filter" 'Define ends after 3 model processes stop$' \
+      e2e/define-lost-answer.multiprocess.e2e.ts
+    ;;
+  sign-in)
+    [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+    exec bunx playwright test --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
+    ;;
+  two-builds)
+    [[ $# == 3 && ($2 == --grep || $2 == --grep-invert) && -n $3 ]] || exit 2
+    printf 'startup phase %s web release launcher entered\n' "$EPOCHREALTIME" >&2
+    : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
+    previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
+    [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
+      { echo "multiprocess-run: $previous holds no web directory beside a COMMIT file" >&2; exit 2; }
+    bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
+      --out "$TEST_TMPDIR/dispatch-retention" --declared-only
+    printf 'startup phase %s declared asset retention verified\n' "$EPOCHREALTIME" >&2
+    export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    source e2e/tools/dispatch-release-chromium.sh
+    export DISPATCH_E2E_MODELS=fake
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+    exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" "$2" "$3" e2e/two-builds.multiprocess.e2e.ts
+    ;;
+  verified-github-ui|verified-github-events)
+    [[ $# -gt 2 && $2 =~ $shard_pattern ]] || exit 2
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+    if [[ $1 == verified-github-events ]]; then
+      export DISPATCH_E2E_GITHUB_EVENTS=1 DISPATCH_TEST_DELIVERY_SHORT_HOLDS=1
+    fi
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
+    shard=${2#--shard=}
+    export DISPATCH_E2E_LEG_NAME=$1-shard-${shard%/*}
+    export DISPATCH_E2E_LEG_ROWS_DIR=$TEST_UNDECLARED_OUTPUTS_DIR/rows
+    mkdir -p "$DISPATCH_E2E_LEG_ROWS_DIR"
+    bunx playwright test --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" "${@:2}"
+    if [[ ! -s "$DISPATCH_E2E_LEG_ROWS_DIR/$DISPATCH_E2E_LEG_NAME.ran.jsonl" ]]; then
+      echo "::error::$DISPATCH_E2E_LEG_NAME passed no case" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|disk-stall|define-recovery|define-repeated-recovery|sign-in|two-builds (--grep|--grep-invert) PATTERN|verified-github-ui|verified-github-events --shard=N/M <spec>...>' >&2
+    exit 2
+    ;;
+esac

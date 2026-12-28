@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -282,8 +283,8 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 	return gitHubDirs(served, renames, installed, left, roles, repo, false)
 }
 
-func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository) []string {
-	return gitHubDirs(served, renames, installed, left, roles, repo, true)
+func AddressingDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, app AppRole, repo ghrepo.Repository) []string {
+	return gitHubDirs(served, renames, installed, left, []AppRole{app}, repo, true)
 }
 
 func gitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, left *LeftOut, roles []AppRole, repo ghrepo.Repository, proofs bool) []string {
@@ -353,6 +354,9 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 		}
 		if entry, held := minted[key]; held {
 			bundle.Dirs[dir.name] = entry
+			if dir.name == dir.owner {
+				bundle.InstallationOwners = append(bundle.InstallationOwners, dir.owner)
+			}
 		}
 	}
 	dflt, err := bundleDefault(bundle, appRole, role, dflt, layout, failures)
@@ -393,4 +397,28 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 		return ghconfig.Rendered{}, err
 	}
 	return ghconfig.RenderInstallation(lease.Token, string(appRole), lease.ExpiresAt, lease.Installation), nil
+}
+
+func LaunchFailure(err error) error {
+	var trouble *TransientError
+	var failed *commandFailed
+	switch {
+	case err == nil, errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
+		return err
+	case errors.As(err, &trouble):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: rateLimitWait(err)}
+	case errors.Is(err, runtime.ErrNoGitHubOwner) || leaveOutReason(err) != "" || errors.As(err, new(*brokerRefused)):
+		return &runtime.CredentialRefused{Err: err}
+	case errors.As(err, &failed):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: failed.retryAfter}
+	}
+	return err
+}
+
+func rateLimitWait(err error) time.Duration {
+	var answered *AnswerError
+	if errors.As(err, &answered) && answered.Answer != nil && answered.Answer.RateLimited {
+		return answered.Answer.RetryAfter
+	}
+	return 0
 }

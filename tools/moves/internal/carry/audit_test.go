@@ -159,8 +159,8 @@ func plant(t *testing.T, r *gitx.Repo, tree string, files map[string]string) str
 }
 
 func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	h := newExtract(t, nil, nodeBranch())
 	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream)
 	if err != nil || len(loaded) != 1 {

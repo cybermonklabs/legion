@@ -3,6 +3,7 @@ package oauthstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -224,12 +226,7 @@ func raceForName(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, session,
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %q's claim of %q: %v", first, session, err)
 	}
-	var a answer
-	select {
-	case a = <-answers:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%q's claim of %q did not end within ten seconds of %q's claim committing", second, session, first)
-	}
+	a := testwait.Receive(t, fmt.Sprintf("%q's claim of %q to end once %q's claim committed", second, session, first), answers)
 	return firstTaken, a.taken, a.err
 }
 
@@ -418,6 +415,7 @@ func TestAJWTIdIsAcceptedOnce(t *testing.T) {
 func TestAnExchangeSessionRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	request := exchangeRequest(t, s, "request-1")
 	stored := request.Session.(*oauthstore.ExchangeSession)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", request); err != nil {
@@ -459,6 +457,7 @@ func TestAnExchangeSessionRoundTrips(t *testing.T) {
 func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", exchangeRequest(t, s, "request-1")); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
 	}
@@ -487,6 +486,7 @@ func TestAnExchangedTokenNamesNoLauncherCredential(t *testing.T) {
 func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
 	credentialID := newCredential(t, pool)
 	if err := s.CreateAccessTokenSession(ctx, "access-1", tokenRequest(t, s, "request-1", credentialID)); err != nil {
 		t.Fatalf("CreateAccessTokenSession: %v", err)
@@ -510,5 +510,28 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 	if _, err := s.GetAccessTokenSession(ctx, "access-2", &otherSession{}); err == nil {
 		t.Error("a read into a third session type = nil, want an error")
+	}
+}
+
+func TestCreateAccessTokenSessionRefusesUnsupportedActorClaim(t *testing.T) {
+	ctx := context.Background()
+	s, pool := newStore(t)
+	ctx = pinIssuer(t, s, ctx)
+	request := exchangeRequest(t, s, "request-unsupported-act")
+	session := request.Session.(*oauthstore.ExchangeSession)
+	session.SetClaimActor(map[string]any{
+		"sub": "outer-actor",
+		"act": map[string]any{
+			"sub": "prior-actor",
+			"iss": "https://issuer.example",
+		},
+	})
+	err := s.CreateAccessTokenSession(ctx, "access-unsupported-act", request)
+	if !errors.Is(err, oauthstore.ErrUnsupportedActorClaim) {
+		t.Fatalf("CreateAccessTokenSession = %v, want ErrUnsupportedActorClaim", err)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from oauth_access_tokens where signature = 'access-unsupported-act'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("oauth_access_tokens rows for refused issuance = %d (%v), want 0", rows, err)
 	}
 }

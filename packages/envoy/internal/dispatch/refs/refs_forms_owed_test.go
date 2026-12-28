@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,18 @@ func resultFormsOwed(t *testing.T, q store.Queryer) []string {
 	return queuedRows(t, q, RefsResultFormsOwed)
 }
 
+// oneSourceOwed is formsOwed of the one source queue.
+func oneSourceOwed(t *testing.T, q store.Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsOneSourceOwed)
+}
+
+// oneSourceSeedOwed is formsOwed of the one source queue's bootstrap half.
+func oneSourceSeedOwed(t *testing.T, q store.Queryer) []string {
+	t.Helper()
+	return queuedRows(t, q, RefsOneSourceSeedOwed)
+}
+
 func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
@@ -61,6 +74,12 @@ func requireNoRelayedFormsOwed(t *testing.T, q store.Queryer, when string) {
 	}
 	if owed := resultFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the result forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
+	}
+	if owed := oneSourceOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the one source queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
+	}
+	if owed := oneSourceSeedOwed(t, q); len(owed) != 0 {
+		t.Fatalf("the one source queue's bootstrap half holds %v %s, want it empty", owed, when)
 	}
 	if owed := decisionsFormsOwed(t, q); len(owed) != 0 {
 		t.Fatalf("the decisions forms queue holds %v %s, want it empty: the row the forms queue's settle relays is left by a delete that is not a statement after it", owed, when)
@@ -108,7 +127,7 @@ func drainOwedFrom(t *testing.T, tx pgx.Tx, queue OwedQueue, kind, id string) {
 
 func settleFormsQueue(t *testing.T, q Execer) {
 	t.Helper()
-	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_result_forms_owed`, `delete from refs_decisions_forms_owed`} {
+	for _, statement := range []string{`delete from refs_forms_owed`, `delete from refs_store_forms_owed`, `delete from refs_result_forms_owed`, `delete from refs_one_source_owed`, `delete from refs_decisions_forms_owed`} {
 		if _, err := q.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -202,7 +221,12 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if err != nil {
 		t.Fatalf("read the part index of ask %s: %v", ask.ID, err)
 	}
-	parts, err := PlanAskParts(index, reader, ask, at)
+	held, err := AskBlockHeld(ctx, tx, ask)
+	if err != nil {
+		t.Fatalf("read the ask's block: %v", err)
+	}
+	indexed := AskIndexedText(ask, held)
+	parts, err := PlanAskParts(index, reader, ask, indexed, at)
 	if err != nil {
 		t.Fatalf("plan the parts of ask %s: %v", ask.ID, err)
 	}
@@ -210,7 +234,7 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if questionFirst {
 		dated = nil
 	}
-	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(ask.Question)), dated)
+	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(indexed.Question)), dated)
 	if err != nil {
 		t.Fatalf("plan the question of ask %s: %v", ask.ID, err)
 	}
@@ -366,6 +390,49 @@ func TestAnOlderBuildsAnswerLeavesTheAskOwed(t *testing.T) {
 	writeAskOptions(t, tx, &ask, append(ask.Options, model.AskOption{Label: "dispatch://CORE-2/verification"})...)
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + ask.ID}) {
 		t.Fatalf("after an older build's edit of the options alone the queue holds %v, want the ask owed", owed)
+	}
+}
+
+// A forms drain must index a present ask's parts regardless of whether its document holds its
+// block. An unheld ask indexes the option and the answer; a held ask indexes only the answer.
+// Treating the block-held result as the row-exists result skips the unheld ask's parts.
+func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		held bool
+		want []Target
+	}{
+		{"unheld", false, []Target{{Kind: "issue", ID: "ACME-1"}, {Kind: "issue", ID: "CORE-2"}}},
+		{"held control", true, []Target{{Kind: "issue", ID: "ACME-1"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx := askPartFixture(t)
+			insertSecondIssue(t, tx)
+			createReferenceProject(t, tx, "ACME")
+			createReferenceIssue(t, tx, "ACME-1", "ACME")
+			ask := insertAsk(t, tx, "CORE-1", "Which tab?", model.AskOption{Label: "dispatch://CORE-2/plan"})
+			if row.held {
+				document, refKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
+				execAll(t, tx, []any{document, refKey + "#q1"}, `
+					insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+					values ($1::uuid, 'q1', $2, 'ask', '', 'Which tab?', 1, now())`)
+				execAll(t, tx, []any{ask.ID, document}, `
+					update asks set block_id = 'q1', block_artifact_id = $2::uuid where id = $1::uuid`)
+			}
+			writeAskAnswer(t, tx, &ask, "bob", nil, "dispatch://ACME-1/plan")
+			settleFormsQueue(t, tx)
+			execAll(t, tx, []any{ask.ID}, `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid)`)
+			drainOwedFrom(t, tx, RefsFormsOwed, "ask", ask.ID)
+			got := askPartTargets(t, tx, ask.ID)
+			slices.SortFunc(got, func(a, b Target) int { return strings.Compare(a.ID, b.ID) })
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("parts after forms drain = %v, want %v", got, row.want)
+			}
+			if owed := formsOwed(t, tx); len(owed) != 0 {
+				t.Fatalf("forms queue after indexing = %v, want empty", owed)
+			}
+		})
 	}
 }
 
@@ -641,7 +708,10 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	`, comment, gone); err != nil {
 		t.Fatalf("write a stale edge and an orphan: %v", err)
 	}
-	for _, queue := range []string{"refs_store_forms_owed", "refs_result_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
+	// The rows an older build relayed to the result, store, one source and decisions forms queues
+	// before its sources went, and the seeds' for a source removed since, are settled by the sweep
+	// too, and the comment's, whose source stands, are not.
+	for _, queue := range []string{"refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed", "refs_one_source_seed_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		if _, err := database.Pool.Exec(ctx, `
 			insert into `+queue+` (kind, id) values ('comment', $1::uuid), ('comment', $2::uuid)
 		`, comment, gone); err != nil {
@@ -668,6 +738,12 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 	}
 	if owed := resultFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the result forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
+	}
+	if owed := oneSourceOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the one source queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)
+	}
+	if owed := oneSourceSeedOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
+		t.Fatalf("the bootstrap one source queue holds %v after rebuild-refs, want the comment alone, as the live one does", owed)
 	}
 	if owed := decisionsFormsOwed(t, database.Pool); !slices.Equal(owed, []string{"comment " + comment}) {
 		t.Fatalf("the decisions forms queue holds %v after rebuild-refs, want the comment alone: the sweep settles what a gone source holds, and the rebuild settles nothing of it for a source it re-indexes", owed)

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -26,8 +27,31 @@ type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconf
 
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
+type CredentialRefused struct{ Err error }
+
+func (e *CredentialRefused) Error() string { return e.Err.Error() }
+func (e *CredentialRefused) Unwrap() error { return e.Err }
+
+type CredentialWaits struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *CredentialWaits) Error() string { return e.Err.Error() }
+func (e *CredentialWaits) Unwrap() error { return e.Err }
+
 func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
+}
+
+func AgentSecretsDir(stateDir string, token claim.Token) string {
+	return SecretFilePath(stateDir, ClaimFile(token, agentSecretsDirName))
+}
+
+const agentSecretsDirName = "agent_secrets"
+
+func IsClaimDir(name string) bool {
+	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
 }
 
 const RolePromptFile = "role-prompt.md"
@@ -50,7 +74,7 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	case !ok:
 		return false
 	case dir:
-		return rest == claim.GHDirSuffix
+		return rest == claim.GHDirSuffix || rest == "-"+agentSecretsDirName
 	case rest == "":
 		return true
 	}
@@ -91,7 +115,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("Env name %q is not an environment variable name", name)
-		case runtimeOwned[name]:
+		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable:
 			return refuse("Env sets %s, which the runtime sets itself", name)
 		case HoldsSecretValue(name):
 			return refuse("Env carries %s, a credential-shaped name; a secret travels in Secrets, as a file", name)
@@ -102,7 +126,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("secret %q is not an environment variable name", name)
-		case runtimeOwned[pointer]:
+		case runtimeOwned[pointer] || slices.Contains(CodexRuntimeVariables, name) || slices.Contains(CodexRuntimeVariables, pointer):
 			return refuse("secret %s's pointer %s is a variable the runtime sets itself", name, pointer)
 		case spec.Env[pointer] != "":
 			return refuse("secret %s's pointer %s is also set in Env", name, pointer)
@@ -153,6 +177,9 @@ func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) 
 	}
 	if !claim.IsController(spec.Role, spec.Issue, spec.Tree) {
 		return refuse("the controller's claim is on no issue and no tree (issue %q, tree %q)", spec.Issue, spec.Tree)
+	}
+	if spec.KeepIssueVolume {
+		return refuse("the controller has no issue volume to retain")
 	}
 	if token := claim.ControllerToken(spec.Project); token != spec.Claim {
 		return refuse("the controller's claim token of project %s is %s", spec.Project, token)

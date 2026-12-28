@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -342,6 +344,130 @@ func TestTheEdgeRefusesAWorkspaceLoginHint(t *testing.T) {
 	}
 }
 
+func TestTheEdgeLoginHintGateRefusesWithoutVerifyingAndAuthenticatesNobody(t *testing.T) {
+	t.Parallel()
+	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+	corruptForm := func(hint string) url.Values {
+		t.Helper()
+		form := edgeDeviceForm(t, rig.EdgeURL, hint)
+		form.Set("request", jwstest.BadSignature(t, form.Get("request")))
+		return form
+	}
+
+	workspace := "ada@" + ciphertest.SignInDomain
+	const workspaceClient = "203.0.113.21"
+	workspaceHeader := map[string]string{"X-Forwarded-For": forwardedFor("", workspaceClient)}
+	burst := api.DefaultLauncherLimits.PerAddress.Burst
+	beforeWorkspace := snapshotBrokerTables(t, rig)
+
+	for _, row := range []struct {
+		name string
+		form func() url.Values
+	}{
+		{"corrupted-signature Workspace hint", func() url.Values { return corruptForm(workspace) }},
+		{"valid Workspace request", func() url.Values { return edgeDeviceForm(t, rig.EdgeURL, workspace) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for i := range burst + 1 {
+				status, body := postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", row.form(), workspaceHeader)
+				if status != http.StatusBadRequest || body["error"] != "invalid_request" || body["code"] != "EDGE_WORKSPACE_LOGIN" {
+					t.Fatalf("attempt %d of %d = %d %v, want 400 invalid_request EDGE_WORKSPACE_LOGIN", i+1, burst+1, status, body)
+				}
+			}
+		})
+	}
+	if changed := diffBrokerTables(beforeWorkspace, snapshotBrokerTables(t, rig)); len(changed) != 0 {
+		t.Fatalf("the refused Workspace edge requests changed tables %v, want none", changed)
+	}
+
+	for i := range burst {
+		m := newEdgeMachine(t, rig, throughBalancer{client: workspaceClient})
+		if _, err := m.edgeLogin(t, fmt.Sprintf("after-refusal-%d@outside.example", i)); err != nil {
+			t.Fatalf("edge login %d of %d from %s after the Workspace refusals = %v, want the whole burst served", i+1, burst, workspaceClient, err)
+		}
+	}
+
+	const outsideClient = "203.0.113.22"
+	outsideHeader := map[string]string{"X-Forwarded-For": forwardedFor("", outsideClient)}
+	beforeForged := snapshotBrokerTables(t, rig)
+	forgedStatus, forgedBody := postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", corruptForm(outsidePerson), outsideHeader)
+	if changed := diffBrokerTables(beforeForged, snapshotBrokerTables(t, rig)); len(changed) != 0 {
+		t.Errorf("forged outside-Workspace hint changed tables %v, want no device authorization, credential or other authority state", changed)
+	}
+	desc, _ := forgedBody["error_description"].(string)
+	if forgedStatus != http.StatusBadRequest || forgedBody["error"] != "invalid_request" || forgedBody["code"] != "REQUEST_INVALID" ||
+		!strings.Contains(desc, "signature does not verify") {
+		t.Errorf("forged outside-Workspace hint = %d %v, want 400 invalid_request REQUEST_INVALID failing full signature verification", forgedStatus, forgedBody)
+	}
+
+	beforeValid := loginRows(t, rig)
+	validStatus, validBody := postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", edgeDeviceForm(t, rig.EdgeURL, outsidePerson), outsideHeader)
+	userCode, _ := validBody["user_code"].(string)
+	deviceCode, _ := validBody["device_code"].(string)
+	if validStatus != http.StatusOK || deviceCode == "" || !userCodeShape.MatchString(userCode) || validBody["verification_uri"] != ciphertest.EdgeMachineLoginURL {
+		t.Fatalf("valid outside-Workspace control = %d %v, want 200 with device_code, user_code and edge verification_uri", validStatus, validBody)
+	}
+	if afterValid := loginRows(t, rig); afterValid != beforeValid+2 {
+		t.Fatalf("valid outside-Workspace control added %d login rows, want 2 (credential_requests and oauth_device_codes)", afterValid-beforeValid)
+	}
+}
+
+func snapshotBrokerTables(t *testing.T, rig *ciphertest.Rig) map[string]string {
+	t.Helper()
+	ctx := context.Background()
+	var schema string
+	if err := rig.Store.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
+		t.Fatalf("read the broker's schema: %v", err)
+	}
+	rows, err := rig.Store.Pool.Query(ctx, `select tablename from pg_tables where schemaname = $1 order by tablename`, schema)
+	if err != nil {
+		t.Fatalf("list the broker's tables: %v", err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatalf("scan table name: %v", err)
+		}
+		tables = append(tables, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("list the broker's tables: %v", err)
+	}
+	if len(tables) == 0 {
+		t.Fatalf("schema %q holds no tables", schema)
+	}
+	state := make(map[string]string, len(tables))
+	for _, table := range tables {
+		ident := pgx.Identifier{schema, table}.Sanitize()
+		var count int
+		var digest string
+		query := fmt.Sprintf(`select count(*), coalesce(md5(string_agg(t::text, E'\n' order by t::text)), '') from %s as t`, ident)
+		if err := rig.Store.Pool.QueryRow(ctx, query).Scan(&count, &digest); err != nil {
+			t.Fatalf("snapshot %s: %v", table, err)
+		}
+		state[table] = fmt.Sprintf("%d:%s", count, digest)
+	}
+	return state
+}
+
+func diffBrokerTables(before, after map[string]string) []string {
+	var changed []string
+	for table, want := range before {
+		if after[table] != want {
+			changed = append(changed, fmt.Sprintf("%s (%s -> %s)", table, want, after[table]))
+		}
+	}
+	for table, got := range after {
+		if _, ok := before[table]; !ok {
+			changed = append(changed, fmt.Sprintf("%s (<absent> -> %s)", table, got))
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
 func multipartForm(t *testing.T, form url.Values) (*bytes.Buffer, string) {
 	t.Helper()
 	var body bytes.Buffer

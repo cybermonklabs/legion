@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -485,6 +486,34 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 	}
 }
 
+func TestSettlementLeavesAnOversizedOrdinaryBlockIndexForTheDrain(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	service.blockIndexBound = 2
+	const before = "First.\n"
+	const after = before + "\nSecond.\n\nThird.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "large", after, before)
+
+	settleCurrentGeneration(t, service, document)
+	if version := latestVersionNumber(t, service, document); version != 2 {
+		t.Fatalf("settlement saved version %d, want 2", version)
+	}
+	if version := blockIndexAt(t, database, document); version != nil {
+		t.Fatalf("settlement indexed version %d inline, want it owed to the drain", *version)
+	}
+	if count := countBlockNodes(t, database, document); count != 0 {
+		t.Fatalf("settlement wrote %d ordinary block nodes inline, want none", count)
+	}
+
+	reconcileBlockIndex(t, service, "")
+	if version := blockIndexAt(t, database, document); version == nil || *version != 2 {
+		t.Fatalf("the drain indexed version %v, want 2", version)
+	}
+	if count := countBlockNodes(t, database, document); count != 3 {
+		t.Fatalf("the drain wrote %d ordinary block nodes, want 3", count)
+	}
+}
+
 func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -713,7 +742,7 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
 
 	before := eventID - 1
-	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
+	edges, err := refs.Edges(ctx, database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
 	if err != nil {
 		t.Fatalf("read the references to CORE-2 since %d: %v", before, err)
 	}
@@ -721,7 +750,7 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 		edges[0].SourceSeq == nil || *edges[0].SourceSeq != eventID {
 		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from event %d", before, edges, holder, eventID)
 	}
-	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
+	edges, err = refs.Edges(ctx, database.Pool, model.ServerReader, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1547,7 +1576,9 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 				}
 				want[group.name] = group.rows
 			}
-			exec(`analyze embeddings`)
+			if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze embeddings`); err != nil {
+				t.Fatalf("seed the embeddings: %v", err)
+			}
 
 			keys := ownerKeys(t, database, owner, windowed+1)
 			if len(keys) != windowed {
@@ -1683,7 +1714,9 @@ func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *test
 	seed(documents, "stale", documentStale, "md5('an older text')")
 	seed(comments, "ready", commentReady, "md5(e.id)")
 	seed(comments, "stale", commentStale, "md5('an older text')")
-	exec(`analyze embeddings`)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze embeddings`); err != nil {
+		t.Fatalf("seed the embeddings: %v", err)
+	}
 
 	left := func(owner wholeTextOwner) map[string]int {
 		t.Helper()

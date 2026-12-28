@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -986,12 +986,21 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 		_, err := horizon.Safe(ctx)
 		done <- err
 	}()
-	<-gated.observed
+	testwait.Until(t, "the observation to read the log and commit, or Safe to answer early", func() (bool, bool) {
+		select {
+		case <-gated.observed:
+			return true, true
+		case err := <-done:
+			t.Fatalf("Safe answered before its observation reached the reset gate: %v", err)
+		default:
+		}
+		return false, false
+	})
 	resetEventLog(ctx, t, database)
 	head := commitHorizonEvent(ctx, t, database)
 	horizon.Reset()
 	close(gated.release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "Safe across the reset to answer after the gate opens", done); err != nil {
 		t.Fatalf("Safe across the reset: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe != head {

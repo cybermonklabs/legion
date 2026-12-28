@@ -102,7 +102,7 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		cmd := exec.CommandContext(t.Context(), gh, args...)
 		cmd.Dir = dir
 		cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "GH_CONFIG_DIR=" + dir, "GH_TOKEN=" + token,
-			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
+			"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_TELEMETRY=false", "HTTPS_PROXY=" + trap.URL, "NO_PROXY="}
 		body, err := cmd.CombinedOutput()
 		return string(body), err
 	}
@@ -358,8 +358,9 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 	if observe != nil {
 		observers = append(observers, ciphertest.WithObserver(observe))
 	}
-	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.Minter{
-		policy.TypeGitHubApp: secrets.GitHubApp{Base: mint.URL()}.Mint,
+	app := secrets.GitHubApp{Base: mint.URL()}
+	rig := ciphertest.NewRig(t, append(observers, ciphertest.WithProfiles(profiles), ciphertest.WithMinters(map[string]requests.TypeMinter{
+		policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata},
 	}), ciphertest.WithAirlock(func(machine *requests.Machine) {
 		authority, err := proxyrulestest.NewAuthority("test broker CA")
 		if err != nil {

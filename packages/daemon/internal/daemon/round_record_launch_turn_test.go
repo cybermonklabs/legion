@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -18,8 +19,8 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 		midLaunch = -1
 	)
 	hook := rig.s.roundPodEndsAtLaunch
-	rig.rt.RoundPodEnds = func(ctx context.Context, token claim.Token, pod string) (bool, error) {
-		ends, err := hook(ctx, token, pod)
+	rig.rt.RoundPodEnds = func(ctx context.Context, token claim.Token, pod string, repo ghrepo.Repository) (bool, error) {
+		ends, err := hook(ctx, token, pod, repo)
 		if !ends || err != nil {
 			return ends, err
 		}
@@ -39,7 +40,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoRoundPod(claim.RoleImplementer)
-	rig.handle(claim.RoleImplementer, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: token, Exempt: true})
 	mu.Lock()
 	standing := midLaunch
 	mu.Unlock()

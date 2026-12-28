@@ -17,6 +17,8 @@ import (
 
 const StackNotUpToDatePrefix = "the stack is not up to date:"
 
+const LateAnswerPrefix = "the worker had not answered this "
+
 var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")
 
 type landingKey struct {

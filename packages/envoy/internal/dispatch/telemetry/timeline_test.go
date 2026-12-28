@@ -221,9 +221,9 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 	}{
 		{"takes a record's oldest write", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
 		{"keeps a refused prompt", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
-		{"takes a claim state though it overlaps no visit", []string{"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage\n" +
-			"        AND c.started_at < ifNull(v.ended_at, as_of) AND ifNull(c.ended_at, as_of) > assumeNotNull(v.started_at), claims)",
-			"if(v.started_at IS NULL OR NOT arrayExists(c -> c.role = v.stage, claims)"}},
+		{"takes a claim state though it overlaps no visit", []string{
+			"(y.stage, assumeNotNull(y.started_at), toUInt8(1),", "(y.stage, toDateTime64(0, 3, 'UTC'), toUInt8(1),",
+			"(y.stage, ifNull(y.ended_at, as_of), toUInt8(2),", "(y.stage, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'), toUInt8(2),"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-3")); got == wantVisits {
@@ -274,6 +274,7 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 
 func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	store := fixtureStore(t)
+	admin := store.Client(telemetrytest.Admin)
 	const window = "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
 
 	finishedQuery := "SELECT issue_type, period, period_start, finished, round(p50_hours, 4), round(p90_hours, 4) FROM events.issues_finished(" + window + ") ORDER BY issue_type, period, period_start"
@@ -288,17 +289,31 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 		"unknown\tday\t2026-12-12\t1\t1\t1",
 		"unknown\tweek\t2026-12-07\t1\t1\t1",
 	}, "\n")
+	const markFigures = "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"
+	refreshFigures := func(phase string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), markFigures); err != nil {
+			t.Fatalf("mark finish times for %s: %v", phase, err)
+		}
+		// This fixture fits in one batch. Compare its rows instead of aging the marks.
+		refreshTimeline(t, store)
+		const stored = "SELECT issue_key, life.done_at FROM events.issue_timeline_rows FINAL WHERE project = 'TL' AND life.done_at IS NOT NULL ORDER BY issue_key"
+		const live = "SELECT issue_key, done_at FROM events.issue_lives WHERE project = 'TL' AND done_count > 0 AND done_at IS NOT NULL ORDER BY issue_key"
+		if got, want := timelineRows(t, store, stored), timelineRows(t, store, live); got != want {
+			t.Errorf("finish times differ after %s:\nstored %s\n  live %s", phase, got, want)
+		}
+	}
 	if got := timelineRows(t, store, finishedQuery); got != wantFinished {
 		t.Errorf("events.issues_finished:\n got %s\nwant %s", got, wantFinished)
 	}
-	restore := changedView(t, store, "issue_lives", "if(status_to[-1] = 'done', toNullable(status_at[-1]), NULL) AS done_at",
-		"if(has(status_to, 'done'), toNullable(status_at[indexOf(status_to, 'done')]), NULL) AS done_at")
-	restoreAll(t, store)
+	restore := changedView(t, store, "issue_lives", "toNullable(status_at[-1]), first_closed) AS done_at",
+		"toNullable(status_at[indexOf(status_to, 'done')]), first_closed) AS done_at")
+	refreshFigures("first completion")
 	if got := timelineRows(t, store, finishedQuery); got == wantFinished {
 		t.Errorf("control: events.issues_finished over a first move to done still gives %s", got)
 	}
 	restore()
-	restoreAll(t, store)
+	refreshFigures("restored completion")
 
 	statsQuery := "SELECT issue_type, kind, segment, ended, round(p50_minutes, 4), round(p90_minutes, 4), round(hours, 4), round(share, 4) " +
 		"FROM events.stage_stats(" + window + ") WHERE (issue_type, kind, segment) IN (('spec-change', 'stage', 'implementer'), " +
@@ -341,7 +356,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	if got := timelineRows(t, store, summaryQuery); got != wantSummary {
 		t.Errorf("events.issue_type_summaries:\n got %s\nwant %s", got, wantSummary)
 	}
-	restore = changedView(t, store, "issue_type_summaries", "AND v.open AND v.started_at IS NOT NULL AND NOT v.issue_done", "AND v.open AND v.started_at IS NOT NULL")
+	restore = changedView(t, store, "issue_type_summaries", "AND open AND started_at IS NOT NULL AND NOT issue_done", "AND open AND started_at IS NOT NULL")
 	if got := timelineRows(t, store, summaryQuery); got == wantSummary {
 		t.Errorf("control: events.issue_type_summaries that counts an open visit of a done issue as stuck still gives %s", got)
 	}
@@ -388,7 +403,7 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 		"(SELECT countIf(ref LIKE 'pr/%') FROM events.issue_intervals_public WHERE project = 'TL' AND issue_key = 'TL-1'), " +
 		"(SELECT countIf(ref LIKE 'pr/%') FROM events.issue_timeline_public WHERE project = 'TL' AND issue_key = 'TL-1')"
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "0\t0" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 before TL is marked public, want none", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"issue_intervals", "issue_timeline"} {
 		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
@@ -401,10 +416,10 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	f.dispatch("", "project.access_changed", "2026-12-13T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "23\t23" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 once a stream event marks TL public, want its 23 of each", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public once a stream event marks TL public, want its 23 of each", got)
 	}
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "0\t0\t0\t0" {
-		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q before any snapshot, want none", got)
+		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q before any snapshot, want none", got)
 	}
 
 	snapshot := func(projects ...telemetry.Visibility) {
@@ -415,15 +430,15 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	}
 	snapshot(telemetry.Visibility{Project: "TL", EventID: 90001, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}})
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "1\t7\t2\t2" {
-		t.Errorf("control: legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q once a snapshot names its repository public, want 1, 7, 2 and 2", got)
+		t.Errorf("control: legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q once a snapshot names its repository public, want 1, 7, 2 and 2", got)
 	}
 	snapshot(telemetry.Visibility{Project: "TL", EventID: 90002, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
 		telemetry.Visibility{Project: "PV", EventID: 90002, Visibility: "private", Repositories: []string{"acme/widgets"}})
 	if got := store.Query(t, telemetrytest.Reader, pulls); got != "0\t0\t0\t0" {
-		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and live and stored pull-request refs %q once a private project names the repository, want none", got)
+		t.Errorf("legion_reader reads TL-1's pull requests, GitHub deliveries and pull-request refs of both segment views %q once a private project names the repository, want none", got)
 	}
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "23\t23" {
-		t.Errorf("legion_reader reads %q live and stored segments of TL-1 once a private project names its repository, want its 23 of each, the pull-request waits without a ref", got)
+		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public once a private project names its repository, want its 23 of each, the pull-request waits without a ref", got)
 	}
 	window := "issues = 'TL-%', since = '2026-12-10 00:00:00', until = '2026-12-13 00:00:00'"
 	if got := store.Query(t, telemetrytest.Reader, "SELECT count() FROM events.issue_type_summaries_public("+window+")"); got != "4" {
@@ -465,16 +480,9 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	exec(t, telemetrytest.Admin, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9500005`)
 
-	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	migration, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
+	migration, migrations := treeFactsMigrations(t)
 	apply := func(t *testing.T) {
-		for _, sql := range migration {
+		for _, sql := range migrations {
 			exec(t, telemetrytest.Schema, sql)
 		}
 	}
@@ -487,6 +495,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 	}
 	checkRoots := func(t *testing.T, issues, at, want string) {
 		t.Helper()
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), want)
 	}
 
@@ -562,6 +571,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		row(liveEvents, 9500030, "issue.updated", "TR", "TR-2", closed, "XR-1", "in_progress")
 		exec(t, telemetrytest.Admin, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload)
 VALUES (9500031, 'issue.updated', 'TR', 'TR-2', 'session', 'later-id', '2026-12-17 10:00:00.125', '{"labels":[],"status":"in_progress","parent":"XR-1"}')`)
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, "SELECT project, issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'TR'",
 			"TR\tTR-2\t2026-12-17 10:00:00.125\tuser\tann@example.com")
 	})
@@ -577,6 +587,9 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
 		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")
+		dispatchRow(t, store, liveEvents, 9500066, "issue.created", "FS", "FS-1", filed, whole("", "todo"))
+		dispatchRow(t, store, liveEvents, 9500067, "issue.created", "FS", "FS-2", filed, whole("", "todo"))
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, "SELECT issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'FS' ORDER BY issue_key",
 			"FS-1\t2026-12-16 08:00:00.250\tsession\thistory-actor\nFS-2\t2026-12-16 09:00:00.250\tsession\tlive-copy")
 	})
@@ -596,6 +609,7 @@ FROM numbers(34)`)
 	})
 	t.Run("Public", func(t *testing.T) {
 		dispatchRow(t, store, liveEvents, 9500051, "project.created", "TR", "", filed, `{"visibility":"public"}`)
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-3", closed), "TR\tTR-3\tTR-2\tTR-2\t1")
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-2", closed), "TR\tTR-2\t\tTR-2\t0")
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "XR-%", closed), "")

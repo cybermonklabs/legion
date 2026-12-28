@@ -1,11 +1,13 @@
 package delivery
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
@@ -86,6 +88,17 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	}
 }
 
+// A record's running and queued checks are no failed checks, nor passed ones: they still run, so
+// a pull request that requires one is not ready until it passes.
+func TestARecordsRunningChecksAreNoFailedChecks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1,
+		windowRecordRun{"ci-ok", 1, ""}, windowRecordRun{"lint", 3, "failure"}, windowRecordRun{"pr-title", 2, ""}))
+	requireRunningWindowChecks(t, ctx, pool)
+}
+
 func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -94,6 +107,11 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 		`{"kind":"checks","repo":"acme/widgets","number":"7","sha":"h1","check_runs":[{"name":"ci-ok","id":1},{"name":"lint","id":3,"conclusion":"failure"},{"name":"pr-title","id":2}],"failed":{"count":1,"checks":["lint"]},"running":{"count":1,"checks":["ci-ok"]},"queued":{"count":1,"checks":["pr-title"]}}`); err != nil {
 		t.Fatal(err)
 	}
+	requireRunningWindowChecks(t, ctx, pool)
+}
+
+func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
 	p := windowCurrentChecks(t, ctx, pool)
 	if want := "checks=h1 failed=[lint] passed=[] running=[ci-ok pr-title] unread=false"; p != want {
 		t.Fatalf("the current check observation = %s, want %s", p, want)
