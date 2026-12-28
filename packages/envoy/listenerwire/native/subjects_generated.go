@@ -29,6 +29,7 @@ const (
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
 	RoleServicePrefix        = "envoy.roles.v1."
+	RoleHoldersPrefix        = "envoy.roles.v1.holders.dispatch."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
@@ -80,6 +81,20 @@ var sessionIDPattern = regexp.MustCompile(`^[-/_=A-Za-z0-9]+$`)
 const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
+
+// The role service's verbs of a session that holds a role or claims one, each a token of its request
+// subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
+const (
+	RoleCallVerbClaim   = "claim"
+	RoleCallVerbRead    = "read"
+	RoleCallVerbCatchup = "catchup"
+	RoleCallVerbReceipt = "receipt"
+	RoleCallVerbRefuse  = "refuse"
+	RoleCallVerbRelease = "release"
+)
+
+// roleCallVerbs is every verb, in ENVOY_ROLE_CALL_VERBS's order.
+var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCatchup, RoleCallVerbReceipt, RoleCallVerbRefuse, RoleCallVerbRelease}
 
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
