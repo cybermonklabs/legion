@@ -407,6 +407,7 @@ The three share one module, which pins their dependency versions, and one image;
   On a stream of 65,536 subjects or more, nats-server reads each storage block up to a wildcard's next match, and every write to the stream waits for that read.
   For a full name it skips the blocks before the subject's first message and after its last one, and still reads each block between two of them, so a read starts as late in the log as it can.
   A read of the newest message is answered from the server's index, so it can take a wildcard.
+  So can the read of the first message on any subject from a time on (`bus.Client.FirstSequenceSince`), since the next message is its match.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.

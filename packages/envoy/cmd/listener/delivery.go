@@ -100,6 +100,7 @@ type listenerDeliveryHandlerConfig struct {
 	now                        func() time.Time
 	clock                      clock.Clock
 	keptScanMax                int
+	placeAge                   time.Duration
 	keptDrainMax               int
 }
 
@@ -108,6 +109,13 @@ func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 		return clock.Real()
 	}
 	return cfg.clock
+}
+
+func (cfg listenerDeliveryHandlerConfig) takeoverPlaceAge() time.Duration {
+	if cfg.placeAge > 0 {
+		return cfg.placeAge
+	}
+	return 10 * time.Minute
 }
 
 func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {

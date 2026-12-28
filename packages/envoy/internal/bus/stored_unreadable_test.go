@@ -116,11 +116,11 @@ var storedReads = []storedRead{
 }
 
 var storedSubjectsRead = storedRead{"StoredSubjects", bustest.LastRead, true, func(ctx context.Context, client *bus.Client, subject string, _ uint64, _ time.Time) (uint64, error) {
-	subjects, last, err := client.StoredSubjects(ctx, subject)
+	subjects, end, err := client.StoredSubjects(ctx, subject)
 	if len(subjects) == 0 {
 		return 0, err
 	}
-	return last, err
+	return end.Sequence, err
 }}
 
 func requireUnreadable(t *testing.T, what string, seq uint64, err error, subject string) {

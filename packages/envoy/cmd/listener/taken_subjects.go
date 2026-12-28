@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -25,8 +26,9 @@ func takenSubjects(session string) []string {
 var formLanes = [...]string{native.DispatchAgentPrefix, native.GithubMergeStatePrefix, native.BrokerWakePrefix, native.NoticePrefix}
 
 type formMail struct {
-	last  uint64
-	forms map[string][]string
+	last       uint64
+	lastStored time.Time
+	forms      map[string][]string
 }
 
 func listFormMail(ctx context.Context, client *bus.Client) (*formMail, error) {
@@ -46,11 +48,13 @@ func listSessionMail(ctx context.Context, client *bus.Client, session string) (*
 func listMail(ctx context.Context, client *bus.Client, filters []string) (*formMail, error) {
 	mail := &formMail{last: math.MaxUint64, forms: map[string][]string{}}
 	for _, filter := range filters {
-		subjects, last, err := client.StoredSubjects(ctx, filter)
+		subjects, end, err := client.StoredSubjects(ctx, filter)
 		if err != nil {
 			return nil, fmt.Errorf("list the subjects under %s: %w", filter, err)
 		}
-		mail.last = min(mail.last, last)
+		if end.Sequence < mail.last {
+			mail.last, mail.lastStored = end.Sequence, end.Stored
+		}
 		for _, subject := range subjects {
 			if form, ok := contracts.PerSessionFormOf(subject); ok {
 				mail.forms[form.Session] = append(mail.forms[form.Session], subject)
@@ -64,6 +68,18 @@ func (m *formMail) subjects(session string) []string {
 	return append([]string{contracts.LegacyAgentSubject(session)}, m.forms[session]...)
 }
 
+func (m *formMail) covers(message bus.StoredMessage) bool {
+	return message.Sequence <= m.last && !message.Time.After(m.lastStored)
+}
+
+func (m *formMail) settledPlace(ctx context.Context, client *bus.Client, age time.Duration) uint64 {
+	first, err := client.FirstSequenceSince(ctx, m.lastStored.Add(-age))
+	if err != nil {
+		return 0
+	}
+	return min(first, m.last+1)
+}
+
 func takenStart(ctx context.Context, client *bus.Client, session string, mail *formMail, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) (uint64, error) {
 	if mail == nil {
 		var err error
@@ -71,7 +87,7 @@ func takenStart(ctx context.Context, client *bus.Client, session string, mail *f
 			return 0, err
 		}
 	}
-	owned := bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session)
+	owned := bus.WithStreamReach(bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, session), mail.last)
 	first, err := bus.FirstStoredOf(mail.subjects(session), math.MaxUint64, func(subject string) (bus.StoredMessage, error) { return read(owned, subject) })
 	if err != nil || first == math.MaxUint64 {
 		return 0, err
@@ -134,8 +150,11 @@ func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMes
 		}
 	}
 	first, err := s.first(ctx, from)
-	if err != nil || first.Sequence <= s.mail.last {
+	if err != nil || s.mail.covers(first) {
 		return first, err
+	}
+	if first.Sequence <= s.mail.last {
+		s.heads = nil
 	}
 	if err := s.list(ctx); err != nil {
 		return bus.StoredMessage{}, err
@@ -144,14 +163,12 @@ func (s *takenSubjectScan) next(ctx context.Context, from uint64) (bus.StoredMes
 }
 
 func (s *takenSubjectScan) list(ctx context.Context) error {
+	for _, head := range s.heads {
+		ctx = bus.WithStreamReach(ctx, head.message.Sequence)
+	}
 	mail, err := listSessionMail(ctx, s.client, s.session)
 	if err != nil {
 		return err
-	}
-	for _, head := range s.heads {
-		if head.message.Sequence > mail.last {
-			return fmt.Errorf("the new list ends at %d, before the message at %d that the scan holds from %s", mail.last, head.message.Sequence, head.subject)
-		}
 	}
 	s.take(mail)
 	return nil
@@ -178,7 +195,7 @@ func (s *takenSubjectScan) read(ctx context.Context, head *takenSubjectHead, fro
 	if head.read && (!head.holdsMessage() || head.message.Sequence >= from) {
 		return nil
 	}
-	message, err := s.client.NextStoredMessage(ctx, head.subject, from)
+	message, err := s.client.NextStoredMessage(bus.WithStreamReach(ctx, s.mail.last), head.subject, from)
 	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return fmt.Errorf("read %s after %d: %w", head.subject, from, err)
 	}
