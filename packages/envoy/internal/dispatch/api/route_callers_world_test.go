@@ -361,7 +361,6 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		personToken:    personalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, traced, "alice"),
 		rewriteModel:   stand,
-		statements:     statements,
 	}
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
