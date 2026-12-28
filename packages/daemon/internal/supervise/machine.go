@@ -594,12 +594,16 @@ type Machine struct {
 	sendAsked             func()
 	askFirst              bool
 	unansweredAsks        int
+	restoredTurn          bool
+	unnumberedShim        bool
+	unansweredTurnAsks    int
 	staleRelaunch         *heldPluginRefresh
 	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
+	turnEndTaken          takenTurnEnd
 	cutTurnOf             string
 	replaced              string
 	carried               sentences
@@ -746,6 +750,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
+	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -781,7 +786,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateReady, StateIdle:
 		m.askFirst = c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.openRoundHoldsTask()
 	case StateWorking:
-		m.askFirst = true
+		m.restoredTurn = true
 	}
 	m.publish()
 }
@@ -965,6 +970,14 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
+	}
+	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
+		sentBy := m.turnEndGeneration(end)
+		defer func() {
+			if err == nil && m.refusal == nil {
+				m.takeTurnEnd(ctx, sentBy, end.Number)
+			}
+		}()
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
@@ -2000,6 +2013,20 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case StreamTurnStart:
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
+			return false, nil
+		}
+	case StreamTurnEnd:
+		sentBy := m.turnEndGeneration(ev)
+		if m.turnEndTaken.took(sentBy, ev.Number) {
+			m.log.Info("supervise: the shim sent again a turn end this claim's machine has taken; it ends no later turn",
+				"turnEnd", ev.Number, "state", m.claim.State)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
+			return false, nil
+		}
+		if ev.Number != 0 && sentBy < m.claim.Generation {
+			m.log.Info("supervise: a turn end of a run this claim has left ends no turn of the run it runs now",
+				"turnEnd", ev.Number, "sentBy", sentBy, "generation", m.claim.Generation, "state", m.claim.State)
+			m.ackTurnEnd(ctx, sentBy, ev.Number)
 			return false, nil
 		}
 	case StreamPromptResult:
@@ -3566,6 +3593,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
+	m.restoredTurn, m.unnumberedShim, m.unansweredTurnAsks = false, false, 0
 	if m.claim.RecordedSessionBackend() == runtime.BackendCodex {
 		m.askConfirmed, m.askRetired = "", nil
 	}

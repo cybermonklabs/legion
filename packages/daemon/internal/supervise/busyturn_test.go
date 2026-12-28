@@ -475,7 +475,7 @@ func TestABusyRecordedClaimEndsAtTheSweepWhenTheAgentStopsStreaming(t *testing.T
 	})
 }
 
-func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
+func TestABusyRecordedClaimIsRestoredWorkingUntilItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -496,15 +496,9 @@ func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
 
 	h.restart()
 	h.wantState(StateWorking)
-	if _, askFirst := h.marks(); !askFirst {
-		t.Fatal("the restored claim has no question armed for its agent")
-	}
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
 	h.wantPrompts(1)
-	if _, askFirst := h.marks(); askFirst {
-		t.Fatalf("marks after the sweep: question armed %v, want the question asked and answered streaming", askFirst)
-	}
 
 	h.conn.SetStreaming(false)
 	h.conn.FailPrompt(nil)

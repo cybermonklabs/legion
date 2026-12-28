@@ -944,9 +944,10 @@ the store made itself has no SQLSTATE and names the store's rule as the constrai
 store refused before it sent a statement, or `other-delivery`, a retirement the store refused
 because the claim's row holds another delivery than the one the retirement deletes. The daemon
 keeps none of the refused decision: it reads the claim again from the store,
-so its memory holds what the store holds, and it asks the agent for its state before it sends the
-agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
-again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
+so its memory holds what the store holds, and before it sends a ready or idle claim a task no turn
+has confirmed, it asks the agent for its state (`supervise: a claim write the store refused` and
+`supervise: the claim was read again from the store after a refused write`, in
+[A pod does not come up](#a-pod-does-not-come-up)).
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
 of a child's own architect's claim to the architect above that child. Each refusal of an issue's
 claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
@@ -1911,7 +1912,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   row it read, as a daemon start builds it. Until `writesWaitUntil`, one probe interval on, no write
   of that claim reaches the store. Each such write is owed, and the first decision after that time
   makes it, so a claim whose every write is refused tries one write in each probe interval and
-  starts no process. The daemon asks the claim's agent for its state before it sends it anything.
+  starts no process. Before it sends a ready or idle claim a task no turn has confirmed, the
+  daemon asks the claim's agent for its state.
   An end the operator or the controller asks for inside that window is the one write it does not
   hold back: `legion claims stop` and the operator's close of a tree,
   whose stops of the tree's other claims are part of it. Such a request is not what the pacing is
@@ -1978,6 +1980,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   An end names no `delivery=` though its start named one when an answer took the task back during
   the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
   and the task is sent again at its end.
+  A turn whose `agent_end` the worker stream lost when its connection broke still ends: the shim
+  holds each turn end until the daemon acknowledges it (`turn_end_ack`), and after its next hello
+  it sends again each end the daemon did not acknowledge, unless a later turn has started since.
   When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
   `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
   next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
@@ -1987,6 +1992,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   send of its task again, and writes neither line.
   A claim a daemon restart restored in a turn writes neither line for its first start, which may
   be the start of the turn the earlier daemon recorded.
+- **`supervise: the shim sent again a turn end this claim's machine has taken; it ends no later
+  turn`** at Info, with `turnEnd=` (the shim's number of the end) and `state=`, means the daemon
+  recorded that turn end before the connection broke and its acknowledgement did not reach the
+  shim, which sent the end again after its hello. The daemon acknowledges it again and does
+  nothing else. **`supervise: the shim was not told that this turn end is recorded; it sends the
+  end again when it next connects`** at Info, with `turnEnd=` and `error=`, is that
+  acknowledgement failing to go out. Nothing to do for either.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
   prompt of the task made moot while the send was still starting. The daemon writes no prompt and

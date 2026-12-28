@@ -2486,10 +2486,12 @@ func TestAfterARestartATurnThatEndedMeanwhileIsEnded(t *testing.T) {
 		h.restart()
 
 		h.connect()
+		h.wantState(StateWorking)
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		h.wantState(StateIdle)
 		if p := h.claim().Pending; p == nil || p.ID != task {
-			t.Fatalf("pending %+v after the hello ended the turn, want %s held for its result", p, task)
+			t.Fatalf("pending %+v after the replayed end ended the turn, want %s held for its result", p, task)
 		}
 		return h, task
 	}

@@ -551,9 +551,10 @@ func TestARestoredDoubtEndsAtItsOwnResult(t *testing.T) {
 		restartWithNoShim(h)
 
 		h.connect()
-		h.wantState(StateIdle)
+		h.wantState(StateWorking)
 		wantStillInDoubt(h, doubt, "the hello")
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.wantState(StateIdle)
 		h.mustQuiet(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true})
 		h.advance(pastARestartsBound)
 
@@ -1345,7 +1346,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("I/hello, the agent not streaming, no result", func(t *testing.T) {
+	t.Run("I/hello, then the replayed agent_end, no result", func(t *testing.T) {
 		h := newHarness(t)
 		doubt := h.workingOnATask(deliver.Task)
 		wantStoredConfirmed(h, doubt)
@@ -1353,8 +1354,10 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		before := len(h.prompts())
 
 		h.connect()
+		h.wantState(StateWorking)
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
 		h.wantState(StateIdle)
-		wantStillInDoubt(h, doubt, "the hello")
+		wantStillInDoubt(h, doubt, "the replayed agent_end")
 		h.advance(pastARestartsBound)
 
 		wantResentInDoubt(h, doubt, before, doubtByRestart)

@@ -360,6 +360,7 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"turnEndTaken":          "kept: the turn end this machine took in this daemon's run, which no row holds, so an end the shim sends again ends no later turn",
 	"markedThrough":         built,
 	"prompts":               built,
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
@@ -416,6 +417,9 @@ var rebuildFields = map[string]string{
 	"carryPending":          built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
+	"restoredTurn":          built + ": read off the row, a working claim whose turn the machine did not see end",
+	"unnumberedShim":        "kept: where the row records its process; what that process's hello said, whether its shim numbers its turn ends; letting the process go forgets it",
+	"unansweredTurnAsks":    built,
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
@@ -1474,5 +1478,30 @@ func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
 			}
 			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
 		})
+	}
+}
+
+func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	conn := h.connectOrdered()
+	h.reach(StateReady)
+	conn.take()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.rereadOwed == "" {
+		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
+	}
+
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+
+	if err == nil {
+		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
+	}
+	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
+		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
 	}
 }
