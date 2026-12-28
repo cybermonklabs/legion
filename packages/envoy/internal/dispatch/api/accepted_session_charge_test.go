@@ -59,8 +59,8 @@ import (
 // same person, is charged to that session where the request names it, in its actor or in the
 // session parameter its route reads, and to the personal token where the request names none. Every
 // answer to a repeat that the key matched, once the run committed, is charged to the session the run
-// stored as it committed: KEY_IN_FLIGHT, KEY_COMMITTED, a replay that fails, and, on the status
-// change, which a repeat resumes, a key freed while the repeat's body arrives, a take-over that other
+// stored as it committed: KEY_IN_FLIGHT, KEY_COMMITTED, RECOVERY_UNREADABLE, a replay that fails,
+// and, on the status change, which a repeat resumes, a key freed while the repeat's body arrives, a take-over that other
 // repeats win each time, one that fails, a claim or a read of the key that fails after a lost
 // take-over, and the 404 of a repeat whose own run has ended. A repeat answered
 // KEY_IN_FLIGHT before the run committed is charged to its own token, and one that the token's
@@ -685,6 +685,32 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		if first.Code != http.StatusCreated {
 			t.Fatalf("the first run answered %d %s, want 201", first.Code, first.Body.String())
 		}
+	})
+
+	t.Run("a repeat of a message whose recovery point this build cannot read, answered RECOVERY_UNREADABLE", func(t *testing.T) {
+		rig := newRig(t)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A message of a later build", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		const key = "a-keyed-message-of-a-later-build"
+		write := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", token.Token,
+				map[string]any{"body": "A post on the issue.", "actor": namedActor})
+			req.Header.Set("Idempotency-Key", key)
+			return req
+		}
+		change := func(query string) {
+			t.Helper()
+			if tag, err := stored.Pool.Exec(context.Background(), query, key); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("%s: %d rows, %v; want one", query, tag.RowsAffected(), err)
+			}
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).send(t, write(), named)
+		change(`update request_keys set recovery = jsonb_set(recovery, '{message_id}', to_jsonb(gen_random_uuid()::text))
+			where idempotency_key = $1 and status = 201`)
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusServiceUnavailable).send(t, write(), named)
+		change(`update request_keys set charged_session = null where idempotency_key = $1`)
+		measureCharges(handler, rig.logged, rig.charged, "token", http.StatusServiceUnavailable).send(t, write(), token.ID)
 	})
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
