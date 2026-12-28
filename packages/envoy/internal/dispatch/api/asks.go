@@ -820,10 +820,12 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clock, args := `statement_timestamp()`, []any{sessionID, since, project, credential}
+	clock, source, args := `statement_timestamp()`, `asks a`, []any{sessionID, since, project, credential}
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		clock, args = `$5::timestamptz`, append(args, cut.Time())
+		source = `(` + asof.OpenAskCandidates(clock, `$2::timestamptz`) + `) candidate
+			cross join lateral (select one.* from asks one where one.id = candidate.id offset 0) a`
 	}
 	var asOf time.Time
 	var openedSince bool
@@ -832,7 +834,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
 				a.approval, a.asked_of, a.handed_back_reply_id, a.node_kind
-			from asks a
+			from `+source+`
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+inboxsql.InboxAskVisible(inboxViewer)+`

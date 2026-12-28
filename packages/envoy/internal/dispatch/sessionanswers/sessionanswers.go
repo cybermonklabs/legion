@@ -273,7 +273,8 @@ func cutPublicationOf(destinationEvents string) string {
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
+// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
+// the delivery arms build the attempts on the session's posts alone (cutSources).
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
 
@@ -282,7 +283,14 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, cutSources) + itemRows("$5", true) + itemOrder
+}
+
+var cutSources = sourceFilter{
+	mentions: ` and cd.comment_id in (` +
+		asof.PostsAttemptedTo("comment_deliveries", "comment_id", "$1", "$2 - interval '1 hour'") + `)`,
+	deliveries: ` and md.message_id in (` +
+		asof.PostsAttemptedTo("message_deliveries", "message_id", "$1", "$2 - interval '1 hour'") + `)`,
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -355,8 +363,9 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
 // message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
-// narrows nothing, which every statement of List takes; an after read narrows each to the items it
-// touched (touchedFilter).
+// narrows nothing, which the present statements of List take; cutQuery narrows the first two to the
+// posts with an attempt to the session (cutSources), so a read at a cut builds no attempt on
+// another post; an after read narrows each to the items it touched (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
 }

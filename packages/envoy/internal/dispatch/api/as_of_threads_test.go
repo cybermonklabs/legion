@@ -2,7 +2,8 @@
 // agent's answers at a cut to the cases the equality harness
 // (as_of_equality_test.go) does not write: a post deleted after the cut in every thread a route
 // shows, a message edited before and after the cut, a post's history at a cut, an older build's
-// long edit, a delivery attempt no event dates, the inbox's asks at a cut, an answers poll later
+// long edit, a delivery attempt no event dates, a post kept for a role, the inbox's asks and the
+// open asks at a cut, the events two reads at a cut read of a longer log, an answers poll later
 // than the cut, the block a reply names, a post's block that a re-index rewrote with no event, an
 // ask's parts, which every cut leaves out, an anchored block's place, an ask's route reach, an old
 // approval request's documents and its turn after a version moved it, and a direct thread's
@@ -22,11 +23,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type asOfThreadWorld struct {
@@ -37,7 +42,12 @@ type asOfThreadWorld struct {
 
 func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() asof.Cut) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), clock: clock.Real(), relay: true})
+	return newAsOfThreadWorldOn(t, project, newAsOfListener(t))
+}
+
+func newAsOfThreadWorldOn(t *testing.T, project, envoyURL string) (*asOfThreadWorld, func() asof.Cut) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: envoyURL, clock: clock.Real(), relay: true})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	world := &asOfThreadWorld{handler: handler, served: served}
@@ -715,6 +725,339 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut: a role with no holder has its mention
+// and its message kept, so each one's receipt names no agent, and the holder's reply writes the
+// agent on the attempt with no receipt of its own. Every read at a cut gives the agent the present
+// read gave at that time, none before the reply and the holder after it, and the holder's answers
+// list both posts only after it.
+func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
+	t.Parallel()
+	const holder, role = "asof-role-holder", "role:" + unstartedRole
+	listener := newStoppedAgentListener(t)
+	world, takeCut := newAsOfThreadWorldOn(t, "ASOK", listener.URL)
+	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks",
+		map[string]any{"question": "Who reviews this?"})).ID
+	comment := world.comment(t, map[string]any{"body": "The reviewer decides.", "ask_id": ask, "mentions": []map[string]any{{"target": role}}})
+	message := world.message(t, map[string]any{"body": "Please review this.", "target": role, "delivery": "aside"}, "alice").ID
+
+	issue := "/api/v1/issues/" + world.issue
+	reads := []struct{ name, target, post string }{
+		{"the issue's comments", issue + "/comments", comment},
+		{"the comment's own read", "/api/v1/comments/" + comment, comment},
+		{"the ask's own read", "/api/v1/asks/" + ask, comment},
+		{"the issue's asks with their threads", issue + "/asks?thread=1", comment},
+		{"the inbox", "/api/v1/inbox", comment},
+		{"the issue's messages", issue + "/messages", message},
+		{"the message's own read", "/api/v1/messages/" + message, message},
+	}
+	agentOf := func(t *testing.T, doc any, post string) string {
+		t.Helper()
+		posts := postsByID(doc)[post]
+		if len(posts) != 1 {
+			t.Fatalf("the answer holds post %s %d times, want once: %s", post, len(posts), abbreviateValue(doc))
+		}
+		attempts, _ := posts[0].object["deliveries"].([]any)
+		if len(attempts) != 1 {
+			t.Fatalf("post %s has the attempts %s, want one", post, abbreviateValue(attempts))
+		}
+		agent, given := attempts[0].(map[string]any)["session_id"]
+		if !given {
+			t.Fatalf("the attempt of post %s leaves out its agent: %s", post, abbreviateValue(attempts))
+		}
+		named, _ := agent.(string)
+		return named
+	}
+	answers := "/api/v1/agents/" + holder + "/answers"
+	listed := func(doc any) []string {
+		items, _ := doc.(map[string]any)["items"].([]any)
+		ids := []string{}
+		for _, item := range items {
+			ids = append(ids, item.(map[string]any)["id"].(string))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	both := []string{comment, message}
+	slices.Sort(both)
+	type moment struct {
+		name  string
+		cut   asof.Cut
+		agent string
+		items []string
+	}
+	take := func(name, agent string, items []string) moment {
+		t.Helper()
+		cut := takeCut()
+		for _, read := range reads {
+			if named := agentOf(t, world.readNow(t, read.target), read.post); named != agent {
+				t.Fatalf("%s, %s names the agent %q at the present, want %q", name, read.name, named, agent)
+			}
+		}
+		if ids := listed(world.readNow(t, answers)); !slices.Equal(ids, items) {
+			t.Fatalf("%s, the agent's answers at the present list %v, want %v", name, ids, items)
+		}
+		awaitDatabasePast(t, world.served.deps.Store, cut.Time().Add(time.Millisecond))
+		return moment{name, cut, agent, items}
+	}
+	kept := take("before the reply", "", []string{})
+	listener.roleHolder.Store(new(holder))
+	for _, post := range []string{"comments/" + comment, "messages/" + message} {
+		if reply := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/"+post+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "body": "Reviewed.",
+		}); reply.Code != http.StatusCreated {
+			t.Fatalf("the holder's reply to %s: status=%d body=%s", post, reply.Code, reply.Body.String())
+		}
+	}
+	answered := take("after the reply", holder, both)
+
+	for _, at := range []moment{kept, answered} {
+		for _, read := range reads {
+			t.Run(at.name+", "+read.name, func(t *testing.T) {
+				doc, _ := world.readAt(t, read.target, at.cut)
+				if named := agentOf(t, doc, read.post); named != at.agent {
+					t.Fatalf("the attempt at the cut names the agent %q, want %q", named, at.agent)
+				}
+			})
+		}
+		t.Run(at.name+", the agent's answers", func(t *testing.T) {
+			doc, _ := world.readAt(t, answers, at.cut)
+			if ids := listed(doc); !slices.Equal(ids, at.items) {
+				t.Fatalf("the answers at the cut list %v, want %v: the comment is %s, the message %s", ids, at.items, comment, message)
+			}
+		})
+	}
+}
+
+// TestTheOpenAsksAtACutAreTheOnesOpenThen: an ask closed after the cut is open at it, whatever its
+// row says now, and one closed before it is not. Two rows are written as no write today leaves
+// them: one closed half an hour before the cut, as a server whose clock runs behind the database's
+// would stamp it, and one closed with no time.
+func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
+	t.Parallel()
+	world, takeCut := newAsOfThreadWorld(t, "ASOO")
+	database := world.served.deps.Store
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if tag, err := database.Pool.Exec(t.Context(), statement, args...); err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("%s: %d rows, %v", statement, tag.RowsAffected(), err)
+		}
+	}
+	names := map[string]string{}
+	open := func(issue, name string) string {
+		t.Helper()
+		id := decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+			map[string]any{"question": "Is this one open: " + name + "?"})).ID
+		names[id] = name
+		return id
+	}
+	answer := func(ask string) {
+		t.Helper()
+		asOfWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "Yes."}, "alice")
+	}
+	reopen := func(issue string) {
+		t.Helper()
+		asOfWrite(t, world.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "todo"}, "alice")
+	}
+	issue := func(project, title string) string {
+		t.Helper()
+		return asOfIssue(t, world.handler, map[string]any{"project": project, "title": title}).Key
+	}
+
+	open(world.issue, "never closed")
+	answered := open(world.issue, "answered after the cut")
+	resolved := open(world.issue, "resolved after the cut")
+	stampedEarly := open(world.issue, "its row closed before the cut, its event after it")
+	unstamped := open(world.issue, "closed after the cut with no time on its row")
+	answer(open(world.issue, "answered before the cut"))
+	twice, late := issue("ASOO", "Closed and reopened before the cut"), issue("ASOO", "Reopened after the cut")
+	closedTwice := open(twice, "closed and reopened before the cut, closed again after it")
+	open(late, "closed before the cut, reopened after it")
+	closeIssue(t, world.handler, twice)
+	reopen(twice)
+	closeIssue(t, world.handler, late)
+	asOfWrite(t, world.handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
+	answer(alone)
+	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
+	exec(`update asks set created_at = created_at - interval '3 hours',
+		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
+
+	cut := takeCut()
+	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	for _, ask := range []string{answered, stampedEarly, unstamped, closedTwice} {
+		answer(ask)
+	}
+	asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	reopen(late)
+	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
+	exec(`update asks set answer = answer - 'at' where id = $1`, unstamped)
+	world.settle(t)
+
+	listed := func(doc any) []string {
+		asks, _ := doc.(map[string]any)["asks"].([]any)
+		found := []string{}
+		for _, ask := range asks {
+			found = append(found, names[ask.(map[string]any)["id"].(string)])
+		}
+		slices.Sort(found)
+		return found
+	}
+	atTheCut := []string{
+		"answered after the cut", "closed after the cut with no time on its row",
+		"closed and reopened before the cut, closed again after it", "its row closed before the cut, its event after it",
+		"never closed", "resolved after the cut",
+	}
+	now := []string{"closed before the cut, reopened after it", "never closed"}
+	session := sessionActor()["id"].(string)
+	for _, target := range []string{"/api/v1/asks/open?project=ASOO", "/api/v1/asks/open?author_session=" + session} {
+		if got := listed(world.readNow(t, target)); !slices.Equal(got, now) {
+			t.Fatalf("GET %s at the present lists %q, want %q", target, got, now)
+		}
+		doc, _ := world.readAt(t, target, cut)
+		if got := listed(doc); !slices.Equal(got, atTheCut) {
+			t.Errorf("GET %s at the cut lists %q, want %q", target, got, atTheCut)
+		}
+	}
+	since := url.QueryEscape(cut.Time().Add(-4 * time.Hour).Format(time.RFC3339))
+	doc, _ := world.readAt(t, "/api/v1/asks/open?project=ASOP&since="+since, cut)
+	if answer := doc.(map[string]any); answer["opened_since"] != true || len(listed(doc)) != 0 {
+		t.Errorf("at the cut, a project whose one ask opened after since and closed answers opened_since %v and lists %q, want true and none",
+			answer["opened_since"], listed(doc))
+	}
+}
+
+type eventReads struct{ listReadStatements }
+
+func (r *eventReads) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
+}
+
+func (r *eventReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (r *eventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+const deliveredPosts = `
+	with post as (
+		select gen_random_uuid() as id, gen_random_uuid() as message_id, g, $4 || case when $5 then '-' || g else '' end as session,
+			$3::timestamptz + g * interval '1 millisecond' as at, '{"kind":"user","id":"alice"}'::jsonb as author
+		from generate_series(1, $2::int) g
+	), commented as (
+		insert into comments (id, issue_key, author, body, created_at) select id, $1, author, 'A mention.', at from post
+	), mentioned as (
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		select id, 'session:' || session, 1, 'btw', session, 'sent', at from post
+	), sent as (
+		insert into messages (id, issue_key, author, body, target, created_at)
+		select message_id, $1, author, 'A message.', 'session:' || session, at from post
+	), attempted as (
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+		select message_id, 1, 'btw', session, 'sent', at from post
+	)
+	insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+	select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author, e.payload, false, at, at
+	from post cross join lateral (values
+		(1, 'comment.created', jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'body', 'A mention.', 'created_at', at)),
+		(2, 'comment.delivery', jsonb_build_object('comment_id', id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
+			'session_id', session, 'state', 'sent')),
+		(3, 'message.created', jsonb_build_object('id', message_id, 'issue_key', $1, 'author', author, 'body', 'A message.',
+			'target', 'session:' || session, 'created_at', at)),
+		(4, 'message.delivery', jsonb_build_object('message_id', message_id, 'target', 'session:' || session, 'attempt', 1, 'delivery', 'btw',
+			'session_id', session, 'state', 'sent'))) e(n, type, payload)`
+
+// TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
+// more rows of events once its issue has thousands more events of a kind the read is not built
+// from, and other agents have thousands more attempts on another issue's posts, half of each before
+// the cut and half after it.
+func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
+	t.Parallel()
+	recorder := &eventReads{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), tracer: recorder, clock: clock.Real()})
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
+	world := &asOfThreadWorld{handler: handler, served: served}
+	world.issue = asOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
+	other := asOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	analyze := func() {
+		t.Helper()
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(deliveredPosts, world.issue, 40, databaseClock(t, database).Add(-time.Minute), asOfListenerSession, false)
+	world.settle(t)
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	targets := []string{commentListOf(world.issue), "/api/v1/agents/" + asOfListenerSession + "/answers"}
+	type reading struct {
+		answer string
+		rows   float64
+		scans  []string
+	}
+	read := func(target string) reading {
+		t.Helper()
+		recorder.take()
+		response := countedGet(t, handler, withAsOf(t, target, cut))
+		if response.Code != http.StatusOK || strings.Count(response.Body.String(), "A mention.") != 40 {
+			t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, abbreviateAnswer(response.Body.Bytes()))
+		}
+		took := reading{answer: response.Body.String()}
+		for _, statement := range recorder.take() {
+			head := strings.ToLower(strings.TrimSpace(statement.sql))
+			if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
+				continue
+			}
+			var plan []byte
+			if err := database.Pool.QueryRow(t.Context(), "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
+				t.Fatalf("explain %s: %v", statement.sql, err)
+			}
+			for _, scan := range explaintest.ScanReads(t, explaintest.OnePlan(t, plan)) {
+				if scan.Relation == "events" && scan.RowsRead > 0 {
+					took.rows += scan.RowsRead
+					took.scans = append(took.scans, scan.String())
+				}
+			}
+		}
+		if took.rows == 0 {
+			t.Fatalf("GET %s as of the cut read no row of events, so nothing of it was counted", target)
+		}
+		return took
+	}
+	analyze()
+	before := map[string]reading{}
+	for _, target := range targets {
+		before[target] = read(target)
+	}
+
+	const more = 2000
+	for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+		exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+			select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+				jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+			from generate_series(1, $2::int) g`, world.issue, more, from)
+		exec(deliveredPosts, other, more, from, "another-agent", true)
+	}
+	analyze()
+	for _, target := range targets {
+		after := read(target)
+		if after.rows > before[target].rows {
+			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had %d events more that it is not built from:\n%s\nbefore:\n%s",
+				target, before[target].rows, after.rows, 10*more, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
+		}
+		if after.answer != before[target].answer {
+			t.Errorf("GET %s as of the cut answered other bytes once the log had more events", target)
+		}
 	}
 }
 

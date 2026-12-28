@@ -18,6 +18,22 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
+// OpenAskCandidates selects, by the rows as they are now, the id of each ask that can be open at
+// the cut and of each one created from since to the cut (none where since is null). A read at the
+// cut joins it to build those asks and no other, and tests what it built, since the select can hold
+// an ask too many and never one too few: the write that closes an open ask stamps the row's answer
+// or resolution with the current time, so no ask was open later than its closed row's stamp. The
+// margin is for a stamp from a server whose clock runs behind the database's, which dates the
+// events. A closed row with no stamp is a candidate at every cut after its creation.
+func OpenAskCandidates(cut, since string) string {
+	const margin = `interval '1 hour'`
+	return `select p.id from public.asks p
+		where p.created_at <= ` + cut + ` + ` + margin + `
+			and (p.state = 'open'
+				or coalesce(greatest((p.answer->>'at')::timestamptz, (p.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + margin + `
+				or p.created_at >= ` + since + ` - ` + margin + `)`
+}
+
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `

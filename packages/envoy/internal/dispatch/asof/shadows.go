@@ -177,19 +177,6 @@ func jsonValue(expr string) string {
 	return "nullif(" + expr + ", 'null'::jsonb)"
 }
 
-// ownedBy is true of an event row whose owner is the issue or the document that owns row: an
-// event of a comment names its owner as the comment does (one of issue_key and artifact_id,
-// events_one_owner). It lets a per-row read of a comment's events that no index of events keys by
-// the comment take the owner's index: its delivery receipts, which name the comment as
-// comment_id. A read of an ask's, a comment's or a message's own events reads them by the id in
-// their payload alone, through the partial index of its types (events_ask_state,
-// events_comment_state, events_message_state, events_ask_follower): the id is the item's, and
-// with the owner beside it the planner reads every event of the owner to intersect them with the
-// few events of the item.
-func ownedBy(event, row string) string {
-	return "(" + event + ".issue_key = " + row + ".issue_key or " + event + ".artifact_id = " + row + ".artifact_id)"
-}
-
 // postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.

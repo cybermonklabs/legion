@@ -286,6 +286,98 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+func TestEachAttemptHasTheStateOfItsOwnNewestReceiptAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	key := "ASOF-1"
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 1, "Deliveries", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000c1"
+		messageID = "00000000-0000-4000-8000-0000000000d1"
+		directID  = "00000000-0000-4000-8000-0000000000d2"
+	)
+	comment := newComment(commentID, key, alice, "@session:s-1 @session:s-2", made)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
+		commentID, key, w.encode(alice), comment.Body, made)
+	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
+	target := "session:s-1"
+	for id, issueKey := range map[string]*string{messageID: &key, directID: nil} {
+		message := model.Message{ID: id, IssueKey: issueKey, Author: alice, Body: "Look at this.", Target: &target,
+			CreatedAt: made, Deliveries: []model.MessageDelivery{}}
+		w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3, $4, $5, $6)`,
+			id, issueKey, w.encode(alice), message.Body, target, made)
+		w.event(owner{issue: issueKey}, "message.created", alice, messagePayload(message), made)
+	}
+
+	type attempt struct {
+		post, target string
+		number       int
+	}
+	type state struct{ state, failure string }
+	var attempts []attempt
+	for _, number := range []int{1, 2} {
+		attempts = append(attempts, attempt{commentID, "session:s-1", number}, attempt{commentID, "session:s-2", number},
+			attempt{messageID, "session:s-1", number}, attempt{directID, "session:s-1", number})
+	}
+	at := func(one attempt, round string, wrote string) state {
+		return state{wrote, fmt.Sprintf("%s of %s, attempt %d of %s", round, one.target, one.number, one.post)}
+	}
+	receive := func(one attempt, got state, when time.Time) {
+		session := strings.TrimPrefix(one.target, "session:")
+		if one.post == commentID {
+			w.event(issueOwned(key), "comment.delivery", alice, model.CommentDeliveryEventPayload{CommentID: one.post,
+				Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: &session, State: got.state, Error: got.failure}, when)
+			return
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		w.event(to, "message.delivery", alice, model.MessageDeliveryEventPayload{MessageID: one.post,
+			Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: session, State: got.state, Error: got.failure}, when)
+	}
+	want := map[attempt]state{}
+	for _, one := range attempts {
+		last := at(one, "the receipt after the cut", "sent")
+		if one.post == commentID {
+			w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, $3, 'btw', $4, $5, $6, $7)`, one.post, one.target, one.number, strings.TrimPrefix(one.target, "session:"), last.state, last.failure, made)
+		} else {
+			w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, 'btw', 's-1', $3, $4, $5)`, one.post, one.number, last.state, last.failure, made)
+		}
+		receive(one, at(one, "the first receipt", "queued"), made.Add(time.Second))
+	}
+	for _, one := range attempts {
+		want[one] = at(one, "the second receipt", "failed")
+		receive(one, want[one], made.Add(2*time.Second))
+	}
+	for _, one := range attempts {
+		receive(one, at(one, "the receipt after the cut", "sent"), made.Add(4*time.Second))
+	}
+
+	got := map[attempt]state{}
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T08:00:03Z"), `
+		select comment_id::text as post, target, attempt, state, error from comment_deliveries
+		union all
+		select message_id::text, 'session:' || session_id, attempt, state, error from message_deliveries`)
+	for _, row := range scanAll(t, rows, err) {
+		failure, _ := row["error"].(string)
+		got[attempt{row["post"].(string), row["target"].(string), int(row["attempt"].(int32))}] = state{row["state"].(string), failure}
+	}
+	for _, one := range attempts {
+		if got[one] != want[one] {
+			t.Errorf("attempt %d of %s to %s at the cut: %q, want %q", one.number, one.post, one.target, got[one], want[one])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the cut holds %d attempts, want %d", len(got), len(want))
+	}
+}
+
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
