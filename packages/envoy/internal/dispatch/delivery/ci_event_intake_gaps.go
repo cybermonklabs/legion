@@ -366,7 +366,7 @@ func recordCIPurgeLoss(ctx context.Context, tx pgx.Tx, epoch int64, from, throug
 		where stream_epoch = $1 and reason = $2 and not operator_purge and first_seq <= $4 and last_seq >= $3
 	), marked as (
 		update ci_event_gaps g set operator_purge = true, last_seq = least(g.last_seq, $4), gap_to = greatest(g.gap_to, $5)
-		from gone where g.id = gone.id and not g.operator_purge
+		from gone where g.id = gone.id
 		returning gone.*
 	), rest as (
 		insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, detected_at, closed_at, counted_at, reason)
@@ -423,9 +423,6 @@ func MarkCIPurged(ctx context.Context, pool *store.Pool, epoch int64, cutoff uin
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := cievents.LockCIGapRows(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := recordCIPurgeLoss(ctx, tx, epoch, 0, cutoff-1, at); err != nil {
 		return err
 	}
