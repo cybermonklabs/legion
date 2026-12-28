@@ -84,6 +84,15 @@ func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	return &Granted{Server: server, AdminURL: admin.String()}
 }
 
+// StartGrantedCluster starts n servers that admit each of users with its grant, and one more user that may
+// do everything, whose seed it returns.
+func StartGrantedCluster(t testing.TB, n int, users ...GrantedUser) (*Cluster, string) {
+	t.Helper()
+	seed, public := User(t)
+	entries := append([]string{fmt.Sprintf("{ nkey: %q }", public)}, grantedEntries(users)...)
+	return StartClusterConfigWithSeed(t, n, "authorization { users = [ "+strings.Join(entries, ", ")+" ] }\n", seed), seed
+}
+
 func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	t.Helper()
 	if err := g.Reload(t, grantedConfig(users)); err != nil {
@@ -92,12 +101,17 @@ func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 }
 
 func grantedConfig(users []GrantedUser) string {
-	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
+	entries := append([]string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}, grantedEntries(users)...)
+	return nkeyConfig(strings.Join(entries, ", "))
+}
+
+func grantedEntries(users []GrantedUser) []string {
+	entries := make([]string, 0, len(users))
 	for _, user := range users {
 		entries = append(entries, fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
 			user.Public, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe)))
 	}
-	return nkeyConfig(strings.Join(entries, ", "))
+	return entries
 }
 
 func grantRulesConfig(rules GrantRules) string {

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -198,7 +198,7 @@
+ 		return a.judgeOwedEnd(found, isKnown, mark, before)
+ 	case a.IsMarkOver:
+ 		return ActNone
+-	case isKnown && mark.ID == a.MarkID:
++	case isKnown:
+ 		if mark.State == native.MarkStateEnded {
+ 			return ActOver
+ 		}

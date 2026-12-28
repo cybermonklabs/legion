@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -283,6 +283,9 @@
+ 	if err != nil || marks.IsCompleteIn(store, complete.Data) {
+ 		return errors.Join(err, l.looksAtEach(ctx, native.MarkKindMark, sessions, looks))
+ 	}
++	if _, err := l.keys.SetComplete(ctx, store, complete); err != nil {
++		return err
++	}
+ 	err = l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {
+ 		return l.putsRight(ctx, session, unanswered)
+ 	})

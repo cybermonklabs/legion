@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -614,6 +614,9 @@
+ // at once.
+ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look markstore.Look, why string) error {
+ 	next, was := agent.Start(), row.Agent()
++	if mark, err := l.keys.Look(ctx, native.MarkKindMark, look.Key.Session); err == nil {
++		_, _ = l.keys.End(ctx, mark, native.MarkEndResumed, time.Now())
++	}
+ 	if next.State == was.State {
+ 		why = ""
+ 		if next.IsMarkOver == was.IsMarkOver && next.MarkStore == was.MarkStore {

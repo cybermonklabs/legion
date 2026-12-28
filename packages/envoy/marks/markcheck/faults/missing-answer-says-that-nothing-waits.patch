@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -429,6 +429,9 @@
+ 		return err
+ 	}
+ 	earlier := before.about(agent.MarkID, l.storeNow())
++	if look.Data == nil && agent.State == marks.AgentSuspending {
++		look.Data, _ = native.EncodeAnswer(native.Answer{ID: agent.MarkID, State: native.AnswerStateNone})
++	}
+ 	kept, act := &agent.Mail, marks.ActNone
+ 	if look.Key.Kind == native.MarkKindRoles {
+ 		kept, act = &agent.Roles, agent.JudgeRoles(look.Found, earlier)
