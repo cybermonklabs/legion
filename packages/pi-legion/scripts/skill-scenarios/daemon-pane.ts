@@ -14,26 +14,16 @@ export const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 
-export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
+const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
 
-function prebuiltFor(
-  module: string,
-  files: Readonly<Record<string, string>>,
-  command: "run" | "test"
-): string | undefined {
+const OVERLAYS = {
+  run: { "cmd/daemon-pane/main.go": PROGRAM },
+  test: { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST },
+} as const;
+
+function prebuiltFor(module: string, command: "run" | "test"): string | undefined {
   const programs = prebuiltProgram("SKILL_SCENARIOS_DAEMON_PANE");
   if (programs === undefined || realpathSync(module) !== realpathSync(DAEMON_MODULE)) {
-    return undefined;
-  }
-  const given = Object.entries(files);
-  const wanted: Record<string, string | undefined> =
-    command === "run"
-      ? { "cmd/daemon-pane/main.go": PROGRAM }
-      : { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST };
-  if (
-    given.length !== Object.keys(wanted).length ||
-    !given.every(([name, file]) => wanted[name] === path.resolve(file))
-  ) {
     return undefined;
   }
   return path.join(programs, command === "run" ? "daemon-pane" : "daemon-pane.test");
@@ -41,15 +31,14 @@ function prebuiltFor(
 
 export function goInDaemonModule(
   module: string,
-  files: Record<string, string>,
   command: "run" | "test",
   args: readonly string[],
   input?: string
 ): string {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
-  const prebuilt = prebuiltFor(module, files, command);
+  const prebuilt = prebuiltFor(module, command);
   const replace = Object.fromEntries(
-    Object.entries(files).map(([name, file]) => [path.join(module, name), file])
+    Object.entries(OVERLAYS[command]).map(([name, file]) => [path.join(module, name), file])
   );
   try {
     if (prebuilt !== undefined) {
@@ -99,7 +88,7 @@ function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): str
 }
 
 export function runDaemonPane(module: string, args: readonly string[], input?: string): string {
-  return goInDaemonModule(module, { "cmd/daemon-pane/main.go": PROGRAM }, "run", args, input);
+  return goInDaemonModule(module, "run", args, input);
 }
 
 export function composeRolePrompt(

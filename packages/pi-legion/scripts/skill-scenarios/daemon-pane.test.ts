@@ -8,7 +8,6 @@ import {
   composeRolePrompt,
   DAEMON_MODULE,
   goInDaemonModule,
-  PROGRAM_TEST,
   RIG_GH_TOKEN,
   runDaemonPane,
   workerPane,
@@ -261,15 +260,12 @@ test.skipIf(skip)(
       "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",
     ];
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": PROGRAM_TEST,
-      },
-      "test",
-      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
-    );
+    const out = goInDaemonModule(DAEMON_MODULE, "test", [
+      "-test.run",
+      `^(${names.join("|")})$`,
+      "-test.count=1",
+      "-test.v",
+    ]);
     for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
   },
   600_000

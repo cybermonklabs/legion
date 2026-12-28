@@ -59,7 +59,7 @@ Oh My Pi lists the skill to the role, and its other entries link to the release'
 Skills from pi-envoy, the repository and the deployment remain visible.
 `legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.
 
-The tarball also ships `preload/`, whose `not-dumpable.ts` a microVM pod's `legion worker-shim` names
+The tarball also ships `preload/not-dumpable.ts`, which a microVM pod's `legion worker-shim` names
 in its agent's `BUN_OPTIONS` (`--preload=/opt/legion/pi-legion/preload/not-dumpable.ts`) beside
 its own pid in `LEGION_NOT_DUMPABLE_PARENT`: Bun runs it in Oh My Pi's process before Oh My Pi's
 own code, it makes that process alone not dumpable (`prctl(PR_SET_DUMPABLE, 0)`), and every
