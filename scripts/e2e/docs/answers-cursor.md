@@ -89,6 +89,7 @@ Each item below names a step and how it is driven, then what must hold for it to
   for each step whose reads after a cursor answered 200, the least `db_ms` of those reads that named the step's change (every read of `after-nothing-new`, which names nothing by design) is under the least of the three full reads of `full-read`.
   A read that touched nothing returns before the render, so it would be the cheapest of its step and hide the render's cost.
   Every answers read sends a `User-Agent` of its own, `answers-cursor-e2e/<n>-<label>`, which its line carries as `user_agent`, since the line holds the path and never the query; the step prints each read's `status`, `db_ms`, `db_calls` and `elapsed_ms`, and each pair of least values it compares
+  The reader takes the request's own members from structured JSON and legacy slog text, so quoted user-agent text cannot supply timing fields.
 
 The retraction is the one write that goes through no route.
 No route of this build takes an answer back: a resolve, retraction or decline of an answered ask answers 409 `ASK_ANSWERED` (`transitionAskTx` in `api/ask_transitions.go`), a document's settlement retracts only an open ask (`docs/ask_blocks.go`), and `asks_answer_state_check` holds a row answered exactly when it carries an answer.

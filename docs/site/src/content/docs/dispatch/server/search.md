@@ -173,6 +173,10 @@ Coverage repair takes no pass lease because the two configurations in a rolling 
 ### Ranking and paging
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
+Up to three issues whose titles hold at least two thirds of the query's words lead a person's own search of the present, because comments and documents that repeat a short query otherwise push the issue it is about down the page.
+A query that names an issue which is itself a hit raises no other issue: the searcher wants that issue's own records next.
+An agent's search raises no issue: on graded queries the rule made agents' results slightly worse and people's slightly better.
+Raising issues whatever their titles hold made both worse.
 With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker and orders them by its answer, except that the issues the query names by key still lead and an issue still stands above its own documents.
 The search statement itself gives the reranker its input (each hit's kind, owner and document name, and the first 600 characters of its indexed text), so the step reads nothing of its own.
 A comment's text there is the text its reader may see, as in the snippet.
@@ -239,7 +243,6 @@ Before you stop using BM25, agree it with the owner of every other database of t
 To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` in every database of the server that holds the extension, while the server still loads the library; where it no longer does, load it again first.
 Then take the library out of `shared_preload_libraries`, or on Cloud SQL set `cloudsql.enable_pg_textsearch` to `off`, restart the server and start Dispatch.
 On an instance that `gcp:Dispatch` made, that lasts only until the component's next apply of the instance, which sets the flag to `on` again.
-After the drop, do not roll back to a build from before the built-in ranking.
 
 ### Search records
 

@@ -421,7 +421,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 `, searchRerankCharacters, searchRerankDepth)
 	}
 	statement := fmt.Sprintf(`page as (
-  %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
+  %[6]sselect * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score, f.lead_place
                    from legs_unique l join fused f using (kind, id)) h
    order by %[1]s
    %[7]s
@@ -429,7 +429,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 snippets as (
   select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
          r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
-         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score, r.lead_place,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
          %[8]s%[3]s
@@ -463,7 +463,7 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
        case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
        case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
-       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at%[11]s
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at, x.lead_place%[11]s
   from totals t cross join q
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'%[12]s
@@ -475,7 +475,7 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
 }
 
 func searchPresentOrder(a string) string {
-	return "coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
+	return a + ".own_lead desc, " + a + ".lead_place, coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
 		a + ".updated_at desc, case when " + a + ".passage_score is not null then " + a + ".passage_id else " + a + ".id end, " +
 		a + ".passage_score is null"
 }
