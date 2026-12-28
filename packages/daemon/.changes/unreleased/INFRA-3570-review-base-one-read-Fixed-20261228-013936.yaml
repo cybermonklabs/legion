@@ -1,0 +1,5 @@
+kind: Fixed
+body: A review diff that Dispatch recorded no comparison for finds its merge base in seconds on a branch with a long history, not after many minutes. The search started three Git processes for almost every commit it passed. It now starts three Git processes once and asks them about every commit. Each commit is still checked against its ID, so the search finds the same merge base and keeps the same limits.
+time: 2026-12-28T01:39:36Z
+custom:
+    Issue: INFRA-3570

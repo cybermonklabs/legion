@@ -244,6 +244,8 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	if !store.format.valid(left) || !store.format.valid(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
 	}
+	store.running = make(map[string]*reviewGitProcess)
+	defer store.endGit()
 	tips := [2]string{left, right}
 	if err := store.readReviewTips(ctx, left, right); err != nil {
 		return nil, err

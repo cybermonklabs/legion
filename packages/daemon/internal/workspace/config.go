@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -49,6 +50,8 @@ type Command struct {
 	Dir         string
 	Stdin       string
 	Timeout     time.Duration
+	stdin       *os.File
+	stdout      io.Writer
 	stdoutLimit int64
 	Clone       string
 }
@@ -235,7 +238,10 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		return Result{}, err
 	}
 	child.Env = env
-	if command.Stdin != "" {
+	switch {
+	case command.stdin != nil:
+		child.Stdin = command.stdin
+	case command.Stdin != "":
 		child.Stdin = strings.NewReader(command.Stdin)
 	}
 	graceNow := r.graceNow
@@ -248,13 +254,16 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
-	if command.stdoutLimit > 0 {
+	child.Stderr = &stderr
+	switch {
+	case command.stdout != nil:
+		child.Stdout, child.Stderr = command.stdout, nil
+	case command.stdoutLimit > 0:
 		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
 		child.Stdout = limited
-	} else {
+	default:
 		child.Stdout = &stdout
 	}
-	child.Stderr = &stderr
 	err = procgroup.Run(child, r.start)
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
