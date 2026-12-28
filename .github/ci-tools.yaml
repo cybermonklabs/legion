@@ -21,7 +21,7 @@
 # `packages/daemon/docker/worker.Dockerfile#ARG GH_SHA256`, because the image's tools stage
 # installs gh from those two,
 # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion` for the
-# docker provider plugin the envoy-infra live tests install,
+# docker provider plugin //packages/envoy/infra/provider:provider_automation_test installs,
 # the `packages/envoy/loadtest/cluster/render-nats.sh#HELM=` line for helm, whose render runs
 # an installed helm only where that helm answers the version the line names,
 # the `packages/envoy/alerts/test-rules.sh#PROMTOOL_VERSION=` and
