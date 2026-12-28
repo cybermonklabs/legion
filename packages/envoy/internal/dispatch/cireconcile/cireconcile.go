@@ -181,6 +181,8 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
+	unreadPerPass int
+
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing or whose look into the bucket after the
 	// read's writes fails (unreadHeads, stampRead, leaveUnread),
@@ -262,8 +264,7 @@ type Reconciler struct {
 	// a pass's duration (Pass) and Verify's next answer read time.Now.
 	now func() time.Time
 	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
-	passClock     clock.Clock
-	unreadPerPass int
+	passClock clock.Clock
 	// hooks are a test's pauses inside a pass and a verify read (passHooks), nil in every
 	// Reconciler but a test's.
 	hooks *passHooks

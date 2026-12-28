@@ -22,7 +22,8 @@ const (
 	DBSizesReadAtMetric = "envoy_dispatch_db_sizes_read_at_seconds"
 )
 
-// DBSizeInterval is how often each process reads the size of each table and index of the schema.
+// DBSizeInterval is how often each worker process reads the size of each table and index of the
+// schema.
 const DBSizeInterval = 24 * time.Hour
 
 const (
@@ -86,8 +87,8 @@ func (d *dbSizes) size(kind, name string) *int64 {
 // DBSizes reads the size of each table and index of the schema, through runReads, on a
 // connection of the shared pool, and serves what the last read found: DBTableBytesMetric by table,
 // DBIndexBytesMetric by index, and DBSizesReadAtMetric, when the last complete read began. One
-// runs in every process, and every process serves the same values, so a reader takes their max
-// over the processes, never their sum.
+// runs in every process with the worker role, and each serves the same values, so a reader takes
+// their max over the processes, never their sum.
 //
 // A name a read could not size, because a lock held one of its relations, keeps the size its last
 // read served. A read is incomplete while a name has never had a size, and runReads reads again

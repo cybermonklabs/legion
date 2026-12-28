@@ -53,8 +53,8 @@ It has no sample when its last read failed or is more than 30 s old.
 
 ### Relation-size freshness
 
-Every process reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection.
-A rollout therefore starts a size read on each new process.
+Every process with the `worker` role reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection; no other process serves them.
+A rollout therefore starts a size read on each new worker process.
 Each relation is sized in its own statement under a 5 s lock timeout.
 The [size reader's queries](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sizes.go) define how table sizes include TOAST and indexes, and how partitions and their indexes are grouped.
 Do not add the index gauges to the table gauges to obtain total storage: the table figures already include their indexes.
