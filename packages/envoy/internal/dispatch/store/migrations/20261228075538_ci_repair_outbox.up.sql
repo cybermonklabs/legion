@@ -49,3 +49,15 @@ create table ci_repair_outbox (
     failures bigint not null default 0,
     retry_at timestamptz not null default now()
 );
+
+-- dispatch_reader reads every column: none holds a credential. answer is the message the repair
+-- publishes on the notification stream, with no check run's output text.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt,
+      stream_epoch, raw_stream, claimed_through, notification_epoch, stored_at, state, failures,
+      retry_at) on public.ci_repair_outbox to dispatch_reader;
+  end if;
+end
+$$;
