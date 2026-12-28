@@ -91,7 +91,7 @@ func atoms(text []byte) evidence {
 	if secondaryWordsRe.Match(text) {
 		e |= secondaryWords
 	}
-	if permissionWordsRe.Match(text) {
+	if permissionWordsRe.Match(withoutErrorEntries(text)) {
 		e |= permissionWords
 	}
 	if bytes.Contains(text, tooManyRequests) {
@@ -113,6 +113,48 @@ func atoms(text []byte) evidence {
 		}
 	}
 	return e
+}
+
+// errorsArray is the start of a JSON errors array: GraphQL's, or a REST body's list of errors.
+var errorsArray = regexp.MustCompile(`"errors"\s*:\s*\[`)
+
+// withoutErrorEntries answers text with each JSON errors array taken out, and gh's "GraphQL: "
+// line of error messages from that prefix on, so that a documented message counts only where it is
+// the print's own message: a GraphQL answer's FORBIDDEN entry beside its RATE_LIMITED entry is no
+// documented message of the answer's. An array that does not close on the line runs to its end.
+func withoutErrorEntries(text []byte) []byte {
+	if at := bytes.Index(text, graphQLPrefix); at >= 0 {
+		text = text[:at]
+	}
+	for {
+		at := errorsArray.FindIndex(text)
+		if at == nil {
+			return text
+		}
+		end := len(text)
+		depth, quoted, escaped := 0, false, false
+	scan:
+		for i := at[1] - 1; i < len(text); i++ {
+			switch c := text[i]; {
+			case escaped:
+				escaped = false
+			case quoted && c == '\\':
+				escaped = true
+			case c == '"':
+				quoted = !quoted
+			case quoted:
+			case c == '[':
+				depth++
+			case c == ']':
+				depth--
+				if depth == 0 {
+					end = i + 1
+					break scan
+				}
+			}
+		}
+		text = append(append([]byte(nil), text[:at[0]]...), text[end:]...)
+	}
 }
 
 func gitHubHost(host string) bool {
@@ -142,7 +184,8 @@ func gitTransportRefusal(text []byte) bool {
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
 // over the evidence of all the prints of one answer, in this order:
 //  1. a documented message that is no rate limit's ("Resource not accessible by integration",
-//     "Must have admin rights") is no refusal, whatever else the prints show;
+//     "Must have admin rights") as a print's own message, not an entry of an errors array, is no
+//     refusal, whatever else the prints show;
 //  2. a status other than 403 or 429 with no GraphQL RATE_LIMITED error, or URLs none of them
 //     GitHub's, is no refusal of GitHub's;
 //  3. remaining 0 on a refusal's status is primary;
