@@ -143,17 +143,12 @@ func (f DispatchIssue) ControllerMove() bool {
 }
 
 // ReadmissionSeq is the sequence of the move back to todo that a re-admission or re-entry on this
-// fact records. A listing's own sequence, or a record's newest one, can be later than that move, and
-// a stop sent between the two must still stop the issue's new run, so a fact that names the move
-// (TodoMoveSeq) gives it, and a listing that names none proves none.
+// fact records: the move the fact itself proves (TodoMove). A listing's own sequence, an edit's, or a
+// record's newest one can be later than that move, and a stop sent between the two must still stop
+// the issue's new run, so a fact that proves no move readmits nothing.
 func (f DispatchIssue) ReadmissionSeq() (int64, bool) {
-	switch {
-	case f.TodoMoveSeq > 0:
-		return f.TodoMoveSeq, true
-	case f.Listed:
-		return 0, false
-	}
-	return f.Seq, true
+	move := f.TodoMove()
+	return move, move > 0
 }
 
 // TodoMove is the sequence of the move to todo this fact proves, or 0: the move it names, or its own

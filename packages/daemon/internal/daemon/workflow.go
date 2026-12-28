@@ -293,6 +293,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
 	engineCfg.HearRepository = w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
+	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	engineCfg.FinalWriteStarted = w.finalWriteStarted

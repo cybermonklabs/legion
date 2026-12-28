@@ -296,6 +296,66 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
+const (
+	todoBeforeHoldLine = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
+	todoNotMoveLine    = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+)
+
+// provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
+type provenHold struct {
+	by  string
+	seq int64
+}
+
+// existingHoldOf reads, where key's record names no event that holds it (StopSeq 0), that event
+// from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
+// notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
+// event (a move to a parked status or the removal of the Legion label) where key holds itself, else
+// key's newest issue.stopped notice of the stop of the issue that holds it. A zero sequence says the
+// log shows none: the hold stays, and its notice records the sequence when it is applied.
+func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
+	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, key)
+	})
+	if err != nil || current == nil || current.StoppedBy == "" || current.StopSeq > 0 {
+		return provenHold{}, err
+	}
+	log, err := q.work.dispatch.EventsAfter(ctx, key, 0)
+	if err != nil {
+		return provenHold{}, fmt.Errorf("read the event log of %s for the event of the stop of %s that holds it: %w", key, current.StoppedBy, err)
+	}
+	hold := provenHold{by: current.StoppedBy}
+	for i, raw := range log {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return provenHold{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
+		}
+		holds := false
+		switch {
+		case hold.by != key:
+			if holds, err = holdingStopNotice(q.work.dispatchProject, *current, raw); err != nil {
+				return provenHold{}, err
+			}
+		case head.Type == "issue.updated":
+			stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
+			change, _, err := intake.ReadTaskIssueLifecycle(ctx, stored,
+				intake.IssueHint{Issue: key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true})
+			if err != nil {
+				return provenHold{}, err
+			}
+			holds = change.Parked || change.RemovedLabel
+		}
+		if holds && head.Seq > hold.seq {
+			hold.seq = head.Seq
+		}
+	}
+	return hold, nil
+}
+
 // applyStopReached applies the stop another issue's stop sent to this one. It reads the event its
 // notification named back from Dispatch and applies it in the transaction the regular consumer
 // gives a StopReached fact: the workflow marks the issue and the members the stop reaches, releases
@@ -362,7 +422,17 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if err != nil {
 		return err
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, q.lifecycleHandlers...); err != nil {
+	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
+	// the walk of the same stop took its fence first and the workflow applied nothing.
+	holdSeq := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
+		stop, ok := settled.(intake.StopReached)
+		if !ok || stop.Seq <= 0 {
+			return nil
+		}
+		_, err := q.work.records.HoldStopSeq(ctx, tx, stop.Issue, stop.By, stop.Seq)
+		return err
+	})
+	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...); err != nil {
 		return err
 	}
 	after, err := marked()
@@ -1086,6 +1156,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var targets, walked, joined []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
+	var existing provenHold
 	if stop && change.Parked {
 		// A park of an issue whose run ended at its close holds nothing here: the workflow records only
 		// Dispatch's status (workflow.ClosedHere), and each open issue beneath takes its own notice.
@@ -1114,6 +1185,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	} else if resumeStopped {
 		resumedSources, err = q.requireStopRelease(ctx, snapshot, event)
 		if err != nil {
+			return false, err
+		}
+		if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
 			return false, err
 		}
 	}
@@ -1162,16 +1236,45 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				return err
 			}
 			changed, err = records.MarkStopped(ctx, tx, marking, hint.Issue)
+			if err == nil && fact.Seq > 0 {
+				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
+			}
 			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
 				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
 			}
 		} else if resumeStopped {
-			if asked {
-				// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
-				issue, _ := settled.(intake.DispatchIssue)
-				if !issue.PersonAskedOwnStatus() || issue.Status != "todo" {
-					return nil
+			issue, _ := settled.(intake.DispatchIssue)
+			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
+			if asked && (!issue.PersonAskedOwnStatus() || issue.Status != "todo") {
+				return nil
+			}
+			var current *record.Issue
+			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
+				return err
+			}
+			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
+			// this write clears never leaves the issue unheld outside its tree.
+			if !workflow.TodoMoveClearsStop(*current, issue) {
+				held := current.StoppedBy
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoNotMoveLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
+				})
+				return nil
+			}
+			// A hold whose record names no event is proven from the issue's own log, read before
+			// this transaction: a todo after that event clears it, as one after a recorded event does.
+			if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
+				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, existing.seq); err != nil {
+					return err
 				}
+				current.StopSeq = existing.seq
+			}
+			if !current.TodoClearsHold(issue.Seq) {
+				held, at := current.StoppedBy, current.StopSeq
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
+				})
+				return nil
 			}
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
