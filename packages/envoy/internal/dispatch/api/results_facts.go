@@ -213,6 +213,10 @@ func (f *liveFacts) NewestHead(ctx context.Context, issue string) (delivery.Newe
 }
 
 func (f *liveFacts) Predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
+	return f.requestOf(ctx).keepPredicate(repo, sha, f.predicate(ctx, repo, sha, issue))
+}
+
+func (f *liveFacts) predicate(ctx context.Context, repo, sha, issue string) predicateAnswer {
 	f.keys().head(repo, sha)
 	s := f.server
 	if s.resultsReadingThrough != nil {
@@ -881,7 +885,10 @@ func (f *storedFacts) Predicate(_ context.Context, repo, sha, issue string) pred
 	case fact.Stored:
 		return predicateAnswer{learned: true}
 	}
-	return predicateAnswer{}
+	if live, read := f.copies.request.predicateOf(repo, sha); read && !live.failed && !live.learned {
+		return predicateAnswer{}
+	}
+	return predicateAnswer{failed: true}
 }
 
 func (f *storedFacts) IssueRepository(_ context.Context, issue string) repositoryAnswer {

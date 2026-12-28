@@ -19,6 +19,7 @@ type closeRequest struct {
 	records    map[ciRecordKey]ciRecordAnswer
 	refreshed  map[mergeRow]bool
 	pulls      map[[2]string]commitPullsAnswer
+	predicates map[[2]string]predicateAnswer
 	holds      map[[3]string]delivery.HoldAnswer
 	defaults   map[string]defaultBranchAnswer
 	wholeReads []delivery.CIWholeRead
@@ -65,6 +66,18 @@ func keepAnswer[K comparable, V any](answers *map[K]V, key K, answer V) V {
 	}
 	(*answers)[key] = answer
 	return answer
+}
+
+func (r *closeRequest) keepPredicate(repo, sha string, answer predicateAnswer) predicateAnswer {
+	return keepAnswer(&r.predicates, [2]string{strings.ToLower(repo), sha}, answer)
+}
+
+func (r *closeRequest) predicateOf(repo, sha string) (predicateAnswer, bool) {
+	if r == nil {
+		return predicateAnswer{}, false
+	}
+	answer, held := r.predicates[[2]string{strings.ToLower(repo), sha}]
+	return answer, held
 }
 
 func (r *closeRequest) firstRefresh(row mergeRow) bool {
