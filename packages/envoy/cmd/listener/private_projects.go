@@ -181,6 +181,12 @@ const privateProjectsUnknownLine = "listener holds no list of private projects i
 
 var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
 
+// errPrivateProjectsStaticHeld is why a listener that connects as a static NATS user holds no
+// list under ENVOY_PRIVATE_PROJECTS_HOLD=every-caller: its grant reads no bucket, so it never knows
+// which projects are private, and under that setting it does not read that as none being private.
+var errPrivateProjectsStaticHeld = errors.New("the listener connects as a static NATS user, whose grant does not read the bucket; with " +
+	privateProjectsHoldEnv + "=" + privateProjectsHoldEveryCaller + " it holds no list, so it acts for no project a held caller does not name")
+
 type privateProjectsView struct {
 	projects []string
 	readAt   time.Time
@@ -196,7 +202,7 @@ type privateProjects struct {
 	view   atomic.Pointer[privateProjectsView]
 
 	// everyCaller holds every caller but dispatchPrincipal, not a broker token alone (holdOf,
-	// ENVOY_PRIVATE_PROJECTS_HOLD).
+	// ENVOY_PRIVATE_PROJECTS_HOLD); on a static NATS user it also leaves the list unknown (refresh).
 	everyCaller       bool
 	dispatchPrincipal string
 
@@ -273,6 +279,11 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
 	if p.static {
+		if p.everyCaller {
+			p.view.Store(nil)
+			p.failed(errPrivateProjectsStaticHeld)
+			return
+		}
 		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket")
 		return
 	}

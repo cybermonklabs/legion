@@ -7,7 +7,10 @@ import "fmt"
 // broker token alone, as every earlier build did. every-caller also holds each caller that presents
 // no broker token - the shared bearer, an identity token, a Google identity and no credential - as a
 // token that names no project, except an identity that proves ENVOY_DISPATCH_PRINCIPAL: Dispatch
-// writes the list and acts for every project. An edge listener holds its own projects and reads no
+// writes the list and acts for every project. A listener that connects as a static NATS user reads
+// no bucket: with broker-tokens it reads no project as private, as every earlier build did, and with
+// every-caller it holds no list at all, so it acts for no project a held caller does not name and
+// answers 503 private_projects_unknown for it. An edge listener holds its own projects and reads no
 // list, so the setting changes nothing there.
 const privateProjectsHoldEnv = "ENVOY_PRIVATE_PROJECTS_HOLD"
 

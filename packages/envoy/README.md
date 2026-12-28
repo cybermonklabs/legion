@@ -562,7 +562,7 @@ The listener reads the bucket once before `/v1` serves and then every 2 seconds,
 A missing bucket, a bucket without `synced`, or a refused read leaves the listener without a usable list until a synced read succeeds.
 A refused reader asks again a minute later or on a new connection.
 Other failed reads keep the last successful listing for 30 seconds.
-A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private, unless `ENVOY_PRIVATE_PROJECTS_HOLD=every-caller`: then it holds no list for as long as it runs, so a held caller's act for a project it does not name always gets `503 private_projects_unknown`.
 Without a list it may act on, a request of a held caller for a project it does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the caller's own project or no project and every unheld caller's request are served.
 While the list is unknown, a registration made with a broker token renews claims only for roles of the token's own projects or roles of no project, and a failed list read leaves existing claims in place.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.

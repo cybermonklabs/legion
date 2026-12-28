@@ -53,6 +53,8 @@ type privateRigOptions struct {
 	nakDelay    time.Duration
 	url         string
 	everyCaller bool
+	// static makes the copy a static NATS user's, whose grant reads no bucket (privateProjects.static).
+	static bool
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -70,6 +72,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	if options.everyCaller {
 		private.everyCaller, private.dispatchPrincipal = true, testDispatchPrincipal
 	}
+	private.static = options.static
 	met := metrics.New()
 	configure := func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)

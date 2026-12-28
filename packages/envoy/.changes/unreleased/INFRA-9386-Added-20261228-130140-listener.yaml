@@ -5,7 +5,9 @@ body: |-
   the shared bearer, an identity token, a Google identity and no credential as a token that names
   no project, except an identity that proves `ENVOY_DISPATCH_PRINCIPAL`: such a caller sees no
   private project, its session gets no frame of one, and while the list is unknown its act for any
-  project answers `503 private_projects_unknown`.
+  project answers `503 private_projects_unknown`. On a listener that connects as a static NATS user,
+  which reads no bucket, `every-caller` leaves the list unknown for as long as it runs, so every
+  held caller, a broker token included, gets that 503 for a project it does not name.
 time: 2026-12-28T13:01:40Z
 custom:
     Issue: INFRA-9386

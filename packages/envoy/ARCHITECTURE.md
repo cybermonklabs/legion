@@ -360,6 +360,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
   With `ENVOY_PRIVATE_PROJECTS_HOLD=every-caller` it holds every other caller as a token that names no project, except Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`); the default, `broker-tokens`, leaves those callers unheld.
+  A listener that connects as a static NATS user reads no bucket: with the default it reads no project as private, and with `every-caller` it holds no list at all.
   Startup and refresh require the same evidence.
   A missing bucket, a bucket missing `synced`, or a refused read leaves the list unknown until a synced read succeeds.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
