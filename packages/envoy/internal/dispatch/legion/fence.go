@@ -115,7 +115,7 @@ func (e *FenceIsolationError) Is(target error) bool { return target == ErrFenceI
 type FenceNotCheckedError struct {
 	Project   string
 	Epoch     int64
-	Processes []processes.Process
+	Processes []processes.EarlierFenceBuild
 }
 
 func (e *FenceNotCheckedError) Error() string {
@@ -177,7 +177,9 @@ const (
 // transaction that wrote nothing, a read-only snapshot inside the write among them, commits as it
 // would with no step, and is counted nowhere.
 // A transaction that wrote is judged so, at read committed on the fence read after the gate, which
-// it holds shared to its commit:
+// it holds shared to its commit. Its wait for the gate lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own
+// (store.QueueLiftDefaultStatementTimeout):
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the

@@ -86,7 +86,8 @@ const registryLock int64 = 0x4450524F43524547
 // LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
 // statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
 // admission or the renewal of another process, or the dashboard prune, ahead holds it through its
-// whole transaction.
+// whole transaction. An admission then takes its own process's row by the same rule
+// (lockInstanceRow), behind a transaction that holds that row.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
@@ -161,12 +162,11 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
-const processColumns = `instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
+const selectLive = `
+	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)`
-const selectLive = `
-	select ` + processColumns + `
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -236,35 +236,6 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 	return earlier, nil
 }
 
-// FenceProtocol is the Legion fence protocol this build registers in server_process_fence_protocols
-// (migration 20261202165325_legion_fences; admit): 1, a build that checks the Legion fence of each
-// daemon write (legion.TransactionStep). A process with no row there at 1 is of a build before this
-// one, which registers no fence protocol and writes a deposed daemon's writes unchecked: a raise to
-// a higher epoch answers 503 FENCE_NOT_CHECKED while one is in the registry (EarlierFenceBuilds),
-// and the database refuses its insert into server_processes once a fence stands (the trigger of
-// migration 20261208055908).
-const FenceProtocol = 1
-
-const selectEarlierFenceBuilds = `
-	select ` + processColumns + `
-	from server_processes
-	where not exists (select from server_process_fence_protocols f where f.instance = server_processes.instance and f.fence_protocol = $1)
-	order by started_at, instance`
-
-// EarlierFenceBuilds returns every process of a build before FenceProtocol in the registry: each
-// server_processes row with no row in server_process_fence_protocols at FenceProtocol, live or
-// lapsed, until it is deregistered or pruned (PruneAge), the oldest first. A lapsed process may
-// still serve, its registry's one connection cut while its request pool commits, so a raise of a
-// fence counts it until its row is gone (legion.RaiseFence, which reads this through its own
-// transaction after the fence's activation lock).
-func EarlierFenceBuilds(ctx context.Context, db store.Queryer) ([]Process, error) {
-	earlier, err := queryProcesses(ctx, db, selectEarlierFenceBuilds, FenceProtocol)
-	if err != nil {
-		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
-	}
-	return earlier, nil
-}
-
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
 // (migration 20261217112819; admit): 1, a move between equal neighbours takes the owner locks
 // first and then only tries the board rank keys. A process with no registration row, or a row at
@@ -294,11 +265,11 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
-	live, err := queryProcesses(ctx, db, selectLive, LiveWindow.Seconds())
+	rows, err := db.Query(ctx, selectLive, LiveWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
-	return live, nil
+	return collectLive(rows)
 }
 
 // EveryLiveServes reports whether every live process (Live) serves commit, comparing each
@@ -329,36 +300,28 @@ func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool
 // kept for one release: stored-ask-state
 func QueueLive(b *pgx.Batch, live *[]Process) {
 	b.Queue(selectLive, LiveWindow.Seconds()).Query(func(rows pgx.Rows) error {
-		read, err := collectProcesses(rows)
-		if err != nil {
-			return fmt.Errorf("read the live server processes: %w", err)
-		}
+		read, err := collectLive(rows)
 		*live = read
-		return nil
+		return err
 	})
 }
 
-func queryProcesses(ctx context.Context, db store.Queryer, sql string, args ...any) ([]Process, error) {
-	rows, err := db.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return collectProcesses(rows)
-}
-
-func collectProcesses(rows pgx.Rows) ([]Process, error) {
+func collectLive(rows pgx.Rows) ([]Process, error) {
 	defer rows.Close()
-	var found []Process
+	var live []Process
 	for rows.Next() {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
 			&p.ExcerptsOwedByDocument); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
-		found = append(found, p)
+		live = append(live, p)
 	}
-	return found, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the live server processes: %w", err)
+	}
+	return live, nil
 }
 
 // LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same
@@ -891,7 +854,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interva
 func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock, interval time.Duration) {
 	interval = cmp.Or(interval, PruneInterval)
 	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := Prune(ctx, pool)
+		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
 		} else if pruned > 0 {
@@ -921,12 +884,7 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-// Prune is one pass of RunPrune (pruneStatement), on the shared pool, or a connection or
-// transaction its caller holds, and answers how many processes it pruned. RunPrune's leased pass
-// (runPruneOn) is its one caller outside tests; a test of another package calls it to prune at a
-// moment of its own beside a registration's heartbeat, in a transaction it holds open as a barrier
-// where it needs one (api's fence tests of a checking build's registration).
-func Prune(ctx context.Context, db store.Queryer) (int64, error) {
+func prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err
