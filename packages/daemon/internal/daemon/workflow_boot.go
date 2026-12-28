@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -141,6 +143,85 @@ func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runti
 }
 
 const replayAcquire = 30 * time.Second
+
+const taskCustodyTerminalLine = "legion daemon leaves the terminal facts of claims in task custody to their task observation"
+
+func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise.Claim, budget time.Duration) error {
+	var terminal []supervise.Claim
+	for _, c := range claims {
+		if (c.State != supervise.StateReady && c.State != supervise.StateFailed) || c.Role == claim.RoleController {
+			continue
+		}
+		terminal = append(terminal, c)
+	}
+	custody, err := w.terminalCustody(ctx, terminal, budget)
+	if err != nil {
+		return fmt.Errorf("read the task custody of the stored claims' terminal facts: %w", err)
+	}
+	var owed []supervise.Claim
+	var ids []string
+	var observed int
+	for _, c := range terminal {
+		if custody[c.Token] {
+			observed++
+			if w.life != nil && w.taskIssues != nil {
+				go w.wakeTaskClaimSlot(w.life, c)
+			}
+			continue
+		}
+		owed = append(owed, c)
+		ids = append(ids, terminalEventID(c, c.State))
+	}
+	if observed > 0 {
+		w.log.Info(taskCustodyTerminalLine, "count", observed)
+	}
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+	applied, err := intake.Applied(read, w.pool, terminalSource, ids)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("replay the stored claims' terminal facts: %w", err)
+	}
+	var unapplied []supervise.Claim
+	for i, c := range owed {
+		if !applied[ids[i]] {
+			unapplied = append(unapplied, c)
+		}
+	}
+	if len(unapplied) > 0 {
+		w.log.Info("legion daemon is replaying the terminal facts no daemon applied", "count", len(unapplied), "terminalClaims", len(owed))
+	}
+	for _, c := range unapplied {
+		if w.heldBack(terminalFact(c, c.State)) {
+			continue
+		}
+		fact, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+		err := w.applyTerminal(fact, c, c.State)
+		ends := err != nil && replayEnds(ctx, fact, err)
+		cancel()
+		if ends {
+			return err
+		}
+		if err != nil {
+			w.terminalUnapplied(ctx, c, c.State, err)
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) terminalCustody(ctx context.Context, terminal []supervise.Claim, budget time.Duration) (map[claim.Token]bool, error) {
+	if w.bootStore == nil || len(terminal) == 0 {
+		return nil, nil
+	}
+	tokens := make([]claim.Token, 0, len(terminal))
+	for _, c := range terminal {
+		if c.Issue != "" {
+			tokens = append(tokens, c.Token)
+		}
+	}
+	read, cancel := pg.BoundAfterAcquire(ctx, replayAcquire, budget)
+	defer cancel()
+	return w.bootStore.TaskClaimsHeld(read, tokens)
+}
 
 func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.Duration, what string, apply func(context.Context) error) {
 	wait := first

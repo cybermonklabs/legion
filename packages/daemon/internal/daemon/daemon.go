@@ -558,7 +558,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			restoring, cancelRestoring := plan.heldCatchUpsRestore(settling)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
-			return err
+			if err != nil {
+				return err
+			}
+			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
+				return err
+			}
+			return workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling))
 		}
 	}
 	go func() {
