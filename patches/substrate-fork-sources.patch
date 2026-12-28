@@ -1,3 +1,4 @@
+diff --git a/cmd/ateapi/internal/apivalidation/BUILD.bazel b/cmd/ateapi/internal/apivalidation/BUILD.bazel
 --- a/cmd/ateapi/internal/apivalidation/BUILD.bazel
 +++ b/cmd/ateapi/internal/apivalidation/BUILD.bazel
 @@ -1,4 +1,15 @@
@@ -16,6 +17,7 @@
  
  go_library(
      name = "apivalidation",
+diff --git a/cmd/ateapi/internal/controlapi/BUILD.bazel b/cmd/ateapi/internal/controlapi/BUILD.bazel
 --- a/cmd/ateapi/internal/controlapi/BUILD.bazel
 +++ b/cmd/ateapi/internal/controlapi/BUILD.bazel
 @@ -1,4 +1,12 @@
@@ -31,6 +33,7 @@
  
  go_library(
      name = "controlapi",
+diff --git a/cmd/ateapi/internal/defaults/BUILD.bazel b/cmd/ateapi/internal/defaults/BUILD.bazel
 --- a/cmd/ateapi/internal/defaults/BUILD.bazel
 +++ b/cmd/ateapi/internal/defaults/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -45,6 +48,7 @@
  
  go_library(
      name = "defaults",
+diff --git a/cmd/ateapi/internal/store/atepg/BUILD.bazel b/cmd/ateapi/internal/store/atepg/BUILD.bazel
 --- a/cmd/ateapi/internal/store/atepg/BUILD.bazel
 +++ b/cmd/ateapi/internal/store/atepg/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -59,6 +63,7 @@
  
  go_library(
      name = "atepg",
+diff --git a/internal/apierror/BUILD.bazel b/internal/apierror/BUILD.bazel
 --- a/internal/apierror/BUILD.bazel
 +++ b/internal/apierror/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -73,6 +78,7 @@
  
  go_library(
      name = "apierror",
+diff --git a/internal/egresspolicy/BUILD.bazel b/internal/egresspolicy/BUILD.bazel
 --- a/internal/egresspolicy/BUILD.bazel
 +++ b/internal/egresspolicy/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -87,6 +93,7 @@
  
  go_library(
      name = "egresspolicy",
+diff --git a/internal/preview/BUILD.bazel b/internal/preview/BUILD.bazel
 --- a/internal/preview/BUILD.bazel
 +++ b/internal/preview/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -101,6 +108,7 @@
  
  go_library(
      name = "preview",
+diff --git a/internal/protoredact/BUILD.bazel b/internal/protoredact/BUILD.bazel
 --- a/internal/protoredact/BUILD.bazel
 +++ b/internal/protoredact/BUILD.bazel
 @@ -1,4 +1,11 @@
@@ -115,6 +123,7 @@
  
  go_library(
      name = "protoredact",
+diff --git a/internal/resources/BUILD.bazel b/internal/resources/BUILD.bazel
 --- a/internal/resources/BUILD.bazel
 +++ b/internal/resources/BUILD.bazel
 @@ -1,4 +1,11 @@
