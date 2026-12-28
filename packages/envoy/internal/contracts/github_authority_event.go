@@ -18,8 +18,8 @@ const (
 
 var githubAuthorityActions = map[string][]string{
 	GitHubAuthorityKindRepository:               {"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"},
-	GitHubAuthorityKindInstallationRepositories: {"removed", "added"},
-	GitHubAuthorityKindInstallation:             {"deleted", "suspend", "created", "unsuspend"},
+	GitHubAuthorityKindInstallationRepositories: {"removed"},
+	GitHubAuthorityKindInstallation:             {"deleted", "suspend"},
 	GitHubAuthorityKindAuthorization:            {"revoked"},
 }
 
