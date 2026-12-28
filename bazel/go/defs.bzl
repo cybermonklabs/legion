@@ -189,14 +189,6 @@ def all_files(include_sleep_rule = True, exclude = []):
             srcs = native.glob(["**"], exclude = exclude + graph_only),
             visibility = ["//visibility:public"],
         )
-    if not native.existing_rule("architecture_files"):
-        architecture_files = native.glob(["**/ARCHITECTURE.md"], allow_empty = True)
-        if architecture_files:
-            native.filegroup(
-                name = "architecture_files",
-                srcs = architecture_files,
-                visibility = ["//:__pkg__"],
-            )
     if not native.existing_rule("gazelle_files"):
         native.filegroup(
             name = "gazelle_files",

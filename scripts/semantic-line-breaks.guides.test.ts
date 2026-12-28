@@ -60,8 +60,8 @@ function guideFiles() {
 const ROLLBACKS = "docs/rollbacks";
 
 function architectureFiles() {
-  const paths = process.env.LEGION_ARCHITECTURE_PATHS;
-  if (paths !== undefined) return JSON.parse(paths) as string[];
+  const manifest = resolve(import.meta.dir, "architecture-guides.json");
+  if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")) as string[];
 
   const result = Bun.spawnSync(["git", "ls-files", "-z", "--", ":(glob)**/ARCHITECTURE.md"], {
     cwd: REPO_ROOT,

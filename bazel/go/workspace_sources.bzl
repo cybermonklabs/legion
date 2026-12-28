@@ -1,9 +1,7 @@
-load("@legion_workspace_packages//:architecture_files.bzl", "ARCHITECTURE_FILES")
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
-    "architecture": ["architecture_files"],
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
     "go_validation": ["go_tree_srcs"],
@@ -19,14 +17,11 @@ def workspace_sources(name, kind = "all"):
     prefix = package + "/" if package else ""
     module = _MODULE_BY_PACKAGE[package]
     local_groups = _LOCAL_GROUPS[kind]
-    packages = PACKAGES
-    if kind == "architecture":
-        packages = [(child, _MODULE_BY_PACKAGE[child]) for child in sorted({child: None for child in ARCHITECTURE_FILES.values()})]
     native.filegroup(
         name = name,
         srcs = [
             "//%s:%s" % (child, group)
-            for child, child_module in packages
+            for child, child_module in PACKAGES
             if (child == package or child[:len(prefix)] == prefix) and (kind not in ["go", "go_validation"] or child_module == module)
             for group in local_groups
         ],
