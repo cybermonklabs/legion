@@ -206,7 +206,6 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
 		rig := newRenewalRig(t, renewalLease)
-		rig.grantNow()
 		renewer := rig.useAutoSecret()
 		rig.waitRenewed(rig.leaseExpiry())
 		release := rig.holdReaped(renewer)

@@ -115,7 +115,7 @@ type requestRow struct {
 func (r *renewalRig) requests() []requestRow {
 	r.t.Helper()
 	rows, err := r.broker.Store.Pool.Query(r.ctx,
-		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 order by created_at`, r.enrollmentID)
+		`select id::text, state, coalesce(record_id, ''), coalesce(decision_detail, '') from requests where enrollment_id = $1 and record_id is not null order by created_at`, r.enrollmentID)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -463,11 +463,13 @@ func (r *renewalRig) killRenewer(pid int) (setup time.Time) {
 
 func (r *renewalRig) killRenewerWhileAUseWaits(from time.Time, startUse func() (requestRow, *exec.Cmd), polls *testwait.Stream[string]) requestRow {
 	r.t.Helper()
+	r.grantNow()
 	if code, stdout, stderr := r.runReaped("self"); code != 0 {
 		r.t.Fatalf("self before the waiting use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
 	initialRenewer := r.renewerAfter(from)
 	r.holdReaped(initialRenewer)
+	r.endGrants()
 	unlock, held, err := tryRenewerLock(filepath.Join(r.renewalDir(), renewalLockFile), false)
 	if unlock != nil {
 		unlock()
@@ -495,9 +497,10 @@ func (r *renewalRig) killRenewerWhileAUseWaits(from time.Time, startUse func() (
 	})
 	release()
 	r.waitRenewed(setup)
+	renewer := r.oneRenewer()
 	r.waitKeptWithoutUse()
-	if pids := r.renewerPIDs(); len(pids) != 1 || pids[0] == initialRenewer {
-		r.t.Fatalf("more than a lease after renewer %d was killed, renewers %v; want one the waiting command started again (renewer log %q)", initialRenewer, pids, r.renewerLog())
+	if pids := r.renewerPIDs(); len(pids) != 1 || pids[0] != renewer {
+		r.t.Fatalf("more than a lease after renewer %d was killed, renewers %v; want %d, which the waiting command started and its pending request keeps (renewer log %q)", initialRenewer, pids, renewer, r.renewerLog())
 	}
 	return pending
 }
@@ -528,6 +531,7 @@ func firstOr(rows []requestRow) requestRow {
 
 func (r *renewalRig) useAutoSecret() int {
 	r.t.Helper()
+	r.grantNow()
 	setup := r.leaseExpiry()
 	code, stdout, stderr := r.runReaped("TEST_AUTO_SECRET", "--ttl", "1m", "--wait", "0s", "--", "true")
 	if code != 0 {

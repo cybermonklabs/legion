@@ -996,7 +996,13 @@ func answerRenewals(t testing.TB, broker http.Handler, lease time.Duration) http
 		broker.ServeHTTP(answer, r)
 		body := answer.Body.Bytes()
 		if answer.Code == http.StatusOK {
-			var err error
+			var renewed struct {
+				LeaseExpiresAt time.Time `json:"lease_expires_at"`
+			}
+			err := json.Unmarshal(body, &renewed)
+			if err != nil || !renewed.LeaseExpiresAt.After(time.Now()) {
+				t.Errorf("ciphertest: the broker answered a renewal %q (%v); want a lease_expires_at still to come", body, err)
+			}
 			if body, err = json.Marshal(map[string]any{"lease_expires_at": time.Now().Add(lease)}); err != nil {
 				t.Errorf("ciphertest: encode a renewal's answer: %v", err)
 			}
