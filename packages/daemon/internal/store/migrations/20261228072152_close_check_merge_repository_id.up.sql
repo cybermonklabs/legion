@@ -2,7 +2,7 @@
 --
 -- begin;
 -- alter table close_check_merge_renames drop column repository_id;
--- delete from schema_version where version = 20261226201903;
+-- delete from schema_version where version = 20261228072152;
 -- commit;
 
 -- Zero means the transfer was recorded without a GitHub repository ID. The

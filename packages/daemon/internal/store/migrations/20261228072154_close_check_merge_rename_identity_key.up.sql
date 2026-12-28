@@ -7,7 +7,7 @@
 -- alter table close_check_merge_renames
 --     drop constraint close_check_merge_renames_pkey,
 --     add primary key (issue, old_repo, new_repo, number, merge_sha);
--- delete from schema_version where version = 20261226210054;
+-- delete from schema_version where version = 20261228072154;
 -- commit;
 
 alter table close_check_merge_renames

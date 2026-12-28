@@ -7,7 +7,7 @@ import (
 
 func TestTheFaultCopyUpgradeKeepsBothProjectsNotices(t *testing.T) {
 	t.Parallel()
-	const version = 20261225065604
+	const version = 20261228072129
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)

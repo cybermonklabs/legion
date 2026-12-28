@@ -4,7 +4,7 @@
 --
 -- begin;
 -- drop table close_check_merge_renames;
--- delete from schema_version where version = 20261226185041;
+-- delete from schema_version where version = 20261228072151;
 -- commit;
 
 create table close_check_merge_renames (
