@@ -19,6 +19,10 @@ export const MAX_COMMENT_MENTIONS = 10;
 
 export const SEARCH_QUERY_MAX = 1000;
 
+export const PRIORITY_SCHEDULING =
+  "Board rank orders admission, the merge window and the next issue. Numeric priority does not. " +
+  "P0 starts bypass ordinary start limits, subject to a separate P0 cap. A holder's resolved priority determines which cap counts it. ";
+
 type SearchKindParameter = NonNullable<
   NonNullable<paths["/api/v1/search/results"]["get"]["parameters"]["query"]>["kind"]
 >[number];

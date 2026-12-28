@@ -240,6 +240,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/accessrule/access_rule.go":              {"lockSessionOwnersSQL"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
+	"internal/dispatch/store/issue_order_fill.go":                   {"fillIssueOrderBatch"},
 	"internal/dispatch/store/machine_login_revocations.go":           {"LockMachineLoginApprovals"},
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",

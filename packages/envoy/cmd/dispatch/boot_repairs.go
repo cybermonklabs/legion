@@ -63,6 +63,10 @@ var bootRepairJobs = [...]bootRepairJob{
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
+	{name: "fill-issue-order", run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		rows, err := deps.System.FillIssueOrder(ctx)
+		return logBootRepair(ctx, "dispatch: fill issue order columns", "dispatch: filled issue order columns", err, "rows", rows)
+	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true

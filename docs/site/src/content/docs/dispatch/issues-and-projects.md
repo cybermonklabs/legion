@@ -8,6 +8,21 @@ sidebar:
 Work in Dispatch is a set of **issues**, grouped into **projects**. A project has a short key, such
 as `CORE`, and its issues are numbered under it: `CORE-1`, `CORE-2`.
 
+## Issues across projects
+
+In Settings, turn on **Issues across projects** under Preview.
+Open **Issues** and use **Filter** to narrow the list.
+Drag a row or press `Shift+J` or `Shift+K` to change its position in board order.
+Clearing a filter shows the move in the full list.
+
+`GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` accept `assignee=me` or a login,
+`without_label` (repeatable), and `group=project`, `status` or `priority`.
+Choose `sort=rank`, `priority`, `updated` or `created`, or prefix the sort with `-` to reverse it.
+Keep the query and pass `next_cursor` as `cursor` to get the next page.
+Stop at a null cursor. Do not combine a cursor with a nonzero offset.
+Use `roots=true` for rows without a visible parent, `parent=KEY` for direct children, or
+`ancestor=KEY` for descendants through visible parents. `ancestor_path` lists the intervening keys.
+
 ## Projects
 
 The sidebar lists every project with its count of open asks. You create a project in

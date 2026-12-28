@@ -86,7 +86,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 func issueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return listRefusals(append(envoyListenerRefusals(
-		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal,
+		priorityInvalidRefusal, labelsInvalidRefusal, actingSessionMismatchRefusal, assigneeNotSignedInRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 	), more...)...)
@@ -140,6 +140,10 @@ var issuePinnedAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "pinned"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
 
+var issueAssigneeMeAuthority = authorityRule{
+	Where: authorityWhere{In: partQuery, Name: "assignee"}, Value: "me", Scopes: routeScopeSet{model.ScopePerson},
+}
+
 var issueUnreadAuthority = authorityRule{
 	Where: authorityWhere{In: partQuery, Name: "unread"}, Value: "true", Scopes: routeScopeSet{model.ScopePerson},
 }
@@ -185,6 +189,8 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
 	"roots=true keeps the rows that read as roots to their reader: no parent, or one the reader may not see; "+
+	"assignee=me or a signed-in login keeps that person's issues. without_label= excludes any listed label. "+
+	"Use only one of roots, parent and ancestor; ancestor_path gives the intervening keys on ordered pages. "+
 	"open_asks=true keeps open issues with an open ask; unread=true compares "+
 	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
 	"issues whose claims are empty or can be taken from their current session, with the same listener refusals; "+
@@ -192,7 +198,11 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
-	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
+	"then creation time, then key in byte order. priority orders resolved levels, none last, then board order. "+
+	"updated and created order by timestamp then key. Prefix a sort with - to reverse it. "+
+	"group=project, status or priority orders by that group before the sort. A sorted page returns next_cursor "+
+	"(base64url JSON array of group, sort values and key, omitting absent terms), null at the end. "+
+	"Use cursor with the same sort and filters instead of a nonzero offset. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -229,7 +239,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	v2IssueList     = listBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	v2IssueList     = listBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit, TotalOrder: true}
 	v2IssueTimes    = []string{"updated_at", "closed_at"}
 	v2ClaimRefusals = []routeAnswer{{Status: http.StatusConflict, Body: issueClaimedError{}}}
 )
@@ -237,7 +247,11 @@ var (
 type issueFiltersV2 struct {
 	pageQuery
 	issuelist.BoardFilters
-	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Sort         querySort  `query:"sort" enum:"status,rank,priority,updated,created" default:"status"`
+	Group        string     `query:"group" enum:"none,project,status,priority" default:"none"`
+	Assignee     string     `query:"assignee"`
+	WithoutLabel []string   `query:"without_label"`
+	Cursor       *string    `query:"cursor"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
 	Label        []string   `query:"label"`
@@ -557,7 +571,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	login := ""
-	if filters.Pinned || filters.Unread {
+	if filters.Pinned || filters.Unread || filters.Assignee == "me" {
 		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
@@ -573,6 +587,18 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	order := v2OrderOf(filters.Sort)
+	decoded, _ := decodedV2(r)
+	_, sorted := decoded.values["sort"]
+	ordered := filters.Cursor != nil || filters.Group != "none" || filters.Assignee != "" || len(filters.WithoutLabel) != 0
+	if filters.ChangedAfter != nil && (ordered || (sorted && filters.Sort.Field != "status")) {
+		writeError(w, r, apicode.InvalidQuery, "changed_after uses its own continuation and order")
+		return
+	}
+	if filters.Roots && strings.TrimSpace(filters.Parent) != "" ||
+		filters.Ancestor != nil && (filters.Roots || strings.TrimSpace(filters.Parent) != "") {
+		writeError(w, r, apicode.InvalidQuery, "use only one of roots, parent and ancestor")
+		return
+	}
 	if filters.ChangedAfter != nil && order != v2OrderStatus {
 		writeError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
@@ -672,6 +698,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		store.MicrosecondCeiling(filters.UpdatedTo),
 		viewerArg,
 		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
+	}
+	if !filterSet.ChangedAfter && (sorted || ordered) {
+		s.answerOrderedIssues(w, r, filters, common, login, sorted, steps, claimRoster, filterSet, anchor, keySet)
+		return
 	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{

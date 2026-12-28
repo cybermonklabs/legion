@@ -24,13 +24,15 @@ import (
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
-	LastEventID *int64              `json:"last_event_id"`
-	Steps       *[]model.StepRecord `json:"steps,omitempty"`
-	StepCount   *int                `json:"step_count,omitempty"`
+	LastEventID  *int64              `json:"last_event_id"`
+	AncestorPath *[]string           `json:"ancestor_path,omitempty"`
+	Steps        *[]model.StepRecord `json:"steps,omitempty"`
+	StepCount    *int                `json:"step_count,omitempty"`
 }
 
 type issueListPageV2 struct {
 	logPage[issueListItemV2]
+	*issueListContinuation
 	ChangedThrough  *int64 `json:"changed_through,omitempty" description:"Present only on a page read with changed_after, which it is the caller's next cursor for: the last_event_id of the page's last item where the page filled; otherwise the largest last_event_id the read examined, or the commit-safe horizon where it examined every issue up to the horizon. The largest last_event_id of a page that changed_after did not order is no cursor."`
 	ChangedComplete *bool  `json:"changed_complete,omitempty" description:"Present only on a page read with changed_after: true where the read examined every issue up to the commit-safe horizon (changed_through is then the horizon), so the caller waits for its next poll; false where more issues changed after changed_through, so the caller reads again from it at once."`
 }
@@ -733,12 +735,12 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 		}
 		return fmt.Sprintf(`ancestor_walk as (
 		select %[3]s,
-		       0 as depth
+		       0 as depth, array[]::text[] as path
 		from issues i
 		where i.key = %[1]s and %[8]s
 		union
 		select %[4]s,
-		       w.depth + 1
+		       w.depth + 1, case when w.depth = 0 then w.path else array_append(w.path, w.key) end
 		from ancestor_walk w
 		join issues c on c.parent_key = w.key
 		where w.depth < %[2]s and c.key <> %[1]s and %[9]s
