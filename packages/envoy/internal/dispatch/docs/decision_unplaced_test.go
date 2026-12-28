@@ -550,7 +550,7 @@ func TestTheConversionLeavesOutOfADecisionAPartItCannotHoldAndCitesTheSection(t 
 	if err != nil || converted.fate != fateDecision || converted.decisionID != "h-census" {
 		t.Fatalf("the section became fate %d under %q (%v), want a decision keeping its heading id", converted.fate, converted.decisionID, err)
 	}
-	markdown, err := blockMarkdown(converted.decision)
+	markdown, err := blockMarkdown(pmdoc.CurrentSchemaContext(), converted.decision)
 	if err != nil {
 		t.Fatal(err)
 	}

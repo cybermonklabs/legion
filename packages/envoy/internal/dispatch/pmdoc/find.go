@@ -137,6 +137,7 @@ func FindQuote(doc *Node, quote string, occurrence *int, near *int) (Range, erro
 }
 
 type QuoteFinder struct {
+	manifest       *compiledManifest
 	doc            *Node
 	valid          bool
 	prepared       bool
@@ -148,15 +149,19 @@ type QuoteFinder struct {
 }
 
 func NewQuoteFinder(doc *Node) *QuoteFinder {
-	return &QuoteFinder{doc: doc}
+	return CurrentSchemaContext().NewQuoteFinder(doc)
+}
+
+func (c SchemaContext) NewQuoteFinder(doc *Node) *QuoteFinder {
+	return &QuoteFinder{manifest: c.manifest, doc: doc}
 }
 
 func (d ValidDocument) QuoteFinder() *QuoteFinder {
-	return &QuoteFinder{doc: d.doc, valid: true}
+	return &QuoteFinder{manifest: d.schema.manifest, doc: d.doc, valid: true}
 }
 
 func (d ValidDocument) EditQuoteFinder() *QuoteFinder {
-	return &QuoteFinder{doc: d.doc, valid: true, inOneTextblock: true}
+	return &QuoteFinder{manifest: d.schema.manifest, doc: d.doc, valid: true, inOneTextblock: true}
 }
 
 func (f *QuoteFinder) Find(quote string, occurrence, near *int) (Range, error) {
@@ -189,7 +194,7 @@ func (f *QuoteFinder) ListItemOccurrenceOf(quote string, r Range) (occurrence, m
 	if item.Text == "" || f.prepare() != nil {
 		return 0, 0, false
 	}
-	return occurrenceIn(listItemQuoteMatches(f.doc, f.text, item), r)
+	return occurrenceIn(listItemQuoteMatches(f.manifest, f.doc, f.text, item), r)
 }
 
 func occurrenceIn(all []quoteMatch, r Range) (occurrence, matches int, found bool) {
@@ -217,7 +222,7 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, err
 	}
-	match, err := f.choose(quote, exactQuoteMatches(f.text, quote), occurrence, nil)
+	match, err := f.choose(quote, exactQuoteMatches(f.manifest, f.text, quote), occurrence, nil)
 	if err != nil {
 		return Range{}, err
 	}
@@ -230,9 +235,9 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 	}
 	item := ParseListItemQuote(quote)
 	if item.Text == "" {
-		return Range{}, Spelling{}, quoteNotFound(f.doc, quote)
+		return Range{}, Spelling{}, f.manifest.quoteNotFound(f.doc, quote)
 	}
-	match, err := f.choose(quote, listItemQuoteMatches(f.doc, f.text, item), occurrence, nil)
+	match, err := f.choose(quote, listItemQuoteMatches(f.manifest, f.doc, f.text, item), occurrence, nil)
 	if err != nil {
 		return Range{}, Spelling{}, err
 	}
@@ -242,14 +247,14 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
 	doc := f.doc
 	if len(matches) == 0 {
-		return quoteMatch{}, quoteNotFound(doc, quote)
+		return quoteMatch{}, f.manifest.quoteNotFound(doc, quote)
 	}
 	if f.inOneTextblock && !f.insideOneTextblock(matches[0].Range) {
 		return matches[0], nil
 	}
 	if occurrence != nil {
 		if *occurrence < 0 || *occurrence >= len(matches) {
-			miss := quoteNotFound(doc, quote)
+			miss := f.manifest.quoteNotFound(doc, quote)
 			var missing *ErrQuoteNotFound
 			if errors.As(miss, &missing) {
 				missing.Matches = len(matches)
@@ -306,15 +311,15 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 		return nil, err
 	}
 	if marker := atxHeadingMarker(quote); marker != "" && marker != quote {
-		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
+		return headingQuoteMatches(f.manifest, f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
 }
 
-func (f *QuoteFinder) cascade(matchers []func(*documentText, string) []quoteMatch, quote string) []quoteMatch {
+func (f *QuoteFinder) cascade(matchers []quoteMatcher, quote string) []quoteMatch {
 	var spans []quoteMatch
 	for _, matcher := range matchers {
-		matches := matcher(f.text, quote)
+		matches := matcher(f.manifest, f.text, quote)
 		if len(matches) == 0 {
 			continue
 		}
@@ -402,7 +407,7 @@ func ParseListItemQuote(quote string) ListItemQuote {
 	return item
 }
 
-func listItemQuoteMatches(doc *Node, text *documentText, item ListItemQuote) []quoteMatch {
+func listItemQuoteMatches(m *compiledManifest, doc *Node, text *documentText, item ListItemQuote) []quoteMatch {
 	type start struct{ from, end int }
 	var starts []start
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -423,7 +428,7 @@ func listItemQuoteMatches(doc *Node, text *documentText, item ListItemQuote) []q
 	}
 	for _, matcher := range quoteCascade {
 		var matches []quoteMatch
-		for _, match := range matcher(text, item.Text) {
+		for _, match := range matcher(m, text, item.Text) {
 			for _, s := range starts {
 				if match.From == s.from && match.To <= s.end {
 					matches = append(matches, match)
@@ -790,12 +795,14 @@ func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	return written && !bare, own
 }
 
+type quoteMatcher func(m *compiledManifest, text *documentText, quote string) []quoteMatch
+
 var (
-	quoteCascade   = [...]func(*documentText, string) []quoteMatch{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
+	quoteCascade   = [...]quoteMatcher{exactQuoteMatches, normalizedQuoteMatches, markdownQuoteMatches}
 	writtenCascade = quoteCascade[:2]
 )
 
-func exactQuoteMatches(text *documentText, quote string) []quoteMatch {
+func exactQuoteMatches(_ *compiledManifest, text *documentText, quote string) []quoteMatch {
 	stream := newExactStream(quote)
 	if stream == nil {
 		return nil
@@ -808,7 +815,7 @@ type range16 struct {
 	to   int
 }
 
-func normalizedQuoteMatches(text *documentText, quote string) []quoteMatch {
+func normalizedQuoteMatches(_ *compiledManifest, text *documentText, quote string) []quoteMatch {
 	stream := newNormalizedStream(quote)
 	if stream == nil {
 		return nil
@@ -816,16 +823,16 @@ func normalizedQuoteMatches(text *documentText, quote string) []quoteMatch {
 	return text.matches(stream)
 }
 
-func markdownQuoteMatches(text *documentText, quote string) []quoteMatch {
-	stream := newMarkdownStream(quote)
+func markdownQuoteMatches(m *compiledManifest, text *documentText, quote string) []quoteMatch {
+	stream := m.newMarkdownStream(quote)
 	if stream == nil {
 		return nil
 	}
 	return text.matches(stream)
 }
 
-func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := active.Load().parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), mintBlockID)
+func (m *compiledManifest) renderedMarkdownQuote(quote string) (flattenedText, bool) {
+	parsed, err := m.parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), mintBlockID)
 	if err != nil {
 		return flattenedText{}, false
 	}
@@ -866,12 +873,12 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 	return markup
 }
 
-func quoteNotFound(doc *Node, quote string) error {
+func (m *compiledManifest) quoteNotFound(doc *Node, quote string) error {
 	if marker := atxHeadingMarker(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text
-	} else if rendered, marked := renderedMarkdownQuote(quote); marked {
+	} else if rendered, marked := m.renderedMarkdownQuote(quote); marked {
 		quote = rendered.value
 	}
 	return &ErrQuoteNotFound{Nearest: nearestBlocks(doc, quote, nearestBlockCount)}
@@ -900,7 +907,7 @@ func nearestBlocks(doc *Node, quote string, limit int) []string {
 	return nearest
 }
 
-func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMatch {
+func headingQuoteMatches(m *compiledManifest, doc *Node, text *documentText, title string) []quoteMatch {
 	if strings.TrimSpace(title) == "" {
 		return nil
 	}
@@ -925,7 +932,7 @@ func headingQuoteMatches(doc *Node, text *documentText, title string) []quoteMat
 		return matches
 	}
 	for _, step := range quoteCascade {
-		if matches := wholeHeadings(step(text, title)); len(matches) > 0 {
+		if matches := wholeHeadings(step(m, text, title)); len(matches) > 0 {
 			return matches
 		}
 	}
@@ -1245,6 +1252,7 @@ func MarkRange(txn *crdt.Transaction, frag *crdt.YXmlFragment, r Range, mark Mar
 }
 
 type MarkWriter struct {
+	manifest *compiledManifest
 	frag     *crdt.YXmlFragment
 	prepared bool
 	spans    []yTextRange
@@ -1252,14 +1260,19 @@ type MarkWriter struct {
 }
 
 func NewMarkWriter(frag *crdt.YXmlFragment) *MarkWriter {
-	return &MarkWriter{frag: frag}
+	return CurrentSchemaContext().NewMarkWriter(frag)
+}
+
+// NewMarkWriter returns a writer of marks into frag under this context.
+func (c SchemaContext) NewMarkWriter(frag *crdt.YXmlFragment) *MarkWriter {
+	return &MarkWriter{manifest: c.manifest, frag: frag}
 }
 
 func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	if txn == nil || w.frag == nil || r.From >= r.To {
 		return fmt.Errorf("%w: invalid mark range", ErrSchema)
 	}
-	if !active.Load().marks[mark.Type] {
+	if !w.manifest.marks[mark.Type] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
 	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {
@@ -1433,10 +1446,15 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 }
 
 func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string) error {
+	return CurrentSchemaContext().Unmark(txn, frag, markType, id)
+}
+
+// Unmark removes the mark of type markType and id id from frag under this context.
+func (c SchemaContext) Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string) error {
 	if txn == nil || frag == nil {
 		return fmt.Errorf("%w: Unmark requires transaction and fragment", ErrSchema)
 	}
-	if !active.Load().marks[markType] {
+	if !c.manifest.marks[markType] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, markType)
 	}
 

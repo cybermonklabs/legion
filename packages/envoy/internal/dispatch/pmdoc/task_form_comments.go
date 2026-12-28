@@ -113,7 +113,7 @@ func DisplayJSONWithout(markdown string, mode DisplayMode, hidden []int) json.Ra
 		return nil
 	}
 	read := hidingRead{hidden: hidden}
-	tree, err := json.Marshal(readDisplayed(markdown, mode, &read).toDisplayJSON())
+	tree, err := json.Marshal(active.Load().readDisplayed(markdown, mode, &read).toDisplayJSON())
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil

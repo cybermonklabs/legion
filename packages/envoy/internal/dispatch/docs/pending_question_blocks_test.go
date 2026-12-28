@@ -79,14 +79,19 @@ func TestAQueuedVersionsQuestionBlocksComeFromItsWritesMeasuredLayout(t *testing
 		}
 		return l
 	}
+	written := func(layout *pmdoc.Layout) *liveWrite {
+		write := (&Service{}).newLiveWrite(id, pmdoc.CurrentSchemaContext())
+		write.markdown, write.layout = markdown, layout
+		return write
+	}
 	refused := []struct {
 		name   string
 		ledger *Ledger
 	}{
-		{"no queued version", &Ledger{live: map[string]*liveWrite{id: {artifactID: id, markdown: markdown, layout: layout}}}},
+		{"no queued version", &Ledger{live: map[string]*liveWrite{id: written(layout)}}},
 		{"no live write", ledger(markdown, nil)},
-		{"a live write with no layout", ledger(markdown, &liveWrite{artifactID: id, markdown: markdown})},
-		{"an unmeasured layout", ledger(markdown, &liveWrite{artifactID: id, markdown: markdown, layout: layout})},
+		{"a live write with no layout", ledger(markdown, written(nil))},
+		{"an unmeasured layout", ledger(markdown, written(layout))},
 	}
 	for _, row := range refused {
 		if blocks, ok := row.ledger.PendingQuestionBlocks(id); ok || blocks != nil {
@@ -96,12 +101,12 @@ func TestAQueuedVersionsQuestionBlocksComeFromItsWritesMeasuredLayout(t *testing
 	if err := layout.MeasureBlocks(markdown, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); err != nil {
 		t.Fatalf("measure the layout: %v", err)
 	}
-	measured := ledger(markdown, &liveWrite{artifactID: id, markdown: markdown, layout: layout})
+	measured := ledger(markdown, written(layout))
 	blocks, ok := measured.PendingQuestionBlocks(id)
 	if !ok || !reflect.DeepEqual(blocks, want) {
 		t.Errorf("from the measured layout: %#v, %t; want the markdown's %#v, true", blocks, ok, want)
 	}
-	other := ledger(markdown+"\nMore.\n", &liveWrite{artifactID: id, markdown: markdown, layout: layout})
+	other := ledger(markdown+"\nMore.\n", written(layout))
 	if blocks, ok := other.PendingQuestionBlocks(id); ok || blocks != nil {
 		t.Errorf("a layout of another markdown answered %#v, %t; want nothing and false", blocks, ok)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
@@ -24,7 +25,9 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 	}{
 		{
 			name: "live writer",
-			hold: func(_ *Service, state *roomState) { state.liveWriter = &liveWrite{} },
+			hold: func(service *Service, state *roomState) {
+				state.liveWriter = service.newLiveWrite("", pmdoc.CurrentSchemaContext())
+			},
 		},
 		{
 			name: "running settlement",

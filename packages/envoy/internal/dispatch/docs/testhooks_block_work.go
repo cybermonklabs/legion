@@ -356,21 +356,21 @@ func (c *blockWorkScope) countWholeRead(site string) {
 }
 
 func (w *liveWrite) blockWork() *blockWorkRecorder {
-	if w == nil || w.scope == nil || !recordsBlockWork() {
+	if w == nil || !recordsBlockWork() {
 		return nil
 	}
 	return w.scope.service.blockWork()
 }
 
 func (w *liveWrite) countWholeRead(site string) {
-	if w == nil || w.scope == nil {
+	if w == nil {
 		return
 	}
 	w.scope.countWholeRead(site)
 }
 
 func (w *liveWrite) countForkTreeRead(site string) {
-	if w == nil || w.scope == nil {
+	if w == nil {
 		return
 	}
 	w.forkTreeReads++
@@ -378,7 +378,7 @@ func (w *liveWrite) countForkTreeRead(site string) {
 }
 
 func (w *liveWrite) wholeRenderAt(site, cause string) (done func()) {
-	if w == nil || w.scope == nil {
+	if w == nil {
 		return func() {}
 	}
 	scope := w.scope
@@ -394,7 +394,7 @@ func (w *liveWrite) wholeRenderAt(site, cause string) (done func()) {
 }
 
 func (w *liveWrite) countWholeRender() {
-	if w == nil || w.scope == nil {
+	if w == nil {
 		return
 	}
 	w.scope.mu.Lock()
@@ -417,7 +417,7 @@ func (w *liveWrite) wholeRenders() pmdoc.WholeRenderCount {
 }
 
 func (w *liveWrite) shadowRenders() pmdoc.WholeRenderCount {
-	if w == nil || w.scope == nil {
+	if w == nil {
 		return nil
 	}
 	scope := w.scope

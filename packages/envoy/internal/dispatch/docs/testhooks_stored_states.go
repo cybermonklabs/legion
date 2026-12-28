@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // Hooks for MarkdownTreesAtVersions and CurrentStoredTree, the stored-markdown parse and
@@ -59,12 +61,13 @@ func (s *Service) CurrentStoredTreeForTest(artifactID string) []byte {
 // refusal in place of it.
 func storedStatesForTest(states []StoredTree) []storedStateForTest {
 	answers := make([]storedStateForTest, len(states))
+	schema := pmdoc.CurrentSchemaContext()
 	for at, state := range states {
 		answers[at] = storedStateForTest{Cursor: state.Cursor, FromMarkdown: state.FromMarkdown, Refused: state.Refused}
 		if state.Tree == nil {
 			continue
 		}
-		markdown, err := documentMarkdown(state.Tree)
+		markdown, _, err := documentMarkdownForSchema(schema, state.Tree)
 		if err != nil {
 			answers[at].Refused = err.Error()
 			continue

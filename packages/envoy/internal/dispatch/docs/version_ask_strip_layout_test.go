@@ -163,7 +163,7 @@ func TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders(t *testi
 	ask, _ := sparse.Block(1)
 	decision, _ := sparse.Block(2)
 	service := &Service{}
-	typed, err := service.versionTree(context.Background(), "", markdown, blocks, sparse, offsets, nil)
+	typed, err := service.versionTree(context.Background(), pmdoc.CurrentSchemaContext(), "", markdown, blocks, sparse, offsets, nil)
 	if err != nil {
 		t.Errorf("the typed-block consumer misplaced a holder: %v", err)
 	} else if len(typed.Children) != 2 || typed.Children[0] != ask || typed.Children[1] != decision {
@@ -282,8 +282,7 @@ func TestADeclinedStripSpliceRendersTheSparseVersionWhole(t *testing.T) {
 	if err != nil || len(stripped) != 1 || stripped[2] == nil {
 		t.Fatalf("the strip changed holders %v (%v), want the ask's holder at index 2 alone", stripped, err)
 	}
-	write := &liveWrite{}
-	write.scope = &blockWorkScope{service: service, write: write}
+	write := service.newLiveWrite("", rendered.schema)
 	var asked []int
 	stored, err := spliceStrippedBlocks(write, rendered, stripped, func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
 		read := make(map[int]*pmdoc.Node, len(tops))

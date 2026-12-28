@@ -24,9 +24,9 @@ func codeText(text string) string {
 	return pmdoc.TextContent(&pmdoc.Node{Type: "paragraph", Children: inlineWithCode(text)})
 }
 
-func optionsRead(list *pmdoc.Node, options []model.AskOption) []model.AskOption {
+func optionsRead(schema pmdoc.SchemaContext, list *pmdoc.Node, options []model.AskOption) []model.AskOption {
 	read := make([]model.AskOption, len(options))
-	for index, merged := range mergeAskOptions(list, options, inlineWithCode) {
+	for index, merged := range mergeAskOptions(schema, list, options, inlineWithCode) {
 		if merged.whole {
 			read[index] = optionOfItem(merged.held)
 			continue

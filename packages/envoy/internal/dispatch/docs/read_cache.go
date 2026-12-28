@@ -255,7 +255,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 	if content.tokenErr != nil {
 		return nil, content.tokenErr
 	}
-	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
+	holdsAsk := tree.SchemaContext().HoldsAskBlock(tree.Node())
 	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks(), paths: paths, holdsAsk: holdsAsk}, nil
 }
 

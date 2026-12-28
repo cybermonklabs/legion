@@ -211,7 +211,7 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 			return specRemoval{}, err
 		}
 		if readable {
-			if held = askBlockIn(tree, blockID); held != nil {
+			if held = askBlockIn(schema, tree, blockID); held != nil {
 				holder = number
 				break
 			}
@@ -278,10 +278,10 @@ func versionPerson(authors []model.Actor, excluded string) (string, model.Actor)
 	return "", model.Actor{}
 }
 
-func askBlockIn(tree *pmdoc.Node, id string) *pmdoc.Node {
+func askBlockIn(schema pmdoc.SchemaContext, tree *pmdoc.Node, id string) *pmdoc.Node {
 	var held *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if pmdoc.TypeWaitsOnPerson(node.Type) && node.ID() == id {
+		if schema.TypeWaitsOnPerson(node.Type) && node.ID() == id {
 			held = node
 		}
 		return held == nil

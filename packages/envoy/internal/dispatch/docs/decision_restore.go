@@ -467,7 +467,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		where a.issue_key = $1 and a.kind = 'doc'
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
-	`, r.issue, r.spec.id, pmdoc.WaitingTypes())
+	`, r.issue, r.spec.id, r.schema.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
 	}
@@ -481,7 +481,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		if artifact == r.spec.id {
 			r.specBlocks[id] = true
 		}
-		if pmdoc.TypeWaitsOnPerson(typ) {
+		if r.schema.TypeWaitsOnPerson(typ) {
 			if r.askBlocks[artifact] == nil {
 				r.askBlocks[artifact] = map[string]string{}
 			}

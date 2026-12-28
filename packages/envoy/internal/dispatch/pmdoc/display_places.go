@@ -15,13 +15,13 @@ import (
 // inside the alt text of a reference image. It runs the display reader only when the reference
 // scan finds such a candidate.
 func ReadBodyReferences(markdown string, origins text.Origins) []text.Located {
-	return text.ExtractAtWithReferenceImages(markdown, origins, drawnBodyReferenceImages)
+	return text.ExtractAtWithReferenceImages(markdown, origins, active.Load().drawnBodyReferenceImages)
 }
 
-func drawnBodyReferenceImages(markdown string) map[int]struct{} {
+func (m *compiledManifest) drawnBodyReferenceImages(markdown string) map[int]struct{} {
 	back, mark := offsetsBack(markdown)
 	read := referenceImageRead{back: back, mark: mark}
-	active.Load().readForDisplay(markdown, DisplayBody, &read)
+	m.readForDisplay(markdown, DisplayBody, &read)
 	return read.starts
 }
 
@@ -100,9 +100,9 @@ func (places displayPlaces) drawsCode() bool {
 // whole or a panic, is literal text: it draws no code and is one block, past the byte order mark
 // the read drops, and its marks are the literal text's. Each offset of the read is mapped back to
 // the byte of markdown it stands for (offsetsBack).
-func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
+func (m *compiledManifest) readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(readDisplayed(markdown, mode, &read), start, stop, false)
+	_, marks := highlightSnippet(m.readDisplayed(markdown, mode, &read), start, stop, false)
 	if read.noTree {
 		_, begin := text.WithoutLeadingMark(markdown)
 		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // BenchmarkVersionStateWrite measures what a version write adds to record its state
@@ -18,7 +20,7 @@ func BenchmarkVersionStateWrite(b *testing.B) {
 			if err != nil {
 				b.Fatalf("parse the fixture: %v", err)
 			}
-			doc, err := documentOfTree(tree, nil, nil)
+			doc, err := documentOfTree(pmdoc.CurrentSchemaContext(), tree, nil, nil)
 			if err != nil {
 				b.Fatalf("write the fixture: %v", err)
 			}

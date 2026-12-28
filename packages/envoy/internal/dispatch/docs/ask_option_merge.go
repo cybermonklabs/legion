@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
-	merged := mergeAskOptions(list, options, lines)
+func editedOptionList(schema pmdoc.SchemaContext, list *pmdoc.Node, options []model.AskOption, budget *pmdoc.WriteBudget, lines lineWriter) (*pmdoc.Node, error) {
+	merged := mergeAskOptions(schema, list, options, lines)
 	if len(merged) == 0 {
 		return nil, nil
 	}
@@ -22,7 +22,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 		return nil, err
 	}
 	if sent := callerSentItems(merged); len(sent.Children) > 0 {
-		if _, refusal, err := parsedBlockBody([]*pmdoc.Node{sent}, budget); err != nil {
+		if _, refusal, err := parsedBlockBody(schema, []*pmdoc.Node{sent}, budget); err != nil {
 			return nil, err
 		} else if refusal != "" {
 			return nil, &ErrAskBlockUnrepresentable{Field: "options", Reason: refusal}
@@ -35,7 +35,7 @@ func editedOptionList(list *pmdoc.Node, options []model.AskOption, budget *pmdoc
 	for _, option := range merged {
 		written.Children = append(written.Children, option.written)
 	}
-	rebuilt, refusal, err := parsedBlockBody([]*pmdoc.Node{written}, pmdoc.NewWriteBudget())
+	rebuilt, refusal, err := parsedBlockBody(schema, []*pmdoc.Node{written}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}
@@ -71,12 +71,12 @@ type mergedOption struct {
 	line    *pmdoc.Node
 }
 
-func mergeAskOptions(list *pmdoc.Node, options []model.AskOption, lines lineWriter) []mergedOption {
+func mergeAskOptions(schema pmdoc.SchemaContext, list *pmdoc.Node, options []model.AskOption, lines lineWriter) []mergedOption {
 	var items []*pmdoc.Node
 	if list != nil {
 		items = list.Children
 	}
-	held, stored := heldAskOptions(items), heldOptionLines(items)
+	held, stored := heldAskOptions(items), heldOptionLines(schema, items)
 	merged := make([]mergedOption, 0, len(options))
 	for sent, match := range pairedAskOptions(held, stored, options) {
 		option := options[sent]
@@ -131,13 +131,13 @@ func heldAskOptions(items []*pmdoc.Node) []model.AskOption {
 	return held
 }
 
-func heldOptionLines(items []*pmdoc.Node) []string {
+func heldOptionLines(schema pmdoc.SchemaContext, items []*pmdoc.Node) []string {
 	lines := make([]string, len(items))
 	for index, item := range items {
 		if len(item.Children) == 0 || item.Children[0].Type != "paragraph" {
 			continue
 		}
-		if markdown, err := renderBlock(item.Children[0]); err == nil {
+		if markdown, err := renderBlock(schema, item.Children[0]); err == nil {
 			lines[index] = strings.TrimSpace(markdown)
 		}
 	}
@@ -153,7 +153,7 @@ func refuseLostOptionWords(current askBlock, edit AskBlockEdit) error {
 	if list == nil {
 		return nil
 	}
-	merged := mergeAskOptions(list, normalizeAskOptions(*edit.Options), edit.lines())
+	merged := mergeAskOptions(current.schema, list, normalizeAskOptions(*edit.Options), edit.lines())
 	paired := make(map[*pmdoc.Node]struct{}, len(merged))
 	for _, option := range merged {
 		if option.held == nil {
@@ -163,15 +163,15 @@ func refuseLostOptionWords(current askBlock, edit AskBlockEdit) error {
 		if option.whole || len(option.held.Children) == 0 {
 			continue
 		}
-		if line := option.held.Children[0]; !writesNothingButItsText(line) {
-			return refuseRewrittenOptionLine(line, optionOfItem(option.held))
+		if line := option.held.Children[0]; !writesNothingButItsText(current.schema, line) {
+			return refuseRewrittenOptionLine(current.schema, line, optionOfItem(option.held))
 		}
 	}
 	for _, item := range list.Children {
-		if _, held := paired[item]; held || holdsOnlyItsOptionLine(item) {
+		if _, held := paired[item]; held || holdsOnlyItsOptionLine(current.schema, item) {
 			continue
 		}
-		return refuseDroppedOptionItem(list, item, optionOfItem(item))
+		return refuseDroppedOptionItem(current.schema, list, item, optionOfItem(item))
 	}
 	return nil
 }
@@ -207,8 +207,8 @@ func restoreOptionItems(parsed, list *pmdoc.Node, merged []mergedOption) (*pmdoc
 	return parsed, nil
 }
 
-func refuseDroppedOptionItem(list, item *pmdoc.Node, option model.AskOption) error {
-	markdown, err := renderBlock(&pmdoc.Node{Type: "bullet_list", Attrs: list.Attrs, Children: []*pmdoc.Node{item}})
+func refuseDroppedOptionItem(schema pmdoc.SchemaContext, list, item *pmdoc.Node, option model.AskOption) error {
+	markdown, err := renderBlock(schema, &pmdoc.Node{Type: "bullet_list", Attrs: list.Attrs, Children: []*pmdoc.Node{item}})
 	if err != nil {
 		return fmt.Errorf("render the list item of a dropped option: %w", err)
 	}
@@ -240,12 +240,12 @@ func itemContent(item *pmdoc.Node) []*pmdoc.Node {
 	return item.Children[1:]
 }
 
-func holdsOnlyItsOptionLine(item *pmdoc.Node) bool {
+func holdsOnlyItsOptionLine(schema pmdoc.SchemaContext, item *pmdoc.Node) bool {
 	if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
 		return false
 	}
 	attrs := item.Attrs.WithoutTaskChecked()
-	return rendersTheSame(itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
+	return rendersTheSame(schema, itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
 		Type:     "list_item",
 		Attrs:    attrs,
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: textAndBreaksOf(item.Children[0])}},
@@ -256,20 +256,20 @@ func itemInAListOfItsOwn(item *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{item}}
 }
 
-func rendersTheSame(left, right *pmdoc.Node) bool {
-	leftMarkdown, err := renderBlock(left)
+func rendersTheSame(schema pmdoc.SchemaContext, left, right *pmdoc.Node) bool {
+	leftMarkdown, err := renderBlock(schema, left)
 	if err != nil {
 		return false
 	}
-	rightMarkdown, err := renderBlock(right)
+	rightMarkdown, err := renderBlock(schema, right)
 	if err != nil {
 		return false
 	}
 	return leftMarkdown == rightMarkdown
 }
 
-func refuseRewrittenOptionLine(line *pmdoc.Node, option model.AskOption) error {
-	markdown, err := renderBlock(line)
+func refuseRewrittenOptionLine(schema pmdoc.SchemaContext, line *pmdoc.Node, option model.AskOption) error {
+	markdown, err := renderBlock(schema, line)
 	if err != nil {
 		return fmt.Errorf("render the line of a rewritten option: %w", err)
 	}

@@ -67,8 +67,8 @@ func TestEditNoticeComparisonIgnoresMalformedSpreadAroundATypedBlock(t *testing.
 			if before.Equal(after) {
 				t.Fatal("the readings compare equal before clearing spread")
 			}
-			stripListSpread(before)
-			stripListSpread(after)
+			stripListSpread(pmdoc.CurrentSchemaContext(), before)
+			stripListSpread(pmdoc.CurrentSchemaContext(), after)
 			if !before.Equal(after) {
 				t.Fatalf("readings differing only in stored %s spread compare unequal after clearing spread", malformed)
 			}

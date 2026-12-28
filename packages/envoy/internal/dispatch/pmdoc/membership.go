@@ -6,7 +6,12 @@ import (
 )
 
 func AdmitsChild(parent, child string) bool {
-	return active.Load().admitsChild(parent, child)
+	return CurrentSchemaContext().AdmitsChild(parent, child)
+}
+
+// AdmitsChild reports whether parent may hold child under this context.
+func (c SchemaContext) AdmitsChild(parent, child string) bool {
+	return c.manifest.admitsChild(parent, child)
 }
 
 func (m *compiledManifest) admitsChild(parent, child string) bool {
@@ -71,10 +76,15 @@ func (e *attributeValueError) Is(target error) bool { return target == ErrAttrib
 func (e *attributeValueError) Unwrap() error { return e.err }
 
 func CheckAttribute(node, key string, value any) error {
+	return CurrentSchemaContext().CheckAttribute(node, key, value)
+}
+
+// CheckAttribute checks one attribute a browser update sets on node under this context.
+func (c SchemaContext) CheckAttribute(node, key string, value any) error {
 	if nestsPast(value, maxNodeAttrNesting) {
 		return attrNestingError("node", node, maxNodeAttrNesting, BlockValues{key: value}, nil)
 	}
-	m := active.Load()
+	m := c.manifest
 	typ, typed := m.typedBlock(node)
 	if !typed {
 		return nil
@@ -99,7 +109,13 @@ func CheckAttribute(node, key string, value any) error {
 }
 
 func SetOutsideBound(node, key string, value any) (float64, bool) {
-	m := active.Load()
+	return CurrentSchemaContext().SetOutsideBound(node, key, value)
+}
+
+// SetOutsideBound answers a minutes value a browser update sets on node that this context
+// cannot set, and whether it is one.
+func (c SchemaContext) SetOutsideBound(node, key string, value any) (float64, bool) {
+	m := c.manifest
 	typ, typed := m.typedBlock(node)
 	if !typed {
 		return 0, false
@@ -121,11 +137,16 @@ func SetOutsideBoundRefusal(node, key string) error {
 }
 
 func CheckMark(place, mark string, payload any) error {
+	return CurrentSchemaContext().CheckMark(place, mark, payload)
+}
+
+// CheckMark checks one mark a browser update sets on text in place under this context.
+func (c SchemaContext) CheckMark(place, mark string, payload any) error {
 	if payload == nil {
 		return nil
 	}
 	typ := yattrToMarkName(mark)
-	m := active.Load()
+	m := c.manifest
 	if !m.marks[typ] {
 		return unknownElement(fmt.Errorf("%w: node %q contains unknown mark %q", ErrSchema, place, typ), typ)
 	}

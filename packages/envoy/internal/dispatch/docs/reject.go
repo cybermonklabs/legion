@@ -9,7 +9,7 @@ import (
 
 var errJoinsTwoTables = errors.New("the insert runs from one table into the next, and removing it would join the two tables")
 
-func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
+func rejectedInsert(schema pmdoc.SchemaContext, tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 	budget := pmdoc.NewWriteBudget()
 	spans := pmdoc.MarkSpans(tree, string(MarkSuggestion), id)
 	nothing := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph"}}}
@@ -21,7 +21,7 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 		if joinsTwo(first, last, "table") {
 			return nil, rejectSpliceRefusal(errJoinsTwoTables)
 		}
-		valid, err := pmdoc.ValidateDocument(next, "Splice")
+		valid, err := schema.ValidateDocument(next, "Splice")
 		if err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
@@ -36,11 +36,11 @@ func rejectedInsert(tree *pmdoc.Node, id string) (*pmdoc.Node, error) {
 		if next, err = padCutTables(spliced, found, cut, budget); err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
-		if err := next.Validate(); err != nil {
+		if err := schema.Validate(next); err != nil {
 			return nil, rejectSpliceRefusal(err)
 		}
 	}
-	if _, err := pmdoc.Render(next); err != nil {
+	if _, err := schema.Render(next); err != nil {
 		return nil, rejectSpliceRefusal(err)
 	}
 	return next, nil

@@ -52,7 +52,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 				}
 				r.decisionsDropped = drop
 				left, _ := withoutBlocks(tree, dropped)
-				r.decisionsHoldAsks = pmdoc.HoldsAskBlock(left)
+				r.decisionsHoldAsks = r.schema.HoldsAskBlock(left)
 				if len(drop) == 0 {
 					return nil
 				}
@@ -163,11 +163,11 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 					headingAdded = !hasDecisionsPart(live)
 					var line *pmdoc.Node
 					live.Children, line = withDecisionsPartBlocks(live.Children, added, func(node *pmdoc.Node) bool {
-						return isPointerLine(node, pointers, r.service.origins, joinedLiveWrite(ctx, r.spec.id).wholeRenders())
+						return isPointerLine(current.SchemaContext(), node, pointers, r.service.origins, joinedLiveWrite(ctx, r.spec.id).wholeRenders())
 					})
 					if line != nil {
 						joinedLiveWrite(ctx, r.spec.id).countWholeRender()
-						markdown, err := blockMarkdown(line)
+						markdown, err := blockMarkdown(current.SchemaContext(), line)
 						if err != nil {
 							refused = fmt.Errorf("render the pointer line the decisions step takes out of the spec of %s: %w", r.issue, err)
 							return false
@@ -406,7 +406,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	}
 	var readings []*pmdoc.Node
 	if restore.moved != nil {
-		_, readings = pmdoc.TypedContent(restore.moved)
+		_, readings = schema.TypedContent(restore.moved)
 	}
 	readings = append(slices.Clone(readings), restore.readings...)
 	kept := func(block *pmdoc.Node) *pmdoc.Node {
@@ -418,22 +418,22 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	if restore.work.Shape == graphcensus.RestoreMoves || source == nil {
 		source = restore.moved
 	}
-	typ, err := restoredBlockType(restore.row.ID, source, restore.indexed)
+	typ, err := restoredBlockType(schema, restore.row.ID, source, restore.indexed)
 	if err != nil {
 		return nil, err
 	}
 	if source != nil {
-		content, _ := pmdoc.TypedContent(source)
+		content, _ := schema.TypedContent(source)
 		if block, asks, err := askBlockFrom(schema, typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
 	budget := pmdoc.NewWriteBudget()
-	content, err := questionBlocks(normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
+	content, err := questionBlocks(schema, normalizeAskQuestion(decided.Question), budget, inlineWithHardBreaks)
 	if err != nil {
 		return nil, fmt.Errorf("write the question of ask %s: %w", restore.row.ID, err)
 	}
-	if list, err := editedOptionList(nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
+	if list, err := editedOptionList(schema, nil, normalizeAskOptions(decided.Options), budget, inlineWithHardBreaks); err != nil {
 		return nil, fmt.Errorf("write the options of ask %s: %w", restore.row.ID, err)
 	} else if list != nil {
 		content = append(content, list)
@@ -449,14 +449,14 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 }
 
 // kept for one release: decisions-step
-func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, error) {
+func restoredBlockType(schema pmdoc.SchemaContext, ask string, source *pmdoc.Node, indexed string) (string, error) {
 	if source != nil {
 		return source.Type, nil
 	}
 	if indexed != "" {
 		return indexed, nil
 	}
-	if !pmdoc.TypeWaitsOnPerson("ask") {
+	if !schema.TypeWaitsOnPerson("ask") {
 		return "", fmt.Errorf("the restore of ask %s holds no block of it to take its type from, and ask, the type a block built from its row alone takes, does not wait on a person under the installed manifest: the type of its block is unresolved", ask)
 	}
 	return "ask", nil
@@ -466,7 +466,7 @@ func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, 
 func askBlockFrom(schema pmdoc.SchemaContext, typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
+	block, err := parsedTypedBlock(schema, &pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
@@ -633,12 +633,12 @@ func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock)
 	default:
 		withoutStoredAskAttributes(schema)(node)
 	}
-	return movedAskBlock(node, restore)
+	return movedAskBlock(schema, node, restore)
 }
 
 // kept for one release: decisions-step
-func movedAskBlock(node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
-	block, err := parsedTypedBlock(node)
+func movedAskBlock(schema pmdoc.SchemaContext, node *pmdoc.Node, restore *restoredBlock) (*pmdoc.Node, error) {
+	block, err := parsedTypedBlock(schema, node)
 	if err != nil {
 		return nil, fmt.Errorf("write the ask block %s of the decisions document, which no row names, into the spec: %w", restore.work.BlockID, err)
 	}

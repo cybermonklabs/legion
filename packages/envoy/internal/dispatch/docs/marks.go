@@ -91,7 +91,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 		if err := checkReviewedDocument(ctx, valid); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
-		marked, err := markQuoteInTxn(txn, fragment, valid.Node(), quote, occurrence, nil, mark)
+		marked, err := markQuoteInTxn(txn, fragment, valid, quote, occurrence, nil, mark)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
@@ -130,15 +130,16 @@ func anchorQuote(covered string) string {
 	return pmdoc.LineFeeds(covered)
 }
 
-func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) {
-	range_, err := pmdoc.FindQuote(doc, quote, occurrence, near)
+func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, valid pmdoc.ValidDocument, quote string, occurrence, near *int, spec MarkSpec) (*pmdoc.Node, error) {
+	schema, doc := valid.SchemaContext(), valid.Node()
+	range_, err := schema.NewQuoteFinder(doc).Find(quote, occurrence, near)
 	if err != nil {
 		return nil, err
 	}
-	if err := pmdoc.MarkRange(txn, fragment, range_, spec.pmMark()); err != nil {
+	if err := schema.NewMarkWriter(fragment).Mark(txn, range_, spec.pmMark()); err != nil {
 		return nil, documentSchemaError(err)
 	}
-	marked, err := pmdoc.MarkTreeRange(doc, range_, spec.pmMark())
+	marked, err := schema.MarkTreeRange(doc, range_, spec.pmMark())
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
@@ -229,11 +230,12 @@ func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore b
 }
 
 func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
-	tree, err := s.docTree(ctx, artifactID, operationSchema(ctx))
+	schema := operationSchema(ctx)
+	tree, err := s.docTree(ctx, artifactID, schema)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	r, err := schema.NewQuoteFinder(tree).Find(quote, nil, nil)
 	if err != nil {
 		return "", err
 	}
@@ -312,7 +314,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		if !splice {
-			if err := documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id)); err != nil {
+			if err := documentSchemaError(valid.SchemaContext().Unmark(txn, fragment, string(MarkSuggestion), id)); err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
 			return pmdoc.ValidDocument{}, nil
@@ -336,7 +338,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return nextValid, nil
 		}
 		if !accept {
-			next, err := rejectedInsert(tree, id)
+			next, err := rejectedInsert(valid.SchemaContext(), tree, id)
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
@@ -615,7 +617,7 @@ func (s *Service) unmarkExpired(room string, expired []pmdoc.MarkRef) error {
 				if _, _, found := pmdoc.FindMark(fresh, mark.Type, mark.ID); !found {
 					continue
 				}
-				if err := pmdoc.Unmark(txn, fragment, mark.Type, mark.ID); err != nil {
+				if err := schema.Unmark(txn, fragment, mark.Type, mark.ID); err != nil {
 					sweepErr = documentSchemaError(err)
 					return
 				}

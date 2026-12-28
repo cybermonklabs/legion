@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The test hook of the stored states a document's versions stand at.
@@ -83,13 +85,14 @@ func (s *Service) storedTreesForTest(ctx context.Context, artifactID string, ver
 	if err != nil {
 		return nil, err
 	}
+	schema := pmdoc.CurrentSchemaContext()
 	for at, state := range states {
 		index := asked[at]
 		answers[index].FromMarkdown, answers[index].Refused = state.FromMarkdown, state.Refused
 		if state.Tree == nil {
 			continue
 		}
-		markdown, err := documentMarkdown(state.Tree)
+		markdown, _, err := documentMarkdownForSchema(schema, state.Tree)
 		if err != nil {
 			answers[index].Refused = err.Error()
 			continue

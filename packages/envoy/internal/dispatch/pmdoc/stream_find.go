@@ -513,7 +513,7 @@ func (f *LiveFinder) cascade(quote string, pick *quotePick, target quoteTarget, 
 			}
 			matcher = normalized
 		case 2:
-			markdown := newMarkdownStream(quote)
+			markdown := f.schema.manifest.newMarkdownStream(quote)
 			if markdown == nil {
 				continue
 			}
@@ -1054,8 +1054,8 @@ func newNormalizedStream(quote string) *normalizedStream {
 // newMarkdownStream is the markdown level's matcher: the quote read as markdown, matched by its
 // normalized characters and the markup they carry, or nil where the quote reads as no markdown of
 // its own, which the level matches nowhere.
-func newMarkdownStream(quote string) *normalizedStream {
-	rendered, marked := renderedMarkdownQuote(quote)
+func (m *compiledManifest) newMarkdownStream(quote string) *normalizedStream {
+	rendered, marked := m.renderedMarkdownQuote(quote)
 	if !marked {
 		return nil
 	}

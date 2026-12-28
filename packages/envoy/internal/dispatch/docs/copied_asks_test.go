@@ -324,7 +324,7 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			issue := "DOC-1"
-			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			found, err := copiesOf(ctx, tx, pmdoc.CurrentSchemaContext(), documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
 			if err != nil {
 				t.Fatalf("copiesOf: %v", err)
 			}
@@ -357,7 +357,7 @@ func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			issue := "DOC-1"
-			found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
+			found, err := copiesOf(ctx, tx, pmdoc.CurrentSchemaContext(), documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &id}}})
 			if err != nil {
 				t.Fatalf("copiesOf: %v", err)
 			}
@@ -1650,7 +1650,7 @@ func TestCopiesOfPairsEachAsksBlockIDWithItsOwnOpener(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	issue := "DOC-1"
-	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &first}, {BlockID: &second}}})
+	found, err := copiesOf(ctx, tx, pmdoc.CurrentSchemaContext(), documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: &first}, {BlockID: &second}}})
 	if err != nil {
 		t.Fatalf("copiesOf: %v", err)
 	}

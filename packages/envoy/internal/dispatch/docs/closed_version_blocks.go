@@ -42,6 +42,7 @@ func heldVersionBlocks(
 	ctx context.Context,
 	logger *slog.Logger,
 	tx pgx.Tx,
+	schema pmdoc.SchemaContext,
 	artifactID, stored, live string,
 	liveBlocks []pmdoc.BlockOffset,
 	warning string,
@@ -50,7 +51,7 @@ func heldVersionBlocks(
 	if err != nil {
 		return "", nil, err
 	}
-	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
+	held, heldBlocks, err := closedVersionBlocks(schema, stored, live, liveBlocks, indexRows)
 	if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
 		return "", nil, newer
 	}
@@ -61,16 +62,16 @@ func heldVersionBlocks(
 	return held, heldBlocks, nil
 }
 
-func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (string, []pmdoc.BlockOffset, error) {
-	tree, err := pmdoc.ParseRendering(stored)
+func closedVersionBlocks(schema pmdoc.SchemaContext, stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (string, []pmdoc.BlockOffset, error) {
+	tree, err := schema.ParseRendering(stored)
 	if err != nil {
 		return "", nil, err
 	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	markdown, offsets, err := documentMarkdownForSchema(schema, tree)
 	if err != nil {
 		return "", nil, err
 	}
-	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
+	match := newVersionMatch(schema, markdown, offsets, liveBlocks, indexed)
 	match.readLive(live, match.matchTypedBlocks())
 	anchors := match.alignRows()
 	match.claimRows(indexed)
@@ -80,6 +81,7 @@ func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, in
 }
 
 type versionMatch struct {
+	schema         pmdoc.SchemaContext
 	markdown       string
 	offsets        []pmdoc.BlockOffset
 	liveBlocks     []pmdoc.BlockOffset
@@ -94,8 +96,9 @@ type versionMatch struct {
 	liveKeys       []string
 }
 
-func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) *versionMatch {
+func newVersionMatch(schema pmdoc.SchemaContext, markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) *versionMatch {
 	match := &versionMatch{
+		schema:      schema,
 		markdown:    markdown,
 		offsets:     offsets,
 		liveBlocks:  liveBlocks,
@@ -116,7 +119,7 @@ func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []
 	for index, offset := range offsets {
 		body := markdown[offset.From:offset.To]
 		match.sums[index] = offset.Type + "\x00" + refs.BlockTextSum(body)
-		if !pmdoc.IsTypedBlock(offset.Type) {
+		if !schema.IsTypedBlock(offset.Type) {
 			match.versionUntyped = append(match.versionUntyped, index)
 			match.versionKeys = append(match.versionKeys, offset.Type+"\x00"+body)
 		}
@@ -135,7 +138,7 @@ func (m *versionMatch) take(index int, id string) bool {
 func (m *versionMatch) matchTypedBlocks() map[string]string {
 	typedTexts := map[string]string{}
 	for index, offset := range m.offsets {
-		if !pmdoc.IsTypedBlock(offset.Type) {
+		if !m.schema.IsTypedBlock(offset.Type) {
 			continue
 		}
 		if at, held := m.firstHolder[offset.ID]; held && m.liveBlocks[at].Type == offset.Type && m.take(index, offset.ID) {
@@ -147,11 +150,11 @@ func (m *versionMatch) matchTypedBlocks() map[string]string {
 
 func (m *versionMatch) readLive(live string, typedTexts map[string]string) {
 	for index, block := range m.liveBlocks {
-		if pmdoc.IsTypedBlock(block.Type) || m.firstHolder[block.ID] != index {
+		if m.schema.IsTypedBlock(block.Type) || m.firstHolder[block.ID] != index {
 			continue
 		}
 		m.liveUntyped = append(m.liveUntyped, index)
-		m.liveKeys = append(m.liveKeys, block.Type+"\x00"+versionText(live, m.liveBlocks, index, typedTexts))
+		m.liveKeys = append(m.liveKeys, block.Type+"\x00"+versionText(m.schema, live, m.liveBlocks, index, typedTexts))
 	}
 }
 
@@ -199,7 +202,7 @@ func (m *versionMatch) claimRows(indexed []indexedBlock) {
 			continue
 		}
 		for _, id := range holders[m.sums[index]] {
-			if (!pmdoc.IsTypedBlock(offset.Type) || id == offset.ID) && m.take(index, id) {
+			if (!m.schema.IsTypedBlock(offset.Type) || id == offset.ID) && m.take(index, id) {
 				break
 			}
 		}
@@ -274,7 +277,7 @@ func (m *versionMatch) blocks() []pmdoc.BlockOffset {
 	return blocks
 }
 
-func versionText(live string, blocks []pmdoc.BlockOffset, index int, typedTexts map[string]string) string {
+func versionText(schema pmdoc.SchemaContext, live string, blocks []pmdoc.BlockOffset, index int, typedTexts map[string]string) string {
 	outer := blocks[index]
 	var text strings.Builder
 	at := outer.From
@@ -283,7 +286,7 @@ func versionText(live string, blocks []pmdoc.BlockOffset, index int, typedTexts 
 			break
 		}
 		held, typed := typedTexts[inner.ID]
-		if inner.From < at || !typed || !pmdoc.IsTypedBlock(inner.Type) {
+		if inner.From < at || !typed || !schema.IsTypedBlock(inner.Type) {
 			continue
 		}
 		text.WriteString(live[at:inner.From])

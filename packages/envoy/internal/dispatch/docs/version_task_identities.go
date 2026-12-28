@@ -139,9 +139,10 @@ const firstHistoryPage = 8
 // The block index can omit intermediate versions. Read consecutive stored versions to detect
 // when a slug was absent or named a block of a different type.
 func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
+	schema := operationSchema(ctx)
 	for highest, page := selected-1, firstHistoryPage; highest >= 1; highest, page = highest-page, page*2 {
 		lowest := max(highest-page+1, 1)
-		reached, err := extendTaskRunsFromPage(ctx, q, artifactID, lowest, highest, starts)
+		reached, err := extendTaskRunsFromPage(ctx, q, schema, artifactID, lowest, highest, starts)
 		if err != nil || reached != lowest {
 			return err
 		}
@@ -152,9 +153,8 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 // extendTaskRunsFromPage walks versions highest down to lowest and answers the last version that
 // extended a task's run, lowest when every version of the page did. A version's text is read
 // through the versions accessor, since an earlier version may be stored as a delta of the one after
-// it, and it is admitted by the schema version it declares before it is parsed, as every read of a
-// stored version is (versions.Stored.Admit).
-func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
+// it, and it is admitted by the schema version it declares before it is parsed, both under schema.
+func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, schema pmdoc.SchemaContext, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
 	rows, err := q.Query(ctx, `
 		select number, `+versions.TextOf("")+`, coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1 and number between $2 and $3
@@ -174,10 +174,10 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 		if number != reached-1 || text == nil {
 			return reached, nil
 		}
-		if err := (versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion}).Admit(); err != nil {
+		if err := schema.AdmitDeclared(schemaVersion); err != nil {
 			return 0, fmt.Errorf("admit version %d: %w", number, documentSchemaError(err))
 		}
-		stored, err := pmdoc.VersionSource(*text)
+		stored, err := schema.VersionSource(*text)
 		if err != nil {
 			return 0, fmt.Errorf("parse version %d: %w", number, documentSchemaError(err))
 		}

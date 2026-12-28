@@ -121,7 +121,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						t.Fatalf("the browser fixture's ask = %+v, want open with no answer", ask)
 					}
 					ask := firstAsk(liveTree(t, service, artifactID))
-					if readings := closingReadings(ask); !slices.Equal(readings, []askReading{{ask: "a2", reading: "r1", kind: "reading"}}) {
+					if readings := closingReadings(pmdoc.CurrentSchemaContext(), ask); !slices.Equal(readings, []askReading{{ask: "a2", reading: "r1", kind: "reading"}}) {
 						t.Fatalf("the browser fixture's closing readings = %+v, want r1", readings)
 					}
 					if answered {
@@ -198,7 +198,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						}
 						if !strings.Contains(after, tentative) || !strings.Contains(after, "More context.") ||
 							!strings.Contains(after, "The agent reads it as Friday.") ||
-							!slices.Equal(closingReadings(firstAsk(afterTree)), []askReading{
+							!slices.Equal(closingReadings(pmdoc.CurrentSchemaContext(), firstAsk(afterTree)), []askReading{
 								{ask: "a2", reading: "r9", kind: "reading"},
 								{ask: "a2", reading: "r1", kind: "reading"},
 							}) {
@@ -280,8 +280,8 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							held := blockByID(stored, "d5")
 							tail := blockIDOfText(t, beforeMove, "Tail.")
 							if held == nil || len(held.Children) != 3 || held.Children[1].ID() != tail ||
-								!slices.Equal(closingReadings(held), []askReading{{ask: "d5", reading: "r6", kind: "reading"}}) ||
-								!slices.Contains(closingReadings(firstAsk(stored)), askReading{ask: "a2", reading: "r5", kind: "reading"}) {
+								!slices.Equal(closingReadings(pmdoc.CurrentSchemaContext(), held), []askReading{{ask: "d5", reading: "r6", kind: "reading"}}) ||
+								!slices.Contains(closingReadings(pmdoc.CurrentSchemaContext(), firstAsk(stored)), askReading{ask: "a2", reading: "r5", kind: "reading"}) {
 								t.Fatalf("the admitted move batch did not store Tail before r6 and r5 in a2: %+v", stored)
 							}
 							return
@@ -513,7 +513,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 											wanted = blockIDOfText(t, after, "Lands ahead.")
 										}
 										if decision == nil || len(decision.Children) != 3 || decision.Children[1].ID() != wanted ||
-											!slices.Equal(closingReadings(decision), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
+											!slices.Equal(closingReadings(pmdoc.CurrentSchemaContext(), decision), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
 											t.Fatal("the admitted retry did not store its block ahead of r1")
 										}
 									} else {
@@ -624,7 +624,7 @@ func TestPlacementAdviceRespectsBlockGuardCoverage(t *testing.T) {
 	}
 	held := blockByID(stored, "d1")
 	if held == nil || len(held.Children) != 3 || pmdoc.TextContent(held.Children[1]) != "More context." ||
-		!slices.Equal(closingReadings(held), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
+		!slices.Equal(closingReadings(pmdoc.CurrentSchemaContext(), held), []askReading{{ask: "d1", reading: "r1", kind: "reading"}}) {
 		t.Fatal("the covered retry did not store its paragraph before r1")
 	}
 }
@@ -1463,7 +1463,7 @@ func requireCopyKeptWithReading(t *testing.T, service *Service, document, source
 	if len(text.Asks) != 1 || text.Asks[0].BlockID != "ship" || text.Asks[0].State != asks.StateAnswered || text.Asks[0].CopiedFrom != source {
 		t.Errorf("%s shows an agent the asks %s, want ship answered as its source %s is, naming it", what, askLines(text.Asks), source)
 	}
-	if readings := closingReadings(ask); !slices.Equal(readings, []askReading{{ask: "ship", reading: "r1", kind: "reading"}}) {
+	if readings := closingReadings(pmdoc.CurrentSchemaContext(), ask); !slices.Equal(readings, []askReading{{ask: "ship", reading: "r1", kind: "reading"}}) {
 		t.Errorf("%s closes with %+v, want its reading r1 kept", what, readings)
 	}
 	requireNoBlockInvalid(t, service, what)
@@ -1589,7 +1589,7 @@ func TestARetractedAnsweredAskReturningWithAReadingIsRestored(t *testing.T) {
 			if invalid, flagged := ask.Attrs.Block["invalid"]; flagged && invalid != nil {
 				t.Errorf("the returning ask block is flagged invalid: %v", invalid)
 			}
-			if readings := closingReadings(ask); !slices.Equal(readings, []askReading{{ask: "ship", reading: "r1", kind: "reading"}}) {
+			if readings := closingReadings(pmdoc.CurrentSchemaContext(), ask); !slices.Equal(readings, []askReading{{ask: "ship", reading: "r1", kind: "reading"}}) {
 				t.Errorf("the returning ask block closes with %+v, want its reading r1 kept", readings)
 			}
 			requireNoBlockInvalid(t, service, "the block's return")

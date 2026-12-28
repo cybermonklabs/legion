@@ -29,7 +29,7 @@ type askRepairPlan struct {
 }
 
 func planAskRepair(schema pmdoc.SchemaContext, tree, ask *pmdoc.Node) askRepairPlan {
-	drop, changed := askRepairDrops(ask)
+	drop, changed := askRepairDrops(schema, ask)
 	if len(drop) == 0 {
 		return askRepairPlan{}
 	}
@@ -37,8 +37,8 @@ func planAskRepair(schema pmdoc.SchemaContext, tree, ask *pmdoc.Node) askRepairP
 	for _, node := range drop {
 		dropped[node] = struct{}{}
 	}
-	repaired := asksByBlockID(withoutNodes(tree, dropped))
-	for _, id := range askHolderIDs(tree, ask) {
+	repaired := asksByBlockID(schema, withoutNodes(tree, dropped))
+	for _, id := range askHolderIDs(schema, tree, ask) {
 		if node, found := repaired[id]; found {
 			if reason := readAskBlockStrictlyForSchema(schema, node); reason != nil {
 				return askRepairPlan{holder: true}
@@ -52,27 +52,27 @@ func planAskRepair(schema pmdoc.SchemaContext, tree, ask *pmdoc.Node) askRepairP
 			}
 		}
 	}
-	return askRepairPlan{drop: droppedBlockIDs(ask, dropped), decision: dropsADecision(dropped)}
+	return askRepairPlan{drop: droppedBlockIDs(ask, dropped), decision: dropsADecision(schema, dropped)}
 }
 
-func askRepairDrops(ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
-	if pmdoc.AskContentError(ask) == nil {
+func askRepairDrops(schema pmdoc.SchemaContext, ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
+	if schema.AskContentError(ask) == nil {
 		return nil, nil
 	}
 	kept := ask.Children
-	if askBreaksItsOwnRule(ask) {
+	if askBreaksItsOwnRule(schema, ask) {
 		var own []*pmdoc.Node
-		content, _ := pmdoc.TypedContent(ask)
+		content, _ := schema.TypedContent(ask)
 		own, kept = askBlocksToDrop(content)
 		drop = append(drop, own...)
 	}
 	var nested []string
-	for _, inner := range nestedAsks(kept) {
-		if askRepairKeepsNothingOfItsOwn(inner) {
+	for _, inner := range nestedAsks(schema, kept) {
+		if askRepairKeepsNothingOfItsOwn(schema, inner) {
 			drop = append(drop, inner)
 			continue
 		}
-		innerDrop, innerChanged := askRepairDrops(inner)
+		innerDrop, innerChanged := askRepairDrops(schema, inner)
 		drop = append(drop, innerDrop...)
 		nested = append(nested, innerChanged...)
 	}
@@ -82,41 +82,41 @@ func askRepairDrops(ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
 	return drop, append([]string{ask.ID()}, nested...)
 }
 
-func askRepairKeepsNothingOfItsOwn(ask *pmdoc.Node) bool {
-	if !askBreaksItsOwnRule(ask) {
+func askRepairKeepsNothingOfItsOwn(schema pmdoc.SchemaContext, ask *pmdoc.Node) bool {
+	if !askBreaksItsOwnRule(schema, ask) {
 		return false
 	}
-	content, _ := pmdoc.TypedContent(ask)
+	content, _ := schema.TypedContent(ask)
 	_, kept := askBlocksToDrop(content)
 	return len(kept) == 0
 }
 
-func dropsADecision(dropped map[*pmdoc.Node]struct{}) bool {
+func dropsADecision(schema pmdoc.SchemaContext, dropped map[*pmdoc.Node]struct{}) bool {
 	for node := range dropped {
-		if len(nestedAsks([]*pmdoc.Node{node})) > 0 {
+		if len(nestedAsks(schema, []*pmdoc.Node{node})) > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func askBreaksItsOwnRule(ask *pmdoc.Node) bool {
+func askBreaksItsOwnRule(schema pmdoc.SchemaContext, ask *pmdoc.Node) bool {
 	types := make([]*pmdoc.Node, len(ask.Children))
 	for index, child := range ask.Children {
 		if child != nil {
 			types[index] = &pmdoc.Node{Type: child.Type}
 		}
 	}
-	return pmdoc.AskContentError(withChildren(ask, types)) != nil
+	return schema.AskContentError(withChildren(ask, types)) != nil
 }
 
-func nestedAsks(blocks []*pmdoc.Node) []*pmdoc.Node {
+func nestedAsks(schema pmdoc.SchemaContext, blocks []*pmdoc.Node) []*pmdoc.Node {
 	var found []*pmdoc.Node
 	var collect func(node *pmdoc.Node)
 	collect = func(node *pmdoc.Node) {
 		switch {
 		case node == nil:
-		case pmdoc.TypeWaitsOnPerson(node.Type):
+		case schema.TypeWaitsOnPerson(node.Type):
 			found = append(found, node)
 		default:
 			for _, child := range node.Children {
@@ -180,10 +180,10 @@ func withoutNodes(node *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) *pmdoc.Nod
 	return withChildren(node, children)
 }
 
-func asksByBlockID(tree *pmdoc.Node) map[string]*pmdoc.Node {
+func asksByBlockID(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[string]*pmdoc.Node {
 	found := map[string]*pmdoc.Node{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		if id := node.ID(); id != "" {
@@ -194,7 +194,7 @@ func asksByBlockID(tree *pmdoc.Node) map[string]*pmdoc.Node {
 	return found
 }
 
-func askHolderIDs(tree, ask *pmdoc.Node) []string {
+func askHolderIDs(schema pmdoc.SchemaContext, tree, ask *pmdoc.Node) []string {
 	var holders []string
 	var find func(node *pmdoc.Node, holding []string) bool
 	find = func(node *pmdoc.Node, holding []string) bool {
@@ -202,7 +202,7 @@ func askHolderIDs(tree, ask *pmdoc.Node) []string {
 			holders = holding
 			return true
 		}
-		if pmdoc.TypeWaitsOnPerson(node.Type) {
+		if schema.TypeWaitsOnPerson(node.Type) {
 			if id := node.ID(); id != "" {
 				holding = append(slices.Clone(holding), id)
 			}

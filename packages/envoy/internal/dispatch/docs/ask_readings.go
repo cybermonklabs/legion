@@ -20,19 +20,19 @@ type askReading struct {
 	kind    string
 }
 
-func askReadings(tree *pmdoc.SparseDocument) []askReading {
+func askReadings(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument) []askReading {
 	var found []askReading
 	tree.WalkRead(func(node *pmdoc.Node) bool {
-		if pmdoc.TypeWaitsOnPerson(node.Type) {
-			found = append(found, closingReadings(node)...)
+		if schema.TypeWaitsOnPerson(node.Type) {
+			found = append(found, closingReadings(schema, node)...)
 		}
 		return true
 	})
 	return found
 }
 
-func closingReadings(ask *pmdoc.Node) []askReading {
-	_, admitted := pmdoc.TypedContent(ask)
+func closingReadings(schema pmdoc.SchemaContext, ask *pmdoc.Node) []askReading {
+	_, admitted := schema.TypedContent(ask)
 	if len(admitted) == 0 {
 		return nil
 	}
@@ -169,7 +169,7 @@ func readingWithoutAnswer(reading askReading, answers map[string]askAnswer) erro
 
 func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.SparseDocument, schema pmdoc.SchemaContext) error {
 	held := map[askReading]struct{}{}
-	for _, reading := range askReadings(prior) {
+	for _, reading := range askReadings(schema, prior) {
 		held[reading] = struct{}{}
 	}
 	var introduced []askReading
@@ -180,7 +180,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 			return true
 		}
 		before := len(introduced)
-		for _, reading := range closingReadings(node) {
+		for _, reading := range closingReadings(schema, node) {
 			if _, kept := held[reading]; !kept {
 				introduced = append(introduced, reading)
 			}
@@ -261,7 +261,7 @@ func flagReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, blocks []askBloc
 	closing := map[string][]askReading{}
 	var blockIDs []string
 	for _, block := range blocks {
-		readings := closingReadings(block.node)
+		readings := closingReadings(block.schema, block.node)
 		if len(readings) == 0 {
 			continue
 		}

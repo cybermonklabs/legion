@@ -211,7 +211,12 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
-	_, _, _, size := active.Load().measureMarkdown(markdown)
+	return CurrentSchemaContext().MeasureDocument(markdown)
+}
+
+// MeasureDocument measures markdown, a whole document, under this context.
+func (c SchemaContext) MeasureDocument(markdown string) DocumentSize {
+	_, _, _, size := c.manifest.measureMarkdown(markdown)
 	return size
 }
 

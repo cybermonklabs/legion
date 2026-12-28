@@ -53,10 +53,11 @@ type heldBlock struct{ id, typ string }
 
 func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
 	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
+	schema := pmdoc.CurrentSchemaContext()
 	doc.View(func(view *crdt.ApplyView) {
-		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+		eachTypedElement(schema, view, fragment, func(element *crdt.YXmlElement, id string) {
 			for name, value := range view.XMLAttributes(element) {
-				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
+				count, outside := schema.SetOutsideBound(element.NodeName, name, value)
 				if !outside {
 					continue
 				}
@@ -91,12 +92,13 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment
 	if len(h.counts) == 0 {
 		return
 	}
-	eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+	schema := pmdoc.CurrentSchemaContext()
+	eachTypedElement(schema, view, fragment, func(element *crdt.YXmlElement, id string) {
 		block := heldBlock{id: id, typ: element.NodeName}
 		names := h.counts[block]
 		for name := range names {
 			value, _ := view.XMLAttribute(element, name)
-			if _, outside := pmdoc.SetOutsideBound(block.typ, name, value); !outside {
+			if _, outside := schema.SetOutsideBound(block.typ, name, value); !outside {
 				delete(names, name)
 			}
 		}
@@ -106,7 +108,7 @@ func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment
 	})
 }
 
-func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
+func eachTypedElement(schema pmdoc.SchemaContext, view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
 	pending := []*crdt.YXmlFragment{fragment}
 	for len(pending) > 0 {
 		parent := pending[len(pending)-1]
@@ -116,7 +118,7 @@ func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func
 			if !ok {
 				return true
 			}
-			if pmdoc.IsTypedBlock(element.NodeName) {
+			if schema.IsTypedBlock(element.NodeName) {
 				if id := blockIDOf(view, element); id != "" {
 					fn(element, id)
 				}
@@ -344,6 +346,7 @@ func (r *pageUpdateRefusal) Error() string {
 
 func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
+		schema := pmdoc.CurrentSchemaContext()
 		if view.Drained() {
 			return nil
 		}
@@ -373,8 +376,8 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 				switch node := parent.(type) {
 				case *crdt.YXmlElement:
 					if item.Key != "" {
-						rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content)
-						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
+						rule = schema.CheckAttribute(node.NodeName, item.Key, item.Content)
+						if count, outside := schema.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
 							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
 						}
 						if rule != nil {
@@ -382,9 +385,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						}
 						break
 					}
-					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item)
+					inserted, rule = checkInsertedChild(schema, node.NodeName, place.depth, item)
 				case *crdt.YXmlFragment:
-					inserted, rule = checkInsertedChild("", place.depth, item)
+					inserted, rule = checkInsertedChild(schema, "", place.depth, item)
 				case *crdt.YXmlText:
 					if item.Key != "" {
 						continue
@@ -394,17 +397,17 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						if content.Val == nil {
 							continue
 						}
-						if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
+						if rule = schema.CheckMark(place.typ, content.Key, content.Val); rule != nil {
 							inserted = fmt.Sprintf("mark %q", content.Key)
 						}
 					case *crdt.ContentString:
 						if content.Str == "" {
 							continue
 						}
-						inserted, rule = "text", checkInsertedText(place.typ, place.depth)
+						inserted, rule = "text", checkInsertedText(schema, place.typ, place.depth)
 					case *crdt.ContentEmbed:
 						if _, text := content.Val.(string); text {
-							rule = checkInsertedText(place.typ, place.depth)
+							rule = checkInsertedText(schema, place.typ, place.depth)
 						} else {
 							rule = fmt.Errorf("%w: unsupported yjs text embed %T", pmdoc.ErrSchema, content.Val)
 						}
@@ -471,7 +474,7 @@ func sameAttributeValue(a, b any) bool {
 	return false
 }
 
-func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
+func checkInsertedChild(schema pmdoc.SchemaContext, parent string, depth int, item crdt.InsertedItem) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
 	case *crdt.YXmlElement:
@@ -481,7 +484,7 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
+	if !schema.AdmitsChild(parent, child) {
 		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
@@ -490,8 +493,8 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	return "", nil
 }
 
-func checkInsertedText(parent string, depth int) error {
-	if !pmdoc.AdmitsChild(parent, "text") {
+func checkInsertedText(schema pmdoc.SchemaContext, parent string, depth int) error {
+	if !schema.AdmitsChild(parent, "text") {
 		return fmt.Errorf("%w: node %q never admits text", pmdoc.ErrSchema, parent)
 	}
 	return pmdoc.DepthError(depth)

@@ -22,8 +22,8 @@ type sectionKey struct {
 }
 
 // kept for one release: decisions-step
-func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) {
-	outline, err := pmdoc.RenderingOutline(markdown)
+func decisionCuts(schema pmdoc.SchemaContext, markdown string) (cuts map[sectionKey]decisionCut, read bool) {
+	outline, err := schema.RenderingOutline(markdown)
 	if err != nil {
 		return map[sectionKey]decisionCut{}, false
 	}

@@ -487,7 +487,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	default:
-		askBlocks = askBlockIDs(rendered.tree)
+		askBlocks = askBlockIDs(schema, rendered.tree)
 	}
 	if renderErr == nil && rendered.rendering != nil {
 		withTotals, err := s.roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)

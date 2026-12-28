@@ -528,7 +528,7 @@ func TestAWriteThatOpensBeforeTheCloseTakesItsLockLeavesTheRoomOpen(t *testing.T
 			return
 		}
 		state := pair.taskA.lockState(room)
-		state.liveWriter = &liveWrite{}
+		state.liveWriter = pair.taskA.newLiveWrite(room, pmdoc.CurrentSchemaContext())
 		pair.taskA.unlockState(room, state)
 	}
 

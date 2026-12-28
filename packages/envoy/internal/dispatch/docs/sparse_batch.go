@@ -651,7 +651,7 @@ const wholeCauseLocatorMiss = "locator miss"
 // countLocatorWholeRead records reads whole reads the locator made, each with the cause it was
 // made for. A read made outside a write is counted on no write, as every whole read is.
 func countLocatorWholeRead(write *liveWrite, reads int) {
-	if write == nil || write.scope == nil {
+	if write == nil {
 		return
 	}
 	for range reads {
@@ -717,7 +717,7 @@ func (l sparseLocator) spelled(r pmdoc.Range, needle string) (pmdoc.Range, pmdoc
 	if !ok {
 		return pmdoc.Range{}, pmdoc.Spelling{}, fmt.Errorf("%w: streamed markdown match has no textblock", pmdoc.ErrSchema)
 	}
-	spelling, ok := at.SpellingOf(r, needle)
+	spelling, ok := at.SpellingOf(l.batch.schema, r, needle)
 	if !ok {
 		return pmdoc.Range{}, pmdoc.Spelling{}, fmt.Errorf("%w: streamed markdown match has no spelling", pmdoc.ErrSchema)
 	}

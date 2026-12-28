@@ -37,8 +37,9 @@ func (cut SearchCut) sourcePieces() []sourcePiece {
 }
 
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode) SearchCut {
+	m := active.Load()
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, mode, start, stop)
+		return m.readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 

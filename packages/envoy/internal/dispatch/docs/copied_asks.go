@@ -352,12 +352,13 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
+	schema := operationSchema(ctx)
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	if ahead != nil {
 		b := &pgx.Batch{}
 		for _, document := range documents {
-			queueCopiesOf(b, document, &copies)
+			queueCopiesOf(b, schema, document, &copies)
 		}
 		ahead.queue(b)
 		if err := tx.SendBatch(ctx, b).Close(); err != nil {
@@ -366,7 +367,7 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		ahead.keep()
 	} else {
 		for _, document := range documents {
-			found, err := copiesOf(ctx, tx, document)
+			found, err := copiesOf(ctx, tx, schema, document)
 			if err != nil {
 				return nil, err
 			}
@@ -392,8 +393,8 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 	return ordered, nil
 }
 
-func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
-	query, args, blocks := copiesStatement(document)
+func copiesOf(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, document documentAsks) ([]string, error) {
+	query, args, blocks := copiesStatement(schema, document)
 	if !blocks {
 		return nil, nil
 	}
@@ -408,8 +409,8 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 	return copies, nil
 }
 
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
-	query, args, blocks := copiesStatement(document)
+func queueCopiesOf(b *pgx.Batch, schema pmdoc.SchemaContext, document documentAsks, copies *[]string) {
+	query, args, blocks := copiesStatement(schema, document)
 	if !blocks {
 		return
 	}
@@ -423,7 +424,7 @@ func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
 	})
 }
 
-func copiesStatement(document documentAsks) (string, []any, bool) {
+func copiesStatement(schema pmdoc.SchemaContext, document documentAsks) (string, []any, bool) {
 	var blockIDs []string
 	for _, ask := range document.asks {
 		if ask.BlockID != nil {
@@ -433,14 +434,14 @@ func copiesStatement(document documentAsks) (string, []any, bool) {
 	if len(blockIDs) == 0 {
 		return "", nil, false
 	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
+	ids, patterns := copyOpenerArgs(schema, blockIDs...)
 	query, ownerKey := owedCopiesQuery(document.owner)
 	return query, []any{ids, document.artifactID, ownerKey, patterns}, true
 }
 
-func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
+func copyOpenerArgs(schema pmdoc.SchemaContext, blockIDs ...string) (ids, patterns []string) {
 	for _, blockID := range blockIDs {
-		for _, opener := range pmdoc.WaitingOpeners(blockID) {
+		for _, opener := range schema.WaitingOpeners(blockID) {
 			ids = append(ids, blockID)
 			patterns = append(patterns, "%"+likeLiteral(opener)+"%")
 		}

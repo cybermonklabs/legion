@@ -136,7 +136,7 @@ func (s *Service) roomTotalsOf(ctx context.Context, q totalsQueryer, artifactID 
 	case read.indexed && read.latest.totals == nil && read.mismatched && !read.ownMismatch && read.latest.state.rendererVersion != pmdoc.RendererVersion:
 		next.totalsCause, next.indexHeld = wholeCauseOtherRenderer, true
 	case read.indexed && read.latest.totals == nil && (read.ownMismatch || read.mismatched):
-		if write := joinedLiveWrite(ctx, artifactID); write != nil && write.scope != nil {
+		if write := joinedLiveWrite(ctx, artifactID); write != nil {
 			write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
 		} else {
 			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)

@@ -261,8 +261,8 @@ func tableIndexError(table *Node, axis, index, problem string) error {
 	}
 }
 
-func editTable(doc *Node, blockID, operation string) ([]int, *Node, error) {
-	if _, err := ValidateDocument(doc, operation); err != nil {
+func (c SchemaContext) editTable(doc *Node, blockID, operation string) ([]int, *Node, error) {
+	if _, err := c.ValidateDocument(doc, operation); err != nil {
 		return nil, nil, err
 	}
 	return tableAt(doc, blockID)
@@ -280,8 +280,9 @@ func tableAt(doc *Node, blockID string) ([]int, *Node, error) {
 	return path, table, nil
 }
 
-func TableIndexErrorFor(doc *SparseDocument, blockID, axis, index, problem string) error {
-	_, table, err := editTable(doc.node(), blockID, "TableIndexErrorFor")
+// TableIndexErrorFor describes problem with the index of the table blockID under this context.
+func (c SchemaContext) TableIndexErrorFor(doc *SparseDocument, blockID, axis, index, problem string) error {
+	_, table, err := c.editTable(doc.node(), blockID, "TableIndexErrorFor")
 	if err != nil {
 		return err
 	}

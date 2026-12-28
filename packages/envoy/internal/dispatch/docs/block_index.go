@@ -548,10 +548,10 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	case unreadable || !hasState:
 		markdown, blocks = stored, nil
 	case markdown != stored:
-		if err := pmdoc.AdmitDeclared(declared); err != nil {
+		if err := schema.AdmitDeclared(declared); err != nil {
 			return false, newerContent(err)
 		}
-		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, artifactID, stored, markdown, blocks,
+		markdown, blocks, err = heldVersionBlocks(ctx, s.logger, tx, schema, artifactID, stored, markdown, blocks,
 			"dispatch: block index cannot read back a document version; its windows cover no block")
 		if err != nil {
 			return false, err
@@ -929,7 +929,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		markdown, blocks = stored, nil
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
+	case markedAt == nil && !holdsRendering(schema, stored, stamp, declared, markdown):
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil
@@ -1094,7 +1094,7 @@ func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (b
 	if err != nil {
 		return false, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
 	}
-	if !holdsRendering(stored, stamp, declared, markdown) {
+	if !holdsRendering(schema, stored, stamp, declared, markdown) {
 		return false, nil
 	}
 	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, pmdoc.WholeDocument(tree), nil); err != nil {

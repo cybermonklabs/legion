@@ -30,7 +30,7 @@ func TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest(t *testing.T
 	}
 	read := func(t *testing.T) []string {
 		t.Helper()
-		server := decisionServerAttributes()
+		server := decisionServerAttributes(pmdoc.CurrentSchemaContext())
 		if expected := want(t); !slices.Equal(server, expected) {
 			t.Fatalf("decisionServerAttributes = %v, want %v", server, expected)
 		}

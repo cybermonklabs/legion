@@ -85,7 +85,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, newer
 		}
 		if parseErr != nil {
-			tree, err = uploadedInput(nil, parseErr)
+			tree, err = uploadedInput(schema, nil, parseErr)
 		} else {
 			tree = pmdoc.StripAnchorMarks(parsed)
 			schema.StripServerOwnedAttrs(tree)
@@ -132,7 +132,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	tasks := schema.StoredTaskIDsFromText(canonical)
 	if markdown != nil {
-		if err := weighRendering("", canonical); err != nil {
+		if err := weighRendering(schema, "", canonical); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		latestTree, err := storedTreeForSchema(schema, latest.stored())
@@ -162,7 +162,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}
-	seed, seedState, err := encodeVersionedTree(tree, stored, nil)
+	seed, seedState, err := encodeVersionedTree(schema, tree, stored, nil)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}

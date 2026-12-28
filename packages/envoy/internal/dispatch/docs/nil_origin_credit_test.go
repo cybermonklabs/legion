@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -427,7 +428,7 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	}
 
 	state := service.lockState(artifactID)
-	state.liveWriter = &liveWrite{}
+	state.liveWriter = service.newLiveWrite(artifactID, pmdoc.CurrentSchemaContext())
 	service.unlockState(artifactID, state)
 	defer func() {
 		state := service.lockState(artifactID)

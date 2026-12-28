@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
@@ -41,7 +42,7 @@ func TestDecisionCutsKeepOriginalBytesAtLoneCREndings(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cuts, read := decisionCuts(row.markdown)
+			cuts, read := decisionCuts(pmdoc.CurrentSchemaContext(), row.markdown)
 			if !read || len(cuts) != 2 {
 				t.Fatalf("decisionCuts(%q) = %+v, read=%v, want two sections", row.markdown, cuts, read)
 			}

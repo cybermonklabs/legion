@@ -61,7 +61,7 @@ func acceptedSuggestionTree(write *liveWrite, valid pmdoc.ValidDocument, match p
 	if err := refuseCodePipeInTableCell(pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next), found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
-	if !insideAsk(at) {
+	if !insideAsk(valid.SchemaContext(), at) {
 		if err := refuseUnreadableAccept(valid, next, found, match, at, with, replacement, backs); err != nil {
 			return nil, err
 		}
@@ -117,9 +117,9 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 	return with
 }
 
-func insideAsk(at pmdoc.TextblockAt) bool {
+func insideAsk(schema pmdoc.SchemaContext, at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
-		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
+		if schema.TypeWaitsOnPerson(ancestor.Type) {
 			return true
 		}
 	}
@@ -139,7 +139,7 @@ func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBl
 	if err != nil || broke == nil {
 		return err
 	}
-	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before.Node(), after, match, at, with, replacement, broke)}
+	return &ErrInvalidOp{Field: "replace_with", Reason: acceptRefusal(before, after, match, at, with, replacement, broke)}
 }
 
 func refuseMisreadAccept(before pmdoc.ValidDocument, after *pmdoc.Node, with string, count pmdoc.WholeRenderCount) error {
@@ -155,13 +155,13 @@ func refuseMisreadAccept(before pmdoc.ValidDocument, after *pmdoc.Node, with str
 	)}
 }
 
-func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {
+func acceptRefusal(before pmdoc.ValidDocument, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {
 	holder := holderName(at.Ancestors[0])
 	landed, found := pmdoc.ContainingTextblock(after, match.From)
 	emptied := found && emptyTextblock(landed.Node)
 	if !isInlineDocument(replacement) {
 		parent := at.Ancestors[0]
-		for index := 1; index < len(at.Ancestors) && pmdoc.IsTypedBlock(parent.Type) && pmdoc.RewritesBlock(replacement.Children, parent); index++ {
+		for index := 1; index < len(at.Ancestors) && before.SchemaContext().IsTypedBlock(parent.Type) && pmdoc.RewritesBlock(replacement.Children, parent); index++ {
 			parent = at.Ancestors[index]
 		}
 		holder = holderName(parent)
@@ -178,7 +178,7 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 		advice := "reject the suggestion, or delete the " + holder + " in the document"
 		if len(at.Ancestors[0].Children) > 1 {
 			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
-			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
+			if _, err := before.DeleteBlock(at.Node.ID()); err == nil {
 				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
 			}
 		}
@@ -235,7 +235,7 @@ func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Nod
 	holding := found.first
 	if broken == holding {
 		for _, ancestor := range at.Ancestors {
-			if pmdoc.IsTypedBlock(ancestor.Type) {
+			if before.SchemaContext().IsTypedBlock(ancestor.Type) {
 				holder := holderName(ancestor)
 				return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 					"replace_with %q changes how the %s holding this code block reads back (%v); reject the suggestion, or reply asking for code the %s can hold",

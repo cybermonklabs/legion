@@ -59,7 +59,7 @@ func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.
 			if err != nil {
 				t.Fatalf("render %q: %v", test.markdown, err)
 			}
-			if found := HoldsWaitingOpener(rendered); found != test.holdsWaiting {
+			if found := CurrentSchemaContext().HoldsWaitingOpener(rendered); found != test.holdsWaiting {
 				t.Errorf("%s: HoldsWaitingOpener of the rendering %q = %t, want %t, as its tree holds a block that waits on a person or not", test.name, rendered, found, test.holdsWaiting)
 			}
 		}

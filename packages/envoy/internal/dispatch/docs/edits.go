@@ -461,9 +461,9 @@ func blockAnchor(field, id string) string {
 	return fmt.Sprintf(" (%s: %q)", field, "block:"+id)
 }
 
-func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
+func insertDoesNotFit(schema pmdoc.SchemaContext, boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anchor string) error {
 	holder := boundary.Holder
-	rule, broken := pmdoc.IntroducedContentBreak(holder, func() []*pmdoc.Node {
+	rule, broken := schema.IntroducedContentBreak(holder, func() []*pmdoc.Node {
 		return slices.Concat(holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:])
 	})
 	if broken == "" {
@@ -471,18 +471,18 @@ func insertDoesNotFit(boundary pmdoc.Boundary, fragment *pmdoc.Node, field, anch
 	}
 	return &ErrInsertDoesNotFit{
 		Op: "insert", Field: field, Anchor: anchor,
-		RuleBreak:    pmdoc.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
-		OuterBlock:   pmdoc.OuterOf(boundary),
-		StandsInside: standsInside(holder, fragment),
+		RuleBreak:    schema.BreakOf(holder, rule, broken, holder.Children[:boundary.Index], fragment.Children, holder.Children[boundary.Index:]),
+		OuterBlock:   schema.OuterOf(boundary),
+		StandsInside: standsInside(schema, holder, fragment),
 	}
 }
 
-func standsInside(holder, fragment *pmdoc.Node) string {
+func standsInside(schema pmdoc.SchemaContext, holder, fragment *pmdoc.Node) string {
 	if holder == nil {
 		return ""
 	}
 	for _, block := range fragment.Children {
-		if pmdoc.AdmitsAfterContent(holder.Type, block.Type) {
+		if schema.AdmitsAfterContent(holder.Type, block.Type) {
 			return block.Type
 		}
 	}
@@ -490,7 +490,7 @@ func standsInside(holder, fragment *pmdoc.Node) string {
 }
 
 func landInsert(valid pmdoc.ValidSparseDocument, boundary pmdoc.Boundary, at pmdoc.Range, with *pmdoc.Node) (*pmdoc.SparseDocument, error) {
-	if standsInside(boundary.Holder, with) == "" {
+	if standsInside(valid.SchemaContext(), boundary.Holder, with) == "" {
 		return valid.Splice(at, with)
 	}
 	return valid.InsertAt(boundary, with)
@@ -996,7 +996,7 @@ func deletePreconditionBlocks(tree *batchTree, target deleteTarget) ([]int, erro
 }
 
 func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) *pmdoc.Node {
-	if at.Node.Type != "paragraph" || len(at.Ancestors) == 0 || !pmdoc.IsTypedBlock(at.Ancestors[0].Type) {
+	if at.Node.Type != "paragraph" || len(at.Ancestors) == 0 || !tree.schema.IsTypedBlock(at.Ancestors[0].Type) {
 		return nil
 	}
 	with, err := readReplacementWith(tree, at, r, op, byMarker)
@@ -1005,7 +1005,7 @@ func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	}
 	var rewritten *pmdoc.Node
 	for _, ancestor := range at.Ancestors {
-		if !pmdoc.IsTypedBlock(ancestor.Type) || !pmdoc.RewritesBlock(with.parsed.Children, ancestor) {
+		if !tree.schema.IsTypedBlock(ancestor.Type) || !pmdoc.RewritesBlock(with.parsed.Children, ancestor) {
 			break
 		}
 		rewritten = ancestor
@@ -1854,6 +1854,10 @@ func batchTreeForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) *batchTree
 	return &batchTree{schema: schema, doc: pmdoc.WholeDocument(node)}
 }
 
+func (t *batchTree) uploaded(parsed *pmdoc.Node, err error) (*pmdoc.Node, error) {
+	return uploadedInput(t.schema, parsed, err)
+}
+
 func (t *batchTree) next(doc *pmdoc.SparseDocument, ids []string) *batchTree {
 	wrote := t.wrote
 	if len(ids) > 0 {
@@ -2005,7 +2009,7 @@ func (t *batchTree) tableIndexOf(blockID, axis string, raw json.RawMessage) (int
 	if err := t.needBlock(blockID, false); err != nil {
 		return 0, err
 	}
-	return tableIndex(t.doc, blockID, axis, raw)
+	return tableIndex(t.schema, t.doc, blockID, axis, raw)
 }
 
 // blockRange is the range of the block blockID names, with that block read into the tree first.
@@ -2580,7 +2584,7 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 		if op.Block == "" {
 			return nil
 		}
-		index, err = tableIndex(tree.doc, op.Block, "row", op.Index)
+		index, err = tableIndex(tree.schema, tree.doc, op.Block, "row", op.Index)
 		if err == nil {
 			marks, err = tableRowMarks(tree, op.Block, index)
 		}
@@ -2589,7 +2593,7 @@ func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID strin
 		if op.Block == "" {
 			return nil
 		}
-		index, err = tableIndex(tree.doc, op.Block, "column", op.Index)
+		index, err = tableIndex(tree.schema, tree.doc, op.Block, "column", op.Index)
 		if err == nil {
 			marks, err = tableColumnMarks(tree, op.Block, index)
 		}
@@ -2782,10 +2786,10 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			at = pmdoc.Range{From: 0, To: tree.doc.Size()}
 		}
 		var with *pmdoc.Node
-		if boundary.Holder != nil && pmdoc.IsTypedBlock(boundary.Holder.Type) {
-			with, err = uploadedInput(tree.parseFragment(op.Markdown, false, boundary.Holder.Type, budget))
+		if boundary.Holder != nil && tree.schema.IsTypedBlock(boundary.Holder.Type) {
+			with, err = tree.uploaded(tree.parseFragment(op.Markdown, false, boundary.Holder.Type, budget))
 		} else {
-			with, err = uploadedInput(tree.parseFragment(op.Markdown, opensDocument(tree.doc, at.From), "", budget))
+			with, err = tree.uploaded(tree.parseFragment(op.Markdown, opensDocument(tree.doc, at.From), "", budget))
 		}
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
@@ -2803,7 +2807,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 				return nil, &ErrInvalidOp{Field: "markdown", Reason: err.Error()}
 			}
 		}
-		if err := insertDoesNotFit(boundary, with, anchorField(after), anchor); err != nil {
+		if err := insertDoesNotFit(tree.schema, boundary, with, anchorField(after), anchor); err != nil {
 			return nil, err
 		}
 		return writeInsert(tree, valid, boundary, at, with, backs)
@@ -3158,7 +3162,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 		return nil, blockNotFound(tree, op, "into", blockID, err)
 	}
 	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
-		fragment, err := uploadedInput(tree.parseFragment(op.Markdown, false, parent, budget))
+		fragment, err := tree.uploaded(tree.parseFragment(op.Markdown, false, parent, budget))
 		return fragment, invalidMarkdownOp("markdown", err)
 	})
 	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
@@ -3259,31 +3263,31 @@ func invalidTableIndexOp(err error) error {
 	return invalidSchemaOp("block", err)
 }
 
-func tableIndex(tree *pmdoc.SparseDocument, blockID, axis string, raw json.RawMessage) (int, error) {
+func tableIndex(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, blockID, axis string, raw json.RawMessage) (int, error) {
 	supplied := strings.TrimSpace(string(raw))
 	if supplied == "" {
-		return 0, invalidTableIndex(tree, blockID, axis, "missing", "index is required")
+		return 0, invalidTableIndex(schema, tree, blockID, axis, "missing", "index is required")
 	}
 	if supplied == "0" {
 		return 0, nil
 	}
 	if supplied[0] < '1' || supplied[0] > '9' {
-		return 0, invalidTableIndex(tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
+		return 0, invalidTableIndex(schema, tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
 	}
 	for _, character := range supplied[1:] {
 		if character < '0' || character > '9' {
-			return 0, invalidTableIndex(tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
+			return 0, invalidTableIndex(schema, tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
 		}
 	}
 	index, err := strconv.Atoi(supplied)
 	if err != nil {
-		return 0, invalidTableIndex(tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
+		return 0, invalidTableIndex(schema, tree, blockID, axis, supplied, fmt.Sprintf("index %s must be a non-negative integer", supplied))
 	}
 	return index, nil
 }
 
-func invalidTableIndex(tree *pmdoc.SparseDocument, blockID, axis, supplied, problem string) error {
-	return invalidTableIndexOp(pmdoc.TableIndexErrorFor(tree, blockID, axis, supplied, problem))
+func invalidTableIndex(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, blockID, axis, supplied, problem string) error {
+	return invalidTableIndexOp(schema.TableIndexErrorFor(tree, blockID, axis, supplied, problem))
 }
 
 func invalidMarkdownOp(field string, err error) error {
@@ -3844,7 +3848,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 			if err := refuseCrossing(tree, at, op, r, removed, spelled, byMarker); err != nil {
 				return nil, err
 			}
-			if with, err = uploadedInput(tree.parseFragment(read.markdown, opensDocument(tree.doc, r.From), "", budget)); err != nil {
+			if with, err = tree.uploaded(tree.parseFragment(read.markdown, opensDocument(tree.doc, r.From), "", budget)); err != nil {
 				return nil, invalidMarkdownOp("with", err)
 			}
 		} else if with, err = inlineReplacement(tree.schema, read.markdown, edgesOf(at, r), budget); err != nil {
@@ -3961,7 +3965,7 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
 		read.parsed = parsed
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
-		_, refusal := uploadedInput(parsed, err)
+		_, refusal := tree.uploaded(parsed, err)
 		return replacementWith{}, invalidMarkdownOp("with", refusal)
 	}
 	return read, nil
@@ -4009,7 +4013,7 @@ func blockReplacement(valid pmdoc.ValidSparseDocument, at pmdoc.TextblockAt, r p
 	if err != nil {
 		return nil, blockSpliceRefusal(with, written, err)
 	}
-	holder := typedBlockHolder(at)
+	holder := typedBlockHolder(valid.SchemaContext(), at)
 	if holder != nil && !pmdoc.RewritesBlock(fragment.Children, holder) && !holdsWrittenBlocks(next, holder, fragment) {
 		return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
 			"with %q writes %s, and the %s holding the match cannot hold them, so they would stand outside it; write the new text as paragraphs, which the %s holds, or insert the blocks after it",
@@ -4221,9 +4225,9 @@ func blockSpliceRefusal(with, written string, err error) error {
 	return err
 }
 
-func typedBlockHolder(at pmdoc.TextblockAt) *pmdoc.Node {
+func typedBlockHolder(schema pmdoc.SchemaContext, at pmdoc.TextblockAt) *pmdoc.Node {
 	for _, ancestor := range at.Ancestors {
-		if pmdoc.IsTypedBlock(ancestor.Type) {
+		if schema.IsTypedBlock(ancestor.Type) {
 			return ancestor
 		}
 	}
@@ -4286,7 +4290,8 @@ func hasHardBreak(with *pmdoc.Node) bool {
 }
 
 func inlineAware(schema pmdoc.SchemaContext, markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	tree, err := uploadedInput(schema.ParseFragmentHolding(markdown, opensDocument, budget, live))
+	parsed, err := schema.ParseFragmentHolding(markdown, opensDocument, budget, live)
+	tree, err := uploadedInput(schema, parsed, err)
 	if err != nil {
 		return nil, err
 	}
@@ -4302,7 +4307,7 @@ func refuseCodeThatReshapesItsBlock(before pmdoc.ValidSparseDocument, after *pmd
 		return err
 	}
 	holder := "block"
-	if typed := typedBlockHolder(at); typed != nil {
+	if typed := typedBlockHolder(before.SchemaContext(), at); typed != nil {
 		holder = typed.Type
 	}
 	return &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(

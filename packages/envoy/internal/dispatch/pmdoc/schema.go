@@ -23,7 +23,12 @@ func LinkKinds() []string {
 }
 
 func HasLinkKinds() bool {
-	return len(active.Load().linkKinds) > 0
+	return CurrentSchemaContext().HasLinkKinds()
+}
+
+// HasLinkKinds reports whether this context declares any `block[]` attribute.
+func (c SchemaContext) HasLinkKinds() bool {
+	return len(c.manifest.linkKinds) > 0
 }
 
 func SchemaJSON() []byte {

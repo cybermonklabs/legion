@@ -284,7 +284,7 @@ func answerHasRoom(schema pmdoc.SchemaContext, tree, block *pmdoc.Node, attrs pm
 	if err != nil {
 		return false, err
 	}
-	document := renderingOf(markdown)
+	document := renderingOf(schema, markdown)
 	answered := *block
 	answered.Attrs = attrs
 	grown, err := grownBy(schema, document, block, &answered)

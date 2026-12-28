@@ -665,6 +665,7 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 }
 
 func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
-	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return pmdoc.TypeWaitsOnPerson(child.Type) })
+	schema := pmdoc.CurrentSchemaContext()
+	cut, _ := withoutBlocksFilled(node, func(child *pmdoc.Node) bool { return schema.TypeWaitsOnPerson(child.Type) })
 	return cut
 }

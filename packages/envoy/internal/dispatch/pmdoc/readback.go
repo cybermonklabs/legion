@@ -40,7 +40,12 @@ func (c SchemaContext) ReadBack(doc *Node) (*Node, error) {
 }
 
 func RenderingOf(stored string) (rendering string, read bool, err error) {
-	m := active.Load()
+	return CurrentSchemaContext().RenderingOf(stored)
+}
+
+// RenderingOf reads stored and renders it again under this context, telling whether it read.
+func (c SchemaContext) RenderingOf(stored string) (rendering string, read bool, err error) {
+	m := c.manifest
 	observeParse()
 	tree, err := m.parseStampedAt(stored, fromStart, dropLeadingMark, readBackBudget(), mintBlockID)
 	if err != nil {
@@ -91,7 +96,12 @@ func (m *compiledManifest) fragmentRenderingOf(stored string) (rendering string,
 }
 
 func FragmentReadsAs(stored, rendering string) bool {
-	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && active.Load().readsAsRendering(stored, rendering)
+	return CurrentSchemaContext().FragmentReadsAs(stored, rendering)
+}
+
+// FragmentReadsAs reports whether stored reads as rendering under this context.
+func (c SchemaContext) FragmentReadsAs(stored, rendering string) bool {
+	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && c.manifest.readsAsRendering(stored, rendering)
 }
 
 func OtherRenderer(stamp *int) bool {

@@ -353,23 +353,35 @@ func (m *compiledManifest) writtenContentError(doc *Node) error {
 }
 
 func AskContentError(node *Node) error {
-	return askContentError(node, false)
+	return CurrentSchemaContext().AskContentError(node)
 }
 
 func AskWrittenContentError(node *Node) error {
-	return askContentError(node, true)
+	return CurrentSchemaContext().AskWrittenContentError(node)
 }
 
-func askContentError(node *Node, written bool) error {
+// AskContentError answers the first block under node whose type waits on a person under this
+// context and whose content breaks its content rule.
+func (c SchemaContext) AskContentError(node *Node) error {
+	return c.manifest.askContentError(node, false)
+}
+
+// AskWrittenContentError is AskContentError also refusing such a block that writes options and
+// no question.
+func (c SchemaContext) AskWrittenContentError(node *Node) error {
+	return c.manifest.askContentError(node, true)
+}
+
+func (m *compiledManifest) askContentError(node *Node, written bool) error {
 	var found error
 	walk(node, func(ask *Node, _ []int, _, _ int) bool {
 		if found != nil {
 			return false
 		}
-		if !TypeWaitsOnPerson(ask.Type) {
+		if !m.waitingTypes[ask.Type] {
 			return true
 		}
-		content, _ := TypedContent(ask)
+		content, _ := m.splitAdmitted(ask.Type, ask.Children)
 		broken := askContentBreak(content)
 		if broken == "" {
 			if written && askWritesNoQuestion(content) {
@@ -463,10 +475,6 @@ func (m *compiledManifest) contentRuleBreak(block *Node, children []*Node) (rule
 	return rule, m.contentBreak(rule, children)
 }
 
-func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
-	return active.Load().introducedContentBreak(parent, children)
-}
-
 func (m *compiledManifest) introducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
 	if parent == nil {
 		return "", ""
@@ -488,19 +496,11 @@ type OuterBlock struct {
 	OuterType, OuterID string
 }
 
-func OuterOf(boundary Boundary) OuterBlock {
-	return active.Load().outerOf(boundary)
-}
-
 func (m *compiledManifest) outerOf(boundary Boundary) OuterBlock {
 	if boundary.Holder == nil || boundary.Parent == nil || !m.admitted[boundary.Parent.Type][boundary.Holder.Type] {
 		return OuterBlock{}
 	}
 	return OuterBlock{OuterType: boundary.Parent.Type, OuterID: boundary.Parent.ID()}
-}
-
-func BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
-	return active.Load().breakOf(holder, rule, broken, before, written, after)
 }
 
 func (m *compiledManifest) breakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
@@ -643,10 +643,6 @@ func (m *compiledManifest) splitAdmitted(typeName string, children []*Node) (con
 		end--
 	}
 	return children[:end], children[end:]
-}
-
-func AdmitsAfterContent(parent, child string) bool {
-	return active.Load().admitted[parent][child]
 }
 
 func (m *compiledManifest) misplacedBlock(children []*Node) error {

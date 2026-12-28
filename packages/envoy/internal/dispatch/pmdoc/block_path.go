@@ -26,8 +26,15 @@ type TablePosition struct {
 	Cells  []string
 }
 
+// BlockPathOf is BlockPathOf under the installed manifest.
 func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
-	if _, err := ValidateDocument(doc, "BlockPathOf"); err != nil {
+	return CurrentSchemaContext().BlockPathOf(doc, blockID)
+}
+
+// BlockPathOf returns the path from doc's root to its block blockID, with doc validated under
+// this context.
+func (c SchemaContext) BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
+	if _, err := c.ValidateDocument(doc, "BlockPathOf"); err != nil {
 		return BlockPath{}, err
 	}
 	indexes, _, ok := findBlock(doc, blockID)

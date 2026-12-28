@@ -257,11 +257,11 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 		return graphstore.Uncaused{}, err
 	}
 	versioned := pmdoc.WholeDocument(st.versioned)
-	tree, err := s.versionTree(ctx, room, markdown, offsets, versioned, offsets, nil)
+	tree, err := s.versionTree(ctx, st.schema, room, markdown, offsets, versioned, offsets, nil)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, versioned), typedSources(ctx, tx, room, tree, &st.reconciliation.sources, st.schema))
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(st.schema, offsets, versioned), typedSources(ctx, tx, room, tree, &st.reconciliation.sources, st.schema))
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

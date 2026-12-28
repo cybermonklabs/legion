@@ -67,7 +67,13 @@ func (e Element) unknownName() string {
 // Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
 // says none, and false when the manifest does not declare e.
 func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
+	return CurrentSchemaContext().ElementVersions(e)
+}
+
+// ElementVersions is e's since and creatable_since under this context, as Element.Versions
+// answers them.
+func (c SchemaContext) ElementVersions(e Element) (BlockElementVersions, bool) {
+	versions, declared := c.manifest.versions[e]
 	return versions, declared
 }
 
@@ -298,22 +304,27 @@ func WaitingTypes() []string {
 func waitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
 
 // HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
-// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
-// counts too: a caller that must know reads the markdown through the parser.
-func HoldsWaitingOpener(markdown string) bool {
-	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
+// that waits on a person under this context (WaitingTypes). A match elsewhere, such as in a code
+// block or a sentence, counts too: a caller that must know reads the markdown through the parser.
+func (c SchemaContext) HoldsWaitingOpener(markdown string) bool {
+	return slices.ContainsFunc(c.WaitingTypes(), func(name string) bool {
 		return strings.Contains(markdown, waitingOpenerMark(name))
 	})
 }
 
-// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
-// person (WaitingTypes, in manifest order), starts from the fence's last colon: the type's mark
-// (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute), then a space
-// before another attribute or the closing brace. The last character keeps a longer id from
-// matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
+// WaitingOpeners is WaitingOpeners of the installed manifest.
 func WaitingOpeners(id string) []string {
+	return CurrentSchemaContext().WaitingOpeners(id)
+}
+
+// WaitingOpeners is how the opening line of a block that holds id, of each type that waits on a
+// person under this context (WaitingTypes, in manifest order), starts from the fence's last colon:
+// the type's mark (waitingOpenerMark), the id as the markdown writes it (TypedBlockIDAttribute),
+// then a space before another attribute or the closing brace. The last character keeps a longer id
+// from matching. As in HoldsWaitingOpener, a match outside an opening line counts too.
+func (c SchemaContext) WaitingOpeners(id string) []string {
 	written := TypedBlockIDAttribute(id)
-	waiting := WaitingTypes()
+	waiting := c.WaitingTypes()
 	openers := make([]string, 0, 2*len(waiting))
 	for _, typeName := range waiting {
 		opener := waitingOpenerMark(typeName) + written

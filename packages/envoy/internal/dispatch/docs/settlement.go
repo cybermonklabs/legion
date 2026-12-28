@@ -398,7 +398,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, s.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled); err != nil {
+	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.schema, st.room, st.reconciled); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if st.issueClosed {

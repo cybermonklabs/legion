@@ -339,7 +339,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		return fmt.Errorf("read the document's stored updates: %w", err)
 	}
 	rows.Close()
-	if err := judgeRespelledVersions(ctx, tx, artifactID, respelled, report); err != nil {
+	if err := judgeRespelledVersions(ctx, tx, schema, artifactID, respelled, report); err != nil {
 		return err
 	}
 	report.UpdatesAwaitingPredecessor += len(waiting)
@@ -547,7 +547,7 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
 }
 
-func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
+func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
 	}
@@ -569,10 +569,10 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		if err := rows.Scan(&version.Number, &version.Text, &version.SchemaVersion); err != nil {
 			return fmt.Errorf("scan a document version's markdown: %w", err)
 		}
-		if version.Admit() != nil {
+		if schema.AdmitDeclared(version.SchemaVersion) != nil {
 			continue
 		}
-		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+		if again, rendered := renderAgain(schema, version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
 			readsAsFold[version.Number] = true
 		}
 	}
@@ -663,7 +663,7 @@ func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, c
 		return trees, nil
 	}
 	if err := inStoredStateTx(ctx, db, "the fold of the document's states", func(tx pgx.Tx) error {
-		return treesAtVersionsTx(ctx, tx, artifactID, trees)
+		return treesAtVersionsTx(ctx, tx, pmdoc.CurrentSchemaContext(), artifactID, trees)
 	}); err != nil {
 		return nil, err
 	}
@@ -673,7 +673,7 @@ func TreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID string, c
 // treesAtVersionsTx reads each state of trees inside one transaction: the cursors the stored
 // history still reaches are folded in one pass (foldTreesAtVersions), and every other one is read
 // back from the earliest version recorded at that cursor (treeFromStoredMarkdown).
-func treesAtVersionsTx(ctx context.Context, tx pgx.Tx, artifactID string, trees []StoredTree) error {
+func treesAtVersionsTx(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, artifactID string, trees []StoredTree) error {
 	var base int64
 	if err := tx.QueryRow(ctx, `
 		select coalesce(min(version), 0) from doc_updates where artifact_id = $1
@@ -686,21 +686,21 @@ func treesAtVersionsTx(ctx context.Context, tx pgx.Tx, artifactID string, trees 
 			folded[trees[at].Cursor] = append(folded[trees[at].Cursor], at)
 			continue
 		}
-		if err := treeFromStoredMarkdown(ctx, tx, artifactID, &trees[at]); err != nil {
+		if err := treeFromStoredMarkdown(ctx, tx, schema, artifactID, &trees[at]); err != nil {
 			return err
 		}
 	}
 	if len(folded) == 0 {
 		return nil
 	}
-	return foldTreesAtVersions(ctx, tx, artifactID, folded, trees)
+	return foldTreesAtVersions(ctx, tx, schema, artifactID, folded, trees)
 }
 
 // foldTreesAtVersions folds the document's stored updates in version order, one row at a time, up
 // to the highest cursor asked for, and reads the tree at each cursor folded names. An update that
 // does not apply to the fold before it leaves it and every cursor after it refused: the states
 // above such a row cannot be read.
-func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, folded map[int64][]int, trees []StoredTree) error {
+func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, artifactID string, folded map[int64][]int, trees []StoredTree) error {
 	var highest int64
 	for cursor := range folded {
 		highest = max(highest, cursor)
@@ -734,9 +734,9 @@ func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, fold
 		if len(wanted) == 0 {
 			continue
 		}
-		// The tree is the fold's own copy (treeOf, pmdoc.Read), which the updates after it
+		// The tree is the fold's own copy (treeOfSchema), which the updates after it
 		// cannot change: a state is kept while the later ones are folded.
-		tree, err := treeOf(doc)
+		tree, err := treeOfSchema(doc, schema)
 		if err != nil {
 			for _, at := range wanted {
 				trees[at].Refused = err.Error()
@@ -758,7 +758,7 @@ func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, fold
 // that markdown and the renderer version stamped on it beside the tree. A cursor no version
 // stands at comes back with no tree and no markdown, and markdown pmdoc refuses comes back
 // carrying its refusal and the bytes refused.
-func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, state *StoredTree) error {
+func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, artifactID string, state *StoredTree) error {
 	var markdown string
 	var stamp *int
 	// The version's text where its row holds it whole (versions.IsWhole), and "" otherwise.
@@ -775,7 +775,7 @@ func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, s
 	state.FromMarkdown = true
 	state.Markdown = markdown
 	state.OtherRenderer = pmdoc.OtherRenderer(stamp)
-	tree, err := pmdoc.ParseRendering(markdown)
+	tree, err := schema.ParseRendering(markdown)
 	if err != nil {
 		state.Refused = err.Error()
 		return nil

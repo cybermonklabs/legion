@@ -130,8 +130,13 @@ type OutlineTypedBlock struct {
 }
 
 func RenderingOutline(markdown string) (Outline, error) {
+	return CurrentSchemaContext().RenderingOutline(markdown)
+}
+
+// RenderingOutline reads the outline of markdown under this context.
+func (c SchemaContext) RenderingOutline(markdown string) (Outline, error) {
 	var outline Outline
-	_, err := active.Load().parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
+	_, err := c.manifest.parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
 		outline = outlineOf(root, source, rest, offsets)
 	})
 	if err != nil {

@@ -16,12 +16,17 @@ type TaskProgress struct {
 	Total int
 }
 
-func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
+func CountTasksMarkdown(markdown string) (TaskProgress, error) {
+	return CurrentSchemaContext().CountTasksMarkdown(markdown)
+}
+
+// CountTasksMarkdown counts the task items of markdown under this context.
+func (c SchemaContext) CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := blockReader.readWithManifest(active.Load(), source[rest:], unclosed, readBackBudget(), 0)
+	root, _, _, err := blockReader.readWithManifest(c.manifest, source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
 		return TaskProgress{}, err
 	}

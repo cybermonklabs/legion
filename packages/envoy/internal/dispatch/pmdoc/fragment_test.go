@@ -721,16 +721,16 @@ func TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws(t *testin
 			end := at + len(plain)
 			from, to := snippetLineStart(test.source, at), snippetLineEnd(test.source, end)
 			setBack := headlineSetBack{headline: headline, start: snippetStart, stop: snippetStop, at: at, end: end}
-			held := readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart, snippetStop).
+			held := active.Load().readDisplayPlaces(test.source[:at]+headline+test.source[end:], DisplayLatest, snippetStart, snippetStop).
 				in(setBack.pieces(nil, 0, 0, len(test.source)))
 			cut := test.source[from:at] + headline + test.source[end:to]
 			joined := test.opener + cut
 			pieces := setBack.pieces(appendPiece(nil, 0, len(test.opener), strings.Index(test.source, test.opener)), len(test.opener), from, to)
-			if !held.drawsOutside(readDisplayPlaces(joined, DisplayLatest, snippetStart, snippetStop), pieces, nil) {
+			if !held.drawsOutside(active.Load().readDisplayPlaces(joined, DisplayLatest, snippetStart, snippetStop), pieces, nil) {
 				t.Errorf("the check passes %q, which draws %q as code where its source %q draws %q",
 					joined, codeTextsDrawn(joined), test.source, codeTextsDrawn(test.source))
 			}
-			if held.drawsOutside(readDisplayPlaces(cut, DisplayLatest, snippetStart, snippetStop), setBack.pieces(nil, 0, from, to), nil) {
+			if held.drawsOutside(active.Load().readDisplayPlaces(cut, DisplayLatest, snippetStart, snippetStop), setBack.pieces(nil, 0, from, to), nil) {
 				t.Errorf("the check fails %q, which draws %q as code where its source %q draws %q",
 					cut, codeTextsDrawn(cut), test.source, codeTextsDrawn(test.source))
 			}
@@ -828,7 +828,7 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 			reads := 0
 			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown, test.mode, snippetStart, snippetStop)
+				return active.Load().readDisplayPlaces(markdown, test.mode, snippetStart, snippetStop)
 			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode).Markdown; got.Markdown != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
@@ -1029,9 +1029,9 @@ func TestDisplayPlacesCountTheByteOrderMark(t *testing.T) {
 		{name: "CR LF after the mark", text: "Para `code` end.\r\n\r\n```go\r\nx := 1\r\ny := 2\r\n```\r\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			plain := readDisplayPlaces(test.text, DisplayLatest, snippetStart, snippetStop)
+			plain := active.Load().readDisplayPlaces(test.text, DisplayLatest, snippetStart, snippetStop)
 			markdown := "\ufeff" + test.text
-			places := readDisplayPlaces(markdown, DisplayLatest, snippetStart, snippetStop)
+			places := active.Load().readDisplayPlaces(markdown, DisplayLatest, snippetStart, snippetStop)
 			for _, field := range []struct {
 				name       string
 				got, plain []textRange

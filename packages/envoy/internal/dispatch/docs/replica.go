@@ -1021,9 +1021,9 @@ func (r *roomRendering) readBlock(view *crdt.ApplyView, blocks []roomBlock, inde
 	return tree, nil
 }
 
-func askIDsOf(tree *pmdoc.Node) []string {
+func askIDsOf(schema pmdoc.SchemaContext, tree *pmdoc.Node) []string {
 	var ids []string
-	pmdoc.WalkCreditedBlocks(tree, func(id string) {
+	schema.WalkCreditedBlocks(tree, func(id string) {
 		if id != "" {
 			ids = append(ids, id)
 		}
@@ -1048,7 +1048,7 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 		if err != nil {
 			return false
 		}
-		asks := askIDsOf(tree)
+		asks := askIDsOf(r.scratch.schema, tree)
 		if len(asks) > 0 || len(blocks[index].asks()) > 0 {
 			again = true
 		}
@@ -1232,10 +1232,10 @@ func asksOfTree(view *crdt.ApplyView, schema pmdoc.SchemaContext, blocks []roomB
 	for index := range blocks {
 		var asks []string
 		if byChild {
-			asks = askIDsOf(tree.Children[index])
+			asks = askIDsOf(schema, tree.Children[index])
 		} else if element, ok := blocks[index].node.(*crdt.YXmlElement); ok {
 			if block, err := schema.ReadBlockForRenderingInView(view, element); err == nil {
-				asks = askIDsOf(block)
+				asks = askIDsOf(schema, block)
 			}
 		}
 		blocks[index].setAsks(asks)

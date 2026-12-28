@@ -16,7 +16,7 @@ type growth struct {
 	serverState               func() bool
 }
 
-func refuseGrowth(g growth) error {
+func refuseGrowth(schema pmdoc.SchemaContext, g growth) error {
 	if g.margin != nil {
 		if err := g.margin.refusal(); err != nil {
 			return err
@@ -28,24 +28,24 @@ func refuseGrowth(g growth) error {
 		}
 	}
 	if !g.unchanged && !g.serverState() {
-		if err := weigh(renderingWithLayout(g.before, g.beforeLayout), renderingWithLayout(g.after, g.afterLayout)); err != nil {
+		if err := weigh(renderingWithLayout(schema, g.before, g.beforeLayout), renderingWithLayout(schema, g.after, g.afterLayout)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func weighRendering(before, after string) error {
-	return weigh(renderingOf(before), renderingOf(after))
+func weighRendering(schema pmdoc.SchemaContext, before, after string) error {
+	return weigh(renderingOf(schema, before), renderingOf(schema, after))
 }
 
 // renderingWithLayout is markdown measured from layout, the record of the render that wrote it:
 // the summed weight, node count and table padding of its blocks, which is what
 // pmdoc.MeasureDocument answers of the same markdown. A rendering with no layout is parsed whole
 // (renderingOf), as every caller outside an edit's path measures it.
-func renderingWithLayout(markdown string, layout *pmdoc.Layout) rendering {
+func renderingWithLayout(schema pmdoc.SchemaContext, markdown string, layout *pmdoc.Layout) rendering {
 	if layout == nil {
-		return renderingOf(markdown)
+		return renderingOf(schema, markdown)
 	}
 	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize {
 		_, _, _, size := layout.Measure(markdown)
@@ -58,8 +58,8 @@ type rendering struct {
 	measured func() pmdoc.DocumentSize
 }
 
-func renderingOf(markdown string) rendering {
-	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return pmdoc.MeasureDocument(markdown) })}
+func renderingOf(schema pmdoc.SchemaContext, markdown string) rendering {
+	return rendering{bytes: len(markdown), measured: sync.OnceValue(func() pmdoc.DocumentSize { return schema.MeasureDocument(markdown) })}
 }
 
 func (r rendering) size() pmdoc.DocumentSize {

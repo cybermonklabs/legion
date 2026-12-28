@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func askBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+func askBlockIDs(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
-	pmdoc.WalkCreditedBlocks(tree, func(id string) {
+	schema.WalkCreditedBlocks(tree, func(id string) {
 		if id != "" {
 			ids[id] = struct{}{}
 		}

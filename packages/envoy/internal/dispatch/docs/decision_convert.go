@@ -149,7 +149,7 @@ func (r *issueRestore) planSections(write *liveWrite, tree *pmdoc.Node, facts *s
 		}
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			id := node.ID()
-			if !pmdoc.TypeWaitsOnPerson(node.Type) || id != restore.work.BlockID || restore.moved != nil {
+			if !r.schema.TypeWaitsOnPerson(node.Type) || id != restore.work.BlockID || restore.moved != nil {
 				return true
 			}
 			restore.moved = node
@@ -198,7 +198,7 @@ func (r *issueRestore) planSection(facts *sectionFacts, converted *convertedSect
 	section := converted.section
 	moving := func(node *pmdoc.Node) bool {
 		_, moves := movedBy[node.ID()]
-		return moves && pmdoc.TypeWaitsOnPerson(node.Type)
+		return moves && r.schema.TypeWaitsOnPerson(node.Type)
 	}
 	var heldBlocks []*restoredBlock
 	var held []string
@@ -306,7 +306,7 @@ func (r *issueRestore) planRestating(facts *sectionFacts, converted *convertedSe
 	if fate != fateReading {
 		return nil
 	}
-	reading, err := readingOf(body)
+	reading, err := readingOf(r.schema, body)
 	if err != nil {
 		return err
 	}
@@ -398,10 +398,10 @@ func (r *issueRestore) planDecision(facts *sectionFacts, converted *convertedSec
 		attrs.Block[shapedAttribute] = r.specPointers(converted.links)
 	}
 	heading := &pmdoc.Node{Type: "paragraph", Children: section.heading.Children}
-	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words))
+	decision, err := parsedTypedBlock(r.schema, decisionNode(attrs, heading, words))
 	leftOut := false
 	if err != nil {
-		words, leftOut = holdableWords(attrs, heading, words)
+		words, leftOut = holdableWords(r.schema, attrs, heading, words)
 	}
 	var closing []*pmdoc.Node
 	if unplaced != nil {
@@ -419,7 +419,7 @@ func (r *issueRestore) planDecision(facts *sectionFacts, converted *convertedSec
 			refs.BlockRef(r.decisions.address, section.headingID())+"@v"+strconv.Itoa(version)+"."))
 	}
 	if len(closing) > 0 {
-		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
+		decision, err = parsedTypedBlock(r.schema, decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
 	}
 	if err != nil {
 		return fmt.Errorf("write the section %q of the decisions document of %s as a decision: %w", section.title, r.issue, err)
@@ -434,10 +434,10 @@ func decisionNode(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) *
 }
 
 // kept for one release: decisions-step
-func holdableWords(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool) {
+func holdableWords(schema pmdoc.SchemaContext, attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool) {
 	var kept []*pmdoc.Node
 	for _, block := range words {
-		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block})); err == nil {
+		if _, err := parsedTypedBlock(schema, decisionNode(attrs, heading, []*pmdoc.Node{block})); err == nil {
 			kept = append(kept, block)
 		}
 	}
@@ -545,18 +545,18 @@ func allParagraphs(body []*pmdoc.Node) bool {
 }
 
 // kept for one release: decisions-step
-func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
+func readingOf(schema pmdoc.SchemaContext, body []*pmdoc.Node) (*pmdoc.Node, error) {
 	reading := &pmdoc.Node{
 		Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())}, Children: slices.Clone(body),
 	}
-	holder, err := parsedTypedBlock(&pmdoc.Node{
+	holder, err := parsedTypedBlock(schema, &pmdoc.Node{
 		Type: decisionType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
 	})
 	if err != nil {
 		return nil, err
 	}
-	_, readings := pmdoc.TypedContent(holder)
+	_, readings := schema.TypedContent(holder)
 	if len(readings) != 1 || readings[0].Type != readingType {
 		return nil, errors.New("the reading does not read back as one reading block")
 	}
@@ -567,8 +567,8 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 const readingType = "reading"
 
 // kept for one release: decisions-step
-func parsedTypedBlock(node *pmdoc.Node) (*pmdoc.Node, error) {
-	parsed, refusal, err := parsedBlockBody([]*pmdoc.Node{node}, pmdoc.NewWriteBudget())
+func parsedTypedBlock(schema pmdoc.SchemaContext, node *pmdoc.Node) (*pmdoc.Node, error) {
+	parsed, refusal, err := parsedBlockBody(schema, []*pmdoc.Node{node}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
 	}
@@ -679,7 +679,7 @@ func (f *sectionFacts) sectionKeeps(write *liveWrite, tree *pmdoc.Node, sections
 		return keeps, nil, nil
 	}
 	write.countWholeRender()
-	markdown, offsets, err := renderTreeWithOffsets(tree)
+	markdown, offsets, err := renderTreeForSchema(write.schema, tree)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -700,7 +700,7 @@ func (f *sectionFacts) sectionKeeps(write *liveWrite, tree *pmdoc.Node, sections
 			})
 		}
 	}
-	return keeps, f.keptAcrossRenderers(markdown, waiting), nil
+	return keeps, f.keptAcrossRenderers(write.schema, markdown, waiting), nil
 }
 
 // kept for one release: decisions-step
@@ -713,11 +713,11 @@ type keptElsewhere struct {
 }
 
 // kept for one release: decisions-step
-func (f *sectionFacts) keptAcrossRenderers(markdown string, waiting []keptElsewhere) []int {
+func (f *sectionFacts) keptAcrossRenderers(schema pmdoc.SchemaContext, markdown string, waiting []keptElsewhere) []int {
 	if len(waiting) == 0 {
 		return nil
 	}
-	current, read := decisionCuts(markdown)
+	current, read := decisionCuts(schema, markdown)
 	if !read {
 		return nil
 	}
@@ -747,10 +747,10 @@ func (f *sectionFacts) keptAcrossRenderers(markdown string, waiting []keptElsewh
 	}
 	for number := range numbers {
 		version := f.kept[number]
-		if version == nil || pmdoc.AdmitDeclared(version.declared) != nil {
+		if version == nil || schema.AdmitDeclared(version.declared) != nil {
 			continue
 		}
-		cuts, read := decisionCuts(version.markdown)
+		cuts, read := decisionCuts(schema, version.markdown)
 		if !read {
 			continue
 		}
@@ -759,7 +759,7 @@ func (f *sectionFacts) keptAcrossRenderers(markdown string, waiting []keptElsewh
 				continue
 			}
 			kept, held := cuts[keys[index]]
-			if held && kept.alone && kept.sum == keep.sum && pmdoc.FragmentReadsAs(kept.text, keep.text) {
+			if held && kept.alone && kept.sum == keep.sum && schema.FragmentReadsAs(kept.text, keep.text) {
 				keep.keep.matches = true
 			}
 		}

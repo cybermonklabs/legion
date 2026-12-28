@@ -357,19 +357,21 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 	}
 	for _, held := range []struct {
 		name    string
-		hold    func(state *roomState)
+		hold    func(service *Service, state *roomState)
 		current bool
 	}{
-		{"an in-flight credit", func(state *roomState) { state.inflight[1] = &inflightCredit{seq: 1} }, false},
-		{"an update persistence has not taken", func(state *roomState) { state.pendingUpdates = 1 }, false},
-		{"a durable append", func(state *roomState) { state.durableAppends.Add(1) }, false},
-		{"a running settlement", func(state *roomState) { state.settling = 1 }, true},
-		{"an open write", func(state *roomState) { state.liveWriter = &liveWrite{} }, true},
+		{"an in-flight credit", func(_ *Service, state *roomState) { state.inflight[1] = &inflightCredit{seq: 1} }, false},
+		{"an update persistence has not taken", func(_ *Service, state *roomState) { state.pendingUpdates = 1 }, false},
+		{"a durable append", func(_ *Service, state *roomState) { state.durableAppends.Add(1) }, false},
+		{"a running settlement", func(_ *Service, state *roomState) { state.settling = 1 }, true},
+		{"an open write", func(service *Service, state *roomState) {
+			state.liveWriter = service.newLiveWrite("", pmdoc.CurrentSchemaContext())
+		}, true},
 	} {
 		t.Run("the record held "+held.name+" at the mark", func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			state := quietState()
-			held.hold(state)
+			held.hold(service, state)
 			service.rooms.Store(artifactID, state)
 			current := service.markEditSource(artifactID).rowIsCurrent(state)
 			service.rooms.Delete(artifactID)

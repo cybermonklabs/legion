@@ -326,8 +326,8 @@ func isVersionedSeed(ctx context.Context) bool {
 	return versioned
 }
 
-func seedOwesSettlement(tree *pmdoc.Node) bool {
-	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
+func seedOwesSettlement(schema pmdoc.SchemaContext, tree *pmdoc.Node) bool {
+	return pmdoc.BlockIDRepairCount(tree) > 0 || schema.HoldsAskBlock(tree) ||
 		slices.ContainsFunc(checkBlockNodes(pmdoc.WholeDocument(tree)), func(node *pmdoc.Node) bool {
 			return CarriesCICheck(CheckAttributesOf(node))
 		})

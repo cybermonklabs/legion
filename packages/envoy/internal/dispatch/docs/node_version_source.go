@@ -40,7 +40,7 @@ type LegacySourceBlock struct {
 	Repeated bool
 }
 
-func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
+func BuildLegacySourceView(schema pmdoc.SchemaContext, version LegacyVersion) (LegacySourceView, error) {
 	artifact := version.ArtifactID.String()
 	if version.Number < 1 {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s: a version is 1 or more", version.Number, artifact)
@@ -48,7 +48,7 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 	if version.RefKey == "" {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s names no ref_key to address its saved ids under", version.Number, artifact)
 	}
-	listed, err := pmdoc.VersionSource(version.Markdown)
+	listed, err := schema.VersionSource(version.Markdown)
 	if err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
@@ -155,8 +155,9 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	schema := pmdoc.CurrentSchemaContext()
+	if err := schema.AdmitDeclared(declared); err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
-	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
+	return BuildLegacySourceView(schema, LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
 }

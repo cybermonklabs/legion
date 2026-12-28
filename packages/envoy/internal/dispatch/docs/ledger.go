@@ -1284,7 +1284,7 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 
 func seededAskAuthors(seed ledgerSeed) map[string]model.Actor {
 	tree, _ := seed.rendered.tree.Whole()
-	ids := askBlockIDs(tree)
+	ids := askBlockIDs(seed.rendered.schema, tree)
 	authors := make(map[string]model.Actor, len(ids))
 	for id := range ids {
 		authors[id] = seed.actor
@@ -1326,7 +1326,7 @@ func (l *Ledger) creditRooms() {
 		state.lastActor = new(seed.actor)
 		state.unsettled = true
 		tree, _ := seed.rendered.tree.Whole()
-		state.registerAskAuthors(askBlockIDs(tree), seed.actor)
+		state.registerAskAuthors(askBlockIDs(seed.rendered.schema, tree), seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
 	for _, artifactID := range l.order {

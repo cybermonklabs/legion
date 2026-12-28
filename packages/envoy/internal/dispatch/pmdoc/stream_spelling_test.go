@@ -83,7 +83,7 @@ func TestLiveEditFinderMatchesTheWholeEditFinder(t *testing.T) {
 					t.Fatal("selected markdown match has no textblock")
 				}
 				var spelled bool
-				gotSpelling, spelled = at.SpellingOf(got, needle)
+				gotSpelling, spelled = at.SpellingOf(CurrentSchemaContext(), got, needle)
 				if !spelled {
 					t.Fatal("selected markdown match has no local spelling")
 				}

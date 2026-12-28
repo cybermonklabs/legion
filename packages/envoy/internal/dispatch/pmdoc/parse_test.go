@@ -816,7 +816,7 @@ func TestAPieceKeepsItsLeadingByteOrderMark(t *testing.T) {
 		}
 	}
 	const quote = "\ufeff*x*"
-	if rendered, marked := renderedMarkdownQuote(quote); !marked || rendered.value != "\ufeffx" {
+	if rendered, marked := active.Load().renderedMarkdownQuote(quote); !marked || rendered.value != "\ufeffx" {
 		t.Errorf("the quote %q reads as %q (marked: %v), want %q, the mark kept and `x` emphasized", quote, rendered.value, marked, "\ufeffx")
 	}
 }

@@ -35,7 +35,12 @@ func (p BlockPointer) ChecksIssueTree(issue string) bool {
 }
 
 func BlockPointers(tree *Node) []BlockPointer {
-	return active.Load().blockPointers(tree)
+	return CurrentSchemaContext().BlockPointers(tree)
+}
+
+// BlockPointers lists the canonical references tree's typed blocks hold under this context.
+func (c SchemaContext) BlockPointers(tree *Node) []BlockPointer {
+	return c.manifest.blockPointers(tree)
 }
 
 func (manifest *compiledManifest) blockPointers(tree *Node) []BlockPointer {
@@ -75,7 +80,12 @@ func (manifest *compiledManifest) blockPointers(tree *Node) []BlockPointer {
 // nothing for a typed block repeating the id of a typed block before it in document order, and a
 // caller listing block by block keeps the first typed holder of each id itself.
 func BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer {
-	manifest := active.Load()
+	return CurrentSchemaContext().BlockPointersOf(id, blockType, attrs)
+}
+
+// BlockPointersOf is the package function BlockPointersOf under this context.
+func (c SchemaContext) BlockPointersOf(id, blockType string, attrs Attrs) []BlockPointer {
+	manifest := c.manifest
 	typ, typed := manifest.types[blockType]
 	if len(manifest.linkKinds) == 0 || !typed {
 		return nil

@@ -1002,10 +1002,10 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render the counted document: %v", err)
 		}
-		if err := weighRendering(counted, many); err == nil {
+		if err := weighRendering(pmdoc.CurrentSchemaContext(), counted, many); err == nil {
 			t.Error("a counted document rewritten as one the parse does not count was taken, want it refused as heavier")
 		}
-		if err := weighRendering(many, counted); err != nil {
+		if err := weighRendering(pmdoc.CurrentSchemaContext(), many, counted); err != nil {
 			t.Errorf("a document the parse does not count rewritten as a counted one answered %v, want it taken", err)
 		}
 	})

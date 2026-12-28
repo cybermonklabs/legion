@@ -255,7 +255,7 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 		return false, err
 	}
 	if beforeFound && afterFound {
-		if serverStateOnly(before, after) {
+		if serverStateOnly(operationSchema(ctx), before, after) {
 			return drop()
 		}
 		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
@@ -283,26 +283,26 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	return true, nil
 }
 
-func serverStateOnly(before, after versions.Stored) bool {
-	beforeTree, err := before.Tree()
+func serverStateOnly(schema pmdoc.SchemaContext, before, after versions.Stored) bool {
+	beforeTree, err := storedTreeForSchema(schema, before)
 	if err != nil {
 		return false
 	}
-	afterTree, err := after.Tree()
+	afterTree, err := storedTreeForSchema(schema, after)
 	if err != nil {
 		return false
 	}
-	pmdoc.StripServerOwnedAttrs(beforeTree)
-	pmdoc.StripServerOwnedAttrs(afterTree)
-	stripListSpread(beforeTree)
-	stripListSpread(afterTree)
+	schema.StripServerOwnedAttrs(beforeTree)
+	schema.StripServerOwnedAttrs(afterTree)
+	stripListSpread(schema, beforeTree)
+	stripListSpread(schema, afterTree)
 	return beforeTree.Equal(afterTree)
 }
 
-func stripListSpread(node *pmdoc.Node) {
+func stripListSpread(schema pmdoc.SchemaContext, node *pmdoc.Node) {
 	switch node.Type {
 	case "bullet_list", "ordered_list":
-		if listItemHoldsTypedBlock(node) {
+		if listItemHoldsTypedBlock(schema, node) {
 			node.ClearListSpread()
 			for _, item := range node.Children {
 				item.ClearListSpread()
@@ -310,19 +310,19 @@ func stripListSpread(node *pmdoc.Node) {
 		}
 	}
 	for _, child := range node.Children {
-		stripListSpread(child)
+		stripListSpread(schema, child)
 	}
 }
 
-func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
+func listItemHoldsTypedBlock(schema pmdoc.SchemaContext, list *pmdoc.Node) bool {
 	for _, item := range list.Children {
 		for _, block := range item.Children {
-			if pmdoc.IsTypedBlock(block.Type) {
+			if schema.IsTypedBlock(block.Type) {
 				return true
 			}
 			if block.Type == "footnote_definition" {
 				for _, held := range block.Children {
-					if pmdoc.IsTypedBlock(held.Type) {
+					if schema.IsTypedBlock(held.Type) {
 						return true
 					}
 				}

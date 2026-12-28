@@ -155,7 +155,7 @@ func seededDoc(t *testing.T, markdown string) *crdt.Doc {
 	if err != nil {
 		t.Fatalf("parse %q: %v", markdown, err)
 	}
-	doc, err := documentOfTree(tree, nil, nil)
+	doc, err := documentOfTree(pmdoc.CurrentSchemaContext(), tree, nil, nil)
 	if err != nil {
 		t.Fatalf("write %q: %v", markdown, err)
 	}
@@ -353,7 +353,7 @@ func TestALoadAheadOfAVersionWhoseBlocksDoNotStandAloneDeclines(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{row.first, paragraph("Alpha paragraph."), paragraph("Bravo paragraph.")}}
-			doc, err := documentOfTree(tree, nil, nil)
+			doc, err := documentOfTree(pmdoc.CurrentSchemaContext(), tree, nil, nil)
 			if err != nil {
 				t.Fatalf("write the document: %v", err)
 			}
@@ -710,8 +710,8 @@ func TestAQueuedVersionsStateRenderIsCountedOnItsWrite(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			write := &liveWrite{tree: row.tree, markdown: markdown, renderedSchema: pmdoc.CurrentSchemaContext(), versionState: row.state}
-			write.scope = &blockWorkScope{service: &Service{}, write: write}
+			write := (&Service{}).newLiveWrite("document", pmdoc.CurrentSchemaContext())
+			write.tree, write.markdown, write.renderedSchema, write.versionState = row.tree, markdown, pmdoc.CurrentSchemaContext(), row.state
 			ctx, ledger := queueWrites(context.Background(), queuedStateTx{})
 			ledger.live = map[string]*liveWrite{"document": write}
 			if err := ledger.queueVersionState(ctx, "document", 2, markdown); err != nil {

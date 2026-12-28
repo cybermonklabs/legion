@@ -101,7 +101,7 @@ func (s *Service) SetAskBlockText(
 			want.Question = normalizeAskQuestion(codeText(*edit.Question))
 		}
 		if written.Options != nil {
-			want.Options = optionsRead(optionListOf(askBlockLists(block.node)), normalizeAskOptions(*edit.Options))
+			want.Options = optionsRead(schema, optionListOf(askBlockLists(block.node)), normalizeAskOptions(*edit.Options))
 		}
 
 		wroteBody := askBlockBodyChanges(block, edit)
@@ -115,7 +115,7 @@ func (s *Service) SetAskBlockText(
 				return pmdoc.ValidDocument{}, err
 			}
 			if edit.QuestionMarkdown {
-				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
+				if err := refuseDroppedInlines(schema, block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
 					return pmdoc.ValidDocument{}, err
 				}
 			}
@@ -189,12 +189,14 @@ func (block askBlock) asksPlainQuestion(question string, lines lineWriter) bool 
 	if question == block.question {
 		return true
 	}
-	content, _ := pmdoc.TypedContent(block.node)
-	return slices.EqualFunc(questionParagraphs(question, lines), askBlockParagraphs(content), rendersTheSame)
+	content, _ := block.schema.TypedContent(block.node)
+	return slices.EqualFunc(questionParagraphs(question, lines), askBlockParagraphs(content), func(left, right *pmdoc.Node) bool {
+		return rendersTheSame(block.schema, left, right)
+	})
 }
 
 func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	content, readings := pmdoc.TypedContent(current.node)
+	content, readings := current.schema.TypedContent(current.node)
 	paragraphs := askBlockParagraphs(content)
 	lists := askBlockLists(current.node)
 
@@ -202,10 +204,12 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 
 	if edit.Question != nil {
 		build := func(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-			return questionBlocks(question, budget, edit.lines())
+			return questionBlocks(current.schema, question, budget, edit.lines())
 		}
 		if edit.QuestionMarkdown {
-			build = questionMarkdownBlocks
+			build = func(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+				return questionMarkdownBlocks(current.schema, question, budget)
+			}
 		}
 		rebuilt, err := build(normalizeAskQuestion(*edit.Question), budget)
 		if err != nil {
@@ -220,7 +224,7 @@ func askBlockChildren(current askBlock, edit AskBlockEdit, budget *pmdoc.WriteBu
 				"bullet list, so an options edit cannot say which list an option is in; send the question alone, " +
 				"and edit the options once the decision reads as one"}
 		}
-		rebuilt, err := editedOptionList(optionListOf(lists), normalizeAskOptions(*edit.Options), budget, edit.lines())
+		rebuilt, err := editedOptionList(current.schema, optionListOf(lists), normalizeAskOptions(*edit.Options), budget, edit.lines())
 		if err != nil {
 			return nil, err
 		}
@@ -262,11 +266,11 @@ func optionListOf(lists []*pmdoc.Node) *pmdoc.Node {
 	return lists[0]
 }
 
-func questionBlocks(question string, budget *pmdoc.WriteBudget, lines lineWriter) ([]*pmdoc.Node, error) {
+func questionBlocks(schema pmdoc.SchemaContext, question string, budget *pmdoc.WriteBudget, lines lineWriter) ([]*pmdoc.Node, error) {
 	if err := budget.RefusePlainText(question); err != nil {
 		return nil, err
 	}
-	rebuilt, refusal, err := parsedBlockBody(questionParagraphs(question, lines), budget)
+	rebuilt, refusal, err := parsedBlockBody(schema, questionParagraphs(question, lines), budget)
 	if err != nil {
 		return nil, err
 	}
@@ -291,8 +295,8 @@ func refuseNonParagraphs(rebuilt []*pmdoc.Node) error {
 	return nil
 }
 
-func questionMarkdownBlocks(question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
-	doc, err := pmdoc.ParseFragment(question, false, budget)
+func questionMarkdownBlocks(schema pmdoc.SchemaContext, question string, budget *pmdoc.WriteBudget) ([]*pmdoc.Node, error) {
+	doc, err := schema.ParseFragmentHolding(question, false, budget, nil)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, err
 	}
@@ -333,9 +337,9 @@ func questionMarkdownOf(schema pmdoc.SchemaContext, block *pmdoc.Node) (string, 
 	return normalizeAskQuestion(markdown), nil
 }
 
-func refuseDroppedInlines(before, after *pmdoc.Node) error {
-	pictures, links := inlineTargets(before)
-	keptPictures, keptLinks := inlineTargets(after)
+func refuseDroppedInlines(schema pmdoc.SchemaContext, before, after *pmdoc.Node) error {
+	pictures, links := inlineTargets(schema, before)
+	keptPictures, keptLinks := inlineTargets(schema, after)
 	for _, picture := range pictures {
 		if !slices.Contains(keptPictures, picture) {
 			return &ErrAskBlockUnrepresentable{Field: "question", Reason: fmt.Sprintf("it drops the picture %q", picture)}
@@ -349,7 +353,7 @@ func refuseDroppedInlines(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
+func inlineTargets(schema pmdoc.SchemaContext, block *pmdoc.Node) (pictures, links []string) {
 	var walk func(node *pmdoc.Node)
 	walk = func(node *pmdoc.Node) {
 		if node.Type == "image" {
@@ -366,7 +370,7 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 			walk(child)
 		}
 	}
-	content, _ := pmdoc.TypedContent(block)
+	content, _ := schema.TypedContent(block)
 	for _, child := range content {
 		if child.Type != "bullet_list" {
 			walk(child)
@@ -375,15 +379,15 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 	return pictures, links
 }
 
-func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: nodes})
+func parsedBlockBody(schema pmdoc.SchemaContext, nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*pmdoc.Node, refusal string, err error) {
+	markdown, _, err := renderTreeForSchema(schema, &pmdoc.Node{Type: "doc", Children: nodes})
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return nil, "", err
 	}
 	if err != nil {
 		return nil, "the text cannot be written as document markdown: " + err.Error(), nil
 	}
-	doc, err := pmdoc.ParseFragment(markdown, false, budget)
+	doc, err := schema.ParseFragmentHolding(markdown, false, budget, nil)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return nil, "", err
 	}
@@ -551,8 +555,8 @@ func questionParagraphs(question string, lines lineWriter) []*pmdoc.Node {
 	return paragraphs
 }
 
-func writesNothingButItsText(node *pmdoc.Node) bool {
-	return rendersTheSame(node, &pmdoc.Node{Type: "paragraph", Children: textAndBreaksOf(node)})
+func writesNothingButItsText(schema pmdoc.SchemaContext, node *pmdoc.Node) bool {
+	return rendersTheSame(schema, node, &pmdoc.Node{Type: "paragraph", Children: textAndBreaksOf(node)})
 }
 
 func textAndBreaksOf(node *pmdoc.Node) []*pmdoc.Node {
@@ -605,18 +609,18 @@ func normalizeAskOptions(options []model.AskOption) []model.AskOption {
 }
 
 func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
-	content, _ := pmdoc.TypedContent(block.node)
+	content, _ := block.schema.TypedContent(block.node)
 	for _, child := range content {
-		if child.Type == "bullet_list" || writesNothingButItsText(child) {
+		if child.Type == "bullet_list" || writesNothingButItsText(block.schema, child) {
 			continue
 		}
-		quoted, err := quotedAskChild(child)
+		quoted, err := quotedAskChild(block.schema, child)
 		if err != nil {
 			return err
 		}
 		loses := fmt.Sprintf("ask block %q has an empty question, and writing a question into it would delete what one of its "+
 			"paragraphs holds, which is no text: %s; ", block.id, quoted)
-		if broken := pmdoc.AskContentError(block.node); broken != nil {
+		if broken := block.schema.AskContentError(block.node); broken != nil {
 			return &ErrAskBlockUnrepresentable{Field: "block", Reason: loses + broken.Error() +
 				", and a document edit that leaves it so is refused, so no insert of the question applies - " +
 				"write the question in the document editor, which keeps what the paragraph holds"}
@@ -638,8 +642,8 @@ func refuseEmptyQuestionEdit(block askBlock, edit AskBlockEdit) error {
 			"the block", block.id)}
 }
 
-func quotedAskChild(child *pmdoc.Node) (string, error) {
-	markdown, err := renderBlock(child)
+func quotedAskChild(schema pmdoc.SchemaContext, child *pmdoc.Node) (string, error) {
+	markdown, err := renderBlock(schema, child)
 	if err != nil {
 		return "", fmt.Errorf("render a block of a broken ask: %w", err)
 	}
@@ -650,12 +654,12 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
 }
 
-func renderBlock(block *pmdoc.Node) (string, error) {
-	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
+func renderBlock(schema pmdoc.SchemaContext, block *pmdoc.Node) (string, error) {
+	return schema.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }
 
 func refuseAskContentEdit(schema pmdoc.SchemaContext, tree *pmdoc.Node, block askBlock) error {
-	broken := pmdoc.AskContentError(block.node)
+	broken := schema.AskContentError(block.node)
 	if broken == nil {
 		return nil
 	}
@@ -663,7 +667,7 @@ func refuseAskContentEdit(schema pmdoc.SchemaContext, tree *pmdoc.Node, block as
 	parts := make([]string, 0, len(children))
 	settled := pmdoc.BlockIDRepairCount(tree) == 0
 	for _, child := range children {
-		quoted, err := quotedAskChild(child)
+		quoted, err := quotedAskChild(schema, child)
 		if err != nil {
 			return err
 		}

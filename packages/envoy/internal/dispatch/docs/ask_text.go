@@ -127,7 +127,7 @@ func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBloc
 			return askedRead{err: err}
 		}
 		if served {
-			if !pmdoc.HoldsWaitingOpener(version.Text) {
+			if !schema.HoldsWaitingOpener(version.Text) {
 				// kept for one release: stored-ask-state
 				return askedRead{served: &AskedText{Markdown: version.Text, Kept: version.Text, Token: versionToken}}
 			}
@@ -216,7 +216,7 @@ func keptMarkdown(schema pmdoc.SchemaContext, tree *pmdoc.Node, rendered *docume
 }
 
 func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool, schema pmdoc.SchemaContext) (AskedText, error) {
-	tree, err := ReadStoredVersion(stored)
+	tree, err := readStoredVersion(schema, stored)
 	if errors.Is(err, ErrDocNewerContent) {
 		return AskedText{}, err
 	}
@@ -227,18 +227,19 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 }
 
 func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
+	schema := operationSchema(ctx)
 	markdown := stored.Text
-	if !withBlocks && !pmdoc.HoldsWaitingOpener(markdown) {
+	if !withBlocks && !schema.HoldsWaitingOpener(markdown) {
 		// kept for one release: stored-ask-state
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
 	lineFed := stored
 	lineFed.Text = pmdoc.LineFeeds(markdown)
-	tree, err := ReadStoredVersion(lineFed)
+	tree, err := readStoredVersion(schema, lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept, operationSchema(ctx))
+	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept, schema)
 }
 
 func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool, schema pmdoc.SchemaContext) (AskedText, error) {

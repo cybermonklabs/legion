@@ -391,12 +391,13 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after int64, page in
 }
 
 func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgressIssue {
+	schema := pmdoc.CurrentSchemaContext()
 	for index := range snapshot {
 		issue := &snapshot[index]
 		if issue.markdown == "" {
 			continue
 		}
-		progress, err := pmdoc.CountTasksMarkdown(issue.markdown)
+		progress, err := schema.CountTasksMarkdown(issue.markdown)
 		if err != nil {
 			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
 				"issue", issue.key, "error", LoggedError(err))

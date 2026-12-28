@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"fmt"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // AdmitDeclared applies stored-version declaration precedence under this context.
@@ -93,4 +95,46 @@ func (l *Layout) CarryClosingAsks() map[string]bool {
 // ServerAttributes returns the captured type's server-owned attributes.
 func (c SchemaContext) ServerAttributes(name string) []string {
 	return c.manifest.serverAttributes[name]
+}
+
+// IntroducedContentBreak answers the content rule of parent that children, its children after a
+// write, break where its children before the write broke none, under this context.
+func (c SchemaContext) IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
+	return c.manifest.introducedContentBreak(parent, children)
+}
+
+// BreakOf describes the break of holder's content rule under this context.
+func (c SchemaContext) BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
+	return c.manifest.breakOf(holder, rule, broken, before, written, after)
+}
+
+// OuterOf names the block that holds boundary's holder after its content under this context.
+func (c SchemaContext) OuterOf(boundary Boundary) OuterBlock {
+	return c.manifest.outerOf(boundary)
+}
+
+// AdmitsAfterContent reports whether parent holds child after its content under this context.
+func (c SchemaContext) AdmitsAfterContent(parent, child string) bool {
+	return c.manifest.admitted[parent][child]
+}
+
+// EqualOutsideServerState reports whether a and b differ only in server-owned attributes under
+// this context.
+func (c SchemaContext) EqualOutsideServerState(a, b *Node) bool {
+	return equalNode(a, b, c.manifest.attrsEqualOutsideServerState)
+}
+
+// SparseEqualOutsideServerState is EqualOutsideServerState of two sparse documents.
+func (c SchemaContext) SparseEqualOutsideServerState(a, b *SparseDocument) bool {
+	return c.EqualOutsideServerState(a.node(), b.node())
+}
+
+// Validate checks n under this context.
+func (c SchemaContext) Validate(n *Node) error {
+	return c.manifest.validateNode(n, 0)
+}
+
+// ReadUnshared reads and validates frag, which no other client shares, under this context.
+func (c SchemaContext) ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
+	return c.manifest.readValidatedDocument(frag, readUnsharedText, true)
 }

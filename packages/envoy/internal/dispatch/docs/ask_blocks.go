@@ -68,7 +68,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	if err != nil {
 		return err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(offsets, pmdoc.WholeDocument(tree)),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(schema, offsets, pmdoc.WholeDocument(tree)),
 		typedSources(ctx, tx, artifactID, tree, &r.sources, schema))
 	if err != nil {
 		return err
@@ -358,7 +358,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(schema pmdoc.Schem
 	after, _, err := renderTreeForSchema(schema, tree)
 	rendered := err == nil
 	if rendered {
-		if err = weighRendering(before, after); err == nil {
+		if err = weighRendering(schema, before, after); err == nil {
 			return
 		}
 	}
@@ -400,7 +400,7 @@ func (r *settlementReconciliation) returnAnswersWithRoom(schema pmdoc.SchemaCont
 	if err != nil {
 		return
 	}
-	document, was := renderingOf(left), renderingOf(before)
+	document, was := renderingOf(schema, left), renderingOf(schema, before)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
 		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
@@ -843,7 +843,7 @@ func (s *Service) reconcileAskBlocks(
 		return settlementReconciliation{}, err
 	}
 	if len(credit.askSources.recorded) > 0 {
-		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, askBlockIDs(tree)); err != nil {
+		if err := deleteSettledAskAuthors(ctx, tx, artifactID, reconciled.indexedAskBlocks, askBlockIDs(schema, tree)); err != nil {
 			return settlementReconciliation{}, err
 		}
 	}
@@ -984,10 +984,10 @@ func addedAskBlocks(schema pmdoc.SchemaContext, before, after *pmdoc.SparseDocum
 	return added
 }
 
-func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
-	budget := pmdoc.NewSpanBudget()
+func newAskMarkdown(schema pmdoc.SchemaContext) func(ask *pmdoc.Node) (string, error) {
+	budget := schema.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
-		return budget.Render(asUploaded(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
+		return budget.Render(asUploaded(schema, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{ask}}))
 	}
 }
 
@@ -1043,7 +1043,7 @@ func readAskBlockStrictlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node)
 	if err != nil {
 		return err
 	}
-	if err := pmdoc.AskContentError(node); err != nil {
+	if err := schema.AskContentError(node); err != nil {
 		return err
 	}
 	return askWordingTooLong(block)
@@ -1051,7 +1051,7 @@ func readAskBlockStrictlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node)
 
 func writtenAskBlockReader(schema pmdoc.SchemaContext) func(*pmdoc.Node) error {
 	return func(node *pmdoc.Node) error {
-		if err := pmdoc.AskWrittenContentError(node); err != nil {
+		if err := schema.AskWrittenContentError(node); err != nil {
 			return err
 		}
 		block, err := parseAskBlockForSchema(schema, node)

@@ -121,8 +121,9 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	if mode == DisplayBody || source.Text == "" || !strings.Contains(cut.Markdown, TaskFormComment) {
 		return DisplaySnippetJSON(cut.Markdown, start, stop, mode), nil, nil
 	}
+	m := active.Load()
 	read := htmlSourceRead{}
-	tree := readDisplayed(cut.Markdown, mode, &read)
+	tree := m.readDisplayed(cut.Markdown, mode, &read)
 	placed, err := htmlNodeSpans(tree, read.comments)
 	if err != nil {
 		return nil, nil, err
@@ -157,7 +158,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 			return true
 		}
 		if origins == nil {
-			origins, err = newSearchOrigins(window, source)
+			origins, err = newSearchOrigins(m, window, source)
 			if err != nil {
 				return true
 			}
@@ -202,6 +203,7 @@ type searchOriginPiece struct {
 }
 
 type searchOrigins struct {
+	manifest    *compiledManifest
 	source      SearchSource
 	windowStart int
 	alignment   []sourcePiece
@@ -220,14 +222,14 @@ func runeByteAt(text string, character int) (int, bool) {
 	return at, character == 0
 }
 
-func newSearchOrigins(window string, source SearchSource) (*searchOrigins, error) {
+func newSearchOrigins(m *compiledManifest, window string, source SearchSource) (*searchOrigins, error) {
 	start, ok := runeByteAt(source.Text, source.WindowStart-1)
 	if !ok {
 		return nil, fmt.Errorf("search snippet origin: invalid PostgreSQL character start %d", source.WindowStart)
 	}
 	end, _ := runeByteAt(source.Text[start:], SearchWindowChars)
 	raw := source.Text[start : start+end]
-	origins := &searchOrigins{source: source, windowStart: start}
+	origins := &searchOrigins{manifest: m, source: source, windowStart: start}
 	rawAt, run, rawRun := 0, 0, 0
 	for at := range len(window) {
 		if rawAt < len(raw) && window[at] == raw[rawAt] {
@@ -282,7 +284,7 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 				text = origins.source.Pieces[index]
 			}
 			read := htmlSourceRead{qualify: true}
-			tree := readDisplayed(text, DisplayLatest, &read)
+			tree := origins.manifest.readDisplayed(text, DisplayLatest, &read)
 			placed, err := htmlNodeSpans(tree, read.comments)
 			if err != nil {
 				return false, err

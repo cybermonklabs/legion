@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // The two readings of a document's stored state beside TreesAtVersions (storedorder.go): the
@@ -59,12 +61,13 @@ func MarkdownTreesAtVersions(ctx context.Context, db StoredOrderDB, artifactID s
 		// One read of each cursor asked for, however often it is asked for: the states of two
 		// equal cursors share the one tree, as the fold's own states do (foldTreesAtVersions).
 		read := make(map[int64]int, len(trees))
+		schema := pmdoc.CurrentSchemaContext()
 		for at := range trees {
 			if first, done := read[trees[at].Cursor]; done {
 				trees[at] = trees[first]
 				continue
 			}
-			if err := treeFromStoredMarkdown(ctx, tx, artifactID, &trees[at]); err != nil {
+			if err := treeFromStoredMarkdown(ctx, tx, schema, artifactID, &trees[at]); err != nil {
 				return err
 			}
 			read[trees[at].Cursor] = at
@@ -95,7 +98,7 @@ func CurrentStoredTree(ctx context.Context, db StoredOrderDB, artifactID string)
 			return nil
 		}
 		folded := []StoredTree{{Cursor: state.Cursor}}
-		if err := foldTreesAtVersions(ctx, tx, artifactID, map[int64][]int{state.Cursor: {0}}, folded); err != nil {
+		if err := foldTreesAtVersions(ctx, tx, pmdoc.CurrentSchemaContext(), artifactID, map[int64][]int{state.Cursor: {0}}, folded); err != nil {
 			return err
 		}
 		state = folded[0]

@@ -1162,7 +1162,7 @@ func (s *incrementalParitySide) spelled(r Range, needle string, err error) (Rang
 	if !ok {
 		return Range{}, fmt.Errorf("%w: streamed markdown match has no textblock", ErrSchema)
 	}
-	if _, ok := at.SpellingOf(r, needle); !ok {
+	if _, ok := at.SpellingOf(s.schema, r, needle); !ok {
 		return Range{}, fmt.Errorf("%w: streamed markdown match has no spelling", ErrSchema)
 	}
 	return r, nil

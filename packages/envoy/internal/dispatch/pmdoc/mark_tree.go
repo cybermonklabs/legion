@@ -28,10 +28,15 @@ import (
 // where the range covers no text run. It validates nothing else, as MarkRange validates nothing:
 // marking a document's text leaves every node's type, attributes and structure as they were.
 func MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
+	return CurrentSchemaContext().MarkTreeRange(doc, r, mark)
+}
+
+// MarkTreeRange is the package function MarkTreeRange under this context.
+func (c SchemaContext) MarkTreeRange(doc *Node, r Range, mark Mark) (*Node, error) {
 	if doc == nil || r.From >= r.To {
 		return nil, fmt.Errorf("%w: invalid mark range", ErrSchema)
 	}
-	if !active.Load().marks[mark.Type] {
+	if !c.manifest.marks[mark.Type] {
 		return nil, fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
 	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {

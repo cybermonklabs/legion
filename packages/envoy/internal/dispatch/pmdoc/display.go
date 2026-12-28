@@ -26,11 +26,10 @@ const (
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return readDisplayed(markdown, mode, unvisitedDisplay{})
+	return active.Load().readDisplayed(markdown, mode, unvisitedDisplay{})
 }
 
-func readDisplayed(markdown string, mode DisplayMode, visit displayVisitor) *Node {
-	m := active.Load()
+func (m *compiledManifest) readDisplayed(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	return m.displayModeSteps(m.readForDisplay(markdown, mode, visit), mode)
 }
 

@@ -100,7 +100,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	typedTree, err := s.versionTree(ctx, artifactID, markdown, rendered.offsets, rendered.tree, rendered.offsets, rendered.layout)
+	typedTree, err := s.versionTree(ctx, rendered.schema, artifactID, markdown, rendered.offsets, rendered.tree, rendered.offsets, rendered.layout)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -112,7 +112,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, typedTree, blockPointers(rendered.offsets, rendered.tree),
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, typedTree, blockPointers(schema, rendered.offsets, rendered.tree),
 		typedSources(ctx, tx, artifactID, typedTree, settled, schema))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -152,7 +152,7 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		write := joinedLiveWrite(ctx, artifactID)
 		counted := write != nil && write.owedIndex
 		if owed && !counted {
-			if write != nil && write.scope != nil {
+			if write != nil {
 				write.scope.countWhole(indexWholeSite, wholeCauseOwedIndex)
 			} else {
 				s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
@@ -276,12 +276,12 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 	if rendered != nil {
 		offsets = rendered.offsets
 	}
-	pointers := blockPointers(blocks, sparse)
-	tree, err := s.versionTree(ctx, artifactID, markdown, blocks, sparse, offsets, recorded)
+	schema, err := schemaContextOf(ctx)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	schema, err := schemaContextOf(ctx)
+	pointers := blockPointers(schema, blocks, sparse)
+	tree, err := s.versionTree(ctx, schema, artifactID, markdown, blocks, sparse, offsets, recorded)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -411,15 +411,15 @@ func scannedBlocks(markdown string, blocks []pmdoc.BlockOffset, scan []int) scan
 	return read
 }
 
-func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument) []refs.Pointer {
-	if len(blocks) == 0 || !pmdoc.HasLinkKinds() {
+func blockPointers(schema pmdoc.SchemaContext, blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument) []refs.Pointer {
+	if len(blocks) == 0 || !schema.HasLinkKinds() {
 		return nil
 	}
 	var found []pmdoc.BlockPointer
 	if whole, err := tree.Whole(); err == nil && whole != nil {
-		found = pmdoc.BlockPointers(whole)
+		found = schema.BlockPointers(whole)
 	} else {
-		found = blockPointersOfBlocks(blocks)
+		found = blockPointersOfBlocks(schema, blocks)
 	}
 	pointers := make([]refs.Pointer, len(found))
 	for index, pointer := range found {
@@ -432,7 +432,7 @@ func blockPointers(blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument) []ref
 // immutable facts, including ask wording for copied-answer matching, without reading live blocks.
 // A rendering with no layout reads the top-level holders the edit left unread instead
 // (typedHolders).
-func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
+func (s *Service) versionTree(ctx context.Context, schema pmdoc.SchemaContext, artifactID, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) (*pmdoc.Node, error) {
 	if tree == nil {
 		// blockPointers reads block[] links straight from blocks when tree is nil
 		// (blockPointersOfBlocks), so a version with no tree parses markdown only
@@ -440,7 +440,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 		if len(blocks) == 0 || !refs.HoldsTypedBlocks(blocks) {
 			return nil, nil
 		}
-		read, err := pmdoc.ParseRendering(markdown)
+		read, err := schema.ParseRendering(markdown)
 		if err != nil {
 			s.log().Warn("dispatch: a document version's block pointers and typed nodes are not indexed: its markdown does not read back",
 				"artifact", artifactID, "error", LoggedError(err))
@@ -462,7 +462,7 @@ func (s *Service) versionTree(ctx context.Context, artifactID, markdown string, 
 	var walk topLevelBlockWalk
 	for _, offset := range offsets {
 		top, _ := walk.step(offset.From, offset.To)
-		if offset.Type != "decision" && offset.Type != "reading" && !pmdoc.TypeWaitsOnPerson(offset.Type) {
+		if offset.Type != "decision" && offset.Type != "reading" && !schema.TypeWaitsOnPerson(offset.Type) {
 			continue
 		}
 		if top < 0 || top >= tree.Blocks() {
@@ -508,12 +508,12 @@ func typedHolders(tree *pmdoc.SparseDocument, read map[int]*pmdoc.Node) *pmdoc.N
 // spelling (pmdoc.ParseBlockPointerValue) and every other value stands as it is written: only a
 // pointer attribute's value is read, and a pointer value no reader can read lists no pointer, as
 // a value that is no canonical reference lists none.
-func blockPointersOfBlocks(blocks []pmdoc.BlockOffset) []pmdoc.BlockPointer {
+func blockPointersOfBlocks(schema pmdoc.SchemaContext, blocks []pmdoc.BlockOffset) []pmdoc.BlockPointer {
 	var found []pmdoc.BlockPointer
 	var held map[string]struct{}
 	var attrs pmdoc.BlockValues
 	for _, block := range blocks {
-		if !pmdoc.IsTypedBlock(block.Type) {
+		if !schema.IsTypedBlock(block.Type) {
 			continue
 		}
 		if block.ID != "" {
@@ -539,7 +539,7 @@ func blockPointersOfBlocks(blocks []pmdoc.BlockOffset) []pmdoc.BlockPointer {
 			}
 			attrs[attribute.Name] = attribute.Value
 		}
-		found = append(found, pmdoc.BlockPointersOf(block.ID, block.Type, pmdoc.Attrs{Block: attrs})...)
+		found = append(found, schema.BlockPointersOf(block.ID, block.Type, pmdoc.Attrs{Block: attrs})...)
 	}
 	return found
 }
@@ -1098,7 +1098,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
+	if stored == nil || cut != nil && !holdsRendering(operationSchema(ctx), *stored, stamp, declared, *cut) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

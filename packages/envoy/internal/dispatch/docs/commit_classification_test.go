@@ -117,7 +117,7 @@ func renderReplay(doc *crdt.Doc) replayRendering {
 		var markdown string
 		markdown, _, err = pmdoc.RenderWithBlockOffsets(tree)
 		if err = documentSchemaError(err); err == nil {
-			return replayRendering{markdown: &markdown, verdict: verdictName(verdictInsideSchema), asks: sortedIDs(askBlockIDs(tree))}
+			return replayRendering{markdown: &markdown, verdict: verdictName(verdictInsideSchema), asks: sortedIDs(askBlockIDs(pmdoc.CurrentSchemaContext(), tree))}
 		}
 	}
 	return replayRendering{verdict: verdictName(verdictOf(err)), asks: []string{}}
@@ -1336,7 +1336,7 @@ func liveCommitRows() []liveCommitRow {
 					if err != nil {
 						t.Fatalf("read the stamped room: %v", err)
 					}
-					if asks := askBlockIDs(stamped); len(asks) != 2 {
+					if asks := askBlockIDs(pmdoc.CurrentSchemaContext(), stamped); len(asks) != 2 {
 						t.Errorf("the stamped room holds the ask ids %q, want two: the stamp renames the repeat", sortedIDs(asks))
 					}
 				},

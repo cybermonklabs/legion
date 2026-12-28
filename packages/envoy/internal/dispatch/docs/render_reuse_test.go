@@ -185,7 +185,7 @@ func shadowRender(doc *crdt.Doc) (*string, map[string]struct{}, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return &markdown, askBlockIDs(tree), nil
+	return &markdown, askBlockIDs(pmdoc.CurrentSchemaContext(), tree), nil
 }
 
 func sameRendering(a, b *string) bool {

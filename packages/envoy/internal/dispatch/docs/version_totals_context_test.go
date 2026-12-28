@@ -256,12 +256,14 @@ func TestPersistedTotalsLatestDeltaMismatch(t *testing.T) {
 	if err != nil || read.own != nil || read.latest.totals != nil {
 		t.Fatalf("latest-version delta selected old-context totals: %+v, %v", read, err)
 	}
-	err = joinedWrite(service, func(ctx context.Context) error {
-		rendering = service.loadRendering(ctx, &liveWrite{artifactID: artifactID, private: loaded.Doc, cold: true, schema: pmdoc.CurrentSchemaContext()})
-		if rendering == nil {
+	err = joinedWrite(service, func(ctx context.Context) (err error) {
+		write := service.newLiveWrite(artifactID, pmdoc.CurrentSchemaContext())
+		write.takeCold(loaded.Doc)
+		rendering, err = service.loadRendering(ctx, write)
+		if err == nil && rendering == nil {
 			t.Fatal("the owned cold-load boundary returned no rendering")
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -572,5 +574,21 @@ func TestTheColdLoadRenderingHookRendersTheStoredDocument(t *testing.T) {
 	}
 	if rendered != markdown {
 		t.Fatalf("the cold load rendered %q, want %q", rendered, markdown)
+	}
+}
+
+func TestTheLoadRenderingOfAWriteWithNoSchemaIsRefused(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+	fork, err := service.ColdLoadForTest(t.Context(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := service.newLiveWrite(artifactID, pmdoc.SchemaContext{})
+	write.takeCold(fork)
+	rendering, err := service.loadRendering(t.Context(), write)
+	if !errors.Is(err, errSchemaUnpinned) || rendering != nil {
+		t.Fatalf("the load rendering of a write with no schema = (%v, %v), want it refused with %v", rendering, err, errSchemaUnpinned)
 	}
 }

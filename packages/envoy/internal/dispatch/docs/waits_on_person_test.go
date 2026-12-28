@@ -141,7 +141,7 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 		t.Fatalf("begin the read's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(ctx) })
-	r := &issueRestore{tx: tx, issue: "DOC-1", spec: issueDocument{id: uuid.NewString()}}
+	r := &issueRestore{tx: tx, issue: "DOC-1", spec: issueDocument{id: uuid.NewString()}, schema: pmdoc.CurrentSchemaContext()}
 	if err := r.readState(ctx, false); err != nil {
 		t.Fatalf("read the issue's state: %v", err)
 	}

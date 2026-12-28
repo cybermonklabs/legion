@@ -14,12 +14,12 @@ import (
 
 const decisionType = "decision"
 
-func decisionServerAttributes() []string {
-	return pmdoc.ServerAttributes(decisionType)
+func decisionServerAttributes(schema pmdoc.SchemaContext) []string {
+	return schema.ServerAttributes(decisionType)
 }
 
-func (r *settlementReconciliation) reconcileDecisionBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
-	server := decisionServerAttributes()
+func (r *settlementReconciliation) reconcileDecisionBlocks(ctx context.Context, tx pgx.Tx, schema pmdoc.SchemaContext, artifactID string, tree *pmdoc.Node) error {
+	server := decisionServerAttributes(schema)
 	if len(server) == 0 {
 		return nil
 	}

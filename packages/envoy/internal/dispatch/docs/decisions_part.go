@@ -226,22 +226,22 @@ func askBytesForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (string, er
 }
 
 // kept for one release: decisions-step
-func blockMarkdown(node *pmdoc.Node) (string, error) {
-	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
+func blockMarkdown(schema pmdoc.SchemaContext, node *pmdoc.Node) (string, error) {
+	return schema.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
 }
 
 // kept for one release: decisions-step
 var pointerLineLead = regexp.MustCompile(`^(see|see (the )?decisions (in|at)|(the )?decisions( this spec rests on)? (are|live) (in|at))?$`)
 
 // kept for one release: decisions-step
-func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins, count pmdoc.WholeRenderCount) bool {
+func isPointerLine(schema pmdoc.SchemaContext, node *pmdoc.Node, documents map[string]bool, origins text.Origins, count pmdoc.WholeRenderCount) bool {
 	if node.Type != "paragraph" || len(documents) == 0 {
 		return false
 	}
 	if count != nil {
 		count()
 	}
-	markdown, err := blockMarkdown(node)
+	markdown, err := blockMarkdown(schema, node)
 	if err != nil {
 		return false
 	}

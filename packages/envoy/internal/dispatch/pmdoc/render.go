@@ -65,14 +65,18 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-type SpanBudget struct{ cells int }
+type SpanBudget struct {
+	manifest *compiledManifest
+	cells    int
+}
 
-func NewSpanBudget() *SpanBudget {
-	return &SpanBudget{cells: maxSpanCells}
+// NewSpanBudget returns one span budget for renders under this context.
+func (c SchemaContext) NewSpanBudget() *SpanBudget {
+	return &SpanBudget{manifest: c.manifest, cells: maxSpanCells}
 }
 
 func (b *SpanBudget) Render(doc *Node) (string, error) {
-	r, err := active.Load().render(doc, b.cells)
+	r, err := b.manifest.render(doc, b.cells)
 	if err != nil {
 		return "", err
 	}

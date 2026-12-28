@@ -40,7 +40,7 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 	}
 	line := func(paragraph string) string {
 		t.Helper()
-		markdown, err := blockMarkdown(parse(paragraph).Children[0])
+		markdown, err := blockMarkdown(pmdoc.CurrentSchemaContext(), parse(paragraph).Children[0])
 		if err != nil {
 			t.Fatalf("render %q: %v", paragraph, err)
 		}

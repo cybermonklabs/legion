@@ -197,15 +197,26 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 	return write, nil
 }
 
-func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
+func (s *Service) newLiveWrite(artifactID string, schema pmdoc.SchemaContext) *liveWrite {
 	write := &liveWrite{
-		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}), schema: operationSchema(ctx),
+		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}), schema: schema,
 		// The record the rooms of this document add their commits to while the write is open,
 		// made with the write and never replaced, so a room that loads under the write reads it
 		// off the writer slot under the record's own lock (keepRendering, liveWriteRegistration).
 		// It counts nothing until a room holds it (registerLiveWrite).
 		registration: &liveWriteRegistration{touched: map[string]blockTouch{}},
 	}
+	write.scope = &blockWorkScope{service: s, write: write}
+	return write
+}
+
+func (w *liveWrite) takeCold(private *crdt.Doc) {
+	w.clientID = private.ClientID()
+	w.private, w.point, w.forkSeq, w.cold = private, roomPoint{}, 0, true
+}
+
+func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
+	write := s.newLiveWrite(artifactID, operationSchema(ctx))
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -238,7 +249,6 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			return nil, ctx.Err()
 		}
 	}
-	write.scope = &blockWorkScope{service: s, write: write}
 	ledger.addLiveWrite(write)
 	return write, nil
 }
@@ -447,7 +457,6 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 // took its lock was selected there instead; one opening later meets the usual
 // cold-to-warm registration guards.
 func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *crdt.Doc, version persistence.Version, live *crdt.Doc) error {
-	write.clientID = private.ClientID()
 	// The zero point: no cursor, so no gate. The gate is about a room (gateAppend), and
 	// this write holds none. Its update is a Yjs update, which commutes with whatever its room
 	// takes before the publish, and the room that loads after its publish reads the store, which
@@ -455,7 +464,7 @@ func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *c
 	// for an append that is no concern of its own - a browser opening the document behind this
 	// read and typing into it (TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits) - and the
 	// agent's edit would answer 503 for a conflict Yjs resolves.
-	write.private, write.point, write.forkSeq, write.cold = private, roomPoint{}, 0, true
+	write.takeCold(private)
 	// A cold read was made on the store, with no room behind it, so nothing vouches for the
 	// room's rendering of it and no room's state went into it: its operations' renderings are
 	// never taken (publishedRendering).
@@ -476,7 +485,11 @@ func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *c
 	// render it makes of that same document together (countWholeLoad): what follows them on this
 	// write is its operations' own work.
 	countWholeLoad(write)
-	write.pointRendering = s.loadRendering(ctx, write)
+	rendering, err := s.loadRendering(ctx, write)
+	if err != nil {
+		return err
+	}
+	write.pointRendering = rendering
 	return nil
 }
 
@@ -487,8 +500,11 @@ func (s *Service) takeColdFork(ctx context.Context, write *liveWrite, private *c
 // first operation answers that refusal from its own read. The rendering holds the totals a room's
 // load would take for it, read in the write's transaction (roomTotalsOf); a read that fails leaves
 // it none, and the edit reads them itself or owes them (loadHeldTotals).
-func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRendering {
+func (s *Service) loadRendering(ctx context.Context, write *liveWrite) (*layoutRendering, error) {
 	schema := write.schema
+	if schema.Identity() == (pmdoc.StoredTaskContext{}) {
+		return nil, errSchemaUnpinned
+	}
 	write.countWholeRead("treeOfUnshared")
 	var valid pmdoc.ValidDocument
 	var err error
@@ -496,14 +512,14 @@ func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRe
 		valid, err = schema.ReadUnsharedInTransaction(txn, txn.GetXmlFragment(fragmentName))
 	})
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	done := write.wholeRenderAt("layoutRenderingOf", write.loadCause())
 	defer done()
 	write.countWholeRender()
 	rendering, err := layoutRenderingForSchema(schema, valid.Node())
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var refused []int
 	var failures []error
@@ -522,7 +538,7 @@ func (s *Service) loadRendering(ctx context.Context, write *liveWrite) *layoutRe
 		}
 		rendering = withTotals
 	}
-	return rendering
+	return rendering, nil
 }
 
 func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
@@ -533,8 +549,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode rebuilt document: %w", err)
 	}
-	w.clientID = private.ClientID()
-	w.private, w.point, w.forkSeq, w.cold = private, roomPoint{}, 0, true
+	w.takeCold(private)
 	w.forkRead, w.pointRendering = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return private, nil
@@ -975,10 +990,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // itself read and rendered, not what the operations of its transaction before it did
 // (logAgentEdit).
 func (w *liveWrite) startAgentEdit() {
-	if w.scope != nil {
-		w.scope.mu.Lock()
-		defer w.scope.mu.Unlock()
-	}
+	w.scope.mu.Lock()
+	defer w.scope.mu.Unlock()
 	w.wholeWork, w.wholeCauses, w.forkTreeReads = 0, nil, 0
 }
 
@@ -1036,10 +1049,8 @@ func (s *Service) logAgentEdit(write *liveWrite) {
 	if write.cold {
 		path = "cold"
 	}
-	if write.scope != nil {
-		write.scope.mu.Lock()
-		defer write.scope.mu.Unlock()
-	}
+	write.scope.mu.Lock()
+	defer write.scope.mu.Unlock()
 	fields := []any{
 		"room", write.artifactID,
 		"room_resident", write.roomResident,

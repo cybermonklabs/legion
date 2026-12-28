@@ -426,12 +426,12 @@ func (at TextblockAt) TextOver(r Range) (string, error) {
 	return TextContent(&Node{Type: "paragraph", Children: runs}), nil
 }
 
-func (at TextblockAt) SpellingOf(r Range, needle string) (Spelling, bool) {
+func (at TextblockAt) SpellingOf(schema SchemaContext, r Range, needle string) (Spelling, bool) {
 	runs, err := inlineRange(at.Node, at.Content.From-1, r.From, r.To)
 	if err != nil {
 		return Spelling{}, false
 	}
-	rendered, marked := renderedMarkdownQuote(needle)
+	rendered, marked := schema.manifest.renderedMarkdownQuote(needle)
 	if !marked {
 		return Spelling{}, false
 	}

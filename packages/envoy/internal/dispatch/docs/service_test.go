@@ -1209,7 +1209,7 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 			t.Fatalf("the insert the refusal names: %v", err)
 		}
 		repaired := firstAsk(liveTree(t, service, artifactID))
-		markdown, err := renderBlock(repaired)
+		markdown, err := renderBlock(pmdoc.CurrentSchemaContext(), repaired)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1807,7 +1807,7 @@ func checkBrokenAskBodiesHoldingADecision(t *testing.T, part int) {
 			before := liveTree(t, service, artifactID)
 			unreadable := unreadableAsks(before)
 			whys := []string{}
-			for _, decision := range nestedAsks(firstAsk(before).Children) {
+			for _, decision := range nestedAsks(pmdoc.CurrentSchemaContext(), firstAsk(before).Children) {
 				if readAskBlockStrictly(decision) == nil {
 					continue
 				}
@@ -2170,7 +2170,7 @@ func blocksTheAskRuleLeavesNoRoomFor(ask *pmdoc.Node) []string {
 		return nil
 	}
 	keptFrom, keptTo := 0, len(ask.Children)
-	if askBreaksItsOwnRule(ask) {
+	if askBreaksItsOwnRule(pmdoc.CurrentSchemaContext(), ask) {
 		first := slices.IndexFunc(ask.Children, func(child *pmdoc.Node) bool {
 			return child != nil && child.Type == "paragraph" && strings.TrimSpace(pmdoc.TextContent(child)) != ""
 		})
@@ -3827,7 +3827,8 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = refuseChangedAsks(pmdoc.CurrentSchemaContext(), current, target, pmdoc.AskContentError, newAskMarkdown())
+	schema := pmdoc.CurrentSchemaContext()
+	err = refuseChangedAsks(schema, current, target, schema.AskContentError, newAskMarkdown(schema))
 	if err != nil {
 		t.Errorf("the upload of the document's own markdown was refused: %v", err)
 	}
@@ -6648,4 +6649,38 @@ func readAskBlockStrictly(node *pmdoc.Node) error {
 
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
 	return checkEditPreconditionSchema(pmdoc.CurrentSchemaContext(), tree, precondition)
+}
+
+func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
+	return encodeDocumentTreeHolding(pmdoc.CurrentSchemaContext(), tree, nil, nil)
+}
+
+func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
+	return treeOfSchema(doc, pmdoc.CurrentSchemaContext())
+}
+
+func renderTree(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := renderTreeForSchema(pmdoc.CurrentSchemaContext(), tree)
+	return markdown, err
+}
+
+func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
+	return renderTreeForSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func documentMarkdown(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := documentMarkdownForSchema(pmdoc.CurrentSchemaContext(), tree)
+	return markdown, err
+}
+
+func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
+	return documentMarkdownForSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func renderDocument(doc *crdt.Doc) (string, error) {
+	tree, err := treeOf(doc)
+	if err != nil {
+		return "", err
+	}
+	return documentMarkdown(tree)
 }

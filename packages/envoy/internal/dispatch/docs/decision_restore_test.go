@@ -400,7 +400,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 		if block.Type != decisionType {
 			continue
 		}
-		markdown, err := blockMarkdown(block)
+		markdown, err := blockMarkdown(pmdoc.CurrentSchemaContext(), block)
 		if err != nil {
 			t.Fatalf("render a decision block: %v", err)
 		}

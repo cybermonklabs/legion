@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -256,6 +257,29 @@ func declaredSettlementCarry(t *testing.T, v backgroundVariant) {
 }
 
 func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
+	markdown := "Context.\n\nWritten while the issue was closed.\n"
+	if v.unknown {
+		markdown += unknownBlock
+	}
+	var declared *int
+	if v.declares > 0 {
+		declared = &v.declares
+	}
+	followed, err := followClosedIssueVersion(t, markdown, declared, nil)
+	if followed != 1 {
+		t.Fatalf("the follow over %s read %d closed versions (%v), want the document's version 2", v.name, followed, err)
+	}
+	if newer := errors.Is(err, ErrDocNewerContent); newer != v.newer || (!v.newer && err != nil) {
+		t.Errorf("the follow over %s = %v, want ErrDocNewerContent %t", v.name, err, v.newer)
+	}
+}
+
+// followClosedIssueVersion stores markdown, declaring the schema version declared where it is
+// not nil, as version 2 of a document of the closed issue DOC-1 whose version 1 alice approved,
+// and follows the issue's closed versions in one joined write, whose context within makes where
+// it is not nil. It answers how many closed versions the follow read and its error.
+func followClosedIssueVersion(t *testing.T, markdown string, declared *int, within func(context.Context) context.Context) (int, error) {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createIssueDocument(t, database, 1, "Context.\n")
 	service := newTestServiceOn(t, database)
@@ -265,14 +289,6 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 		t.Fatalf("close DOC-1: %v", err)
 	}
 	addDeclaredTable(t, database)
-	markdown := "Context.\n\nWritten while the issue was closed.\n"
-	if v.unknown {
-		markdown += unknownBlock
-	}
-	var declared *int
-	if v.declares > 0 {
-		declared = &v.declares
-	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		with version as (
 			insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
@@ -286,6 +302,9 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	}
 	var followed int
 	err := joinedWrite(service, func(ctx context.Context) error {
+		if within != nil {
+			ctx = within(ctx)
+		}
 		tx, _ := txFromContext(ctx)
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return err
@@ -297,11 +316,26 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 		followed = len(versions)
 		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	})
-	if followed != 1 {
-		t.Fatalf("the follow over %s read %d closed versions (%v), want the document's version 2", v.name, followed, err)
+	return followed, err
+}
+
+// A follow of a closed issue's versions under an operation's pinned schema reads the version it
+// carries the approval over under that schema too: an install since the pin that drops a type the
+// version holds leaves the follow able to read it.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAFollowOfClosedVersionsReadsThemUnderItsPinnedSchema(t *testing.T) {
+	served, dropped := servedBlockSchema(t), servedBlockSchema(t)
+	dropped.Types = slices.DeleteFunc(dropped.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "callout" })
+	pmdoctest.UseBlockSchema(t, served)
+	pinned := pmdoc.CurrentSchemaContext()
+	if err := pmdoc.Install(dropped); err != nil {
+		t.Fatalf("install the schema without callout: %v", err)
 	}
-	if newer := errors.Is(err, ErrDocNewerContent); newer != v.newer || (!v.newer && err != nil) {
-		t.Errorf("the follow over %s = %v, want ErrDocNewerContent %t", v.name, err, v.newer)
+	followed, err := followClosedIssueVersion(t, "Context.\n\n:::callout{#note kind=\"note\"}\nNoted while the issue was closed.\n:::\n", nil,
+		func(ctx context.Context) context.Context { return withSchemaContext(ctx, pinned) })
+	if followed != 1 || err != nil {
+		t.Fatalf("the pinned follow read %d closed versions and answered %v, want version 2 followed with no error", followed, err)
 	}
 }
 
@@ -555,7 +589,7 @@ func declaredRespelledDocument(t *testing.T, database *store.Store, service *Ser
 func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, _ := declaredRespelledDocument(t, database, service, "owed-respelled", v)
-	indexed, liveAhead, err := service.indexOwedDocument(context.Background(), owedDocument{id: document, version: 1}, nil)
+	indexed, liveAhead, err := service.indexOwedDocument(withSchemaContext(context.Background(), pmdoc.CurrentSchemaContext()), owedDocument{id: document, version: 1}, nil)
 	if err != nil {
 		t.Fatalf("the owed-document pass over %s: %v", v.name, err)
 	}

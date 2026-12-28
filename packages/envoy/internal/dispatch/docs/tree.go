@@ -202,7 +202,7 @@ func opensDocument(tree *pmdoc.SparseDocument, position int) bool {
 func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string, count pmdoc.WholeRenderCount) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
 	parsed, read, err := schema.ParseWrittenCounting(markdown, live, count)
 	if err != nil {
-		_, err = writtenInput(markdown, nil, err)
+		_, err = writtenInput(schema, markdown, nil, err)
 		return nil, pmdoc.WrittenReadBack{}, err
 	}
 	out := pmdoc.StripAnchorMarks(parsed)
@@ -210,49 +210,45 @@ func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, m
 	return out, read, nil
 }
 
-func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
-	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
+func writtenInput(schema pmdoc.SchemaContext, markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
+	if ask := askRefusalInstead(schema, markdown, parseErr); ask != parseErr {
 		return nil, ask
 	}
-	return uploadedInput(parsed, parseErr)
+	return uploadedInput(schema, parsed, parseErr)
 }
 
-func askRefusalInstead(markdown string, err error) error {
+func askRefusalInstead(schema pmdoc.SchemaContext, markdown string, err error) error {
 	if !errors.Is(err, pmdoc.ErrMisreadRendering) && !errors.Is(err, pmdoc.ErrRenderingRefused) {
 		return err
 	}
-	tree, parseErr := pmdoc.Parse(markdown)
+	tree, parseErr := schema.Parse(markdown)
 	if parseErr != nil {
 		return err
 	}
-	if ask := pmdoc.AskWrittenContentError(tree); ask != nil {
+	if ask := schema.AskWrittenContentError(tree); ask != nil {
 		return &ErrInvalidAskBlock{Reason: ask}
 	}
 	return err
 }
 
-func uploadedInput(tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
+func uploadedInput(schema pmdoc.SchemaContext, tree *pmdoc.Node, err error) (*pmdoc.Node, error) {
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 		}
 		return nil, err
 	}
-	return asUploaded(tree), nil
+	return asUploaded(schema, tree), nil
 }
 
-func asUploaded(tree *pmdoc.Node) *pmdoc.Node {
+func asUploaded(schema pmdoc.SchemaContext, tree *pmdoc.Node) *pmdoc.Node {
 	out := pmdoc.StripAnchorMarks(tree)
-	pmdoc.StripServerOwnedAttrs(out)
+	schema.StripServerOwnedAttrs(out)
 	return out
 }
 
-func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
-	return encodeDocumentTreeHolding(tree, nil, nil)
-}
-
-func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
-	doc, err := documentOfTree(tree, held, margin)
+func encodeDocumentTreeHolding(schema pmdoc.SchemaContext, tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+	doc, err := documentOfTree(schema, tree, held, margin)
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +257,8 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 
 // encodeVersionedTree is encodeDocumentTreeHolding with the versionState of the document it
 // encodes: what the version a seed of tree is written beside records (SeedText, RebuildDocument).
-func encodeVersionedTree(tree, held *pmdoc.Node, margin map[string]any) ([]byte, *versionState, error) {
-	doc, err := documentOfTree(tree, held, margin)
+func encodeVersionedTree(schema pmdoc.SchemaContext, tree, held *pmdoc.Node, margin map[string]any) ([]byte, *versionState, error) {
+	doc, err := documentOfTree(schema, tree, held, margin)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -270,7 +266,7 @@ func encodeVersionedTree(tree, held *pmdoc.Node, margin map[string]any) ([]byte,
 }
 
 // documentOfTree is a document of its own holding tree, as encodeDocumentTreeHolding encodes it.
-func documentOfTree(tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, error) {
+func documentOfTree(schema pmdoc.SchemaContext, tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -278,7 +274,7 @@ func documentOfTree(tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, e
 		for _, key := range slices.Sorted(maps.Keys(margin)) {
 			marks.Set(transaction, key, margin[key])
 		}
-		return pmdoc.UpdateHolding(transaction, fragment, tree, held)
+		return schema.UpdateHolding(transaction, fragment, tree, held)
 	}); err != nil {
 		return nil, err
 	}
@@ -286,17 +282,6 @@ func documentOfTree(tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, e
 }
 
 var errDocUnloaded = errors.New("document is not loaded")
-
-func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
-	if doc == nil {
-		return nil, errDocUnloaded
-	}
-	tree, err := pmdoc.Read(doc.GetXmlFragment(fragmentName))
-	if err != nil {
-		return nil, documentSchemaError(err)
-	}
-	return tree, nil
-}
 
 func treeOfUnshared(doc *crdt.Doc, schema pmdoc.SchemaContext) (valid pmdoc.ValidDocument, err error) {
 	if doc == nil {
@@ -364,36 +349,11 @@ func rewriteInTransaction(write *liveWrite, txn *crdt.Transaction, schema pmdoc.
 	return live, nil
 }
 
-func renderTree(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := renderTreeWithOffsets(tree)
-	return markdown, err
-}
-
-func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, renderTreeError(err)
-	}
-	return markdown, offsets, nil
-}
-
 func renderTreeError(err error) error {
 	if errors.Is(err, pmdoc.ErrSchema) {
 		return fmt.Errorf("%w: %v", ErrDocSchema, err)
 	}
 	return err
-}
-
-func documentMarkdown(tree *pmdoc.Node) (string, error) {
-	markdown, _, err := documentMarkdownWithOffsets(tree)
-	return markdown, err
-}
-
-func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {
-	markdown, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	countDocumentRender(markdown)
-	return markdown, offsets, documentSchemaError(err)
 }
 
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
@@ -411,14 +371,6 @@ func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {

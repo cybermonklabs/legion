@@ -64,7 +64,7 @@ func legacyIdentities(t *testing.T, view LegacySourceView) []legacyIdentity {
 
 func buildLegacySource(t *testing.T, version LegacyVersion) LegacySourceView {
 	t.Helper()
-	view, err := BuildLegacySourceView(version)
+	view, err := BuildLegacySourceView(pmdoc.CurrentSchemaContext(), version)
 	if err != nil {
 		t.Fatalf("build the source view of version %d of %s: %v", version.Number, version.ArtifactID, err)
 	}
@@ -201,11 +201,11 @@ func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 			"a recovered id for no block":   {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"9": "r-two"}},
 			"an empty recovered id":         {ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: historyA1Markdown, Recovered: map[string]string{"1": ""}},
 		} {
-			if view, err := BuildLegacySourceView(version); err == nil {
+			if view, err := BuildLegacySourceView(pmdoc.CurrentSchemaContext(), version); err == nil {
 				t.Errorf("%s: built %+v, want a refusal", name, view)
 			}
 		}
-		_, err := BuildLegacySourceView(LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
+		_, err := BuildLegacySourceView(pmdoc.CurrentSchemaContext(), LegacyVersion{ArtifactID: historyA1ID, Number: 1, RefKey: historyA1RefKey, Markdown: ":::unknown{#b1}\nBody.\n:::\n"})
 		if !errors.Is(err, ErrDocNewerContent) {
 			t.Errorf("a version holding a block this build does not know = %v, want ErrDocNewerContent", err)
 		}
