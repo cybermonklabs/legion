@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -74,6 +73,7 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	presence                     *presenceWriter
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -1059,12 +1059,6 @@ func main() {
 	var deps, v1Deps atomic.Pointer[listenerDeps]
 
 	met := metrics.New()
-	censusConfig, err := absenceCensusSetting(os.Getenv(absenceCensusEnv))
-	if err != nil {
-		log.Fatal(err)
-	}
-	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
-	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
@@ -1084,6 +1078,7 @@ func main() {
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
+	presenceWrites := newPresenceWrites(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic deliveries to a session past the live window that were not made: a push not sent, or an ad-hoc topic send's receipt not waited for; the message is stored for the session either way")
@@ -1356,7 +1351,6 @@ func main() {
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
-		session.WithKnownSessionCensusView(censusConfig.Enabled),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -1380,9 +1374,6 @@ func main() {
 	client.AddDisconnectHook(known.Disconnected)
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
-	censusCtx, stopCensus := context.WithCancel(context.Background())
-	go absence.Run(censusCtx, sessions, known)
-	client.AddDrainHook(func(context.Context) { stopCensus() })
 
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 
@@ -1591,6 +1582,7 @@ func main() {
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,
+		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
 

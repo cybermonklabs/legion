@@ -194,6 +194,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConsumerAge()
 	case config.NATSConsumerDrill:
 		return natsgrant.ConsumerDrill()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStore()
+	case config.NATSCatchupAnswer:
+		return natsgrant.CatchupAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSProbe:
@@ -233,6 +237,15 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantListener
 	default:
 		return natsgrant.FamilyGrantNone
+	}
+}
+
+func longestLogin(kind config.NATSServiceKind) time.Duration {
+	switch kind {
+	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+		return natsgrant.MailLoginLife
+	default:
+		return longestServiceToken
 	}
 }
 
@@ -301,8 +314,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // unless its stored path (Deps.Paths) refuses it or gives it other rights (onStoredPath); a
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
+// its account is listed in services in an entry of the CONNECT user it sent
+// (config.NATSService.HasUser) that names the token's issuer
 // (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
 // every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold); either reads the row once, after the credential verified, so a client refused
@@ -513,6 +526,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -553,6 +567,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	labels, err := deps.labels(records...)
 	if err != nil {
 		return Decision{}, err
+	}
+	if longest := began.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
+		caller.Expiry = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
 	if err != nil {
