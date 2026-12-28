@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -97,13 +99,25 @@ func (p *podLife) unbindControllerLauncher(s *upgradeStep, c podLifeController) 
 	return planted
 }
 
-func (p *podLife) retryController(s *upgradeStep) <-chan string {
+// freshSessionOfController asks the one start of a live controller that leaves its Sandbox
+// standing. An operator stop of a controller releases the claim (table.go onStop -> Machine.end ->
+// Machine.release -> Runtime.Release -> releaseControllerSandbox), which deletes the controller's
+// Sandbox with its pod, so no start can follow it and the arm's state cannot be reached. A fresh
+// session ends through endNow, which stops the process and makes no Release, and then revives the
+// claim, so the new launch must replace the pod the arm planted against.
+func (p *podLife) freshSessionOfController(s *upgradeStep) <-chan string {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.d.base+"/legion/v1/operator/claims/"+string(p.controller)+"/retry", http.NoBody)
+	body, err := json.Marshal(api.RetryRequest{FreshSession: true})
 	if err != nil {
 		cancel()
-		s.fail("build the retry of the controller: %v", err)
+		s.fail("encode the fresh session of the controller: %v", err)
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.d.base+"/legion/v1/operator/claims/"+string(p.controller)+"/retry", bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		s.fail("build the fresh session of the controller: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	answered := make(chan string, 1)
 	client := p.d.client
@@ -118,7 +132,7 @@ func (p *podLife) retryController(s *upgradeStep) <-chan string {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		answered <- fmt.Sprintf("%d %s", resp.StatusCode, text)
 	}()
-	s.note("at %s the operator retries the stopped controller %s, which reads %s", time.Now().UTC().Format(time.RFC3339Nano), p.controller, p.controllerLine())
+	s.note("at %s the operator asks a fresh session of the controller %s, which reads %s", time.Now().UTC().Format(time.RFC3339Nano), p.controller, p.controllerLine())
 	return answered
 }
 
@@ -128,32 +142,21 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 	w := p.window()
 	planted := p.unbindControllerLauncher(s, c)
 	rule := p.gate.arm(podLifeEndingOf(c.pod), false)
-	status, answer := p.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(p.controller)+"/stop", nil, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		s.fail("UNKNOWN: the operator's stop of the controller %s answered %d %s", p.controller, status, answer)
-	}
-	s.note("at %s the operator's stop of the controller answered %d", time.Now().UTC().Format(time.RFC3339Nano), status)
+	asked := p.freshSessionOfController(s)
+	started := time.Now().UTC()
 	var (
-		caught  podLifeCaught
-		retried <-chan string
-		retry   string
+		caught podLifeCaught
+		retry  string
 	)
 	deadline := time.After(5 * time.Minute)
-	tick := time.NewTicker(2 * time.Second)
-	defer tick.Stop()
 	for caught.At.IsZero() {
 		select {
 		case caught = <-rule.caught:
-		case retry = <-retried:
-			retried = nil
+		case retry = <-asked:
+			asked = nil
 		case <-deadline:
-			s.fail("UNKNOWN: no start of the controller reached a suspension of its pod %s within 5m0s of the operator's stop, so the run cannot judge the start: the retry's answer %q; the controller %s; the gate's suspensions %+v",
-				c.pod.UID, retry, p.controllerLine(), p.gate.endingsSince(planted))
-		case <-tick.C:
-			if state := operatorClaimOf(p.listed(p.controller)).State; retried == nil && retry == "" && (state == string(api.ClaimQueued) || state == string(api.ClaimFailedToStart)) {
-				p.controllerKeepsItsPod(s, c, planted, "by the operator's stop")
-				retried = p.retryController(s)
-			}
+			s.fail("UNKNOWN: no start of the controller reached an ending of its pod %s within 5m0s of the fresh session asked at %s, so the run cannot judge the start: the fresh session's answer %q; the controller %s; the gate's suspensions and evictions %+v",
+				c.pod.UID, started.Format(time.RFC3339Nano), retry, p.controllerLine(), p.gate.endingsSince(planted))
 		}
 	}
 	if p.uidGone(s, c.pod) {
@@ -181,7 +184,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 			read.named = append(read.named, held.Displaced)
 		}
 		if failure := podLifeStaleVerdict(read); failure != "" {
-			s.fail("%s; the gate's suspensions %+v; the retry's answer %q; the controller %s", failure, suspensions, retry, p.controllerLine())
+			s.fail("%s; the gate's suspensions %+v; the fresh session's answer %q; the controller %s", failure, suspensions, retry, p.controllerLine())
 		}
 		if read.newerGone {
 			return true, "the newer pod went under a suspension that names it"

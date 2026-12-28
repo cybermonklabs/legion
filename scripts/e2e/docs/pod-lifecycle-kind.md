@@ -52,6 +52,7 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 
 - Both own-act arms read `UNKNOWN`, not `PASS` or `FAIL`, unless the planted start equals the start the daemon wrote to the claim row, field by field (phase, generation, plan task, kind, subject, episode).
   `act-forced-own` also needs no project release record to stand. `act-listed-held` also needs the release to name the act's operation among what it leaves.
+  The driver reads that written start from a poller it starts before the trigger, because a launch clears the claim's start columns as it runs.
   Their notes give the planted record, the claim row at the plant, the source of each planted value, the claim row the start wrote, and the newest `claim_launches` generation.
 
 ## Starts that replace a live pod
@@ -87,11 +88,13 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   Each `-idle` control of theirs runs the step of `start-unbound-launcher-idle`.
 
 - `start-stale-unbound-controller` runs `start-stale-unbound` on the project controller's pod, which a daemon under `controller: daemon` launches; this arm and its control alone set that key.
-  The driver deletes the controller's launcher Secret, checks that the pod keeps running for 20 seconds, and has the operator stop the controller and then retry it.
-  The gate holds the suspension that names the controller's pod, and the driver recreates that pod and lets the suspension go, as in `start-stale`.
+  The driver deletes the controller's launcher Secret, checks that the pod keeps running for 20 seconds, and asks the operator for a fresh session of the controller (`POST /legion/v1/operator/claims/<token>/retry` with `{"freshSession": true}`).
+  A fresh session ends the claim's process and launches a new agent, and it leaves the Sandbox standing, so the new launch must replace the pod.
+  An operator stop cannot start this arm: a stop of a controller releases the claim, which deletes the controller's Sandbox with its pod, so no start of the controller can follow it. Hosted run 52260258907 showed that, and the daemon's log names it: "sandbox runtime: deleted a released claim's sandbox".
+  The gate holds the ending that names the controller's pod, and the driver recreates that pod and lets the ending go, as in `start-stale`.
   The replacement of a controller pod records no act, so the deleted Secret is the only reason the run plants.
-  The run says `UNKNOWN` in its `FAIL` line when no start of the controller reaches a suspension of its pod within five minutes of the stop.
-  Its `-idle` control lets the suspension go at once: the pod must go, and the controller must be ready in a new pod.
+  The run says `UNKNOWN` in its `FAIL` line when no start of the controller reaches an ending of its pod within five minutes of the fresh session.
+  Its `-idle` control lets the ending go at once: the pod must go, and the controller must run in a new pod.
   Neither arm ends with `no-controller-took-a-turn`, since the controller takes turns.
 
 ## The update round's eviction

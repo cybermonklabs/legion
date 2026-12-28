@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,6 +50,8 @@ type podLifeUnsettled struct {
 // read after the plant whose start is not empty.
 type podLifeOwnPlant struct {
 	listed    bool
+	seen      chan podLifeClaimRow
+	stop      chan struct{}
 	row       podLifeClaimRow
 	planted   podLifeOwnStart
 	sources   string
@@ -89,18 +92,58 @@ type podLifeClaimRow struct {
 }
 
 func (p *podLife) claimStartRow(s *upgradeStep, token claim.Token) podLifeClaimRow {
-	ctx, cancel := context.WithTimeout(p.t.Context(), 10*time.Second)
+	row, err := p.readClaimStartRow(p.t.Context(), token)
+	if err != nil {
+		s.fail("UNKNOWN: read the claim row of %s: %v", token, err)
+	}
+	return row
+}
+
+func (p *podLife) readClaimStartRow(parent context.Context, token claim.Token) (podLifeClaimRow, error) {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	var row podLifeClaimRow
-	if err := p.st.Pool().QueryRow(ctx, `select c.generation::bigint, coalesce(c.start_phase::text, ''), coalesce(c.start_generation, 0)::bigint,
+	err := p.st.Pool().QueryRow(ctx, `select c.generation::bigint, coalesce(c.start_phase::text, ''), coalesce(c.start_generation, 0)::bigint,
 		coalesce(c.start_plan_task::text, ''), c.start_obligation::text, coalesce(c.start_obligation->>'kind', ''),
 		coalesce(c.start_obligation->>'subject', ''), coalesce((c.start_obligation->>'episode')::bigint, 0),
 		(select coalesce(max(l.generation), 0) from claim_launches l where l.claim = c.token)::bigint
 		from claims c where c.token = $1`, string(token)).Scan(&row.Generation, &row.StartPhase, &row.StartGeneration, &row.StartPlanTask,
-		&row.Obligation, &row.Kind, &row.Subject, &row.Episode, &row.Launches); err != nil {
-		s.fail("UNKNOWN: read the claim row of %s: %v", token, err)
+		&row.Obligation, &row.Kind, &row.Subject, &row.Episode, &row.Launches)
+	return row, err
+}
+
+// watchOwnStart reads the claim row every 50ms until it holds a start. A launch clears
+// claims.start_* as it runs (supervise/machine.go: m.claim.Locator, m.claim.Start = &loc,
+// StartWork{}), and the start that act-forced-own waits for ends its pod under half a second after
+// the resume, so a read on the driver's own 2s tick misses the start it must compare.
+func (p *podLife) watchOwnStart() {
+	o := p.unsettled.own
+	if o == nil || o.seen != nil {
+		return
 	}
-	return row
+	o.seen, o.stop = make(chan podLifeClaimRow, 1), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	stop, token := o.stop, p.implementer
+	var once sync.Once
+	p.t.Cleanup(func() {
+		once.Do(func() { close(stop) })
+		cancel()
+	})
+	go func() {
+		defer cancel()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if row, err := p.readClaimStartRow(ctx, token); err == nil && row.start() != (podLifeStartIdentity{}) {
+				o.seen <- row
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 }
 
 func (row podLifeClaimRow) start() podLifeStartIdentity {
@@ -157,6 +200,14 @@ func (p *podLife) readOwnStart(s *upgradeStep) {
 	o := p.unsettled.own
 	if o == nil || o.written != nil {
 		return
+	}
+	if o.seen != nil {
+		select {
+		case row := <-o.seen:
+			o.written, o.writtenAt = &row, time.Now().UTC()
+			return
+		default:
+		}
 	}
 	if row := p.claimStartRow(s, p.implementer); row.start() != (podLifeStartIdentity{}) {
 		o.written, o.writtenAt = &row, time.Now().UTC()
@@ -283,6 +334,7 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 	if trigger == "listed" {
 		row := p.claimStartRow(s, r.implementer)
 		u.own = p.predictOwnStart(s, row, true)
+		p.watchOwnStart()
 		own = append(own, u.own.planted)
 		s.note("the claim row of %s at the plant: %+v; the planted start: %+v; its sources: %s", r.implementer, row, u.own.planted.Start, u.own.sources)
 	}
@@ -384,6 +436,7 @@ func (p *podLife) ownActLetsItsStartGoOn(s *upgradeStep) {
 	if broke := p.unsettledBreak(s); broke != "" {
 		s.fail("UNKNOWN: the pod ended while the project was paused, before any start: %s", broke)
 	}
+	p.watchOwnStart()
 	status, body = p.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
 	if status != http.StatusOK {
 		s.fail("UNKNOWN: the operator's resume answered %d %.512s", status, body)
