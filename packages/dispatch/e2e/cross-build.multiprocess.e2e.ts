@@ -1411,9 +1411,10 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
     );
     const nowhere = `/api/v1/artifacts/${randomUUID()}/text`;
     const missing = await context.request.get(new URL(nowhere, baseUrl).toString());
+    const missingText = "document not found";
     expect(await answerOf(missing), `${builds.a}'s answer to an id no document has`).toEqual({
       code: "404 ARTIFACT_TEXT_NOT_FOUND",
-      said: REMOVED_TEXT,
+      said: missingText,
     });
     expect(
       { body: await answer.text(), status: answer.status() },
@@ -1435,7 +1436,7 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
       page.locator('head > script[type="module"][src^="/assets/"]'),
       `${against}, reloaded: the page is ${builds.b}'s`
     ).toHaveAttribute("src", entryChunkOf(webDistOf("b")));
-    await expect(page.getByText(REMOVED_TEXT, { exact: false }).first()).toBeVisible();
+    await expect(page.getByText(missingText, { exact: false }).first()).toBeVisible();
     expect(
       (await getArtifactText(document.id, { login: "bob", process: "a" })).markdown,
       "the hidden document, read by its project's owner"
