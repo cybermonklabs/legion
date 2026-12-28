@@ -201,7 +201,8 @@ func readRefusal(t *testing.T, line, path string) refusalLine {
 // check computes (the account, the tagged secret, the name), never to its sentence. The control: a
 // minting source that names an untagged account passes. Without --config, the check says, for
 // each tagged secret alone, that the minting sources were not checked, naming the flag that gives
-// them.
+// them; so it does with a --config descriptor of version 1 or 2, which holds no minting sources,
+// where a configuration this version refuses passes.
 func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 	t.Parallel()
 	const account = "test-robot@example-project.iam.gserviceaccount.com"
@@ -281,18 +282,47 @@ func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 			}
 		})
 	}
-	t.Run("no_configuration", func(t *testing.T) {
-		code, stdout, _ := runCheck(t, path, "--secrets-json", tags)
-		var notChecked []string
+	// mintSourceLines are the lines of stdout that say the minting sources were not checked.
+	mintSourceLines := func(stdout string) []string {
+		var lines []string
 		for line := range strings.Lines(stdout) {
 			if strings.Contains(line, "BROKER_SERVICE_ACCOUNT_MINT_SOURCES") {
-				notChecked = append(notChecked, line)
+				lines = append(lines, line)
 			}
 		}
+		return lines
+	}
+	t.Run("no_configuration", func(t *testing.T) {
+		code, stdout, _ := runCheck(t, path, "--secrets-json", tags)
+		notChecked := mintSourceLines(stdout)
 		if code != exitUnknown || len(notChecked) != 1 || !strings.Contains(notChecked[0], `"GOOGLE_ACCOUNT"`) || !strings.Contains(notChecked[0], "--"+configFlag) {
 			t.Errorf("check without --config = exit %d, minting-source lines %q; want exit %d and one line that names GOOGLE_ACCOUNT and --%s", code, notChecked, exitUnknown, configFlag)
 		}
 	})
+	// A descriptor of a version before service_account_mint_sources holds no minting sources: the
+	// same configuration, whose minting source names the tagged account and is refused at this
+	// version, passes at version 1 or 2, with one line saying the minting sources were not
+	// checked and the exit status the bindings alone decide.
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("version_%d_configuration", version), func(t *testing.T) {
+			current := descriptor(t, valid, "GOOGLE_ALIAS="+account)
+			if code, _, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", current, "--against-config", baseline); code != 1 || !strings.Contains(stderr, policy.ReasonOneLiveTokenMintSource) {
+				t.Fatalf("precondition: at descriptor_version %d the check = exit %d, stderr %q; want exit 1 and %s", policy.DescriptorVersion, code, stderr, policy.ReasonOneLiveTokenMintSource)
+			}
+			older := rewrittenDescriptor(t, current, true, func(members, inputs map[string]json.RawMessage) {
+				members["descriptor_version"] = json.RawMessage(strconv.Itoa(version))
+				delete(inputs, mintSourcesMember)
+				if version < 2 {
+					delete(inputs, "azure_login_secret")
+				}
+			})
+			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", older, "--against-config", older)
+			notChecked := mintSourceLines(stdout)
+			if code != 0 || stderr != "" || len(notChecked) != 1 || !strings.Contains(notChecked[0], `"GOOGLE_ACCOUNT"`) || !strings.Contains(notChecked[0], "--"+configFlag) {
+				t.Errorf("check with a descriptor_version %d --config = exit %d, stderr %q, minting-source lines %q; want exit 0, no stderr, and one line that names GOOGLE_ACCOUNT and --%s", version, code, stderr, notChecked, configFlag)
+			}
+		})
+	}
 }
 
 func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {

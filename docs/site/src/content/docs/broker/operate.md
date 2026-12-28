@@ -608,6 +608,7 @@ The refusal names the name, the account and the tagged secret.
 The policy load holds it at the first load and at every reload and reread, so it also holds when a policy update adds the tag to an account that a minting source names already.
 `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` is a member of the policy descriptor from `descriptor_version` 3, so `profiles check --secrets-json` reads it from the `--config` descriptor and refuses the same names.
 Without `--config`, or with a descriptor of version 1 or 2, it writes, for each tagged secret, a line saying the minting sources were not checked; that line does not change its exit status.
+Adding the member changes every deployment's configuration digest, with or without minting sources: deploy this release, and any rollback below it, at a greater profile generation ([Ordering a profiles change](#ordering-a-profiles-change)).
 A release of a name with a minting source reads the source account's live token record before it mints, as a release of an untagged secret bound to that account does: while a token of the source account lives, the release gets `409 ACCOUNT_TOKEN_LIVE` and its grant ends; while a mint of it is reserved, the release gets `409 ACCOUNT_TOKEN_PENDING`.
 That read does not depend on the tag, so it also holds when the account's last tag is removed while its token lives.
 `BROKER_DIRECTORY_ACCOUNT` and `BROKER_PERSON_POD_ACCOUNT` also have the broker mint a token of a configured account.
@@ -3402,7 +3403,12 @@ configuration with each default resolved, and `defaulted`, the settings given `"
 image's defaults. The inputs are names, prefixes and switches: the memory store's file path and
 which account proves a service are not among them. Since a default is resolved before the digest,
 a new default in an image changes the digest of an unchanged settings file and needs a greater
-generation, as an edited setting does.
+generation, as an edited setting does. The digest also covers `descriptor_version`, so an image
+that raises it changes every deployment's digest, whatever its settings. Descriptor version 3,
+which adds `service_account_mint_sources`, is such a change: deploy the first image of version 3
+at a greater profile generation, and any rollback to an image of version 2 or 1 at a greater
+generation again. At an equal generation a pod of the other version fails its start with the
+configuration conflict, and the pods already serving keep serving, so the roll stalls.
 
 `profiles check` recomputes each descriptor's digest and exits 1 for one that does not match. It
 reads every descriptor version up to its own and refuses a newer one, so run it with the image

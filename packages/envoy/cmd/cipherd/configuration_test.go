@@ -112,6 +112,7 @@ const (
 	uppercaseSecret   = "UPPER_KEY"
 	appSecret         = "APP_KEY"
 	azureSecret       = "azure.acme.login"
+	loaderMintSource  = "minting-source@example-agent-identities.iam.gserviceaccount.com"
 )
 
 var otherPrefixID = loaderOtherPrefix + strings.TrimPrefix(policytest.ID(otherPrefixSecret), policytest.Prefix)
@@ -195,6 +196,15 @@ func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprint(err)
 }
 
+// mintSourceOutcome is the account the boot's request machine holds as devBoundSecret's minting
+// source, the one a release of it reads the live token record of, or none.
+func mintSourceOutcome(_ *testing.T, b configurationBoot) string {
+	if source := b.machine.GoogleMintSources[devBoundSecret]; source != "" {
+		return source
+	}
+	return "none"
+}
+
 func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -276,6 +286,10 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 			"the github_app field's answer for " + appSecret, gitHubFieldOutcome, "refused by the requesters", "refused by the secrets"},
 		{"azure_login_secret", func(c *policy.Configuration) { c.AzureLoginSecret = azureSecret },
 			"the azure-login minter's answer for " + azureSecret, azureLoginOutcome, "its own ServiceAccount", "the projected token's secret"},
+		{"service_account_mint_sources", func(c *policy.Configuration) {
+			c.GoogleMintSources = map[string]string{devBoundSecret: loaderMintSource}
+		},
+			"the request machine's minting source of " + devBoundSecret, mintSourceOutcome, "none", loaderMintSource},
 	}
 	boot, baseDigest := bootConfiguration(t, base)
 	for _, row := range rows {
