@@ -696,7 +696,7 @@ func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing
 	earlier := insertProcess("a process of an earlier build silent past PruneAge", PruneAge+time.Minute, false)
 	recent := insertProcess("a process of this build silent for less than PruneAge", PruneAge-time.Minute, true)
 
-	pruned, err := prune(ctx, database.Pool)
+	pruned, err := PruneExpired(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
@@ -758,7 +758,7 @@ func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 	testwait.Receive(t, "the membership wake after the lapsed process rejoined", members)
 
 	ageHeartbeat(t, database, registration.ID, PruneAge+time.Minute)
-	if pruned, err := prune(ctx, database.Pool); err != nil || pruned != 1 {
+	if pruned, err := PruneExpired(ctx, database.Pool); err != nil || pruned != 1 {
 		t.Fatalf("prune = %d, %v; want the one aged row", pruned, err)
 	}
 	testwait.Receive(t, "the membership wake after a prune", members)
@@ -1824,7 +1824,7 @@ func TestMergeableBarrierFollowsRegistryAdmissionAndCleanup(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, registration.ID, since); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prune(t.Context(), database.Pool); err != nil {
+	if _, err := PruneExpired(t.Context(), database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	requireBarrier(false)

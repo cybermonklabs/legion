@@ -77,7 +77,7 @@ func (s *server) markRequirements(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !ready {
-			writeError(w, r, apicode.BuildsRolling, "wait for all serving builds to support specification revisions")
+			writeError(w, r, apicode.BuildsRolling, "wait for the database write guard and all serving builds to support specification revisions")
 			return
 		}
 		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {

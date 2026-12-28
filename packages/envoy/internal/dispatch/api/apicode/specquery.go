@@ -12,7 +12,7 @@ var (
 	BuildsRolling               = both("BUILDS_ROLLING", http.StatusServiceUnavailable)
 	IssueHoldsRequirementBlocks = both("ISSUE_HOLDS_REQUIREMENT_BLOCKS", http.StatusConflict)
 	MarkNotPermitted            = both("MARK_NOT_PERMITTED", http.StatusForbidden)
-	SpecificationWriterMissing  = Condition{"a live server has not registered support for specification revisions"}
+	SpecificationWriterMissing  = Condition{"the database cannot enforce specification revisions or serving builds have not agreed on support"}
 	RequirementBlocksPresent    = Condition{"the issue has a requirement or check block in a document"}
 	MarkNeedsPerson             = Condition{"the caller is not acting personally with approval authority"}
 	RequirementIsANode          = both("REQUIREMENT_IS_A_NODE", http.StatusBadRequest)

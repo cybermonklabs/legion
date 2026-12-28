@@ -240,17 +240,34 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 const RankLockOrder = 1
 
 // SpecQueryHeadsReady locks admission through the mark's commit. Even a
-// lapsed process can still serve. Require a fresh, unanimous registry and
-// fence later arrivals in this same transaction.
+// lapsed process can still serve. An active registry cannot establish that
+// an older connection has stopped writing, so also check the database guard.
 func SpecQueryHeadsReady(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if err := LockRegistry(ctx, tx); err != nil {
 		return false, err
 	}
 	var ready bool
-	err := tx.QueryRow(ctx, `with agreed as (
+	err := tx.QueryRow(ctx, `with protection as (
+		select count(*)=6 and exists (
+			select from pg_catalog.pg_trigger
+			where tgrelid='public.spec_query_writer_fence'::regclass and tgname='spec_guard_mark'
+			and tgtype=4 and tgenabled='A' and tgfoid=to_regprocedure('public.bump_spec_query_guard_epoch()')
+		) and to_regclass('public.spec_query_guard_epoch') is not null as present
+		from (values
+			('public.graph_tuples'::regclass, 'spec_guard_graph_tuples_insert', 5),
+			('public.graph_tuples'::regclass, 'spec_guard_graph_tuples_update', 17),
+			('public.graph_tuples'::regclass, 'spec_guard_graph_tuples_delete', 9),
+			('public.graph_nodes'::regclass, 'spec_guard_graph_nodes_insert', 5),
+			('public.graph_nodes'::regclass, 'spec_guard_graph_nodes_update', 17),
+			('public.graph_nodes'::regclass, 'spec_guard_graph_nodes_delete', 9)
+		) expected(relation,name,events)
+		join pg_catalog.pg_trigger t on t.tgrelid=expected.relation and t.tgname=expected.name and t.tgtype=expected.events
+		where t.tgenabled='A' and t.tgdeferrable and t.tginitdeferred
+		and t.tgfoid=to_regprocedure('public.check_spec_head_write()')
+	), agreed as (
 		select commit from server_build_announcements order by seq desc limit 1
 	), ready as (
-		select count(*)>0 and count(*)=count(s.instance) and
+		select (select present from protection) and count(*)>0 and count(*)=count(s.instance) and
 			bool_and(p.commit<>'' and p.commit=a.commit and
 				p.heartbeat_at>statement_timestamp()-make_interval(secs => $1) and p.heartbeat_at<=statement_timestamp()) as ok
 		from server_processes p cross join agreed a left join server_process_spec_query_heads s on s.instance=p.instance
@@ -887,7 +904,7 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 
 func runPruneOn(ctx context.Context, pool *store.Pool, leases duty.Leases, clk clock.Clock) {
 	duty.RunLeasedOn(ctx, clk, nil, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := prune(ctx, pool)
+		pruned, err := PruneExpired(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
 		} else if pruned > 0 {
@@ -917,7 +934,8 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-func prune(ctx context.Context, db store.Queryer) (int64, error) {
+// PruneExpired removes the expired registrations and their capability rows together.
+func PruneExpired(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err
