@@ -1521,7 +1521,12 @@ func TestCreateMakesAMissingBucketAsAListenersUser(t *testing.T) {
 		if err := os.WriteFile(seedFile, []byte(seed+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		seedFileOnly := func(name string) (string, bool) { return seedFile, name == "NATS_NKEY_SEED_FILE" }
+		seedFileOnly := func(name string) (string, bool) {
+			if name == "NATS_NKEY_SEED_FILE" {
+				return seedFile, true
+			}
+			return "", false
+		}
 		code, stdout, stderr := runCreateWithEnv(t, seedFileOnly, "create", "--bucket", bus.InterestBucket, "--nats", uri)
 		if want := "created " + bus.InterestBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
 			t.Fatalf("create with NATS_NKEY_SEED_FILE = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
