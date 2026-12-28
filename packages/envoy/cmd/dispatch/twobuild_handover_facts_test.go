@@ -106,31 +106,22 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	}
 
 	// Phase 1: the migration and the fill's first batch, with the previous build serving. The
-	// test's hold of the issue at offset 500, the first of the fill's second batch, must be
-	// granted after the migration commits and before the fill reaches it, and every row lock on
-	// issues waits for the migration's ACCESS EXCLUSIVE lock from its ALTER TABLE. So the gate
-	// holds events in ROW EXCLUSIVE, as an append does, which stops the migration's CREATE
-	// TRIGGER, after its ALTER TABLE, until the hold queues behind the migration; the hold is then
-	// granted at the migration's commit, ahead of the fill. The previous build's writes and reads
-	// queue behind the migration's lock for as long as the gate holds it, which the phase's longest
-	// wait includes.
+	// test holds the issue at offset 500, the first of the fill's second batch, before the run
+	// starts: the migration takes no lock on issues above ACCESS SHARE, so the hold waits on
+	// nothing, and the second batch waits on it with its transaction open. The previous build's
+	// appends queue behind the migration's CREATE TRIGGER until the migration commits, which the
+	// phase's longest wait includes.
 	phase1 := startHandoverRoll(t, ctx, old, dsn, "")
 	held := handoverRollAvoid(t, b, phase1, 500)
-	openGate := handoverRollGate(t, ctx, dsn)
+	release := handoverRollHoldOf(t, ctx, releaseDSN(t, dsn, "application_name", handoverRollHoldApp), held)
 	page := lanePage(t)
 	step := startLaneMigrate(t, b.executable, migrateDSN, page)
-	handoverRollAwaitTheMigrationAtTheGate(t, b, step.Process)
-	gated := time.Now()
-	granted, release := handoverRollHoldBehindTheMigration(t, ctx, b, dsn, held)
-	openGate()
-	granted()
-	t.Logf("the gate held the migration's CREATE TRIGGER, with its ALTER TABLE's lock on issues, for %s after the test saw it wait", time.Since(gated).Round(time.Millisecond))
-	if !migrateRead[bool](t, b.database, `select exists (select from schema_migrations where version = $1)`, handoverRollVersion) {
-		t.Fatalf("the hold of %s was granted with 20261227215723 not applied; want it granted at the migration's commit", held)
-	}
 	handoverRollAwaitFillWait(t, b, step.Process)
+	if !migrateRead[bool](t, b.database, `select exists (select from schema_migrations where version = $1)`, handoverRollVersion) {
+		t.Fatalf("the fill waits on %s with 20261227215723 not applied; want the migration committed before its fill", held)
+	}
 	lastOfFirst := handoverRollCursor(t, b)
-	if lastOfFirst == "" || lastOfFirst >= held || commented > lastOfFirst {
+	if lastOfFirst == "" || !handoverRollBefore(t, b, lastOfFirst, held) || handoverRollBefore(t, b, lastOfFirst, commented) {
 		t.Fatalf("the fill's cursor is %q with its second batch waiting on %s; want its first batch, which holds %s, committed", lastOfFirst, held, commented)
 	}
 
@@ -181,7 +172,7 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	page = lanePage(t)
 	resumed := startLaneMigrate(t, b.executable, migrateDSN, page)
 	handoverRollAwaitFillWait(t, b, resumed.Process)
-	if cursor := handoverRollCursor(t, b); cursor <= lastOfFirst || cursor >= heldAgain {
+	if cursor := handoverRollCursor(t, b); cursor == "" || !handoverRollBefore(t, b, lastOfFirst, cursor) || !handoverRollBefore(t, b, cursor, heldAgain) {
 		t.Fatalf("the resumed run waits on %s with its cursor at %q; want its first batch, the one after %s, committed", heldAgain, cursor, lastOfFirst)
 	}
 	old.call(t, http.MethodPatch, "/api/v1/issues/"+retriaged, `{"status":"triage"}`, http.StatusOK)
@@ -270,110 +261,25 @@ func handoverRollAvoid(t *testing.T, b *twoBuilds, roll *handoverRoll, offset in
 	return key
 }
 
-// handoverRollGate holds events in ROW EXCLUSIVE, the lock each append takes, in a transaction of
-// its own until the returned func. Appends go on beside it; the migration's CREATE TRIGGER, which
-// needs SHARE ROW EXCLUSIVE on events, waits for it.
-func handoverRollGate(t *testing.T, ctx context.Context, dsn string) func() {
+// handoverRollBefore reports whether issue key a comes before c in issues' key order, the order of
+// the fill's batches: the database's collation, which is not Go's byte order ("SC1-12280" sorts
+// after "SC10-7289").
+func handoverRollBefore(t *testing.T, b *twoBuilds, a, c string) bool {
 	t.Helper()
-	conn := handoverRollConn(t, ctx, dsn)
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `lock table events in row exclusive mode`); err != nil {
-		t.Fatalf("hold events in ROW EXCLUSIVE: %v", err)
-	}
-	var once sync.Once
-	open := func() {
-		once.Do(func() {
-			if err := tx.Rollback(ctx); err != nil {
-				t.Errorf("end the gate's hold of events: %v", err)
-			}
-		})
-	}
-	t.Cleanup(open)
-	return open
+	return migrateRead[bool](t, b.database, `select x.key < y.key from issues x, issues y where x.key = $1 and y.key = $2`, a, c)
 }
 
-// handoverRollAwaitTheMigrationAtTheGate waits until the migrate run holds ACCESS EXCLUSIVE on
-// issues, its ALTER TABLE done, and waits for a lock on events, its CREATE TRIGGER behind the gate.
-func handoverRollAwaitTheMigrationAtTheGate(t *testing.T, b *twoBuilds, run *cmdtest.Process) {
+// handoverRollHoldOf holds key FOR UPDATE, on a connection to dsn, until the returned func, so the
+// fill batch that reaches it waits in the middle, its transaction open.
+func handoverRollHoldOf(t *testing.T, ctx context.Context, dsn, key string) func() {
 	t.Helper()
-	testwait.Eventually(t, "this build's migrate run to hold issues and wait on the gate's lock on events", func() bool {
-		select {
-		case <-run.Exited:
-			t.Fatalf("%v exited before it reached the gate:\n%s", run.Cmd.Args, run.Output.String())
-		default:
-		}
-		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity a
-			 where a.datname = current_database() and a.application_name = $1
-			   and exists (select from pg_locks l where l.pid = a.pid and l.granted and l.mode = 'AccessExclusiveLock' and l.relation = 'issues'::regclass)
-			   and exists (select from pg_locks l where l.pid = a.pid and not l.granted and l.relation = 'events'::regclass))`, handoverRollMigrateApp)
-	})
-}
-
-// handoverRollHoldBehindTheMigration asks for a FOR UPDATE lock of key while the migrate run holds
-// ACCESS EXCLUSIVE on issues, and returns once the ask waits behind it: granted then waits until
-// the lock is granted, at the migration's commit, and release ends the hold, or its ask.
-func handoverRollHoldBehindTheMigration(t *testing.T, ctx context.Context, b *twoBuilds, dsn, key string) (granted, release func()) {
-	t.Helper()
-	conn := handoverRollConn(t, ctx, releaseDSN(t, dsn, "application_name", handoverRollHoldApp))
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	asking, stopAsking := context.WithCancel(ctx)
-	locked, done := make(chan error, 1), make(chan struct{})
-	go func() {
-		defer close(done)
-		_, err := tx.Exec(asking, `select from issues where key = $1 for update`, key)
-		locked <- err
-	}()
-	testwait.Eventually(t, "the hold of "+key+" to queue behind the migration's lock on issues", func() bool {
-		select {
-		case err := <-locked:
-			t.Fatalf("the hold of %s ended its wait with the migration holding issues (%v); want it queued behind the migration", key, err)
-		default:
-		}
-		return migrateRead[int](t, b.database, `select count(*) from pg_stat_activity where datname = current_database()
-			and application_name = $1 and `+lockwaittest.WaitingOn("relation"), handoverRollHoldApp) == 1
-	})
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			stopAsking()
-			<-done
-			_ = tx.Rollback(context.WithoutCancel(ctx))
-		})
-	}
-	t.Cleanup(release)
-	granted = func() {
-		t.Helper()
-		select {
-		case err := <-locked:
-			if err != nil {
-				t.Fatalf("hold %s, at 500 in key order, behind the migration: %v", key, err)
-			}
-		case <-ctx.Done():
-			t.Fatalf("the hold of %s was not granted before the test's deadline", key)
-		}
-	}
-	return granted, release
-}
-
-// handoverRollHold holds the issue at offset in key order, the first issue of a later fill
-// batch, until release, so the batch that reaches it waits in the middle, its transaction open.
-// It runs with no migration pending, so its lock waits on nothing.
-func handoverRollHold(t *testing.T, ctx context.Context, b *twoBuilds, dsn string, offset int) (string, func()) {
-	t.Helper()
-	key := migrateRead[string](t, b.database, `select key from issues order by key offset $1 limit 1`, offset)
 	conn := handoverRollConn(t, ctx, dsn)
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `select from issues where key = $1 for update`, key); err != nil {
-		t.Fatalf("hold %s, at %d in key order: %v", key, offset, err)
+		t.Fatalf("hold %s: %v", key, err)
 	}
 	var once sync.Once
 	release := func() {
@@ -384,7 +290,15 @@ func handoverRollHold(t *testing.T, ctx context.Context, b *twoBuilds, dsn strin
 		})
 	}
 	t.Cleanup(release)
-	return key, release
+	return release
+}
+
+// handoverRollHold holds the issue at offset in key order, the first issue of a later fill
+// batch, until release, so the batch that reaches it waits in the middle, its transaction open.
+func handoverRollHold(t *testing.T, ctx context.Context, b *twoBuilds, dsn string, offset int) (string, func()) {
+	t.Helper()
+	key := migrateRead[string](t, b.database, `select key from issues order by key offset $1 limit 1`, offset)
+	return key, handoverRollHoldOf(t, ctx, dsn, key)
 }
 
 func handoverRollAwaitFillWait(t *testing.T, b *twoBuilds, run *cmdtest.Process) {
@@ -428,8 +342,8 @@ func (r handoverRollRow) String() string {
 func handoverRollFacts(t *testing.T, b *twoBuilds, key string) handoverRollRow {
 	t.Helper()
 	var row handoverRollRow
-	if err := b.database.Pool.QueryRow(testwait.Context(t), `select coalesce(status_seq::text, 'null'), coalesce(legion_label_seq::text, 'null'),
-		coalesce(legion_label_by, 'null'), last_seq from issues where key = $1`, key).Scan(&row.statusSeq, &row.labelSeq, &row.labelBy, &row.lastSeq); err != nil {
+	if err := b.database.Pool.QueryRow(testwait.Context(t), `select coalesce(f.status_seq::text, 'null'), coalesce(f.legion_label_seq::text, 'null'),
+		coalesce(f.legion_label_by, 'null'), i.last_seq from issues i left join issue_handover_facts f on f.issue_key = i.key where i.key = $1`, key).Scan(&row.statusSeq, &row.labelSeq, &row.labelBy, &row.lastSeq); err != nil {
 		t.Fatalf("read the facts of %s: %v", key, err)
 	}
 	return row
@@ -513,13 +427,14 @@ const handoverRollDisagreements = `
 		       max(seq) filter (where carries and (type = 'issue.created' or not coalesce(previous_carries, false))) as label_seq
 		  from history group by issue_key
 	)
-	select coalesce(array_agg(i.key || ': ' || coalesce(i.status_seq::text, 'null') || '/' || coalesce(i.legion_label_seq::text, 'null') || '/' ||
-	       coalesce(i.legion_label_by, 'null') || ' want ' || coalesce(e.status_seq::text, 'null') || '/' ||
+	select coalesce(array_agg(i.key || ': ' || coalesce(f.status_seq::text, 'null') || '/' || coalesce(f.legion_label_seq::text, 'null') || '/' ||
+	       coalesce(f.legion_label_by, 'null') || ' want ' || coalesce(e.status_seq::text, 'null') || '/' ||
 	       coalesce(case when e.carries_now then e.label_seq end::text, 'null') order by i.key), '{}')
 	  from issues i join expected e on e.issue_key = i.key
-	 where i.status_seq is distinct from e.status_seq
-	    or i.legion_label_seq is distinct from case when e.carries_now then e.label_seq end
-	    or i.legion_label_by is distinct from case when e.carries_now then (
+	  left join issue_handover_facts f on f.issue_key = i.key
+	 where f.status_seq is distinct from e.status_seq
+	    or f.legion_label_seq is distinct from case when e.carries_now then e.label_seq end
+	    or f.legion_label_by is distinct from case when e.carries_now then (
 	           select h.kind from history h where h.issue_key = i.key and h.seq = e.label_seq) end`
 
 // handoverRollSeed writes issues issues in 20 projects, each with 10 to 10+spread events, skewed

@@ -25,7 +25,8 @@ func readFillFacts(t *testing.T, ctx context.Context, store *Store, key string) 
 	t.Helper()
 	var statusSeq, labelSeq *int64
 	var labelBy *string
-	if err := store.Pool.QueryRow(ctx, `select status_seq, legion_label_seq, legion_label_by from issues where key = $1`, key).
+	if err := store.Pool.QueryRow(ctx, `select f.status_seq, f.legion_label_seq, f.legion_label_by from issues i
+		left join issue_handover_facts f on f.issue_key = i.key where i.key = $1`, key).
 		Scan(&statusSeq, &labelSeq, &labelBy); err != nil {
 		t.Fatalf("read %s's handover facts: %v", key, err)
 	}
@@ -113,7 +114,8 @@ func moved(seq int, by, status string, labels []string, changed ...string) seede
 }
 
 // handoverFillCases is each history the fill reads and the facts it must leave: filled where the
-// history is whole, null (unknown, never a person) where it is not.
+// history is whole, and where it is not, status_seq null and the label facts as the migration
+// left them, `unknown` on an issue that carries legion (never a person).
 var handoverFillCases = []struct {
 	issue seededIssue
 	want  fillFacts
@@ -128,17 +130,28 @@ var handoverFillCases = []struct {
 	{seededIssue{"FILL-05", "triage", []string{"Legion"}, []seededEvent{created("user", "triage", "legion"), moved(2, "user", "triage", []string{}, "labels"),
 		moved(3, "user", "triage", []string{"Legion"}, "labels")}}, fillFacts{"1", "3", "user"}},
 	// No issue.created: the history is not whole, so neither fact is known.
-	{seededIssue{"FILL-06", "triage", legionOnly, []seededEvent{moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"null", "null", "null"}},
+	{seededIssue{"FILL-06", "triage", legionOnly, []seededEvent{moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"null", "null", "unknown"}},
 	// A payload with no labels member: the status is known, the label is not.
 	{seededIssue{"FILL-07", "triage", legionOnly, []seededEvent{{seq: 1, typ: "issue.created", by: "user", status: "triage", noLabel: true},
-		moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"1", "null", "null"}},
+		moved(2, "user", "triage", legionOnly, "labels")}}, fillFacts{"1", "null", "unknown"}},
 	// A label the row carries that no event added.
-	{seededIssue{"FILL-08", "triage", legionOnly, []seededEvent{created("user", "triage")}}, fillFacts{"1", "null", "null"}},
+	{seededIssue{"FILL-08", "triage", legionOnly, []seededEvent{created("user", "triage")}}, fillFacts{"1", "null", "unknown"}},
 	// A status the row holds that no event wrote.
 	{seededIssue{"FILL-09", "backlog", legionOnly, []seededEvent{created("user", "triage", "legion")}}, fillFacts{"null", "1", "user"}},
-	{seededIssue{"FILL-10", "triage", legionOnly, nil}, fillFacts{"null", "null", "null"}},
+	{seededIssue{"FILL-10", "triage", legionOnly, nil}, fillFacts{"null", "null", "unknown"}},
 	{seededIssue{"FILL-11", "triage", nil, []seededEvent{created("user", "triage", "legion"), moved(2, "user", "triage", []string{}, "labels")}},
 		fillFacts{"1", "null", "null"}},
+}
+
+// migratedFacts is what the migration leaves on an issue stored before it: status_seq null, and
+// legion_label_by `unknown` where the issue carries legion, the label known absent where not.
+func migratedFacts(labels []string) fillFacts {
+	for _, label := range labels {
+		if strings.EqualFold(label, "legion") {
+			return fillFacts{"null", "null", "unknown"}
+		}
+	}
+	return fillFacts{"null", "null", "null"}
 }
 
 func handoverFillStore(t *testing.T, ctx context.Context, issues []seededIssue) *Store {
@@ -164,8 +177,8 @@ func TestTheHandoverFactsFillFillsWholeHistoriesAndLeavesTheRestUnknown(t *testi
 	}
 	store := handoverFillStore(t, ctx, issues)
 	for _, tc := range handoverFillCases {
-		if got := readFillFacts(t, ctx, store, tc.issue.key); got != (fillFacts{"null", "null", "null"}) {
-			t.Fatalf("before the fill, %s holds %s, want every fact null", tc.issue.key, got)
+		if got, want := readFillFacts(t, ctx, store, tc.issue.key), migratedFacts(tc.issue.labels); got != want {
+			t.Fatalf("before the fill, %s holds %s, want %s, as the migration leaves it", tc.issue.key, got, want)
 		}
 	}
 	store.IssueHandoverFactsFillRows = 3
@@ -252,11 +265,11 @@ func TestTheHandoverFactsAfterADowngradeAndAReupgradeAreRefilledNeverStale(t *te
 	}
 	var left int
 	if err := store.Pool.QueryRow(ctx, `
-		select (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'issues'
-		          and column_name in ('status_seq', 'legion_label_seq', 'legion_label_by'))
+		select (select count(*) from pg_class where relnamespace = 'public'::regnamespace
+		          and relname in ('issue_handover_facts', 'issue_handover_facts_fill'))
 		     + (select count(*) from pg_trigger where tgname = 'issue_handover_facts')
 		     + (select count(*) from schema_migrations where version = $1)`, issueHandoverFactsVersion).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("after the down file, %d of the three columns, the trigger and the version row remain (%v), want none", left, err)
+		t.Fatalf("after the down file, %d of the two tables, the trigger and the version row remain (%v), want none", left, err)
 	}
 	// The release before: a session sets todo, and the person puts the issue back in triage.
 	writeIssueAsAWriterDoes(t, ctx, store, "FILL-40", 3, "session", "todo", legionOnly, "status")
@@ -265,8 +278,8 @@ func TestTheHandoverFactsAfterADowngradeAndAReupgradeAreRefilledNeverStale(t *te
 	if err := store.migrate(ctx, migrationsThrough(t, issueHandoverFactsVersion)); err != nil {
 		t.Fatalf("upgrade again: %v", err)
 	}
-	if got := readFillFacts(t, ctx, store, "FILL-40"); got != (fillFacts{"null", "null", "null"}) {
-		t.Fatalf("after the re-upgrade and before its fill, FILL-40 holds %s, want every fact null, unknown", got)
+	if got, want := readFillFacts(t, ctx, store, "FILL-40"), migratedFacts(legionOnly); got != want {
+		t.Fatalf("after the re-upgrade and before its fill, FILL-40 holds %s, want %s, unknown", got, want)
 	}
 	if _, err := store.FillIssueHandoverFacts(ctx); err != nil {
 		t.Fatalf("fill again: %v", err)
@@ -400,7 +413,7 @@ func TestTheHandoverFactsFillFitsTheMigrateStepAtProductionVolume(t *testing.T) 
 	}
 	fill := time.Since(filling)
 	var known int64
-	if err := store.Pool.QueryRow(ctx, `select count(*) from issues where status_seq is not null`).Scan(&known); err != nil {
+	if err := store.Pool.QueryRow(ctx, `select count(*) from issue_handover_facts where status_seq is not null`).Scan(&known); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("the migration took %s; the fill took %s in %d batches of up to %d issues (slowest %s) and wrote %d issues, %d of %d with a known status_seq; together %s of the %s bound",
@@ -503,7 +516,7 @@ func TestTheHandoverFactsFillResumesFromItsCursorAfterAnAttemptDies(t *testing.T
 	if _, err := store.FillIssueHandoverFacts(ctx); err == nil || !strings.Contains(err.Error(), "the attempt died") {
 		t.Fatalf("the dying attempt = %v, want its cursor write to fail it", err)
 	}
-	if got := readFillFacts(t, ctx, store, "FILL-05"); got != (fillFacts{"null", "null", "null"}) {
+	if got := readFillFacts(t, ctx, store, "FILL-05"); got != migratedFacts([]string{"Legion"}) {
 		t.Fatalf("after the attempt died in the batch after FILL-04, FILL-05 holds %s, want nothing of that batch committed", got)
 	}
 	if _, err := store.Pool.Exec(ctx, `drop trigger refuse_handover_fill_cursor on issue_handover_facts_fill; drop function refuse_handover_fill_cursor()`); err != nil {

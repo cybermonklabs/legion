@@ -1440,12 +1440,13 @@ What the release passes leave, and how each one fails:
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.
-- The issue handover facts fill writes `status_seq`, `legion_label_seq` and `legion_label_by` on
-  the issues stored before their migration, from each issue's `issue.created`, `issue.updated` and
+- The issue handover facts fill writes `status_seq`, `legion_label_seq` and `legion_label_by` in
+  `issue_handover_facts` for the issues stored before their migration, from each issue's `issue.created`, `issue.updated` and
   `issue.closed` events, in batches of up to 500 issues. Each batch locks its issues as a write
   does, so no event lands on them while it reads their events, and it never replaces a fact the
-  trigger wrote since the migration. A fact whose history is not whole stays null, which the Legion
-  daemon takes for unknown, never for a person. It keeps its cursor in `issue_handover_facts_fill`
+  trigger wrote since the migration. A fact whose history is not whole stays unknown (a null
+  `status_seq`, or the `unknown` the migration writes on each labelled issue), which the API serves
+  as null and the Legion daemon takes for unknown, never for a person. It keeps its cursor in `issue_handover_facts_fill`
   and deletes that row after its last batch.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.

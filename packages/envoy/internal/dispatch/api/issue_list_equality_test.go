@@ -95,7 +95,7 @@ const mainIssueSummaryHead = `
 	       i.tasks_done, i.tasks_total, progress.children_done, progress.children_total,
 	       comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
 	       i.repo, repo.resolved, repo.too_deep, to_char(i.due_date, 'YYYY-MM-DD'), i.closed_at,
-	       i.status_seq, i.legion_label_seq, i.legion_label_by
+	       (select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select nullif(hf.legion_label_by, 'unknown') from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by
 	from issues i`
 
 const mainIssueSummaryTail = `

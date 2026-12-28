@@ -1,71 +1,85 @@
--- 20261227215723_issues_handover_facts.up.sql — the three facts on each issue's row that tell
--- whether a person's legion label still hands the issue over (INFRA-3570).
+-- 20261227215723_issues_handover_facts.up.sql — the three facts of each issue that tell whether a
+-- person's legion label still hands the issue over (INFRA-3570).
 --
 -- status_seq is the seq of the issue's event that last changed its status. legion_label_seq is
 -- the seq of the event that added the legion label the issue carries now, and legion_label_by is
 -- that event's actor kind (`user` for a person, `session` for a session or the Legion controller,
--- `system` for Dispatch itself). The Legion daemon reads them on the issue's read and on its
--- listing row: a person's label on an issue in triage hands it over while
--- 0 < status_seq <= legion_label_seq and legion_label_by is `user`, so a later status move, the
--- person putting the issue back in triage, answers the label, and a comment or any other event
--- that changes neither status nor labels does not.
+-- `system` for Dispatch itself). They are kept in issue_handover_facts, one row per issue keyed by
+-- its key; an issue with no row has all three null. The Legion daemon reads them on the issue's
+-- read and on its listing row (api.issueHandoverColumns): a person's label on an issue in triage
+-- hands it over while 0 < status_seq <= legion_label_seq and legion_label_by is `user`, so a later
+-- status move, the person putting the issue back in triage, answers the label, and a comment or
+-- any other event that changes neither status nor labels does not.
 --
 -- A null is unknown, never a person: the daemon gives an issue whose facts are null to the
--- controller and writes no status. The label facts are null too while the issue carries no legion
--- label.
+-- controller and writes no status. Both label facts are null while the issue carries no legion
+-- label. legion_label_by `unknown` with legion_label_seq null says the issue carries the label and
+-- Dispatch does not know which event added it; the daemon gives it to the controller too, and the
+-- API serves it as null, as it serves every fact it does not know.
 --
 -- The trigger issue_handover_facts keeps them, after each insert of an issue.created,
 -- issue.updated or issue.closed event, in the transaction that commits the status or label change
 -- and its event. Every write of status or labels appends one of those events (api/issue_patch.go,
 -- api/issue_create.go, and the parent status rule's reopen), and its payload holds the issue as
--- the write left it, with `changed` naming the fields it moved. So:
+-- the write left it, with `changed` naming the fields it moved. It reads the new event and the
+-- issue's facts, never an earlier event: the facts are what was known before this event. So:
 --   - issue.created sets status_seq to its seq and, where its labels carry legion, both label
 --     facts to its seq and actor kind: a person who creates an issue in triage with the label owes
 --     the handover (status_seq = legion_label_seq);
 --   - an event whose `changed` names status sets status_seq to its seq;
---   - an event whose `changed` names labels and whose labels lack legion clears both label facts;
---     one whose labels carry legion sets them to its seq and actor kind only where the issue's
---     previous issue.created, issue.updated or issue.closed event carried no legion (its labels an
---     array without legion, or a JSON null: an added label), leaves them where it carried legion
---     (a reorder or another label), and clears them where that event does not say which labels the
---     issue had (no labels member, or one that is neither an array nor null, which an older writer
---     may have left; every writer of d8e9c87e and later writes the whole array) or where no previous such
---     event exists, which only a seeded issue lacks: no event then says the label was added, so the
---     facts are unknown and the daemon gives the issue to the controller;
+--   - an event whose `changed` names labels: where its labels lack legion it clears both label
+--     facts (known absent); where they carry legion and both facts are null, the label was absent
+--     before, so this event added it, and both are set to its seq and actor kind; where they carry
+--     legion and the facts are set or `unknown`, the label was there before (a reorder or another
+--     label) and the facts stay. Where the event does not say which labels the issue has (no labels
+--     member, or one that is neither an array nor null; every writer of d8e9c87e and later writes
+--     the whole array), the label facts become unknown;
 --   - any other event leaves all three alone.
+-- No earlier event, however an older writer shaped it or an operator's log reset removed it, can
+-- then hide a person's genuine addition or lend a person an addition that was not theirs.
 -- The label is matched as Dispatch matches it elsewhere (legion.LabelSQL):
 -- lower(label collate "C") = 'legion'.
 --
+-- The facts are a table of their own, not columns of issues, so this migration takes no lock on
+-- issues above the ACCESS SHARE of its reads (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation),
+-- and the previous build's reads and writes of issues go on beside it. CREATE TRIGGER takes
+-- events' SHARE ROW EXCLUSIVE lock, which waits for each append in flight and holds each later
+-- append until this migration commits; the runner's lock_timeout (pgmigrate.LockTimeout) bounds
+-- the wait.
+--
+-- The trigger goes live first; the facts of the issues stored before it are then written as what
+-- is known before the trigger's first event on each: legion_label_by `unknown` on each issue that
+-- carries legion now, and no row, the label known absent, on the rest. That read sees every write
+-- whose event is in the log, since each such write committed before CREATE TRIGGER took its lock,
+-- and no write still open, whose event is appended after this migration commits, through the
+-- trigger, which then reads the facts as they stood before that write.
+--
 -- The trigger is in the database, so a write of the release before this one keeps the facts too,
 -- through the same events, and a rollback of the image alone leaves them kept. The release before
--- this one names its own columns of issues in every read and write, so it serves this schema.
+-- this one reads and writes neither of this migration's tables, so it serves this schema. The
+-- trigger's upsert names only issue_handover_facts; the writer already holds the issue's row lock
+-- (the append's own update of last_seq), so two writes of one issue keep its facts in turn.
 --
--- The trigger runs after the insert's statement, whose own common table expression has already
--- moved the issue's last_seq; its update names only the three columns, and no trigger of issues
--- fires on an update of only them. The previous event's read uses events_issue_state, one probe.
+-- The facts of the issues stored before this migration are filled by store.FillIssueHandoverFacts,
+-- a release pass (cmd/dispatch/release_passes.go) that runs in committed batches outside every
+-- migration transaction, before this release serves (readiness.Check reads
+-- issue_handover_facts_fill): status_seq where it is null, and the label facts where they are
+-- still unknown, each from a whole history. issue_handover_facts_fill is its one progress row: the
+-- fill is owed while the row is there, and issue_key is the last issue it filled, null before its
+-- first batch. The row is seeded only where issues already holds a row; an issue whose creation is
+-- still open appends its issue.created after this migration commits, and the trigger keeps its
+-- facts from it. A database migrated with no issue (a fresh test database, a seeder or a loader)
+-- owes no fill.
 --
--- The three columns are nullable with no default and no check, so the ALTER writes only the
--- catalog and holds issues' ACCESS EXCLUSIVE lock for the catalog write alone; creating the
--- trigger takes events' SHARE ROW EXCLUSIVE lock until this migration commits. The runner's
--- lock_timeout (pgmigrate.LockTimeout) bounds each wait.
---
--- The facts of the issues stored before this migration are null until store.FillIssueHandoverFacts
--- fills them, a release pass (cmd/dispatch/release_passes.go) that runs in committed batches
--- outside every migration transaction, before this release serves (readiness.Check reads
--- issue_handover_facts_fill). issue_handover_facts_fill is its one progress row: the fill is owed
--- while the row is there, and issue_key is the last issue it filled, null before its first batch.
--- The row is seeded only where issues already holds a row. That is exact: the ALTER holds issues'
--- ACCESS EXCLUSIVE lock to this migration's end, so no issue is added between the check and the
--- trigger going live, and a database migrated with no issue (a fresh test database, a seeder or a
--- loader) owes no fill, its trigger keeping the facts from its first event.
---
--- The rollback, 20261227215723_issues_handover_facts.down.sql, drops the trigger, its functions,
--- the fill's row and the three columns, and deletes this version's row, so the next boot of a
--- release that carries it adds them again, null, and fills them again.
-alter table issues
-  add column status_seq bigint,
-  add column legion_label_seq bigint,
-  add column legion_label_by text;
+-- The rollback, 20261227215723_issues_handover_facts.down.sql, drops the trigger, its functions
+-- and both tables, and deletes this version's row, so the next boot of a release that carries it
+-- adds them again and fills them again.
+create table issue_handover_facts (
+    issue_key text primary key,
+    status_seq bigint,
+    legion_label_seq bigint,
+    legion_label_by text
+);
 
 -- Whether the labels member of an issue event's payload carries the legion label. A payload whose
 -- labels are null or not an array carries none.
@@ -80,48 +94,42 @@ create function issue_handover_facts() returns trigger language plpgsql as $$
 declare
     moved jsonb := coalesce(new.payload -> 'changed', '[]'::jsonb);
     carries boolean := issue_payload_carries_legion(new.payload -> 'labels');
-    previous_labels jsonb;
-    label_added boolean := false;
-    label_unknown boolean := false;
+    labels_said boolean := coalesce(jsonb_typeof(new.payload -> 'labels') in ('array', 'null'), false);
 begin
     if new.type = 'issue.created' then
-        update issues set status_seq = new.seq,
-            legion_label_seq = case when carries then new.seq end,
-            legion_label_by = case when carries then new.actor ->> 'kind' end
-        where key = new.issue_key;
+        insert into issue_handover_facts (issue_key, status_seq, legion_label_seq, legion_label_by)
+        values (new.issue_key, new.seq,
+                case when carries then new.seq end,
+                case when carries then new.actor ->> 'kind' when not labels_said then 'unknown' end)
+        on conflict (issue_key) do update
+           set status_seq = excluded.status_seq,
+               legion_label_seq = excluded.legion_label_seq,
+               legion_label_by = excluded.legion_label_by;
         return null;
     end if;
     if not moved ?| array['status', 'labels'] then
         return null;
     end if;
-    if moved ? 'labels' and carries then
-        select previous.payload -> 'labels' into previous_labels
-        from events previous
-        where previous.issue_key = new.issue_key and previous.seq < new.seq
-          and previous.type in ('issue.created', 'issue.updated', 'issue.closed')
-        order by previous.seq desc
-        limit 1;
-        if previous_labels is null or jsonb_typeof(previous_labels) not in ('array', 'null') then
-            label_unknown := true;
-        else
-            label_added := not issue_payload_carries_legion(previous_labels);
-        end if;
-    end if;
-    update issues set
-        status_seq = case when moved ? 'status' then new.seq else status_seq end,
+    -- The values are the rule applied to an issue with no row, every fact null.
+    insert into issue_handover_facts as f (issue_key, status_seq, legion_label_seq, legion_label_by)
+    values (new.issue_key,
+            case when moved ? 'status' then new.seq end,
+            case when moved ? 'labels' and labels_said and carries then new.seq end,
+            case when moved ? 'labels' and not labels_said then 'unknown'
+                 when moved ? 'labels' and carries then new.actor ->> 'kind' end)
+    on conflict (issue_key) do update set
+        status_seq = case when moved ? 'status' then new.seq else f.status_seq end,
         legion_label_seq = case
-            when not moved ? 'labels' then legion_label_seq
-            when not carries then null
-            when label_unknown then null
-            when label_added then new.seq
-            else legion_label_seq end,
+            when not moved ? 'labels' then f.legion_label_seq
+            when not labels_said or not carries then null
+            when f.legion_label_seq is null and f.legion_label_by is null then new.seq
+            else f.legion_label_seq end,
         legion_label_by = case
-            when not moved ? 'labels' then legion_label_by
+            when not moved ? 'labels' then f.legion_label_by
+            when not labels_said then 'unknown'
             when not carries then null
-            when label_unknown then null
-            when label_added then new.actor ->> 'kind'
-            else legion_label_by end
-    where key = new.issue_key;
+            when f.legion_label_seq is null and f.legion_label_by is null then new.actor ->> 'kind'
+            else f.legion_label_by end;
     return null;
 end $$;
 
@@ -129,6 +137,10 @@ create trigger issue_handover_facts after insert on events
     for each row
     when (new.issue_key is not null and new.type in ('issue.created', 'issue.updated', 'issue.closed'))
     execute function issue_handover_facts();
+
+insert into issue_handover_facts (issue_key, legion_label_by)
+select key, 'unknown' from public.issues
+ where exists (select from unnest(labels) as label where lower(label collate "C") = 'legion');
 
 create table issue_handover_facts_fill (
     singleton boolean primary key default true check (singleton),

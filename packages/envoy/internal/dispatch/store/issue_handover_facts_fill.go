@@ -38,14 +38,17 @@ const lockIssueHandoverFactsFillBatch = `
 // A fact is filled only where the history is whole: the issue's first such event is its
 // issue.created at seq 1, every such event's payload holds a readable status (for status_seq) or
 // labels (for the label facts), and the newest one agrees with the row, the status as the row
-// holds it, the legion label on the row or off it. Any other history leaves the fact null,
-// unknown, which no reader takes for a person. status_seq is the newest event whose status
-// differs from the event before it, or the issue.created; legion_label_seq the newest event whose
-// labels carry legion where the event before it carried none, or the issue.created carrying it;
-// legion_label_by that event's actor kind.
+// holds it, the legion label on the row. Any other history leaves the fact as it is: status_seq
+// null, and the label facts `unknown`, which no reader takes for a person. status_seq is the
+// newest event whose status differs from the event before it, or the issue.created;
+// legion_label_seq the newest event whose labels carry legion where the event before it carried
+// none, or the issue.created carrying it; legion_label_by that event's actor kind.
 //
 // A fact the trigger already wrote, after the migration and before this batch, is never replaced:
-// status_seq where it is set, and the label pair where either half is set.
+// status_seq where it is set, and the label facts wherever they are not the migration's
+// `unknown` (legion_label_by `unknown`, legion_label_seq null), the trigger having cleared or set
+// them since. The batch's locks keep every write of these issues out until it commits, so the
+// facts it reads are the ones it replaces.
 const fillIssueHandoverFactsBatch = `
 	with states as (
 		select e.issue_key, e.seq, e.type, e.actor ->> 'kind' as kind, e.payload ->> 'status' as status,
@@ -75,33 +78,40 @@ const fillIssueHandoverFactsBatch = `
 		  from ordered o
 		 group by o.issue_key
 	), facts as (
-		select i.key,
+		select i.key, k.status_seq as known_status_seq,
+		       k.legion_label_seq is null and k.legion_label_by = 'unknown' as label_unknown,
+		       k.legion_label_seq as known_label_seq, k.legion_label_by as known_label_by,
 		       case when h.from_creation and h.status_readable and h.newest_status = i.status then h.status_seq end as status_seq,
 		       h.from_creation and h.labels_readable and h.newest_carries
 		         and exists (select from unnest(i.labels) as label where lower(label collate "C") = 'legion') as label_whole,
 		       h.label_seq, h.label_by
 		  from issues i
 		  join history h on h.issue_key = i.key
-	), filled as (
-		update issues i
-		   set status_seq = coalesce(i.status_seq, f.status_seq),
-		       legion_label_seq = case when i.legion_label_seq is null and i.legion_label_by is null and f.label_whole
-		                               then f.label_seq else i.legion_label_seq end,
-		       legion_label_by = case when i.legion_label_seq is null and i.legion_label_by is null and f.label_whole
-		                              then f.label_by else i.legion_label_by end
+		  left join issue_handover_facts k on k.issue_key = i.key
+	), owed as (
+		select f.key,
+		       coalesce(f.known_status_seq, f.status_seq) as status_seq,
+		       case when f.label_unknown and f.label_whole then f.label_seq else f.known_label_seq end as label_seq,
+		       case when f.label_unknown and f.label_whole then f.label_by else f.known_label_by end as label_by
 		  from facts f
-		 where i.key = f.key
-		   and ((i.status_seq is null and f.status_seq is not null)
-		        or (i.legion_label_seq is null and i.legion_label_by is null and f.label_whole and f.label_seq is not null))
+		 where (f.known_status_seq is null and f.status_seq is not null)
+		    or (coalesce(f.label_unknown, false) and f.label_whole and f.label_seq is not null)
+	), filled as (
+		insert into issue_handover_facts (issue_key, status_seq, legion_label_seq, legion_label_by)
+		select key, status_seq, label_seq, label_by from owed
+		on conflict (issue_key) do update
+		   set status_seq = excluded.status_seq,
+		       legion_label_seq = excluded.legion_label_seq,
+		       legion_label_by = excluded.legion_label_by
 		returning 1
 	)
 	select count(*) from filled`
 
-// FillIssueHandoverFacts fills status_seq, legion_label_seq and legion_label_by on the issues
-// stored before 20261227215723_issues_handover_facts, in committed batches of locked issues that a
-// later run resumes from the cursor in issue_handover_facts_fill, and deletes that row once every
-// issue is filled. It returns the number of issues it wrote. A database that owes no fill (no row)
-// returns at once.
+// FillIssueHandoverFacts fills status_seq, legion_label_seq and legion_label_by in
+// issue_handover_facts for the issues stored before 20261227215723_issues_handover_facts, in
+// committed batches of locked issues that a later run resumes from the cursor in
+// issue_handover_facts_fill, and deletes that row once every issue is filled. It returns the
+// number of issues it wrote. A database that owes no fill (no row) returns at once.
 func (s *Store) FillIssueHandoverFacts(ctx context.Context) (int64, error) {
 	var owed bool
 	if err := s.Pool.QueryRow(ctx, `select exists (select from issue_handover_facts_fill)`).Scan(&owed); err != nil {

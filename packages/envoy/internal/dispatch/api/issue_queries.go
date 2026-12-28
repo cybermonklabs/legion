@@ -533,8 +533,11 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 }
 
 // issueHandoverColumns is the columns of model.IssueHandoverFacts, which every issue read and
-// every row of an issue listing carries, in the order of the struct's fields.
-const issueHandoverColumns = `i.status_seq, i.legion_label_seq, i.legion_label_by`
+// every row of an issue listing carries, in the order of the struct's fields: the issue's row of
+// issue_handover_facts (20261227215723_issues_handover_facts), each a primary-key probe, null where
+// the issue has none. legion_label_by `unknown`, a label whose addition Dispatch does not know, is
+// served as null, as every fact Dispatch does not know is.
+const issueHandoverColumns = `(select hf.status_seq from issue_handover_facts hf where hf.issue_key = i.key) as status_seq, (select hf.legion_label_seq from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_seq, (select nullif(hf.legion_label_by, 'unknown') from issue_handover_facts hf where hf.issue_key = i.key) as legion_label_by`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
 
