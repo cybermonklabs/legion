@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { dispatchRequestLine, requestNumber } from "./dispatch-request-line";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
@@ -886,11 +887,13 @@ export function oldPluginRefusals(
   if (!referenceRun || !historyProbeExcused(page)) return refused;
   let excused = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   const session = encodeURIComponent(page.session);
+  const histories = [1, 2].map((version) => `/api/v${version}/agents/${session}/stream/history`);
   return refused.filter((line) => {
+    const request = dispatchRequestLine(line);
     const probe =
-      [1, 2].some((version) =>
-        line.includes(` path=/api/v${version}/agents/${session}/stream/history `)
-      ) && /\bstatus=409\b/.test(line);
+      typeof request?.path === "string" &&
+      histories.includes(request.path) &&
+      requestNumber(request.status) === 409;
     if (!probe || excused === 0) return true;
     excused--;
     return false;
