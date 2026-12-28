@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +30,7 @@ type routeBounds struct {
 
 type routeBound struct {
 	armed, due time.Time
+	by         string
 }
 
 func newRouteBounds(d *listenerDeps) *routeBounds {
@@ -43,7 +45,7 @@ func newRouteBounds(d *listenerDeps) *routeBounds {
 func (c *routeBounds) record(due time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.arms = append(c.arms, routeBound{armed: c.Fake.Now(), due: due})
+	c.arms = append(c.arms, routeBound{armed: c.Fake.Now(), due: due, by: string(debug.Stack())})
 }
 
 func (c *routeBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

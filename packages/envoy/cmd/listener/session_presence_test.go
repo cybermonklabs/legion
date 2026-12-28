@@ -413,7 +413,14 @@ func presenceRowWindow(t *testing.T) {
 		}
 		return routeBound{}, false
 	})
+	t.Logf("CAUSE taken: armed %s after the budget's end, due %s after it, by\n%s", put.armed.Sub(budgetEnds), put.due.Sub(budgetEnds), put.by)
 	bounds.Set(put.due)
+	time.Sleep(3 * time.Second)
+	for n, bound := range bounds.since(mark) {
+		if !bound.armed.Before(recorded) {
+			t.Logf("CAUSE limit %d: armed %s, due %s after the budget's end, by\n%s", n, bound.armed.Sub(budgetEnds), bound.due.Sub(budgetEnds), bound.by)
+		}
+	}
 	testwait.Receive(t, "the registration whose put gets no answer to be answered", call.done)
 	if call.recorder.Code != http.StatusOK || put.due.After(last) {
 		t.Errorf("the registration whose earlier steps used its time was answered %d %s after its budget ended, want 200 by %s", call.recorder.Code, put.due.Sub(budgetEnds), last.Sub(budgetEnds))
