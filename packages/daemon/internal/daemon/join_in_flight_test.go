@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -253,6 +255,32 @@ func (r *inFlightRig) seedOldDefaultSteps(issue *inFlightIssue) {
 		($1, 1, 'default', 3, 'tester', 'testing', '', 'tester'),
 		($1, 1, 'default', 4, 'reviewer', 'review', '', 'reviewer'),
 		($1, 1, 'default', 5, 'acceptance', 'review', 'owner', '')`, key)
+	// The release before started each step before the one the issue stands at and ended it, and kept the run
+	// row of each such start, as legacy_boot_seed_test.go's seedLegacyBootIssue keeps them: the planner's, and
+	// in testing the implementer's at the head its phase row hands off.
+	steps := []legacyStepRun{{
+		Step:  record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
+		Claim: r.tokenOf(key, claim.RolePlanner), Starts: 1, Entry: record.RunEntry{Entry: 1},
+		StartedAt: time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond), Mark: record.RunEnded,
+	}}
+	if place == 3 {
+		steps = append(steps, legacyStepRun{
+			Step:  record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			Claim: r.tokenOf(key, claim.RoleImplementer), Starts: 1, Entry: record.RunEntry{Entry: 1},
+			StartedAt: time.Now().UTC().Add(-150 * time.Minute).Truncate(time.Microsecond), Mark: record.RunEnded, EndCommit: stepRecordsHead,
+		})
+	}
+	version := record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, run := range steps {
+			if err := putLegacyStepRun(ctx, tx, version, claim.IssueBranch(key), run); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("write the ended runs of %s in the columns of the release before: %v", key, err)
+	}
 	r.exec(`update phases set step_task = 'default', step_place = case role when 'implementer' then 2 else 3 end where issue = $1`, key)
 	r.exec(`update claims set plugin_contract = $2 where issue = $1`, key, api.OwnerPlanContract)
 	// The release before launched each stored agent on the rig's role profile, so the boot's relaunch on that
