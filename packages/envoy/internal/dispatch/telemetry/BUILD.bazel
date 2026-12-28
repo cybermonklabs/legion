@@ -143,6 +143,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
     ],
+    "telemetry_containers_scoped_interfaces_test": [
+        "TestScopedInterfaces",
+    ],
     "telemetry_containers_issue_lives_starting_state_test": [
         "TestAStatusFirstSeenOnALaterWriteIsNoMove",
     ],
@@ -608,6 +611,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_review_rounds_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_scoped_interfaces_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_plan_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
@@ -685,6 +689,7 @@ go_test(
         "projection_by_kind_time_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
+        "scoped_interfaces_test.go",
         "snapshot_update_test.go",
         "stage_minutes_test.go",
         "stage_visits_next_check_test.go",

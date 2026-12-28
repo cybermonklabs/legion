@@ -150,7 +150,7 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	where, err := scopeIssuesClause(scope, issues)
+	parameters, err := scopeIssues(scope, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +158,10 @@ func (r *Reader) IssueSegments(ctx context.Context, scope Scope, issues []string
 		IssueSegment
 		ComputedAt storedTime `json:"computed_at"`
 	}
-	rows, err := query[row](ctx, r, "events.issue_segment_figures",
-		"SELECT project, issue_key, issue_type, kind, segment, segments, minutes, open, computed_at\nFROM events.issue_segment_figures\nWHERE "+where+"\nORDER BY issue_key, kind, segment")
+	rows, err := query[row](ctx, r, "events.issue_segment_figures_of",
+		"SELECT project, issue_key, issue_type, kind, segment, segments, minutes, open, computed_at\n"+
+			"FROM events.issue_segment_figures_of(project = {project:String}, keys = {keys:Array(String)})\nWHERE "+viewerClause(scope.Visible)+
+			"\nORDER BY issue_key, kind, segment", parameters)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +179,7 @@ func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) 
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	where, err := scopeIssuesClause(scope, issues)
+	parameters, err := scopeIssues(scope, issues)
 	if err != nil {
 		return nil, err
 	}
@@ -186,9 +188,10 @@ func (r *Reader) IssueStages(ctx context.Context, scope Scope, issues []string) 
 		OpenSince  storedTime `json:"open_since"`
 		ComputedAt storedTime `json:"computed_at"`
 	}
-	rows, err := query[row](ctx, r, "events.issue_stage_figures",
+	rows, err := query[row](ctx, r, "events.issue_stage_figures_of",
 		"SELECT project, issue_key, issue_type, stage, visits, open_visits, minutes, send_backs, repeat_visits, repeat_minutes, open_since, computed_at\n"+
-			"FROM events.issue_stage_figures\nWHERE "+where+"\nORDER BY issue_key, stage")
+			"FROM events.issue_stage_figures_of(project = {project:String}, keys = {keys:Array(String)})\nWHERE "+viewerClause(scope.Visible)+
+			"\nORDER BY issue_key, stage", parameters)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +213,7 @@ func (r *Reader) StageStats(ctx context.Context, scope Scope, since, until time.
 	}
 	return query[StageStat](ctx, r, "events.stage_stats",
 		"SELECT project, issue_type, kind, segment, ended, p50_minutes, p90_minutes, hours, share\nFROM "+from+"\nWHERE "+scopeClause(scope)+
-			"\nORDER BY issue_type, kind, segment")
+			"\nORDER BY issue_type, kind, segment", nil)
 }
 
 // TypeSummaries reads events.issue_type_summaries over the scope's project's issues (issues =
@@ -223,7 +226,7 @@ func (r *Reader) TypeSummaries(ctx context.Context, scope Scope, since, until ti
 	return query[TypeSummary](ctx, r, "events.issue_type_summaries",
 		"SELECT project, issue_type, finished, finished_last_7_days, p50_hours_to_finish, p90_hours_to_finish, open_visits, "+
 			"oldest_open_visit_minutes, open_visit_minutes, largest_segment, largest_share\nFROM "+from+"\nWHERE "+scopeClause(scope)+
-			"\nORDER BY issue_type")
+			"\nORDER BY issue_type", nil)
 }
 
 // CIRuns reads events.project_ci_runs for the scope's project and the window [since, until): a
@@ -235,7 +238,7 @@ func (r *Reader) CIRuns(ctx context.Context, scope Scope, since, until time.Time
 	}
 	return query[CIRun](ctx, r, "events.project_ci_runs",
 		"SELECT project, repository, workflow, event, period, period_start, runs, success, failure, cancelled, success_rate, p50_minutes, p90_minutes\n"+
-			"FROM "+from+"\nWHERE "+scopeClause(scope)+"\nORDER BY period, period_start, repository, workflow, event")
+			"FROM "+from+"\nWHERE "+scopeClause(scope)+"\nORDER BY period, period_start, repository, workflow, event", nil)
 }
 
 // CIJobs reads events.project_ci_jobs for the scope's project and the jobs that completed in the
@@ -251,7 +254,7 @@ func (r *Reader) CIJobs(ctx context.Context, scope Scope, since, until time.Time
 	}
 	rows, err := query[row](ctx, r, "events.project_ci_jobs",
 		"SELECT project, repository, workflow, job, results, success, failure, cancelled, p50_minutes, p90_minutes, last_failed_at, last_failed_run_id\n"+
-			"FROM "+from+"\nWHERE "+scopeClause(scope)+"\nORDER BY repository, workflow, job")
+			"FROM "+from+"\nWHERE "+scopeClause(scope)+"\nORDER BY repository, workflow, job", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +275,7 @@ func (r *Reader) LeadTimes(ctx context.Context, scope Scope, since, until time.T
 	}
 	return query[LeadTime](ctx, r, "events.project_lead_times",
 		"SELECT project, period, period_start, merged, p50_minutes, p90_minutes, max_minutes\nFROM "+from+"\nWHERE "+scopeClause(scope)+
-			"\nORDER BY period, period_start")
+			"\nORDER BY period, period_start", nil)
 }
 
 // projectKey is a whole project key, the rule Dispatch creates keys by.
@@ -310,20 +313,18 @@ var viewerClause = func(visible []string) string {
 	return "has(CAST([" + strings.Join(quoted, ", ") + "] AS Array(String)), project)"
 }
 
-// scopeIssuesClause is the filter of a read of issues of the scope's project by the stored rows'
-// key: the scope's clause and the issue keys, each of which must be an issue key of that project.
-func scopeIssuesClause(scope Scope, issues []string) (string, error) {
+func scopeIssues(scope Scope, issues []string) (map[string]string, error) {
 	if err := checkScope(scope); err != nil {
-		return "", err
+		return nil, err
 	}
 	quoted := make([]string, len(issues))
 	for i, issue := range issues {
 		if project, ok := contracts.IssueProject(issue); !ok || project != scope.Project {
-			return "", fmt.Errorf("read the event store: %q is not an issue key of project %s", issue, scope.Project)
+			return nil, fmt.Errorf("read the event store: %q is not an issue key of project %s", issue, scope.Project)
 		}
 		quoted[i] = quote(issue)
 	}
-	return scopeClause(scope) + " AND issue_key IN (" + strings.Join(quoted, ", ") + ")", nil
+	return map[string]string{"project": scope.Project, "keys": "[" + strings.Join(quoted, ",") + "]"}, nil
 }
 
 // issuesWindowView is a read of one of the timeline's window views, which take a LIKE pattern of
@@ -389,8 +390,8 @@ func (s storedTime) value() time.Time {
 }
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
-func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
-	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
+func query[T any](ctx context.Context, r *Reader, view, statement string, parameters map[string]string) ([]T, error) {
+	answer, err := r.client.QueryWith(ctx, statement+"\nFORMAT JSONEachRow", parameters)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)
 	}
