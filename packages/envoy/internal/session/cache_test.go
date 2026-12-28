@@ -40,10 +40,19 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 
 func waitFollowing(t *testing.T, r *SessionRegistry) {
 	t.Helper()
-	if err := r.watch().WaitFollowing(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for the session cache's read to complete: %v", err)
-	}
-	waitFor(t, "the session registry's Following to answer true", r.watch().Following)
+	awaitFollowing(t, "the session cache's read to complete", r.watch())
+}
+
+func waitCaughtUp(t *testing.T, what string, r *SessionRegistry) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, what, func() (kvwatch.Progress, bool) {
+		progress, err := r.watch().WaitCaughtUp(ctx, 0)
+		if err != nil {
+			t.Fatalf("read the session bucket's stream: %v", err)
+		}
+		return progress, progress.CaughtUp
+	})
 }
 
 func cacheReady(t *testing.T, what string, r interface{ WaitForCacheReady(context.Context) error }) {
