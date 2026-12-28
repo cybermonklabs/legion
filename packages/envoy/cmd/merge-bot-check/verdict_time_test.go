@@ -750,13 +750,35 @@ func TestVerdictTimeBounds(t *testing.T) {
 		labelEvent("unlabeled", day.Add(12*time.Hour+4*time.Second), labelWriterAppID+1),
 	}}
 	decided := day.Add(10*time.Hour + 4*time.Second + 600*time.Millisecond)
-	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull)
+	unjournalled := (&verdictTimeRecord{}).placedLabels(&pull, nil)
 	journalled := (&verdictTimeRecord{LabelWrites: []labelWrite{
 		{Action: "add", Outcome: "written", WrittenAt: decided.Add(-100 * time.Millisecond)},
 		{Action: "remove", Outcome: "written", WrittenAt: day.Add(12*time.Hour + 4*time.Second)},
-	}}).placedLabels(&pull)
+	}}).placedLabels(&pull, nil)
 	rank := sourceEvent{source: "dispatch", at: day.Add(14 * time.Hour)}
 	write := sourceEvent{source: "dispatch", at: day.Add(16 * time.Hour), lag: workflowWriteLag}
+	second := day.Add(18 * time.Hour)
+	ms := func(n int) time.Time { return second.Add(time.Duration(n) * time.Millisecond) }
+	own := func(kind string, decided time.Time) journalRow {
+		return journalRow{Source: "github", Kind: kind, EventAt: second, DecidedAt: &decided}
+	}
+	written := func(action string, at time.Time) labelWrite {
+		return labelWrite{Action: action, Outcome: "written", WrittenAt: at}
+	}
+	tamper := dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, 0)}}
+	tamperDecided := []journalRow{own("labeled", ms(700)), own("unlabeled", ms(700))}
+	contradicted := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800))}}).placedLabels(&tamper, tamperDecided)
+	consistent := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(600))}}).placedLabels(&tamper, tamperDecided)
+	other := labelEvent("unlabeled", second, 0)
+	other.Label.Name = "review-needed"
+	held := labelEvent("unlabeled", second, labelWriterAppID)
+	unrelatedFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{other, held}}, []journalRow{own("unlabeled", ms(200))})
+	heldFirst := (&verdictTimeRecord{}).placedLabels(&dayPull{IssueEvents: []issueEvent{held, other}}, []journalRow{own("unlabeled", ms(200))})
+	reversed := (&verdictTimeRecord{LabelWrites: []labelWrite{written("add", ms(800)), written("remove", ms(400))}}).placedLabels(
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil)
+	reversedLabeled, reversedKnown := placeAt(reversed, ms(600)).labeled()
+	beforePlaced := placeAt((&verdictTimeRecord{LabelWrites: []labelWrite{written("remove", ms(400))}}).placedLabels(
+		&dayPull{IssueEvents: []issueEvent{labelEvent("labeled", second, labelWriterAppID), labelEvent("unlabeled", second, labelWriterAppID)}}, nil), ms(600))
 	for _, tc := range []struct {
 		name      string
 		got, want bool
@@ -780,6 +802,14 @@ func TestVerdictTimeBounds(t *testing.T) {
 		{"a workflow row a nanosecond past 2s is not", timedByDispatch(write, write.at.Add(2*time.Second+time.Nanosecond)), false},
 		{"a workflow row an hour after its write is not", timedByDispatch(write, write.at.Add(time.Hour)), false},
 		{"a workflow row before its write is not", timedByDispatch(write, write.at.Add(-time.Nanosecond)), false},
+		{"an App label write that GitHub lists before a decision's own label event is before the decision, though journalled after it", contradicted[0].side(ms(700)) < 0, true},
+		{"that journal time places the write after no earlier decision in its second", contradicted[0].side(ms(500)) == 0, true},
+		{"a journal time that GitHub's order does not contradict places the write", consistent[0].exact && consistent[0].side(ms(500)) > 0, true},
+		{"a decision's own label event, where GitHub first lists another label's event of its verb and second, puts no held-label event of that second before it", unrelatedFirst[0].side(ms(200)) == 0, true},
+		{"where GitHub first lists the held label's event, the decision follows that event", heldFirst[0].side(ms(200)) < 0, true},
+		{"a journal time later than that of an App write GitHub lists after it places nothing", !reversed[0].exact && reversed[1].exact, true},
+		{"the later write's journal time still puts both before a decision after it", reversedKnown && !reversedLabeled, true},
+		{"an unjournalled App write that GitHub lists before a write journalled before a decision is before the decision", beforePlaced.side(0) < 0, true},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s: got %t, want %t", tc.name, tc.got, tc.want)

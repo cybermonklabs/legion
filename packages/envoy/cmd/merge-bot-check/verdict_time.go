@@ -453,10 +453,6 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.summary = append(out.summary, labelsNote)
 		return out
 	}
-	if len(r.LabelWrites) == 0 {
-		out.summary = append(out.summary, "the CI gate wrote no label that day, so no label write is required")
-		return out
-	}
 	r.checkLabelWrites(day, end, pulls, &out)
 	return out
 }
@@ -674,6 +670,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	type need struct {
 		row   journalRow
 		write string
+		at    heldAt
 	}
 	var due, gaps []journalRow
 	decisions := map[int][]time.Time{}
@@ -694,16 +691,16 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	slices.SortStableFunc(due, byDecision)
 	slices.SortStableFunc(gaps, byDecision)
 	seen, checked, needs := map[pass]bool{}, map[pass]bool{}, map[int][]need{}
-	own := map[pass][]journalRow{}
-	for _, row := range slices.Concat(due, gaps) {
-		if row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
-			own[pass{row.Number, *row.DecidedAt}] = append(own[pass{row.Number, *row.DecidedAt}], row)
+	own := map[int][]journalRow{}
+	for _, row := range r.Decisions {
+		if row.DecidedAt != nil && within(row.EventAt, day, end) && row.Source == "github" && (row.Kind == "labeled" || row.Kind == "unlabeled") {
+			own[row.Number] = append(own[row.Number], row)
 		}
 	}
 	labels := map[int][]placedLabel{}
 	placed := func(number int) []placedLabel {
 		if _, ok := labels[number]; !ok {
-			labels[number] = r.placedLabels(pulls[number])
+			labels[number] = r.placedLabels(pulls[number], own[number])
 		}
 		return labels[number]
 	}
@@ -721,7 +718,8 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			continue
 		}
 		held := row.Verdict == "held"
-		labeled, known := labelAt(placed(row.Number), decided.at, own[decided])
+		at := placeAt(placed(row.Number), decided.at)
+		labeled, known := at.labeled()
 		switch {
 		case !known:
 			out.unread("#%d's %s decision at %s cannot be ordered against the %s events GitHub lists in its second",
@@ -734,7 +732,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		if held {
 			write = "labeled"
 		}
-		needs[row.Number] = append(needs[row.Number], need{row, write})
+		needs[row.Number] = append(needs[row.Number], need{row, write, at})
 	}
 	answered := map[int]map[int]bool{}
 	for _, number := range slices.Sorted(maps.Keys(needs)) {
@@ -743,7 +741,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		writes := placed(number)
 		for w, l := range writes {
 			for k := len(open) - 1; l.app && k >= 0; k-- {
-				if !met[k] && open[k].write == l.event() && l.side(*open[k].row.DecidedAt) > 0 {
+				if !met[k] && open[k].write == l.event() && open[k].at.side(w) > 0 {
 					met[k], answered[number][w] = true, true
 					break
 				}
@@ -752,7 +750,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		for k, n := range open {
 			unplaced := false
 			for w, l := range writes {
-				unplaced = unplaced || l.app && !answered[number][w] && l.event() == n.write && l.side(*n.row.DecidedAt) == 0
+				unplaced = unplaced || l.app && !answered[number][w] && l.event() == n.write && n.at.side(w) == 0
 			}
 			switch {
 			case met[k]:
@@ -784,27 +782,40 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				next = at
 			}
 		}
-		for w, l := range placed(row.Number) {
-			from, to := l.side(decided.at), l.side(next)
+		events := placed(row.Number)
+		start, stop := placeAt(events, decided.at), placeAt(events, next)
+		unsure, failed := -1, false
+		for w, l := range events {
+			from, to := start.side(w), stop.side(w)
 			if !l.app || answered[row.Number][w] || from < 0 || to > 0 {
 				continue
 			}
 			if from == 0 || to == 0 {
-				out.unread("#%d's unread decision at %s in a gap in another pull request's facts cannot be ordered against App %d's %s %s in its second",
-					row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, l.event())
-			} else {
-				out.fail("#%d read unread at %s in a gap in another pull request's facts, before its peer_read_until %s, and App %d's %s %s at %s came before its next decision: the gap keeps the label",
-					row.Number, decided.at.Format(time.RFC3339Nano), row.PeerReadUntil.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, l.event(), l.when())
+				if unsure < 0 {
+					unsure = w
+				}
+				continue
 			}
+			out.fail("#%d read unread at %s in a gap in another pull request's facts, before its peer_read_until %s, and App %d's %s %s at %s came before its next decision: the gap keeps the label",
+				row.Number, decided.at.Format(time.RFC3339Nano), row.PeerReadUntil.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, l.event(), l.when())
+			failed = true
 			break
+		}
+		if !failed && unsure >= 0 {
+			out.unread("#%d's unread decision at %s in a gap in another pull request's facts cannot be ordered against App %d's %s %s in its second",
+				row.Number, decided.at.Format(time.RFC3339Nano), labelWriterAppID, heldLabel, events[unsure].event())
 		}
 	}
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
+// placedLabel is one of a pull request's merge-window:held events, in GitHub's order of its timeline.
 type placedLabel struct {
 	labeled, app, exact bool
 	second, at          time.Time
+	// decidedAfter is the earliest decision that GitHub's order puts after this event: one whose own
+	// label event is this one or one that GitHub lists after it. It is zero where there is none.
+	decidedAfter time.Time
 }
 
 func (l placedLabel) event() string {
@@ -823,6 +834,8 @@ func (l placedLabel) when() string {
 
 func (l placedLabel) side(t time.Time) int {
 	switch {
+	case !l.decidedAfter.IsZero() && !t.Before(l.decidedAfter):
+		return -1
 	case l.exact && l.at.Before(t):
 		return -1
 	case l.exact:
@@ -835,14 +848,44 @@ func (l placedLabel) side(t time.Time) int {
 	return 0
 }
 
-func (r *verdictTimeRecord) placedLabels(p *dayPull) []placedLabel {
+// anyLabel is an event of any label, in GitHub's order of the timeline.
+type anyLabel struct {
+	event   string
+	created time.Time
+	held    bool
+	// upto counts the merge-window:held events GitHub lists up to and including this one.
+	upto int
+}
+
+// placedLabels returns p's merge-window:held events in GitHub's order. own holds the journal rows of
+// p's decisions of its own label events: each such decision comes after the events that GitHub lists
+// up to its own (followedBy). A write of App 5341240 is placed at the time of the one successful
+// write Dispatch journalled for it in its second. Dispatch journals a write after GitHub answers it,
+// so a journalled time that GitHub's order contradicts does not place its write: a time at or after
+// a decision that GitHub's order puts after the write, or a time later than that of a write GitHub
+// lists after it.
+func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedLabel {
 	var labels []placedLabel
+	var events []anyLabel
 	for _, e := range p.IssueEvents {
-		if e.Label != nil && e.Label.Name == heldLabel && (e.Event == "labeled" || e.Event == "unlabeled") {
+		if e.Label == nil || e.Event != "labeled" && e.Event != "unlabeled" {
+			continue
+		}
+		held := e.Label.Name == heldLabel
+		events = append(events, anyLabel{event: e.Event, created: e.CreatedAt, held: held})
+		if held {
 			labels = append(labels, placedLabel{labeled: e.Event == "labeled", app: e.App != nil && e.App.ID == labelWriterAppID, second: e.CreatedAt})
 		}
 	}
 	slices.SortStableFunc(labels, func(a, b placedLabel) int { return a.second.Compare(b.second) })
+	slices.SortStableFunc(events, func(a, b anyLabel) int { return a.created.Compare(b.created) })
+	upto := 0
+	for i := range events {
+		if events[i].held {
+			upto++
+		}
+		events[i].upto = upto
+	}
 	used := map[int]bool{}
 	for k := range labels {
 		l, action, match := &labels[k], "remove", -1
@@ -864,34 +907,92 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull) []placedLabel {
 			used[match], l.at, l.exact = true, r.LabelWrites[match].WrittenAt, true
 		}
 	}
-	return labels
-}
-
-func labelAt(labels []placedLabel, t time.Time, own []journalRow) (labeled, known bool) {
-	lo, hi := 0, len(labels)
-	taken := map[int]bool{}
+	decisions := map[int64][]journalRow{}
 	for _, row := range own {
-		for k, l := range labels {
-			if !taken[k] && l.event() == row.Kind && l.second.Equal(row.EventAt.Truncate(time.Second)) {
-				taken[k], lo = true, max(lo, k+1)
-				break
+		decisions[row.DecidedAt.UnixNano()] = append(decisions[row.DecidedAt.UnixNano()], row)
+	}
+	for _, rows := range decisions {
+		at := *rows[0].DecidedAt
+		for k := range labels[:followedBy(events, rows)] {
+			if l := &labels[k]; l.decidedAfter.IsZero() || at.Before(l.decidedAfter) {
+				l.decidedAfter = at
 			}
 		}
 	}
+	contradicted := make([]bool, len(labels))
+	for i, l := range labels {
+		contradicted[i] = l.exact && !l.decidedAfter.IsZero() && !l.at.Before(l.decidedAfter)
+		for _, later := range labels[i+1:] {
+			contradicted[i] = contradicted[i] || l.exact && later.exact && later.at.Before(l.at)
+		}
+	}
+	for i := range labels {
+		labels[i].exact = labels[i].exact && !contradicted[i]
+	}
+	return labels
+}
+
+// followedBy returns how many of the merge-window:held events GitHub lists before the decision whose
+// journal rows of its own label events are rows. A row names its event's verb and second, not its
+// label or the event, so of the events of any label with that verb in that second, the decision
+// follows only as many as it has rows for, taken from the first that GitHub lists.
+func followedBy(events []anyLabel, rows []journalRow) int {
+	type key struct {
+		event  string
+		second int64
+	}
+	left := map[key]int{}
+	for _, row := range rows {
+		left[key{row.Kind, row.EventAt.Unix()}]++
+	}
+	n := 0
+	for _, e := range events {
+		if k := (key{e.event, e.created.Unix()}); left[k] > 0 {
+			left[k]--
+			n = max(n, e.upto)
+		}
+	}
+	return n
+}
+
+// heldAt places a pull request's merge-window:held events against a time t: their places and GitHub's
+// order put at least lo and at most hi of them before t. placedLabels keeps no place that GitHub's
+// order contradicts, so lo is at most hi.
+type heldAt struct {
+	labels []placedLabel
+	t      time.Time
+	lo, hi int
+}
+
+func placeAt(labels []placedLabel, t time.Time) heldAt {
+	h := heldAt{labels: labels, t: t, hi: len(labels)}
 	for k, l := range labels {
 		switch l.side(t) {
 		case -1:
-			lo = max(lo, k+1)
+			h.lo = max(h.lo, k+1)
 		case 1:
-			hi = min(hi, k)
+			h.hi = min(h.hi, k)
 		}
 	}
-	hi = max(hi, lo)
-	state := func(c int) bool { return c > 0 && labels[c-1].labeled }
-	for c := lo + 1; c <= hi; c++ {
-		if state(c) != state(lo) {
+	return h
+}
+
+// side places event w against t. An event that GitHub lists before one that came before t came
+// before t too.
+func (h heldAt) side(w int) int {
+	if w < h.lo {
+		return -1
+	}
+	return h.labels[w].side(h.t)
+}
+
+// labeled reports whether merge-window:held stood at t, and whether the events tell.
+func (h heldAt) labeled() (labeled, known bool) {
+	state := func(c int) bool { return c > 0 && h.labels[c-1].labeled }
+	for c := h.lo + 1; c <= h.hi; c++ {
+		if state(c) != state(h.lo) {
 			return false, false
 		}
 	}
-	return state(lo), true
+	return state(h.lo), true
 }
