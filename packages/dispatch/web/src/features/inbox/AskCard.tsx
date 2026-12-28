@@ -286,7 +286,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      holdsFoot={holdsFoot}
+      holdsFoot={holdsFoot || documentPanel !== undefined}
       documentLink={documentLink}
       form={form}
       frame={frame}
