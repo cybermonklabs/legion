@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
@@ -26,11 +27,11 @@ func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credentia
 	}
 }
 
-func roleHolderLookup(envoyURL string, credential listenerCredential) func(ctx context.Context, role string) (holder, state string, err error) {
-	if envoyURL == "" {
+func (p plan) roleHolder(envoyURL string, pool *store.Pool, log *slog.Logger) func(ctx context.Context, role string) (notify.Holder, error) {
+	if envoyURL == "" && p.roleSide == nil {
 		return nil
 	}
-	return credential.publisher(envoyURL).RoleHolder
+	return p.roles(envoyURL, pool, log).RoleHolder
 }
 
 type sessionStopsInFlight struct {

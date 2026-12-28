@@ -156,16 +156,16 @@ func (l *storingListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type rekeyingPublisher struct {
-	outboxNotices
+	notify.Roles
 	attempts int
 }
 
-func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+func (p *rekeyingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	p.attempts++
-	return p.outboxNotices.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
+	return p.Roles.PublishKept(ctx, topic, message, payload, fmt.Sprintf("%s:attempt-%d", key, p.attempts))
 }
 
-func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string {
+func maybeStoredRow(t *testing.T, wrap func(notify.Roles) notify.Roles) string {
 	t.Helper()
 	listener := &storingListener{stored: map[string]bool{}}
 	server := httptest.NewServer(listener)
@@ -201,13 +201,13 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry carries the first publish's key", func(t *testing.T) {
 		t.Parallel()
-		if failure := maybeStoredRow(t, func(p outboxNotices) outboxNotices { return p }); failure != "" {
+		if failure := maybeStoredRow(t, func(p notify.Roles) notify.Roles { return p }); failure != "" {
 			t.Fatal(failure)
 		}
 	})
 	t.Run("control: a retry under a new key", func(t *testing.T) {
 		t.Parallel()
-		failure := maybeStoredRow(t, func(p outboxNotices) outboxNotices { return &rekeyingPublisher{outboxNotices: p} })
+		failure := maybeStoredRow(t, func(p notify.Roles) notify.Roles { return &rekeyingPublisher{Roles: p} })
 		if failure == "" {
 			t.Fatal("the row passed with each retry under a new key, so it does not show the retry's key keeps the holder to one copy")
 		}
@@ -281,21 +281,21 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	return machine
 }
 
-func hookRunner(t *testing.T, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
+func hookRunner(t *testing.T, publisher notify.Roles) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	runner, sup, pool := runnerIn(t, phase.Implementing, "in_progress", publisher, quietLogger())
 	holdSlot(t, pool, "LEGION-208")
 	return runner, sup, pool
 }
 
-func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
+func runnerIn(t *testing.T, at phase.Phase, status string, publisher notify.Roles, log *slog.Logger) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	runner, sup := runnerOn(t, pool, record.NewStore(), at, status, publisher, log)
 	return runner, sup, pool
 }
 
-func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {
+func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher notify.Roles, log *slog.Logger) (*outbox, *supervisor) {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5}

@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Subprocess } from "bun";
 import { mkdtempSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Subprocess } from "bun";
 import { HostAbiClient, HostAbiError } from "../../src/client";
-import { startHostAbiServer, type HostAbiServer } from "../../src/server";
+import { type HostAbiServer, startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR } from "../../src/types";
 
 const FIXTURE = join(import.meta.dir, "..", "fixtures", "client-call.ts");
@@ -127,24 +127,24 @@ describe("caller validation (SO_PEERCRED)", () => {
     });
 
     test("raw socket bind gets UNAUTHORIZED_CALLER from kernel peer check", async () => {
-      const { promise: connPromise, resolve: connResolve, reject: connReject } =
-        Promise.withResolvers<void>();
+      const {
+        promise: connPromise,
+        resolve: connResolve,
+        reject: connReject,
+      } = Promise.withResolvers<void>();
       const sock = createConnection(server.socketPath, () => connResolve());
       sock.once("error", connReject);
       await connPromise;
       sock.removeListener("error", connReject);
 
-      const { promise: respPromise, resolve: respResolve } =
-        Promise.withResolvers<string>();
+      const { promise: respPromise, resolve: respResolve } = Promise.withResolvers<string>();
       let buf = "";
       sock.on("data", (chunk) => {
         buf += chunk.toString("utf8");
         const nl = buf.indexOf("\n");
         if (nl >= 0) respResolve(buf.slice(0, nl));
       });
-      sock.write(
-        JSON.stringify({ bind: { session: SESSION, major: HOST_ABI_MAJOR } }) + "\n",
-      );
+      sock.write(`${JSON.stringify({ bind: { session: SESSION, major: HOST_ABI_MAJOR } })}\n`);
       const line = await respPromise;
       const resp = JSON.parse(line);
       expect(resp.ok).toBe(false);
@@ -184,13 +184,13 @@ describe("caller validation (SO_PEERCRED)", () => {
     test("child process with session A credential reaches A", async () => {
       const result = await callFromChild(server.socketPath, SESSION_A);
       expect(result.ok).toBe(true);
-      expect(result.result).toBe("pong-" + SESSION_A);
+      expect(result.result).toBe(`pong-${SESSION_A}`);
     });
 
     test("child process with session B credential reaches B", async () => {
       const result = await callFromChild(server.socketPath, SESSION_B);
       expect(result.ok).toBe(true);
-      expect(result.result).toBe("pong-" + SESSION_B);
+      expect(result.result).toBe(`pong-${SESSION_B}`);
     });
 
     test("child process with unknown credential is refused", async () => {
@@ -207,8 +207,8 @@ describe("caller validation (SO_PEERCRED)", () => {
       const resultA = await connA.call("ping");
       const resultB = await connB.call("ping");
 
-      expect(resultA).toBe("pong-" + SESSION_A);
-      expect(resultB).toBe("pong-" + SESSION_B);
+      expect(resultA).toBe(`pong-${SESSION_A}`);
+      expect(resultB).toBe(`pong-${SESSION_B}`);
 
       connA.close();
       connB.close();
@@ -218,10 +218,10 @@ describe("caller validation (SO_PEERCRED)", () => {
       const client = new HostAbiClient({ socketPath: server.socketPath });
 
       const first = await client.call("ping", SESSION_B);
-      expect(first).toBe("pong-" + SESSION_B);
+      expect(first).toBe(`pong-${SESSION_B}`);
 
       const second = await client.call("ping", SESSION_B);
-      expect(second).toBe("pong-" + SESSION_B);
+      expect(second).toBe(`pong-${SESSION_B}`);
     });
   });
 
@@ -346,11 +346,11 @@ describe("caller validation (SO_PEERCRED)", () => {
     test("same child process can bind different threads", async () => {
       const r1 = await callFromChild(server.socketPath, THREAD_1);
       expect(r1.ok).toBe(true);
-      expect(r1.result).toBe("pong-" + THREAD_1);
+      expect(r1.result).toBe(`pong-${THREAD_1}`);
 
       const r2 = await callFromChild(server.socketPath, THREAD_2);
       expect(r2.ok).toBe(true);
-      expect(r2.result).toBe("pong-" + THREAD_2);
+      expect(r2.result).toBe(`pong-${THREAD_2}`);
     });
 
     test("in-process connections to multiple threads work simultaneously", async () => {
@@ -365,9 +365,9 @@ describe("caller validation (SO_PEERCRED)", () => {
         conn3.call("ping"),
       ]);
 
-      expect(r1).toBe("pong-" + THREAD_1);
-      expect(r2).toBe("pong-" + THREAD_2);
-      expect(r3).toBe("pong-" + THREAD_3);
+      expect(r1).toBe(`pong-${THREAD_1}`);
+      expect(r2).toBe(`pong-${THREAD_2}`);
+      expect(r3).toBe(`pong-${THREAD_3}`);
 
       conn1.close();
       conn2.close();
@@ -426,7 +426,7 @@ describe("caller validation (SO_PEERCRED)", () => {
 async function callFromChild(
   socketPath: string,
   session: string,
-  extra?: Record<string, string>,
+  extra?: Record<string, string>
 ): Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }> {
   const proc = Bun.spawn(["bun", "run", FIXTURE], {
     env: {

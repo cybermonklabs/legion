@@ -1,23 +1,28 @@
-import { writeFileSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { startHostAbiServer } from "../../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../../src/types";
 
 const dataDir =
-  process.env["CLAUDE_PLUGIN_DATA"] ??
-  process.env["PLUGIN_DATA"] ??
-  process.env["HOST_ABI_FIXTURE_DIR"];
+  process.env.CLAUDE_PLUGIN_DATA ?? process.env.PLUGIN_DATA ?? process.env.HOST_ABI_FIXTURE_DIR;
 
 if (!dataDir) {
-  process.stderr.write("envoy-mcp: no data directory (CLAUDE_PLUGIN_DATA, PLUGIN_DATA, HOST_ABI_FIXTURE_DIR)\n");
+  process.stderr.write(
+    "envoy-mcp: no data directory (CLAUDE_PLUGIN_DATA, PLUGIN_DATA, HOST_ABI_FIXTURE_DIR)\n"
+  );
   process.exit(1);
 }
 
 mkdirSync(dataDir, { recursive: true });
 
-const rawSessions = process.env["HOST_ABI_SESSIONS"] ?? "";
-const sessionsStr = rawSessions.startsWith("${") ? "session-a,session-b" : (rawSessions || "session-a,session-b");
-const sessions = sessionsStr.split(",").map((s) => s.trim()).filter(Boolean);
+const rawSessions = process.env.HOST_ABI_SESSIONS ?? "";
+const sessionsStr = rawSessions.startsWith("${")
+  ? "session-a,session-b"
+  : rawSessions || "session-a,session-b";
+const sessions = sessionsStr
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
 
 const hostPid = process.ppid;
 
@@ -53,22 +58,24 @@ const info = {
   started: new Date().toISOString(),
 };
 writeFileSync(join(dataDir, "envoy-info.json"), JSON.stringify(info, null, 2));
-process.stderr.write(`envoy-mcp: started pid=${process.pid} ppid=${process.ppid} socket=${server.socketPath}\n`);
-
+process.stderr.write(
+  `envoy-mcp: started pid=${process.pid} ppid=${process.ppid} socket=${server.socketPath}\n`
+);
 
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk: string) => {
   buffer += chunk;
-  let nl: number;
-  while ((nl = buffer.indexOf("\n")) >= 0) {
+  let nl = buffer.indexOf("\n");
+  while (nl >= 0) {
     const line = buffer.slice(0, nl).trim();
     buffer = buffer.slice(nl + 1);
-    if (line.length === 0) continue;
-    try {
-      handleMessage(JSON.parse(line));
-    } catch {
+    if (line.length > 0) {
+      try {
+        handleMessage(JSON.parse(line));
+      } catch {}
     }
+    nl = buffer.indexOf("\n");
   }
 });
 
@@ -91,7 +98,7 @@ function handleMessage(msg: { jsonrpc?: string; id?: number | string; method?: s
 
 function respond(id: number | string | undefined, result: unknown): void {
   if (id === undefined) return;
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 }
 
 process.stdin.resume();

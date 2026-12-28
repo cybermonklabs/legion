@@ -1,5 +1,4 @@
-
-const delayMs = Number(process.env["MOCK_API_DELAY_MS"] ?? "3000");
+const delayMs = Number(process.env.MOCK_API_DELAY_MS ?? "3000");
 
 const server = Bun.serve({
   port: 0,
@@ -20,7 +19,7 @@ const server = Bun.serve({
           stop_sequence: null,
           usage: { input_tokens: 10, output_tokens: 1 },
         }),
-        { headers: { "content-type": "application/json" } },
+        { headers: { "content-type": "application/json" } }
       );
     }
     return new Response("{}", {
@@ -30,4 +29,4 @@ const server = Bun.serve({
   },
 });
 
-process.stdout.write(String(server.port) + "\n");
+process.stdout.write(`${String(server.port)}\n`);

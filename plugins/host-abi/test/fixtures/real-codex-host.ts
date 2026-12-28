@@ -4,33 +4,31 @@ import { join } from "node:path";
 import { startHostAbiServer } from "../../src/server";
 import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../src/types";
 
-const codexBin = process.env["CODEX_BIN"];
+const codexBin = process.env.CODEX_BIN;
 if (!codexBin) {
   process.stderr.write("real-codex-host: CODEX_BIN is required\n");
   process.exit(1);
 }
 
-const socketDir = process.env["HOST_ABI_DIR"];
+const socketDir = process.env.HOST_ABI_DIR;
 if (!socketDir) {
   process.stderr.write("real-codex-host: HOST_ABI_DIR is required\n");
   process.exit(1);
 }
 
-const threadList = process.env["HOST_ABI_THREADS"] ?? "thread-1,thread-2";
+const threadList = process.env.HOST_ABI_THREADS ?? "thread-1,thread-2";
 const threads = threadList
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
 
 const versionResult = spawnSync(codexBin, ["--version"], {
-  env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/tmp" },
+  env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/tmp" },
   timeout: 5000,
   encoding: "utf8",
 });
 if (versionResult.status !== 0) {
-  process.stderr.write(
-    `real-codex-host: ${codexBin} --version failed: ${versionResult.stderr}\n`,
-  );
+  process.stderr.write(`real-codex-host: ${codexBin} --version failed: ${versionResult.stderr}\n`);
   process.exit(1);
 }
 const version = versionResult.stdout.trim();
@@ -39,7 +37,7 @@ const codexHome = join(socketDir, ".codex-home");
 mkdirSync(codexHome, { recursive: true });
 const hostProc = Bun.spawn([codexBin, "app-server", "--stdio"], {
   env: {
-    PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: "/tmp",
     CODEX_HOME: codexHome,
     OPENAI_API_KEY: "sk-test-fixture-live",
@@ -54,9 +52,7 @@ const hostPid = hostProc.pid;
 try {
   process.kill(hostPid, 0);
 } catch {
-  process.stderr.write(
-    `real-codex-host: Codex PID ${hostPid} is not alive\n`,
-  );
+  process.stderr.write(`real-codex-host: Codex PID ${hostPid} is not alive\n`);
   process.exit(1);
 }
 
@@ -88,7 +84,7 @@ for (const thread of threads) {
 }
 
 process.stdout.write(
-  JSON.stringify({
+  `${JSON.stringify({
     hostPid,
     socketPath: server.socketPath,
     threads,
@@ -96,7 +92,7 @@ process.stdout.write(
     binary: codexBin,
     envoyDataDir,
     dispatchDataDir,
-  }) + "\n",
+  })}\n`
 );
 
 const { promise, resolve } = Promise.withResolvers<void>();
