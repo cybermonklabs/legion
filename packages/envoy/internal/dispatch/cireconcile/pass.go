@@ -419,15 +419,29 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	}
 }
 
-func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
+func (r *Reconciler) answerWholeRead(ctx context.Context, head unreadHead) error {
+	return r.endWholeRead(ctx, head, func(tx pgx.Tx) error {
+		return r.markPullRequest(ctx, tx, head.repo, head.number, head.sha)
+	})
+}
+
+func (r *Reconciler) endWholeRead(ctx context.Context, head unreadHead, beside func(pgx.Tx) error) error {
 	tx, err := duty.BeginFenced(ctx, r.Pool, pgx.TxOptions{})
-	if err == nil {
-		defer rollbackOnItsOwnContext(ctx, tx)
-		if err = delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err == nil {
-			err = tx.Commit(ctx)
-		}
-	}
 	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := delivery.ClearCIWholeRead(ctx, tx, head.repo, head.number, head.sha); err != nil {
+		return err
+	}
+	if err := beside(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
+	if err := r.endWholeRead(ctx, head, func(pgx.Tx) error { return nil }); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -670,11 +684,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if head.wholeAsked {
-		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+		if err := r.answerWholeRead(ctx, head); err != nil {
+			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole, so its whole-read request stands",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		} else {
-			r.clearWholeRead(ctx, head)
 		}
 	}
 	candidate := !carried && c.marks && !first.Stopped
@@ -824,13 +836,12 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 		r.headWorkflowFailed(head, r.clock())
 		return nil
 	}
-	if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+	if err := r.answerWholeRead(ctx, head); err != nil {
+		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole, so its whole-read request stands",
 			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
 		return nil
 	}
 	delete(r.headWaits, head.key())
-	r.clearWholeRead(ctx, head)
 	return nil
 }
 
