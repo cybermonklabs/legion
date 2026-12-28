@@ -59,7 +59,10 @@
 // names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
 // streamed answer's line names what the stream reported of itself (StartStream): when it took its
 // pooled connection and how long it held it, how many blocks it fetched, how long its first byte
-// took where it read a row after that byte, and the cause of an early end.
+// took where it read a row after that byte, and the cause of an early end. A document edit's line
+// names where its time went (StartEdit): its wait for its owner's lock and how long it held it, its
+// load of the document, its wait for the other servers, whether the document was open in this
+// process and the size of its stored history.
 // A dashboard page's line carries the build the page names (web_build): its request header, or the
 // one query parameter its live socket names it in, since a browser sets no header on a websocket.
 // A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
@@ -217,6 +220,7 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+	edit                                             editFacts
 }
 
 type streamFacts struct {
@@ -1485,6 +1489,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	edit := rec.edit
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -1569,6 +1574,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, fieldStreamEnd, rec.stream.end)
 	}
+	attrs = edit.attrs(attrs)
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
 	}

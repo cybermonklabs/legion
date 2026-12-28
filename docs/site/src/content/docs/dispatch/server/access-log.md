@@ -22,6 +22,24 @@ A `499` on a write does not say whether it committed: the client can leave while
 The server logs at INFO and above, so the DEBUG line that replaces an error line when the client left never reaches the log.
 A handler that panics before it writes a status logs `500` with `aborted=true`, but net/http closes the connection and sends none.
 
+### Where a document edit's time went
+
+The line of a `POST` to a document's `edits` route also has these fields:
+
+- `edit_lock_wait_ms`: its wait for the lock that all writes to the document's issue share, or all writes to the document where it has no issue.
+- `edit_lock_held_ms`: how long it held that lock, to the end of its commit or its rollback.
+- `edit_load_ms`: its load of the document from the database, with the decode.
+- `edit_servers_wait_ms`: its wait for the other Dispatch processes to say what they hold of the document.
+- `edit_document_open`: whether this process had the document open.
+- `edit_history_bytes`: the size of the document's stored history.
+
+A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+An edit of an open document loads nothing: `edit_document_open=true` beside an `edit_load_ms` means that the open copy was behind the database.
+The load and the wait for the other processes are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+After its commit, an edit that added text asks the other processes once more and can load the document again; that time is in `elapsed_ms` alone.
+
+### Formats that readers depend on
+
 `packages/dispatch/e2e/acceptance/priorities-production.sh` reads `user_agent`, `status`, `elapsed_ms` and `bytes` as adjacent fields, so no field may go between them.
 No field may go between `bytes` and `db_ms` either, since `packages/dispatch/e2e/tools/lane-cost.ts` reads `db_ms` right after `bytes`.
 Go's text log handler quotes a value that holds `=`, as in `read_shape="exclude=artifacts"`.
