@@ -297,6 +297,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
 			return nil
 		}
+		if found && c.StopHolds() {
+			// A person or the controller stopped this worker on this attempt: the roster pass relaunches it no
+			// more until an asked retry, a reopen or a new task lifts the stop (spec R36).
+			return nil
+		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {
 				return nil
