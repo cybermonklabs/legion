@@ -1,9 +1,11 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -315,5 +317,52 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	}
 	if _, err := kv.NewestFromLeader(ctx, "ses_missing"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Errorf("NewestFromLeader(ses_missing) = %v, want %v", err, nats.ErrKeyNotFound)
+	}
+}
+
+func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_leader_crossed"
+	uri, stored := leaderReadBucket(t, bucket)
+	for _, key := range []string{"ses_asked", "ses_other"} {
+		if _, err := stored.Put(key, []byte(key)); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	var crossed atomic.Bool
+	relay := testnats.StartPublishRewriteRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(request []byte) ([]byte, error) {
+		if crossed.Load() {
+			return bytes.Replace(request, []byte("ses_asked"), []byte("ses_other"), 1), nil
+		}
+		return request, nil
+	})
+	client, err := Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	kv, err := OpenKeyValue(t.Context(), client.Conn, js, bucket)
+	if err != nil {
+		t.Fatalf("open bucket %s through the relay: %v", bucket, err)
+	}
+	ctx := testwait.Context(t)
+	for name, read := range map[string]func() (any, error){
+		"NewestFromLeader":    func() (any, error) { return kv.NewestFromLeader(ctx, "ses_asked") },
+		"GetFromLeader":       func() (any, error) { return kv.GetFromLeader(ctx, "ses_asked") },
+		"GetLatestFromLeader": func() (any, error) { return kv.GetLatestFromLeader(ctx, "ses_asked") },
+		"ReadFromLeader":      func() (any, error) { return kv.ReadFromLeader(ctx, "ses_asked") },
+	} {
+		crossed.Store(false)
+		if _, err := read(); err != nil {
+			t.Errorf("%s(ses_asked): %v", name, err)
+		}
+		crossed.Store(true)
+		if got, err := read(); err == nil || errors.Is(err, nats.ErrKeyNotFound) {
+			t.Errorf("%s(ses_asked), answered with the message of ses_other, = %v, %v; want a failed read", name, got, err)
+		}
 	}
 }

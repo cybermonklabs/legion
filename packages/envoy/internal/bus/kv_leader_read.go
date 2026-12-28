@@ -171,6 +171,9 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
+// very rarely, give one request the answer of another, so an answer on another subject is a failed
+// read and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := kv.RefusesRead(key); err != nil {
 		return nil, err
@@ -178,8 +181,13 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
+	subject := "$KV." + kv.Bucket() + "." + key
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
-		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
+		message, err := js.GetLastMsg(stream, subject, opt)
+		if err == nil && message.Subject != subject {
+			return nil, fmt.Errorf("the answer is the newest message of %s", message.Subject)
+		}
+		return message, err
 	})
 	if err != nil {
 		return nil, err
