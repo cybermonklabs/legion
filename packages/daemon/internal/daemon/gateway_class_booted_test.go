@@ -258,6 +258,7 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	r.seedRoot(demoted, record.P0, liveDispatchPriority{own: new(2), resolved: new(2)})
 	r.seedRoot(promoted, record.P2, liveDispatchPriority{own: new(0), resolved: new(0)})
 	r.board.lists = true
+	r.board.rootWorkflows = true
 	boot := []runtime.GatewayClassTarget{{Issue: found, SandboxUID: "uid-found"}, {Controller: true, SandboxUID: "uid-controller"}}
 	r.rt.ScriptGatewayClassDifferences(boot, nil)
 	held, release := make(chan time.Time, 1), make(chan struct{})

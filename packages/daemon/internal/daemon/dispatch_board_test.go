@@ -31,6 +31,7 @@ type liveDispatch struct {
 	project           string
 	url               string
 	lists             bool
+	rootWorkflows     bool
 	mu                sync.Mutex
 	issues            map[string]liveDispatchIssue
 	posted            []liveDispatchWrite
@@ -39,7 +40,6 @@ type liveDispatch struct {
 	stepOrder         []string
 	plans             map[string]map[string]any
 	logs              map[string][]json.RawMessage
-	reads             []string
 	approvals         shownApprovals
 	unreadChecks      map[string]bool
 	events            map[string]map[int64]json.RawMessage
@@ -103,16 +103,29 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	_, shown := b.workflows[key]
-	return shown
+	issue, held := b.issues[key]
+	return shown || b.rootWorkflows && held && issue.parent == ""
 }
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
-	snapshot := b.workflows[key]
+	snapshot, shown := b.workflows[key]
+	if !shown {
+		snapshot = b.rootWorkflow(key)
+	}
 	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch workflow of %s: %v", key, err)
 	}
+}
+
+func (b *liveDispatch) rootWorkflow(key string) dispatch.WorkflowSnapshot {
+	issue := b.issues[key]
+	open := issue.status != record.DoneStatus
+	admits := slices.Contains([]string{"todo", "in_progress", "testing", "needs_review", "retro"}, issue.status)
+	return dispatch.WorkflowSnapshot{Issue: key, Project: b.project, Revision: b.lastSeq(key), Open: open, Status: issue.status,
+		Labeled: issue.handed, Admission: dispatch.WorkflowAdmission{Eligible: open && issue.handed && admits && len(issue.blockedBy) == 0,
+			BlockedBy: slices.Clone(issue.blockedBy)}}
 }
 
 func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
@@ -374,7 +387,6 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 		limit = math.MaxInt
 	}
 	b.mu.Lock()
-	b.reads = append(b.reads, fmt.Sprintf("%s>%d", key, after))
 	page := []json.RawMessage{}
 	for _, raw := range b.logs[key] {
 		var event struct {
@@ -395,24 +407,6 @@ func (b *liveDispatch) serveLog(key string, req *http.Request, w http.ResponseWr
 	if err := json.NewEncoder(w).Encode(page); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch event log of %s: %v", key, err)
 	}
-}
-
-func (b *liveDispatch) issueLogReads(key string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	var reads []string
-	for _, read := range b.reads {
-		if strings.HasPrefix(read, key+">") {
-			reads = append(reads, read)
-		}
-	}
-	return reads
-}
-
-func (b *liveDispatch) allLogReads() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]string(nil), b.reads...)
 }
 
 func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
