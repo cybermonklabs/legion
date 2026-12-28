@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -527,10 +528,34 @@ func (r *rig) wakes(of rolelease.Role) (n int) {
 	return n
 }
 
+func (r *rig) headerBlock(m *nats.Msg) []byte {
+	r.t.Helper()
+	at, err := m.Metadata()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	answer, err := r.admin.RequestWithContext(testwait.Context(r.t), "$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Appendf(nil, `{"seq":%d}`, at.Sequence.Stream))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var read struct {
+		Message struct {
+			Block []byte `json:"hdrs"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(answer.Data, &read); err != nil {
+		r.t.Fatal(err)
+	}
+	return read.Message.Block
+}
+
 func (r *rig) noticesFor(session, id string) []string {
 	r.t.Helper()
 	var texts []string
 	for _, m := range r.stored("notifications.envoy.notice.*." + session) {
+		if why := bus.LaneMessageRefusal(bus.StoredMessage{Subject: m.Subject, HeaderBlock: r.headerBlock(m)}); why != "" {
+			r.t.Errorf("a listener refuses the notice on %s: %s", m.Subject, why)
+		}
 		if text := textOf(r.t, string(m.Data)); strings.Contains(text, id) {
 			texts = append(texts, text)
 		}

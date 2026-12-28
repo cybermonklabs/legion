@@ -297,7 +297,7 @@ func TestTheCopyOfTheLeasesIsReadAgain(t *testing.T) {
 	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", storetest.Record("held"))
 	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+leasesStream)
 	var logs logtest.Buffer
-	stores := r.openWith(t, testnats.Connect(t, relay.URL()), nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	stores := r.openWith(t, testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1)), nil, slog.New(slog.NewTextHandler(&logs, nil)))
 	whole := func() {
 		t.Helper()
 		started := time.Now()

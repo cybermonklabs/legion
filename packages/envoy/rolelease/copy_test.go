@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -182,6 +183,9 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 		n, told := rolelease.NoticeOf(copyOf(t, message(row.from)), row.reason)
 		if want := (rolelease.Notice{Reader: row.reader, Subject: row.subject, ID: "notice.role." + nonce, EventID: event, Reason: row.reason}); !told || n != want {
 			t.Errorf("%s: %+v, %v", row.what, n, told)
+		}
+		if row.reader == rolelease.CallerSession && !native.LaneMessageIDAllowed(n.Subject, n.ID) {
+			t.Errorf("%s: the listener refuses the id %s on %s", row.what, n.ID, n.Subject)
 		}
 	}
 	if n, told := rolelease.NoticeOf(copyOf(t, message(fromOperator)), rolelease.EndExpired); told {
