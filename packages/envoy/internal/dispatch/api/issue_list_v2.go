@@ -24,7 +24,9 @@ import (
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
-	LastEventID *int64 `json:"last_event_id"`
+	LastEventID *int64              `json:"last_event_id"`
+	Steps       *[]model.StepRecord `json:"steps,omitempty"`
+	StepCount   *int                `json:"step_count,omitempty"`
 }
 
 type issueListPageV2 struct {
@@ -58,7 +60,10 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 	}
 }
 
-func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2) {
+func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps bool) {
+	if steps && len(page.Items) > 0 && !s.addListedIssueSteps(w, r, page.Items) {
+		return
+	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
 			componentsReasonOf(reader, &page.Items[index].IssueSummary)
@@ -66,6 +71,23 @@ func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		reader.resolve()
 	}
 	WriteJSON(w, http.StatusOK, page)
+}
+
+func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, items []issueListItemV2) bool {
+	keys := make([]string, len(items))
+	for index, item := range items {
+		keys[index] = item.Key
+	}
+	read, err := issuesStepTasks(r.Context(), s.deps.Store.Pool, keys)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the steps of the listed issues: %w", err))
+		return false
+	}
+	for index := range items {
+		first := pageOf(stepRecordsOf(read[items[index].Key].Tasks), pageQuery{Limit: maxListLimit})
+		items[index].Steps, items[index].StepCount = &first.Items, &first.Total
+	}
+	return true
 }
 
 type issueListRowV2 struct {
@@ -1304,6 +1326,7 @@ type v2IssueListRead struct {
 	page          pageQuery
 	noProjectSeen bool
 	known         *routeRoster
+	steps         bool
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
@@ -1477,7 +1500,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		if !ok {
 			return
 		}
-		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
 		return
 	}
 
@@ -1502,7 +1525,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
 }
 
 var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -1537,6 +1560,7 @@ type v2PlainRead struct {
 	roster      []byte
 	fetched     *routeRoster
 	fetchErr    error
+	steps       bool
 }
 
 func (read v2PlainRead) text(count, routes bool) (string, error) {
@@ -1633,7 +1657,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
 }
 
 func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
@@ -1662,7 +1686,7 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
 }
 
 func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
@@ -1680,7 +1704,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
-		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(nil, read.page, horizon, true))
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(nil, read.page, horizon, true), false)
 		return
 	}
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
@@ -1730,7 +1754,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		if !ok {
 			return
 		}
-		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
+		s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), false)
 		return
 	}
 
@@ -1770,7 +1794,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete))
+	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), false)
 }
 
 func checkV2KeyBound(raw []string) error {
