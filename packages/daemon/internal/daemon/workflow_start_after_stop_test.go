@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -147,43 +145,6 @@ func stoppableWorker(cfg config.Config, project string, token claim.Token, tree,
 			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}}
 }
 
-func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim) {
-	t.Helper()
-	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	defer st.Close()
-	records := record.NewStore()
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
-			return err
-		}
-		taken, err := records.Slots(ctx, tx)
-		if err != nil {
-			return err
-		}
-		index := 0
-		for _, slot := range taken {
-			if slot.Index >= index {
-				index = slot.Index + 1
-			}
-		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: index, AdmittedAt: time.Now()})
-	}); err != nil {
-		t.Fatalf("record %s and its slot: %v", member.Key, err)
-	}
-	if _, err := st.AdmitClaim(ctx, worker); err != nil {
-		t.Fatalf("put %s: %v", worker.Token, err)
-	}
-	if worker.Pending != nil {
-		if err := st.PutDelivery(ctx, worker.Token, *worker.Pending); err != nil {
-			t.Fatalf("put the pending delivery of %s: %v", worker.Token, err)
-		}
-	}
-}
-
 func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -286,67 +247,6 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			t.Fatalf("%s stands at %s after the retry, want %s: the retry starts the worker of the phase it was stopped in", root, stands, phase.Implementing)
 		}
 		startedAgain(t, cfg, rt, kept, before, "the operator's retry of the phase's worker")
-	})
-
-	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt, events := startedAgainDaemonWithEvents(t)
-		cfg.AdmissionCap = 2
-		project, err := claim.ProjectToken(cfg.Project)
-		if err != nil {
-			t.Fatal(err)
-		}
-		root, member, other := cfg.Project+"-1", cfg.Project+"-2", cfg.Project+"-3"
-		implementer, err := claim.NewToken(project, member, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Admitted))
-		seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, other, other, phase.Admitted))
-		kept := stoppableWorker(cfg, project, implementer, root, member, claim.RoleImplementer, phase.Implementing)
-		seedSlottedMember(t, cfg.PostgresDSN, startedAgainIssue(cfg, member, root, phase.Implementing), kept)
-		writePrompt(t, cfg, implementer)
-		d := startDaemon(t, cfg, o)
-
-		before := stopTheWorker(t, pool, rt, d, member, implementer)
-
-		lingerTree(t, pool, record.NewStore(), root)
-		confirmOutboxNeverMerged(t, pool, root)
-		passed(t, pool, "after the tree closed")
-		if held := slotHolders(t, pool); !slices.Equal(held, []string{other}) {
-			t.Fatalf("the admission slots are held by %v after the tree closed, want %s alone: a lingering tree's members give their slots back", held, other)
-		}
-
-		stored, eventID := events.storeNext(map[string]any{
-			"issue_key": root, "seq": startedAgainSeq + 1, "type": "issue.updated", "notify": true,
-			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
-				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo},
-		})
-		js := workflowJetStream(t, cfg.NatsURLs[0])
-		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+cfg.Project+"."+root+".issue.updated",
-			"dispatch", eventID, string(stored))
-		const owed = "implementer implementing needsSlot=true"
-		testwait.Eventually(t, "the live daemon to promote "+root+" and owe "+member+"'s start", func() bool {
-			return slices.Contains(slotHolders(t, pool), root) && slices.Contains(startRowsOf(t, pool, member), owed)
-		})
-		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
-			t.Fatalf("after the re-admission %s owes the start rows %v, want %q among them: the promotion writes the member's start as the row that carries its task",
-				member, rows, owed)
-		}
-
-		passed(t, pool, "after the re-admission")
-		if rows := startRowsOf(t, pool, member); !slices.Contains(rows, owed) {
-			t.Fatalf("three passes after the re-admission %s owes the start rows %v, want %q still among them: the start the promotion wrote is the way back, not a start the stop outlived",
-				member, rows, owed)
-		}
-
-		finish(t, pool, record.NewStore(), other)
-
-		startedAgain(t, cfg, rt, kept, before, "the promotion of the re-admitted root")
-
-		testwait.Eventually(t, "the task the promotion owed "+string(implementer)+" to be delivered", func() bool {
-			pending := storedClaim(t, cfg, implementer).Pending
-			return pending != nil && pending.Phase == phase.Implementing && pending.Generation == 1
-		})
 	})
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {

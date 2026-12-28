@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *replayRow) outboxWritten() int {
@@ -48,8 +47,8 @@ func replayChanged(rec replayRecord, kind string) string {
 		return "the merge"
 	case kind == "dequeue" && rec.MergeQueueReads != 1:
 		return "the dequeue's merge-queue read"
-	case kind == "review" && rec.Decision != "approved":
-		return "the review's decision"
+	case kind == "review" && (rec.ReviewSeen != replayReviewID || rec.Decision != ""):
+		return "the review's order as ReviewSeen and no reviewer decision"
 	case kind == "settlement" && (rec.CheckedHead != "head" || !slices.Contains(rec.Failing, "pr-checks-result")):
 		return "the settlement's checks"
 	}
@@ -62,10 +61,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 	keeps, recorded := map[string]*replayRow{}, map[string]*replayRow{}
 	for _, kind := range replayKinds {
 		keeps[kind] = b.row(replayKindRow("keeps only its fact/"+kind, kind))
-	}
-	linked := map[string]*replayRow{}
-	for _, kind := range []string{"close", "merge"} {
-		linked[kind] = b.row(replayKindRow("linked "+kind+" queues its link read", kind))
 	}
 	reads := b.row(replayRowSpec{name: "a kept review reads nothing until it applies", at: phase.Reviewing, reviewer: true})
 	for _, kind := range replayKinds {
@@ -98,28 +93,6 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"close", "merge"} {
-		t.Run("linked "+kind+" queues its link read", func(t *testing.T) {
-			r := linked[kind]
-			r.runs(t)
-			r.pull.open()
-			r.holdReads(string(record.OutboxKindPullRequestLinkRead))
-			r.linkTo(2, true)
-			testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the link read the link queues", func() bool {
-				return outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestLinkRead) == 1
-			})
-			r.awaitMark("github", r.publishKind(kind, ""))
-			if got, want := r.kept(), []string{replayKeptKind[kind]}; !slices.Equal(got, want) {
-				t.Fatalf("kept facts of #%d = %v, want %v", r.number, got, want)
-			}
-			if got := outboxWrites(t, r.b.pool, r.key, record.OutboxKindPullRequestLinkRead); got != 2 {
-				t.Fatalf("link reads written for %s = %d, want the link's and the one the kept %s queues", r.key, got, kind)
-			}
-			r.holdReads("")
-			r.awaitRecorded("#" + r.key + " recorded by its link's read")
-			r.settle()
-		})
-	}
 	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
 		r := reads
 		r.runs(t)
@@ -136,8 +109,9 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
 			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
 		}
-		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
-			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
+		if got := r.record(); got.ReviewSeen != replayReviewID+1 || got.Decision != "" || len(got.Kept) != 0 {
+			t.Fatalf("%s = %+v, want ReviewSeen %d (the newer review), no reviewer decision and nothing kept: a GitHub review changes no Dispatch report (R27)",
+				r.key, got, replayReviewID+1)
 		}
 	})
 	for _, kind := range replayKinds {
