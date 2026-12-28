@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"sync/atomic"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"golang.org/x/sync/errgroup"
@@ -122,7 +120,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
-		CallerPod:               callerPodOf(s.runtime),
 		Ready:                   ready.serving,
 		Supervisor:              s.supervisor,
 		AwaitStream:             s.awaitStream,
@@ -275,13 +272,4 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	err := group.Wait()
 	stopRates()
 	return err
-}
-
-func callerPodOf(rt runtime.Runtime) func(netip.Addr) (runtime.CallerPod, bool) {
-	if pods, ok := rt.(interface {
-		PodAt(netip.Addr) (runtime.CallerPod, bool)
-	}); ok {
-		return pods.PodAt
-	}
-	return nil
 }

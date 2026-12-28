@@ -326,7 +326,7 @@ If the target still runs with no decision recorded over it, the daemon can retir
 Nothing reads the working copy to decide the result.
 
 The daemon restores rounds from durable claim and replacement records.
-`GET /legion/v1/state` shows them as `updateRound` where the caller's contract supports that field.
+`GET /legion/v1/state` shows a claim's open update round as `updateRound` on its claim view.
 The walk keeps three records of its own in memory and none in the store, and a restart costs each of them one thing (`walkPodUpdates`):
 
 - the pace of its openings (`podUpdateOpenings`): a daemon that has just booted opens its first round at its first sweep;

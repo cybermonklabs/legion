@@ -79,8 +79,3 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

@@ -147,7 +147,7 @@ export class UnwrittenFrames {
       recorded: false,
     };
     this.#notices.push(notice);
-    if (this.#host.settled()) this.#handNotices();
+    this.handNotices();
     if (!this.#notices.includes(notice)) return;
     try {
       this.#host.recordNotice(notice.id, content);
@@ -270,7 +270,7 @@ export class UnwrittenFrames {
     const since = this.#moments;
     this.#moments += 1;
     if (!this.#host.settled()) return false;
-    this.#handNotices();
+    this.handNotices();
     const sessionID = this.#host.sessionID();
     let handed = false;
     for (const card of new Set(this.#cards.values())) {
@@ -307,7 +307,8 @@ export class UnwrittenFrames {
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
 
-  #handNotices(): void {
+  handNotices(): void {
+    if (!this.#host.settled()) return;
     const sessionID = this.#host.sessionID();
     for (let index = 0; index < this.#notices.length; ) {
       const notice = this.#notices[index];

@@ -23,7 +23,7 @@
         "generation": 4
       }
     },
-    "pluginContract": 46,
+    "pluginContract": 193,
     "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
     "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
     "updateState": "asked",
@@ -84,7 +84,7 @@
           ]
         },
         "servingGeneration": 3,
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "asked",
@@ -115,7 +115,7 @@
         "session": "ses_planner_208",
         "state": "queued",
         "inTurn": false,
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "answered",
@@ -150,7 +150,7 @@
             "generation": 4
           }
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "asked",
@@ -211,7 +211,7 @@
           ]
         },
         "servingGeneration": 3,
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "asked",
@@ -238,7 +238,7 @@
         "session": "ses_planner_208",
         "state": "queued",
         "inTurn": false,
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "answered",

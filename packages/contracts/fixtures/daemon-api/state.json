@@ -221,7 +221,7 @@
                 "generation": 2
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
@@ -252,7 +252,7 @@
                 "generation": 2
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
@@ -360,7 +360,7 @@
             "generation": 4
           }
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "asked",
@@ -421,7 +421,7 @@
               ]
             },
             "servingGeneration": 3,
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -452,7 +452,7 @@
             "session": "ses_planner_208",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "answered",
@@ -487,7 +487,7 @@
                 "generation": 4
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -548,7 +548,7 @@
               ]
             },
             "servingGeneration": 3,
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -575,7 +575,7 @@
             "session": "ses_planner_208",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "answered",
@@ -1168,7 +1168,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           },
           "handoffCommit": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
@@ -1191,7 +1191,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           },
           "pass": 1
@@ -1226,7 +1226,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           }
         },
@@ -1248,7 +1248,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           }
         }
@@ -1367,7 +1367,7 @@
                 "generation": 3
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "registrationDeadline": "2126-09-22T09:21:02Z",
             "launchFailures": 1,
@@ -1396,7 +1396,7 @@
                 "generation": 3
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           },
           "pass": 2
@@ -1431,7 +1431,7 @@
                 "generation": 3
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "registrationDeadline": "2126-09-22T09:21:02Z",
             "launchFailures": 1,
@@ -1456,7 +1456,7 @@
                 "generation": 3
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           }
         }
@@ -1597,7 +1597,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           },
           "pass": 0
@@ -1643,7 +1643,7 @@
                 "generation": 1
               }
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none"
           }
         }
@@ -1906,7 +1906,7 @@
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-09-22T09:16:40Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -2376,7 +2376,7 @@
       "unavailable": "read the consumer's info: context deadline exceeded"
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [
       {

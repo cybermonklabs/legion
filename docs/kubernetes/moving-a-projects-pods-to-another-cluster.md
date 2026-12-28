@@ -35,8 +35,6 @@ Before the release, the other cluster and the daemon need these:
 - **Every address a pod needs, reachable from the other cluster.**
   The pods reach the daemon's worker stream (`advertise_host`, or `bind` with none set, at `worker_stream_port`) and its API (`daemon_url`), the project's services (`envoy_url`, `dispatch_url`, each `nats_urls` entry and `runtime.kubernetes.agent_secrets.url`), and the outside services the roles use, such as GitHub and the model route.
   A Service name of the daemon's cluster (`<service>.<namespace>.svc`) resolves in no other cluster, so `advertise_host` and `daemon_url` name an address the other cluster's pods reach, such as an internal load balancer's.
-  Put the daemon's API on a load balancer that keeps the caller's address: a caller that states no `Legion-Plugin-Contract` header (such as a pod on an older plugin) is placed by the request's source address alone, so the daemon knows which pod asks and serves it the answer its plugin's contract reads (`contractsFor` and `stateFor` in `packages/daemon/internal/api/shaping.go`, and `Options.CallerPod` in `packages/daemon/internal/api/server.go`).
-  Such a caller whose address the load balancer replaced is served the answer as the daemon's own contract writes it.
 
 - **A daemon that reaches the other cluster's pod addresses.**
   The daemon reads each Ready repository cache's `/healthz` every minute at the cache pod's address, `http://<pod IP>:8418`, with no cluster name (`readCacheHealth`, `packages/daemon/internal/runtime/sandbox/repocache.go`), and it asks a running cache pod's `/healthz` before it replaces that pod.

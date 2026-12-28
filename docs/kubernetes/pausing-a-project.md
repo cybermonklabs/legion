@@ -177,9 +177,6 @@ The daemon logs four messages, each with the claim it is about where it has one:
   The release keeps removing pods, and the pause holds starts when the release completes.
   A release can also start under an existing pause without ending it.
 
-A caller whose plugin speaks a contract below the one that added the pause is served each of these refusals as the plain failure, its `code` and `error` alone, with no `pause` or `lastPause`.
-The contract the caller states in its request decides that, or, where it states none, the claims of the pod it asks from, as on the state (`placedByPod`, `internal/api/shaping.go`).
-
 See [Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods).
 
 **A restart or an upgrade.**

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +22,13 @@ func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error)
 		return Result{ExitCode: 128, Stderr: "fatal: unable to access: The requested URL returned error: 502"}, nil
 	}
 	return r.Runner.Run(ctx, command)
+}
+
+func requireOriginAlone(t *testing.T, clone, when string) {
+	t.Helper()
+	if remotes := strings.Fields(runSetup(t, clone, "git", "remote")); !slices.Equal(remotes, []string{"origin"}) {
+		t.Errorf("%s the clone names the remotes %q, want origin alone: legion gh refuses a remote with no URL", when, remotes)
+	}
 }
 
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
@@ -52,6 +60,11 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			} else {
 				r.provision()
 			}
+			requireOriginAlone(t, checkout.Clone, "after the first provision")
+			between := r.history.write(map[string]*string{"moved.txt": new("main moved on again\n")}, "main moved on again")
+			passed := r.history.git("rev-parse", between+":moved.txt")
+			tip = r.history.write(map[string]*string{"moved.txt": new("main moved on once more\n")}, "main moved on once more")
+			r.history.push("main")
 			r.mu.Lock()
 			r.status, r.mounts = vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "vwsd not ready"), nil
 			r.mu.Unlock()
@@ -63,6 +76,15 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			requireFallback(t, r, next, "vwsd not ready")
 			if _, err := os.Lstat(filepath.Join(next.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the checkout's clone still has a .git/shallow (%v), want its history whole", err)
+			}
+			requireOriginAlone(t, next.Clone, "after the checkout")
+			if held := strings.TrimSpace(runSetup(t, next.Clone, "git", "rev-parse", "refs/remotes/origin/main~1")); held != between {
+				t.Fatalf("the commit before the clone's main is %s after the checkout, want %s", held, between)
+			}
+			probe := exec.Command("git", "cat-file", "-e", passed)
+			probe.Dir, probe.Env = next.Clone, append(setupEnvironment(), "GIT_NO_LAZY_FETCH=1")
+			if err := probe.Run(); probe.ProcessState == nil || probe.ProcessState.ExitCode() != 1 {
+				t.Errorf("the read of the content %s, which no checkout needs, ended with %v, want exit 1: the partial clone's fetch leaves contents out", passed, err)
 			}
 			if parent := commitOf(t, next.Dir, "parents(@)"); parent != tip {
 				t.Errorf("the checkout starts at %s, want the default branch's tip %s", parent, tip)
