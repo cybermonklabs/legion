@@ -1850,6 +1850,43 @@ test("a write stopped after answers alone ends with the last of them, and one st
   });
 });
 
+test("a reload while a write waits after an answer leaves nothing open, and one after a lost answer leaves it open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    for (const [answer, open] of [
+      [slowDown, false],
+      [dropped(), true],
+    ] as const) {
+      const tab = keptTab();
+      const sent = recordedKeys(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ code: "FORBIDDEN", error: "not yours" }), {
+            headers: { "Content-Type": "application/json" },
+            status: 403,
+          })
+        )
+      );
+      try {
+        const before = new Writes(signedIn(), tab.page(), memoryFiles());
+        void statusWrite(before, () => Promise.reject(answer)).catch(() => {});
+        await settle();
+
+        const after = new Writes(signedIn(), tab.page(), memoryFiles());
+        after.resume("alice");
+        await settle();
+        expect(sent.keys).toHaveLength(1);
+        const resumed = row(after);
+        const refusal = resumed?.status === "refused" ? resumed.refusal : undefined;
+        expect(refusal).toMatchObject({ status: 403 });
+        expect(refusedByDispatch(refusal)).toBe(!open);
+      } finally {
+        sent.restore();
+        tab.close();
+      }
+    }
+  });
+});
+
 test("a read that fails before a write sends anything leaves nothing open", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
