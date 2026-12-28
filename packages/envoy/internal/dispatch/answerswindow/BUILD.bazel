@@ -17,7 +17,7 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = ["answerswindow_test.go"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":answerswindow",
         "//packages/envoy/internal/contracts",

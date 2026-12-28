@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   useCallback,
   useContext,
@@ -62,7 +63,7 @@ export interface AskCardProps {
   threadOn?: OpenAskOwner | null;
 }
 
-export function AskCard({
+export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
   owner,
@@ -282,4 +283,4 @@ export function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+});

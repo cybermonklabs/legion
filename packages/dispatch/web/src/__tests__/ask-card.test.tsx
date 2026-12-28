@@ -19,6 +19,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../api/types";
+import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
@@ -31,6 +32,7 @@ import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
+import { afterFrameAndTasks } from "./frames";
 import { graphNode } from "./graph-fixture";
 import { heldNotDisabled, pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
@@ -664,6 +666,36 @@ test("AskCard keeps the backlink control its count earned after an answer", asyn
     expect(within(panel).queryByRole("heading")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test("an ask card its parent draws again with the same props does not draw its body again", async () => {
+  const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const thread = emptyThread(input);
+  const body = spyOn(askBody, "AskBody");
+  const { queryClient, view } = renderCard(<AskCard ask={input} getAskThread={thread} />);
+  const draw = (shown: typeof input) =>
+    view.rerender(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskCard ask={shown} getAskThread={thread} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+  try {
+    await view.findByRole("radio", { name: "Ship" });
+    await afterFrameAndTasks();
+    const drawn = body.mock.calls.length;
+    draw(input);
+    await afterFrameAndTasks();
+    expect(body, "the card's body is not drawn again").toHaveBeenCalledTimes(drawn);
+    draw({ ...input, question: "Ship or hold now?" });
+    await view.findByText("Ship or hold now?");
+    expect(body.mock.calls.length).toBeGreaterThan(drawn);
+  } finally {
+    view.unmount();
+    body.mockRestore();
   }
 });
 

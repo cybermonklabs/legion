@@ -53,7 +53,7 @@ Each concern goes through one module (paths under `web/src/`):
   A version that Dispatch keeps as a file has no text to draw and counts as drawn; an answer that is neither a text nor marked as an attachment, such as a proxy's page, is no file and a failed read.
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
-  Until the pane draws that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
+  Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
   Three ways to answer an approval request do not read its document, so they still send, and Dispatch refuses a reader who lost access: Retry in the corner notice of a kept answer, the request's card in the Inbox drawer, and the card of a request opened from a reply thread.
