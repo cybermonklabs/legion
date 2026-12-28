@@ -34,9 +34,15 @@ body: |-
   an id at or above the receipt's: where the loss repair's GraphQL answer, which names no id, holds
   a status of the receipt's second, the repair reads the first page of the commit's REST status
   list and publishes that answer instead, and an id-less read of a stored status's second replaces
-  nothing, whatever position its read began at, and clears a body-omitted marker only where it repeats the stored status;
-  no status older than the stored one clears a marker. A read that settles nothing gives its claim back, three reads in all for a status
-  version, and a REST status list read the pass's request budget refuses is never sent and counts as
+  nothing, whatever position its read began at, and confirms the stored status or clears a
+  body-omitted marker only where its copy boundary is at or past the context's last message and it
+  repeats the stored status's state, target and description; no status older than the stored one
+  clears a marker. A read the pass's request budget refuses before it is sent gives its claim back
+  and counts as no read; a sent read whose answer is denied, rate-limited, too large or without the
+  object keeps its claim and is not read again. A status answer that holds the object but does not
+  settle the receipt's status version gives its claim back, also where its REST status list read
+  is denied or rate-limited, three counted reads in all for a status version, the third keeping the
+  claim, and a REST status list read the pass's request budget refuses is never sent and counts as
   none of them; a claim covers only the receipts of the status version it reads. A delivery's row takes the status
   version from whichever of its receipts names one, so a retry by this release fills what a
   listener of the release before could not. An answer applied before the row named a version proved

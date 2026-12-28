@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const gapCoverVersion = 20261225054513
@@ -13,6 +15,8 @@ const gapCoverVersion = 20261225054513
 // cover migration and its rollback take ci_event_positions before ci_event_gaps and
 // ci_receipt_commits, so each waits for a watch that holds its position row, and the watch's write
 // goes through and commits, upgrading and downgrading alike.
+// The test lets the watch write only once PostgreSQL shows the step waiting for ci_event_positions
+// behind the watch's own backend, so no other wait counts.
 // Mutants: the gap table altered before the positions table in the up file (the watch's gap write
 // and the migration deadlock; fails), dropped before it in the down file (the same), or the commit
 // ledger dropped before the positions table in the down file (the receipt watch's delete and the
@@ -35,7 +39,7 @@ func TestTheGapCoverMigrationWaitsForAPositionWatchWithoutDeadlock(t *testing.T)
 			t.Fatal(err)
 		}
 		defer func() { _ = watch.Rollback(ctx) }()
-		var pid int
+		var pid int32
 		if err := watch.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 			t.Fatal(err)
 		}
@@ -44,34 +48,23 @@ func TestTheGapCoverMigrationWaitsForAPositionWatchWithoutDeadlock(t *testing.T)
 		}
 		done := make(chan error, 1)
 		go func() { done <- run() }()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
+		testwait.UntilBeforeAnswer(t, "the "+step+" to wait for ci_event_positions behind the watch holding its row", "the "+step, done, func() (string, bool) {
 			var waiting bool
-			if err := store.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks w join pg_locks h
-				on h.locktype = w.locktype and h.relation is not distinct from w.relation and h.granted
-				where not w.granted and w.pid <> $1 and h.pid = $1)`, pid).Scan(&waiting); err != nil {
-				t.Fatal(err)
+			if err := store.Pool.QueryRow(ctx, `select exists (select 1 from pg_locks w
+				where w.locktype = 'relation' and not w.granted
+					and w.database = (select oid from pg_database where datname = current_database())
+					and w.relation = 'ci_event_positions'::regclass and $1 = any(pg_blocking_pids(w.pid)))`, pid).Scan(&waiting); err != nil {
+				return "the lock read failed: " + err.Error(), false
 			}
-			if waiting {
-				break
-			}
-			select {
-			case err := <-done:
-				t.Fatalf("%s finished (%v) before it waited for the watch holding the position row", step, err)
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s did not wait for the watch holding the position row within 30s", step)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			return fmt.Sprintf("a wait for ci_event_positions behind the watch's backend %d: %t", pid, waiting), waiting
+		})
 		if _, err := watch.Exec(ctx, write); err != nil {
 			t.Fatalf("the watch's write beside the %s: %v", step, err)
 		}
 		if err := watch.Commit(ctx); err != nil {
 			t.Fatalf("commit the watch beside the %s: %v", step, err)
 		}
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the "+step+" to end after the watch committed", done); err != nil {
 			t.Fatalf("the %s beside the watch: %v", step, err)
 		}
 	}
