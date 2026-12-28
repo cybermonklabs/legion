@@ -883,11 +883,12 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103 and 9104 carry a reason given on private PV-1", seen)
 	}
 
-	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone.
+	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone, without
+	// the two whose reason was given on PV-1.
 	freshness := store.Query(t, telemetrytest.Reader, "SELECT sum(row_count), toString(max(newest_written_at)) FROM events.bus_freshness WHERE stream = 'ENVOY_NOTIFICATIONS' AND lane = 'dispatch'")
-	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
+	public := store.Query(t, telemetrytest.Admin, "SELECT count(), toString(max(written_at)) FROM (SELECT written_at FROM events.dispatch_events WHERE project_key = 'PB' AND event_id NOT IN (9103, 9104) UNION ALL SELECT written_at FROM events.dispatch_records WHERE project_key = 'PB')")
 	if freshness != public || strings.HasPrefix(freshness, "0\t") {
-		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows alone, %q", freshness, public)
+		t.Errorf("events.bus_freshness gives the dispatch lane %q (rows, newest written_at), want PB's rows that legion_reader may see alone, %q", freshness, public)
 	}
 	if later := store.Query(t, telemetrytest.Admin, "SELECT (SELECT max(written_at) FROM events.dispatch_events WHERE project_key = 'PV') > (SELECT max(written_at) FROM events.dispatch_events WHERE project_key = 'PB')"); later != "1" {
 		t.Fatalf("PV's rows were not written after PB's, so the freshness check cannot tell PV's newest from PB's")
