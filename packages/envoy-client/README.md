@@ -1367,8 +1367,7 @@ build runs the handler with no key when it cannot resolve the caller or the body
 (`keyedWrites`), so an earlier attempt can land unkeyed and lose its answer: this client's retry
 under its key then runs the write again, and a fresh echoed refusal or a `KEY_REUSED` after it
 would read as nothing written. A fleet commit that names `b1c42d1d7d` while a rollout is still
-going does not prove that every replica runs it. Do not roll Dispatch back below that build while
-sessions use this client; fix forward instead.
+going does not prove that every replica runs it.
 
 A non-2xx answer is thrown as `DispatchServiceError`, unless it leaves a write unsettled, is a
 `409 KEY_COMMITTED` (a `DispatchWriteLandedError`, or a `DispatchAnswerMissingError` for a call
