@@ -1,5 +1,14 @@
 package testnatsinprocess
 
-import internal "github.com/sjawhar/envoy/internal/testnats"
+import (
+	"testing"
+
+	internal "github.com/sjawhar/envoy/internal/testnats"
+)
 
 type Cluster = internal.Cluster
+
+func StartCluster(t testing.TB, n int) *Cluster {
+	t.Helper()
+	return internal.StartCluster(t, n)
+}
