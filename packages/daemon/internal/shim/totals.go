@@ -21,6 +21,7 @@ var refusedWaiting = fmt.Sprintf("%d reads already wait for the harness", maxWai
 
 type totals struct {
 	mu              sync.Mutex
+	unavailable     bool
 	counts          map[string]uint64
 	outsideForm     uint64
 	overflowed      bool
@@ -79,7 +80,7 @@ func (t *totals) call(raw json.RawMessage) {
 func (t *totals) askReady() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.readyID != "" {
+	if t.unavailable || t.readyID != "" {
 		return ""
 	}
 	t.readyID = ownPrefix + "ready-" + rand.Text()
@@ -100,6 +101,8 @@ func (t *totals) ask(readID string) (stateID, refusal string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
+	case t.unavailable:
+		return "", "model call totals are unavailable for Codex"
 	case t.exited:
 		return "", shimwire.ModelTotalsExited
 	case len(t.pending) >= maxWaitingReads:

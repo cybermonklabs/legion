@@ -73,7 +73,7 @@ func allowsImport(path string) bool {
 	case "contracts", "ciphertoken", "cipherclient",
 		"buildversion", "nettimeout", "metrics", "pglisten", "pgmigrate", "redact", "fold",
 		"oidc", "principal", "redirects", "weborigin", "githubappjwt", "googleidentity", "serverwait",
-		"legionclaim", "ratelimit", "logging",
+		"legionclaim", "ratelimit", "logging", "statetoken", "githubrepo",
 		"testwait", "testcleanup", "logtest", "testpg/testdb", "explaintest",
 		"githubtest", "testnats", "eventstoreimage/helper":
 		return true

@@ -67,7 +67,6 @@ type bootConfig struct {
 	TestHooksEnabled              bool
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool
-	CursorFillBatchSize           int
 	SettleDelay                   time.Duration
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
@@ -99,10 +98,7 @@ type bootConfig struct {
 	HNSWFreezeInterval            time.Duration
 	ProcessHeartbeat              time.Duration
 	SearchFillReadTimeout         time.Duration
-	CoverageFillTimeout           time.Duration
-	CoverageFillBackoff           time.Duration
 	CoverageStatementTimeout      time.Duration
-	CoverageFillFailures          int
 	SearchFillLockTimeout         time.Duration
 	BootRepairRetry               time.Duration
 	SearchFillStandbyRetry        time.Duration
@@ -115,6 +111,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool
@@ -138,6 +135,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -168,6 +166,8 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	IssueStreamBound          time.Duration
+	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

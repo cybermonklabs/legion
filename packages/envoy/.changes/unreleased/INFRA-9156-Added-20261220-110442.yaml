@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    `agentloop.Call` makes one model call and runs no tool: the request offers tools as `ToolSpec`s and sets the tool choice (auto, none, required or one tool), and every tool call of the reply comes back in the step unrun, for a caller that runs the tools and keeps the conversation itself. The result holds the reply's blocks, the provider's own output items (the output items on openai-responses, the content blocks on anthropic-messages and azure-anthropic, each the provider's JSON with its deltas put in), the usage, the finish reason and the provider's raw stop reason, the model that served the call, and a fault with its detail, status and named wait. A stream that breaks in the middle of the reply is a provider fault that carries no part of the reply. `Run` is unchanged.
+time: 2026-12-20T11:04:42Z
+custom:
+    Issue: INFRA-9156

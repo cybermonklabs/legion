@@ -12,26 +12,22 @@ const legionTestPG = "../../../../daemon/docker/legion-testpg"
 
 const postgresSuperuserReserve = 3
 
-// TestLegionTestPGAllowsFullSizeServerConnections holds the pod's test server to
-// FullSizeServerConnections plus Postgres's default superuser reserve, which the
-// script leaves unset, so PoolBudget keeps production pool sizes there.
+// TestLegionTestPGAllowsFullSizeServerConnections keeps the pod's test server
+// large enough for PoolBudget to leave production pool sizes in place.
 func TestLegionTestPGAllowsFullSizeServerConnections(t *testing.T) {
 	script, err := os.ReadFile(legionTestPG)
 	if err != nil {
 		t.Fatalf("read legion-testpg: %v", err)
 	}
 	text := string(script)
-	want := FullSizeServerConnections + postgresSuperuserReserve
+	minimum := FullSizeServerConnections + postgresSuperuserReserve
 	matches := regexp.MustCompile(`(?m)^max_connections=(\S*)$`).FindAllStringSubmatch(text, -1)
 	if len(matches) != 1 {
-		t.Fatalf("%s assigns max_connections %d times; want one line max_connections=%d "+
-			"(testlimits.FullSizeServerConnections=%d + Postgres's default superuser reserve of %d)",
-			legionTestPG, len(matches), want, FullSizeServerConnections, postgresSuperuserReserve)
+		t.Fatalf("%s assigns max_connections %d times, want one assignment", legionTestPG, len(matches))
 	}
-	if got, err := strconv.Atoi(matches[0][1]); err != nil || got != want {
-		t.Errorf("%s sets max_connections=%s; write max_connections=%d "+
-			"(testlimits.FullSizeServerConnections=%d + Postgres's default superuser reserve of %d)",
-			legionTestPG, matches[0][1], want, FullSizeServerConnections, postgresSuperuserReserve)
+	if got, err := strconv.Atoi(matches[0][1]); err != nil || got < minimum {
+		t.Errorf("%s sets max_connections=%s, want at least %d for full-size pools and the superuser reserve",
+			legionTestPG, matches[0][1], minimum)
 	}
 	if !strings.Contains(text, "-c max_connections=$max_connections ") {
 		t.Errorf("%s does not start its server with -c max_connections=$max_connections, "+

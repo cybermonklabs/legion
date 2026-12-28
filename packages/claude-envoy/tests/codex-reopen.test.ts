@@ -9,8 +9,8 @@ import {
   CODEX_QUEUED,
   codexSession as codexSessionFor,
   count,
-  PROCESS_WAIT_MS,
   ROW_TIMEOUT_MS,
+  serverExit,
   startReopenServer,
 } from "./reopen-server"
 import { rowReleases } from "./row-release"
@@ -142,10 +142,7 @@ test(
     )
     expect(run.sessions).toEqual([])
     server.kill("SIGTERM")
-    const exited = await Promise.race([
-      server.exited,
-      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-    ])
+    const exited = await serverExit(run, "the server's exit after SIGTERM")
     expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
     await run.stderrEnded
     expect(stderr()).not.toContain("Codex Envoy channel server failed")
@@ -176,11 +173,8 @@ test(
       state,
     )
     server.kill("SIGTERM")
-    const exited = await Promise.race([
-      server.exited,
-      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-    ])
-    if (exited !== "still running") await run.stderrEnded
+    const exited = await serverExit(run, "the server's exit after SIGTERM")
+    await run.stderrEnded
     expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
     expect(stderr()).not.toContain("Codex Envoy channel server failed")
     expect(run.sessions).toEqual([])
@@ -218,10 +212,7 @@ test(
     server.kill("SIGTERM")
     await waitFor(async () => (await entries()).length === 0, "the stop to have run", state)
     held.resolve()
-    const exited = await Promise.race([
-      server.exited,
-      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-    ])
+    const exited = await serverExit(run, "the server's exit after SIGTERM")
     expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
     const relay = deliverSubject(SESSION)
     expect(

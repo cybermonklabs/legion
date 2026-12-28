@@ -25,6 +25,12 @@
     "kind": {
       "type": "string"
     },
+    "question_document": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "relations": {
       "items": {
         "type": "string"

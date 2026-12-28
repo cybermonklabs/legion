@@ -317,9 +317,6 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if err := lockReadinessPolicyShared(ctx, tx, repo.full); err != nil {
 		return false, err
 	}
-	if err := lockReadinessPull(ctx, tx, repo.full, p.Number); err != nil {
-		return false, err
-	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
 	if err != nil {
 		return false, err

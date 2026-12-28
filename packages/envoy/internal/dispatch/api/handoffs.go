@@ -39,13 +39,8 @@ type createHandoffInput struct {
 }
 
 func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	phase := r.PathValue("phase")
@@ -114,10 +109,6 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 }
 
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
-	author, err := json.Marshal(actor)
-	if err != nil {
-		return model.HandoffSummary{}, err
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -126,17 +117,11 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.requireOpenOwner(ctx, tx, issueOwner(issueKey)); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	handoff, err := scanHandoff(tx.QueryRow(ctx, `
-		insert into handoffs (issue_key, phase, version, body, author, step_session)
-		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
-		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
+	handoff, err := insertHandoff(ctx, tx, issueKey, phase, body, actor, stepSession)
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(issueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
-		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
-	}))
+	event, err := s.appendEvent(ctx, tx, handoffRecordedEvent(handoff, actor, body))
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
@@ -147,10 +132,25 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	return handoff, nil
 }
 
-func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func handoffRecordedEvent(handoff model.HandoffSummary, actor model.Actor, body string) model.Event {
+	return issueOwner(handoff.IssueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
+		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
+	})
+}
+
+func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+	author, err := json.Marshal(actor)
+	if err != nil {
+		return model.HandoffSummary{}, err
 	}
+	return scanHandoff(tx.QueryRow(ctx, `
+		insert into handoffs (issue_key, phase, version, body, author, step_session)
+		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
+		from handoffs where issue_key = $1::text and phase = $2::text
+		returning `+handoffColumns, issueKey, phase, body, author, stepSession))
+}
+
+func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
@@ -172,9 +172,6 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	issueKey, phase := r.PathValue("key"), r.PathValue("phase")
 	if !handoffPhasePattern.MatchString(phase) {
 		writeHandoffPhaseError(w, r, phase)
@@ -190,9 +187,6 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if !requireUUIDPath(w, r, "handoff", apicode.HandoffIDInput) {
 		return
 	}

@@ -37,6 +37,12 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 	return person, nil
 }
 
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
+}
+
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+
 func askSearchTextOf(ask string) string {
 	return ask + `.question || ' ' || ask_search_suffix(` + ask + `.options, ` + asks.NodeAnswerJSONOf(ask) + `)`
 }
