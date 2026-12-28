@@ -474,6 +474,10 @@ var writerRows = []writerRow{
 		return rig.st.RetireMergeForwardAtBoot(ctx, testpg.Project)
 	}),
 	{name: "boot: the reads owed after a GitHub consumer gap (connect)", prepare: connectPastAGitHubConsumerGap},
+	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
+		rig.runner.expediteReleaseHeldStarts(ctx)
+		return nil
+	}),
 	onBarrierRig("boot: OpenUncountedRuns", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.openUncountedRuns(ctx)
 	}),
