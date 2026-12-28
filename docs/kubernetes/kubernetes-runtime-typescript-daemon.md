@@ -186,7 +186,10 @@ Such a claim on Oh My Pi is resumed by its id, and never started as a fresh agen
 A claim on Claude Code forgets such a session instead, because no runtime looks a Claude Code transcript up by its id.
 The tmux runtime resumes the newest file named `*_<id>.jsonl` one folder below the pane's sessions directory.
 Under Kubernetes the daemon names the id to the role's launcher (`resumeSession` in the start frame).
-The launcher reads the newest row of the table whose path ends in `_<id>.jsonl`, and starts Oh My Pi with `--resume=<that row's path>`, which also resumes a session whose recorded directory no longer exists.
+The launcher reads the newest row whose session header names the id: one that `omp_session_files_ids` names under the id, or, where that table is missing or leads to no such row, one whose path ends in `_<id>.jsonl`.
+It reads the header of each from its first bytes, so a file that holds another session is passed over.
+Where the table is there and only the name finds the session, the launcher logs a warning with the id and the file.
+It starts Oh My Pi with `--resume=<that row's path>`, which also resumes a session whose recorded directory no longer exists.
 A table that holds no such row is that session gone, and the claim forgets it and starts the fresh agent above in the same try.
 Where the session is found, the claim records its file again at the agent's registration.
 The daemon names an id only to a launcher whose hello said `resumesBySession`.
