@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,8 +52,25 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	schedule.retry = 100 * time.Millisecond
 	schedule.rounds = 1
 	settler := newCheckStatesSettler(served.deps, leases, schedule, checkStatesHooks{})
-	listener.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	eventsOfK3 := func(events []checkStatesEvent) []checkStatesEvent {
+		return slices.DeleteFunc(eventsOfCheck(events, "k3", eachHeadH1), func(event checkStatesEvent) bool {
+			return event.Issue != rig.issue || event.Payload.Repo != ciJobRepository
+		})
+	}
+	listener.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	// The reader behind the hold must still need to fetch MaxAge for the first time.
+	settler.ciRecords = listener.reader
+	before := eventsOfK3(settleOwedBy(t, rig.database, settler))
+	settler.ciRecords = records
+	wantEvents(t, "the first completed CI run", before, stateWant{"k3", eachHeadH1, "no", "fail"})
+	prior := before[0]
+	if !slices.Equal(prior.Payload.Results, []string{"ci-run:901"}) {
+		t.Fatalf("the first completed CI run published results %v, want ci-run:901", prior.Payload.Results)
+	}
+	listener.webhook(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, checkStatesJob, 902, "completed", "success",
+		ciTime(t, ciRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
+	rig.owe(t, rig.issue)
 
 	after := lastEventID(t, rig.database)
 	held := hold.Hold("$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket)
@@ -70,22 +88,37 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if !outcome[0] || outcome[1] {
 		t.Fatalf("the settle whose MaxAge read the drop lost answered ran, failed, owed = %v, want a settle that ran and did not fail", outcome)
 	}
-	wantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1),
-		stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
 	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
 	wantRetryDuring(t, marksHeld(t, rig.database, rig.issue), began, ended, schedule.retry)
+	wantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfK3(checkStateEventsAfter(t, rig.database, after)))
+	var state, reason string
+	var seq int64
+	var refs []string
+	err = rig.database.Pool.QueryRow(t.Context(), `
+		select s.state, s.reason, s.event_seq, e.payload->'results'
+		from check_states s
+		join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = 'check.state_changed'
+		where s.issue_key = $1 and s.repo = $2 and s.head_sha = $3 and s.check_block_id = 'k3'`,
+		rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &reason, &seq, &refs)
+	if err != nil || state != prior.state() || reason != prior.Payload.Reason || seq != prior.Seq || !slices.Equal(refs, prior.Payload.Results) {
+		t.Fatalf("after the lost read, k3 at H1 is %s/%s at event %d with results %v (%v), want %s/%s at event %d with results %v",
+			state, reason, seq, refs, err, prior.state(), prior.Payload.Reason, prior.Seq, prior.Payload.Results)
+	}
 	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 		return conn.Status().String(), conn.IsConnected()
 	})
 
 	retried := lastEventID(t, rig.database)
 	runCheckStatesLoop(t, settler.run, make(chan struct{}))
-	testwait.Until(t, "the settler's loop to settle the retry mark and publish k3 at H1 yes", func() ([]string, bool) {
-		events := eventsOfCheck(checkStateEventsAfter(t, rig.database, retried), "k3", eachHeadH1)
-		return eventLines(events), len(events) == 1 && events[0].state() == "yes"
+	recovered := testwait.Until(t, "the settler's loop to settle the retry mark and publish k3 at H1 yes", func() ([]checkStatesEvent, bool) {
+		events := eventsOfK3(checkStateEventsAfter(t, rig.database, retried))
+		return events, len(events) == 1 && events[0].state() == "yes"
 	})
+	if refs := recovered[0].Payload.Results; !slices.Equal(refs, []string{"ci-run:902"}) {
+		t.Fatalf("the recovered CI read published results %v, want ci-run:902", refs)
+	}
 	for _, mark := range marksHeld(t, rig.database, rig.issue) {
 		if mark.failures != 0 {
 			t.Fatalf("the settle of the retry mark left the mark %+v, which counts a failed read, want none", mark)
