@@ -108,7 +108,6 @@
 ["TestAPublishToALapsedClaimIsKeptAndTheClaimStands"]	270
 ["TestAPublishToAnUnheldRoleIsKeptAndAnsweredWithItsReason"]	270
 ["TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing"]	270
-["TestAPublishWhoseKeepFailedIsAnsweredAsAtMain"]	270
 ["TestAPublishWithASourceSessionToARoleWithNoLiveHolderIsStillKept"]	270
 ["TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing"]	270
 ["TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered"]	270
