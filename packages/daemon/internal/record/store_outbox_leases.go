@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -230,13 +231,19 @@ func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTok
 	return nil
 }
 
+const releaseHoldForm = "outbox row %s: %s"
+
+func ReleaseHoldText(row int64, held string) string {
+	return fmt.Sprintf(releaseHoldForm, strconv.FormatInt(row, 10), held)
+}
+
 func (s *Postgres) ExpediteReleaseHeldStarts(ctx context.Context, tx pgx.Tx, project, held string, now time.Time) (int64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
 	}
 	tag, err := tx.Exec(ctx, `update outbox set next_at = $3
 		where project = $1 and kind = $4 and payload->>'op' = 'start' and next_at > $3 and last_error ~ $2`,
-		project, "^outbox row [0-9]+: "+regexp.QuoteMeta(held)+"$", now, string(OutboxKindSupervise))
+		project, "^"+fmt.Sprintf(releaseHoldForm, "[0-9]+", regexp.QuoteMeta(held))+"$", now, string(OutboxKindSupervise))
 	if err != nil {
 		return 0, fmt.Errorf("make due the starts the project release held in %s: %w", project, err)
 	}
