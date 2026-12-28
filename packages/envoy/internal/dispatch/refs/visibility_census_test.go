@@ -54,7 +54,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
 		mu       sync.Mutex
 		recorded = map[string]bool{}
@@ -192,7 +192,9 @@ var readsWithoutAViewer = map[string]string{
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether each source a saved short answer read still stands and is of a project its reader may read, " +
+		"through the access clause of each source's kind",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -320,8 +322,8 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
-	who := model.Actor{Kind: "user", ID: "alice"}
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
@@ -347,11 +349,11 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	for _, kind := range nodeKinds {
 		family("kind "+kind, func(recorder *recordingQueryer, record recordCall) {
 			record("TargetNames", "TargetNames of kind "+kind, func() error {
-				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
+				_, err := TargetNames(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 				return err
 			})
 			record("TargetNodes", "TargetNodes of kind "+kind, func() error {
-				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{}, nil)
+				_, err := TargetNodes(ctx, recorder, who, []Target{{Kind: kind, ID: "no-such-node"}}, text.Origins{})
 				return err
 			})
 			record("Node", "Node of kind "+kind, func() error {
@@ -400,7 +402,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 		record("TargetNames", "TargetNames of every kind at once", func() error {
-			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{}, nil)
+			_, err := TargetNames(ctx, recorder, who, everyKind, text.Origins{})
 			return err
 		})
 		record("BlockTexts", "BlockTexts of every kind at once", func() error {
@@ -451,7 +453,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	})
 	family("Closure", func(recorder *recordingQueryer, record recordCall) {
 		record("Closure", "Closure of CORE-1", func() error {
-			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{}, nil)
+			_, err := Closure(ctx, recorder, who, "CORE-1", text.Origins{})
 			return err
 		})
 	})

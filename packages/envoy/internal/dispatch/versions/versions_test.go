@@ -1169,6 +1169,42 @@ func TestReadableTaskRunStartsRepeatSkipsPrefilledText(t *testing.T) {
 	}
 }
 
+func TestATaskRunStartsWriteAfterAVersionWithNoStartsStoresNoneAndReadsNoEarlierVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "SAVE", "SAVE-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	for number := 1; number <= 3; number++ {
+		insertWholeVersion(t, db, document, number, task, 1)
+	}
+	trace := &storetest.StatementRecorder{}
+	traced := storetest.TracedStore(t, db, trace)
+	requireOneVersionRead := func(after string) {
+		t.Helper()
+		var read []string
+		for _, sql := range trace.Statements() {
+			if strings.Contains(sql, "artifact_versions") {
+				read = append(read, sql)
+			}
+		}
+		if len(read) != 1 || strings.Contains(read[0], "artifact_version_text") {
+			t.Fatalf("after %s, %d statements ran on artifact_versions, want only the read of version 3's stored starts, which loads no text: %q", after, len(read), read)
+		}
+	}
+
+	starts, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, []string{"review"}, nil)
+	if err != nil || starts != nil {
+		t.Fatalf("version 4 after version 3, which stores no starts, answers %v and %v, want no starts", starts, err)
+	}
+	requireOneVersionRead("version 4")
+
+	if empty, err := versions.TaskRunStartsForWrite(ctx, traced.Pool, document, 4, nil, nil); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("version 4 with no plan task answers %v and %v, want an empty map", empty, err)
+	}
+	requireOneVersionRead("version 4 with no plan task")
+}
+
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1294,57 +1330,21 @@ func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {
 	const task = ":::plan_task{#review}\nReview the change.\n:::\n"
 	for index, test := range []struct {
 		name    string
-		history []string
 		numbers []int
 		fileAt  int
-		pending map[string]int
+		pending *map[string]int
 		want    map[string]int
 	}{
-		{
-			name:    "legacy continuity",
-			history: []string{task, task, task}, numbers: []int{1, 2, 3},
-			want: map[string]int{"review": 1},
-		},
-		{
-			name:    "missing predecessor",
-			history: []string{task}, numbers: []int{1},
-			want: map[string]int{"review": 4},
-		},
-		{
-			name:    "gap in legacy history",
-			history: []string{task, task}, numbers: []int{1, 3},
-			want: map[string]int{"review": 3},
-		},
-		{
-			name:    "unreadable predecessor",
-			history: []string{task, task, ":::unknown\n\n" + task}, numbers: []int{1, 2, 3},
-			want: map[string]int{"review": 4},
-		},
-		{
-			name:    "retyped predecessor",
-			history: []string{task, task, ":::requirement{#review}\nA requirement.\n:::\n"}, numbers: []int{1, 2, 3},
-			want: map[string]int{"review": 4},
-		},
-		{
-			name:    "known empty pending map",
-			history: []string{task, task, task}, numbers: []int{1, 2, 3},
-			pending: map[string]int{}, want: map[string]int{"review": 4},
-		},
-		{
-			name:    "pending continuity",
-			history: []string{"No task.\n"}, numbers: []int{1},
-			pending: map[string]int{"review": 2}, want: map[string]int{"review": 2},
-		},
-		{
-			name:    "file predecessor",
-			history: []string{task, task}, numbers: []int{1, 2}, fileAt: 3,
-			want: map[string]int{"review": 4},
-		},
+		{name: "missing predecessor", numbers: []int{1}, want: map[string]int{"review": 4}},
+		{name: "file predecessor", numbers: []int{1, 2}, fileAt: 3, want: map[string]int{"review": 4}},
+		{name: "queued predecessor with no task", numbers: []int{1, 2}, pending: &map[string]int{}, want: map[string]int{"review": 4}},
+		{name: "queued predecessor with the task", numbers: []int{1, 2}, pending: &map[string]int{"review": 2}, want: map[string]int{"review": 2}},
+		{name: "queued predecessor that stores no starts", numbers: []int{1, 2}, pending: new(map[string]int)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := seedDocument(t, db, "RUN", "RUN-1", 1, fmt.Sprintf("plan-%d", index))
-			for i, markdown := range test.history {
-				insertWholeVersion(t, db, document, test.numbers[i], markdown, 1)
+			for _, number := range test.numbers {
+				insertWholeVersion(t, db, document, number, task, 1)
 			}
 			if test.fileAt != 0 {
 				if _, err := db.Pool.Exec(ctx, `
@@ -1354,13 +1354,12 @@ func TestPreparedTaskRunsPreserveStoredHistoryBoundaries(t *testing.T) {
 					t.Fatalf("insert file predecessor %d: %v", test.fileAt, err)
 				}
 			}
-			previous, err := versions.PreviousTaskRunStarts(ctx, db.Pool, document, 4, []string{"review"}, test.pending)
+			got, err := versions.TaskRunStartsForWrite(ctx, db.Pool, document, 4, []string{"review"}, test.pending)
 			if err != nil {
-				t.Fatalf("prepare the previous task runs: %v", err)
+				t.Fatalf("read the task run starts of version 4: %v", err)
 			}
-			got := versions.TaskRunStartsForWrite(4, []string{"review"}, previous)
-			if !maps.Equal(got, test.want) {
-				t.Errorf("recorded task runs = %v, want %v", got, test.want)
+			if !maps.Equal(got, test.want) || (got == nil) != (test.want == nil) {
+				t.Errorf("version 4 stores the task run starts %#v, want %#v", got, test.want)
 			}
 		})
 	}

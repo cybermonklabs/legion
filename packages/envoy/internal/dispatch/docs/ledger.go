@@ -1170,9 +1170,8 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 }
 
 type versionTaskRuns struct {
-	number   int
-	ids      []string
-	previous map[string]int
+	number int
+	starts map[string]int
 }
 
 type wholeText struct {

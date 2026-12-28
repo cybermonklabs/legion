@@ -2469,16 +2469,16 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 }
 
 func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, ids []string) (versionTaskRuns, error) {
-	runs := versionTaskRuns{ids: ids}
 	if len(ids) == 0 {
-		return runs, nil
+		return versionTaskRuns{starts: map[string]int{}}, nil
 	}
-	var pending map[string]int
+	var runs versionTaskRuns
+	var pending *map[string]int
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if number, numbered := ledger.numbers[artifactID]; numbered {
 			runs.number = number + 1
 			if previous, queued := ledger.latest[artifactID]; queued && previous.Number == number {
-				pending = previous.taskRunStarts
+				pending = &previous.taskRunStarts
 			}
 		}
 	}
@@ -2489,11 +2489,11 @@ func prepareVersionTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, i
 		}
 		runs.number = previous + 1
 	}
-	previous, err := versions.PreviousTaskRunStarts(ctx, tx, artifactID, runs.number, ids, pending)
+	starts, err := versions.TaskRunStartsForWrite(ctx, tx, artifactID, runs.number, ids, pending)
 	if err != nil {
 		return versionTaskRuns{}, fmt.Errorf("read task run starts for document %s version %d: %w", artifactID, runs.number, err)
 	}
-	runs.previous = previous
+	runs.starts = starts
 	return runs, nil
 }
 
@@ -2511,9 +2511,8 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if runs.number != 0 && runs.number != number {
 		return model.Version{}, fmt.Errorf("queue document %s version %d: task runs were prepared for version %d", artifactID, number, runs.number)
 	}
-	starts := versions.TaskRunStartsForWrite(number, runs.ids, runs.previous)
 	ledger := queueFor(ctx, tx)
-	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, starts)
+	version, insert, err := versionInsert(artifactID, markdown, authors, number, createdAt, named, summary, cursor, stamp, schemaVersion, runs.starts)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -2523,7 +2522,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	if ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
-			schemaVersion: schemaVersion, taskRunStarts: starts,
+			schemaVersion: schemaVersion, taskRunStarts: runs.starts,
 		})
 	}
 	return version, nil

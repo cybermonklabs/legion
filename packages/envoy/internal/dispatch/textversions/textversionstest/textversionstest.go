@@ -248,11 +248,10 @@ func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdow
 	if err != nil {
 		t.Fatalf("read plan tasks for version %d of %s's primary document: %v", number, issue.Key, err)
 	}
-	previous, err := versions.PreviousTaskRunStarts(t.Context(), tx, issue.Artifact, number, ids, nil)
+	starts, err := versions.TaskRunStartsForWrite(t.Context(), tx, issue.Artifact, number, ids, nil)
 	if err != nil {
 		t.Fatalf("read task run starts for version %d of %s's primary document: %v", number, issue.Key, err)
 	}
-	starts := versions.TaskRunStartsForWrite(number, ids, previous)
 	statement, args, err := versions.Insert(versions.InsertParams{
 		Columns:       `artifact_id, number, authors`,
 		Values:        `$1::uuid, $2, '[]'`,

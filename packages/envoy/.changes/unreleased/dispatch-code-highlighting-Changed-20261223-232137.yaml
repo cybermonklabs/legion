@@ -1,5 +1,0 @@
-kind: Changed
-body: Dispatch downloads the WebAssembly highlighter only for C++, Go, or Markdown code blocks that need its grammar support.
-time: 2026-12-23T23:21:37Z
-custom:
-  Issue: INFRA-5939

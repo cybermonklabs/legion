@@ -57,8 +57,8 @@ body: |-
   Current reference reads retain their container context while a rebuild is pending.
   Document-owned reasoning branches resume their emitted cursors through the same visible-owner
   rules as the forward tree walk, without exposing descendants of hidden or removed owners.
-  Document creation and upload preserve task-run start metadata without reparsing the written
-  Markdown after the write returns its tree, including legacy predecessors and queued versions.
+  Document creation and upload store a version's task run starts from the tree they wrote, without
+  parsing the written Markdown again, also after a version that the same write queued.
 time: 2026-12-25T14:00:00Z
 custom:
   Issue: INFRA-7366

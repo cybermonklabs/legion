@@ -87,11 +87,11 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 		name     string
 		issue    string
 		replaced string
-		legacy   bool
+		noStarts bool
 	}{
 		{name: "a creation", issue: "TASKS-1"},
 		{name: "an upload", issue: "TASKS-2", replaced: "The spec, before the upload.\n"},
-		{name: "an upload over legacy task history", issue: "TASKS-3", replaced: "An earlier draft.\n\n" + taskCountWritten, legacy: true},
+		{name: "an upload over a version that stores no task run starts", issue: "TASKS-3", replaced: "An earlier draft.\n\n" + taskCountWritten, noStarts: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			artifactID := taskCountDocument(t, database, test.issue, index+1)
@@ -103,11 +103,11 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 				}); err != nil {
 					t.Fatalf("write the text the upload replaces: %v", err)
 				}
-				if test.legacy {
+				if test.noStarts {
 					if _, err := database.Pool.Exec(context.Background(), `
 						delete from artifact_version_forms f using artifact_versions v
 						where v.artifact_id = $1 and f.version_id = v.id`, artifactID); err != nil {
-						t.Fatalf("leave the predecessor's task runs available only in its text: %v", err)
+						t.Fatalf("remove the predecessor's task run starts: %v", err)
 					}
 				}
 			}
@@ -146,12 +146,11 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 				t.Errorf("issue %s counts %d/%d at version %d, want %d/%d at version %d, the count of the tree the write stored",
 					test.issue, done, total, version, want.Done, want.Total, written.Version.Number)
 			}
-			start := written.Version.Number
-			if test.legacy {
-				start = 1
+			starts := map[string]int{"parse-probe": written.Version.Number, "nested-probe": written.Version.Number}
+			if test.noStarts {
+				starts = nil
 			}
-			requireTaskCountRunStarts(t, database, artifactID, written.Version.Number,
-				map[string]int{"parse-probe": start, "nested-probe": start})
+			requireTaskCountRunStarts(t, database, artifactID, written.Version.Number, starts)
 		})
 	}
 }
@@ -165,8 +164,8 @@ func requireTaskCountRunStarts(t *testing.T, database *store.Store, artifactID s
 		where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&got); err != nil {
 		t.Fatalf("read version %d's task run starts: %v", number, err)
 	}
-	if got == nil || !maps.Equal(got, want) {
-		t.Errorf("version %d's task run starts = %v, want %v", number, got, want)
+	if (got == nil) != (want == nil) || !maps.Equal(got, want) {
+		t.Errorf("version %d's task run starts = %#v, want %#v", number, got, want)
 	}
 }
 
