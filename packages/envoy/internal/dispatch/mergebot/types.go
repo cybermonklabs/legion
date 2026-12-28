@@ -412,6 +412,7 @@ type StagingLeft struct {
 	IssueKey     string
 	Reason       string
 	Run          int64
+	BuildPush    int
 	Test         string
 	Log          string
 	Detail       string
