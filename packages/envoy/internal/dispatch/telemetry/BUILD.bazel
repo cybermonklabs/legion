@@ -231,9 +231,6 @@ CONTAINER_PARTS = {
         "TestTheMigrationsApplyBeforeTheCIStreamExists",
         "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
     ],
-    "telemetry_containers_github_use_minute_in_parts_test": [
-        "TestGithubUseViewsReadAMinuteInParts",
-    ],
     "telemetry_containers_github_use_unclosed_process_test": [
         "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
     ],
@@ -245,6 +242,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_rate_contract_test": [
         "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestGithubUseViewsReadAMinuteInParts",
         "TestOneRecordPart2",
         "TestOneRecordPart3",
         "TestOneRecordPart4",
@@ -541,7 +539,6 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_anchor_window_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_copied_message_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_github_use_minute_in_parts_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_one_hold_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_private_rows_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_use_private_stops_test": _MIGRATED_CLICKHOUSE,
