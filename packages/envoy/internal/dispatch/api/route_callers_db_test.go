@@ -71,6 +71,8 @@ var callersOutsideTheProject = []string{"account-entry", "daemon-other", "outsid
 
 var callersUnderAToken = []string{"personal-noscope", "personal-person", "personal-person-approve", "personal-person-login", "shared"}
 
+var callerDeliveryAccepts = []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state"}
+
 var refusedLimitedMember = []callerOutcome{{status: http.StatusForbidden, code: apicode.RestrictedMember}}
 
 var callerRowSecurityChanges = []struct {
@@ -117,11 +119,11 @@ var callerRowSecurityChanges = []struct {
 	{decision: decisionSessionProject, callers: []string{"session-other"}, mounts: []string{"POST /api/v2/agents/{session_id}/messages"},
 		answered: []callerOutcome{{status: http.StatusCreated}},
 		answers:  callerOutcome{status: http.StatusForbidden, code: apicode.SessionProjectHidden, keyed: true}},
-	{decision: decisionSessionProject, callers: callersUnderAToken, mounts: []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept"},
+	{decision: decisionSessionProject, callers: callersUnderAToken, mounts: callerDeliveryAccepts,
 		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.MessageNotFound}},
 		answers:  callerOutcome{status: http.StatusOK, keyed: true}},
 	{decision: decisionSessionProject, callers: []string{"daemon", "job", "session-other"},
-		mounts:   []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept"},
+		mounts:   callerDeliveryAccepts,
 		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.MessageNotFound}},
 		answers:  callerOutcome{status: http.StatusForbidden, code: apicode.ActorSessionMismatch, keyed: true}},
 	{decision: decisionHiddenSession, callers: []string{"cookie", "iap", "outsider"},

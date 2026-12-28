@@ -3,13 +3,15 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestGoingRunPolicyDenialAnswersLikeAMissingRun(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
+	storetest.TurnRowSecurityOn(t, database)
 	id := startCommandBarRun(t, handler, "alice")
 	seedExec(t, database, "deny only the terminal update", `
-		alter table going_runs enable row level security;
 		create policy going_denial_control on going_runs as restrictive to dispatch_app
 		using (true) with check (state <> 'stopped')`)
 	missing := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+missingResult+"/state",
