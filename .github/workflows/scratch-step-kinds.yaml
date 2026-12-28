@@ -43,7 +43,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/bazel-remote-bin"
           "$RUNNER_TEMP/bazel-remote-bin" --dir="$RUNNER_TEMP/bazel-remote" --max_size=10 --storage_mode=zstd \
             --grpc_address=127.0.0.1:9092 --http_address=127.0.0.1:9093 --num_uploaders=0 \
-            --disable_http_ac_validation --access_log_level=none \
+            --access_log_level=none \
             --s3.auth_method=access_key --s3.region=auto --s3.bucket="$LEGION_CACHE_R2_BUCKET" \
             --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" > "$RUNNER_TEMP/bazel-remote.log" 2>&1 &
           for _ in $(seq 100); do

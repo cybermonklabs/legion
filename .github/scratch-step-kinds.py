@@ -96,4 +96,5 @@ for trace in sorted(source.glob("*/cache-access.jsonl")):
             row["stored"] = keys[row["key"]]
             found += "seconds" in row
             print(json.dumps(row, separators=(",", ":")), file=output)
+    assert found, "no stored result could be read"
     print(trace.parent.name, len(keys), "steps,", found, "with their time", flush=True)
