@@ -1,4 +1,4 @@
-import type { DebugEvents, Events } from "nats";
+import type { Status } from "@nats-io/nats-core";
 import type { RelayHeaders } from "./relay-frame";
 
 export interface InboundMessage {
@@ -13,7 +13,7 @@ export interface InboundSubscription extends AsyncIterable<InboundMessage> {
 }
 
 export interface InboundStatus {
-  readonly type: `${Events}` | `${DebugEvents}`;
+  readonly type: Status["type"];
 }
 
 export interface InboundConnection {
