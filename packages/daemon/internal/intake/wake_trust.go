@@ -162,7 +162,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		return nil, fmt.Errorf("open the project wake durable: %w", err)
 	}
 	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
-		progress: newConsumerProgress(name, c.spec.Clock.Now())}
+		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
 	c.projectWake.Store(p)
 	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
 	return p, nil
