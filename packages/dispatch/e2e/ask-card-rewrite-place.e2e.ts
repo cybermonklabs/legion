@@ -22,7 +22,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { indexedBlockAsk } from "./editor";
-import { setModelRules } from "./fake-model-helpers";
+import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -924,6 +924,50 @@ test("the original wording toggle interrupts a decision block hand-back", async 
   }
 });
 
+// SLOW(>=2s): the second press uses a separate stream before the first hand-back ends.
+test("a second accepted Rewrite draws only the second run's draft", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedBlock();
+  const second = "The second audit now checks each row in the ledger.";
+  const first = await longerDescription(seeded.askId);
+  const next = first.replace(MARKER, second);
+  const split = next.indexOf(second);
+  expect(split).toBeGreaterThan(0);
+  const rule = rewriteRule(next);
+  await setModelRules([rewriteRule(first, { chunkMs: 50 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    let streams = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/rewrites/stream`) streams++;
+    });
+    const opened = await openPlace(page, "document page", seeded);
+    await placeBeforePress(page, opened, "document page");
+    await startSampler(page, opened, seeded.askId);
+    await pressRewrite(page, seeded.askId);
+    const slot = opened.frame.locator("[data-dispatch-ask-question]");
+    await expect(slot).toContainText(MARKER);
+    await setModelRules([{ ...rule, reply: { ...rule.reply, pauseAfter: split + second.length } }]);
+    await expect(badgeOf(opened.frame)).toHaveText("Rewritten", { timeout: 30_000 });
+    await expect(opened.frame).toHaveAttribute("data-ask-original", "");
+    await pressRewrite(page, seeded.askId);
+    await expect(slot).toContainText(second);
+    await expect(slot).not.toContainText(MARKER);
+    expect(streams).toBe(2);
+    expect(await releaseModelCalls()).toBe(1);
+    await expect(opened.question).toBeVisible();
+    await expect(opened.question).toContainText(second);
+    expect((await getArtifactText(seeded.artifactId)).markdown).toContain(second);
+    await test.info().attach("two-rewrite-frames", {
+      body: JSON.stringify({ streams, samples: await samplesOf(page) }),
+      contentType: "application/json",
+    });
+  } finally {
+    await resetFakeModel();
+    await alice.close();
+  }
+});
 // SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
 test("a card with no Rewrite draws its question once and never moves", async ({ browser }) => {
   await seedProject();
