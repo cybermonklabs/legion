@@ -23,9 +23,9 @@ import (
 )
 
 // Effects counts what the fixture did: the Jobs it created, the IAM tokens it minted, the hold
-// reads its route admitted and the Jobs it deleted. LayoutReads and HubPodReads count the requests
-// a census has no use for, each answered 404: a ConfigMap or a pod of the hub's namespace.
-type Effects struct{ Jobs, Mints, HoldReads, Deletes, LayoutReads, HubPodReads int }
+// reads its route admitted and the Jobs it deleted. ConfigMapReads and HubPodReads count the requests
+// a census has no use for, each answered 404: a ConfigMap of any namespace, or a pod of the hub's.
+type Effects struct{ Jobs, Mints, HoldReads, Deletes, ConfigMapReads, HubPodReads int }
 type Request struct {
 	Method, Path string
 	Status       int
@@ -230,8 +230,8 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && podPath && logPath && !strings.Contains(podName, "/"):
 		f.podLog(w, r, podName)
 	default:
-		if strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/hub/configmaps") {
-			f.effects.LayoutReads++
+		if strings.Contains(r.URL.Path, "/configmaps") {
+			f.effects.ConfigMapReads++
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/namespaces/hub/pods") {
 			f.effects.HubPodReads++
