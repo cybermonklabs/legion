@@ -85,6 +85,11 @@ A by-hand sh_binary owns the untagged binary its data holds too. Each public ent
 as its binary's package, race, build and sources with the effective arguments it passes. A shell
 service test holds no inner Go test, so it is no target here either.
 
+Two kinds of sh_test run several inner tests, and none of the rules above reads either as a target.
+A leg of a Lean model names them in MODELS_DECLARED: check_model_leg holds that to the model
+manifest, and the leg's Go tests to the case cap. A test of cmd/faultbinaries names them in its args:
+check_fault_binaries wants each inner it holds there once.
+
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
 module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
@@ -928,6 +933,12 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
             if name.startswith(GO_TEST_ROOTS) and GO_TEST_KIND.search(f"{rule.kind} rule") and name not in rig}
 
 
+FAULT_BINARIES = "//tools/models/cmd/faultbinaries:faultbinaries"
+FAULT_FLAGS = ["--test2json", "$(rootpath //bazel/go:test2json)", "--import-path", "--run", "--baseline"]
+GO_WRAPPER = "//bazel/go:wrapper.sh"
+MODELS_RUN = ["bash", "tests/models/matrix-leg.sh", "run", "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)"]
+
+
 class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
     tag, build options, sources and servers. opt_in marks a by-hand entry point, and a target
@@ -1004,6 +1015,122 @@ def check_model_inner(label, package, data, held, inners, raw):
                     "for a CI Go test in the model manifest")
 
 
+def model_leg(label, attributes):
+    """The <model>/<leg> that a test runs with the models command, exactly as lean_model_tests
+    (//bazel/lean:defs.bzl) declares it, or None where the test runs anything else."""
+    words, env = target_args(label, strings(attributes, "args")), env_of(attributes)
+    if (strings(attributes, "srcs") == ["//bazel/tools:with-tools.sh"]
+            and env.get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/sh:checkout.sh)"
+            and "MODELS_GO_TEST_BINARY" not in env
+            and words[:-6] in (["--"], ["--", "bash", "bazel/lean/expect-failure.sh"])
+            and words[-6:-2] == MODELS_RUN and words[-1] == "ci"):
+        return words[-2]
+    return None
+
+
+def check_model_leg(label, package, attributes, held, inners):
+    """A Lean model's leg test runs the binaries that MODELS_DECLARED names, and its data holds those of
+    the whole model. So the declaration gives the Go tests that the model's ci legs and planted faults
+    need, and each Go fault with its patch and go_test, as the model manifest does; each inner test in
+    data is one of these, once; and a leg that runs Go tests runs them under the case cap."""
+    env, data = env_of(attributes), strings(attributes, "data")
+
+    def labelled(text):
+        return absolute(LABEL_VARIABLE.fullmatch(text)[1], package)
+
+    selected = model_leg(label, attributes)
+    if selected is None:
+        problems.append(f"{label}: sets MODELS_DECLARED and runs no leg of a model as lean_model_tests does, so "
+                        "what it does with its inner tests cannot be read")
+        return
+    try:
+        declaration = json.loads(env["MODELS_DECLARED"])
+        model, converter = declaration["model"], labelled(declaration["test2json"])
+        binaries = {test: labelled(entry["binary"]) for test, entry in declaration["go_tests"].items()}
+        faults = {fault: (entry["patch"], entry["baseline"]) for fault, entry in declaration["go_faults"].items()}
+        outputs = {fault: labelled(entry["binary"]) for fault, entry in declaration["go_faults"].items()}
+        copies = {fault: [labelled(copy) for copy in entry["files"].values()]
+                  for fault, entry in declaration["go_faults"].items() if entry.get("files")}
+        run = None
+        if "MODELS_LEG_GO_RUN" in env:
+            declared_run = json.loads(env["MODELS_LEG_GO_RUN"])
+            run = (labelled(declared_run["binary"]), declared_run["run"].replace("$$", "$"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        problems.append(f"{label}: its MODELS_DECLARED or MODELS_LEG_GO_RUN cannot be read: each Go test and Go fault "
+                        "needs the label of its binary, and a Go fault its patch and baseline")
+        return
+    try:
+        legs, go_faults, tests = lean_model(model)
+        needed = {test for names in legs.values() for test in names} | {test for _, test in go_faults.values()}
+    except (AttributeError, KeyError, TypeError) as error:
+        problems.append(f"{label}: this check cannot read what the model manifest gives {model} ({type(error).__name__}: {error})")
+        return
+    named, _, leg = selected.partition("/")
+    if named != model or leg not in legs:
+        problems.append(f"{label}: runs {selected}, which is no ci leg that the model manifest gives the Lean model {model}")
+        return
+    if not needed <= tests.keys():
+        problems.append(f"{label}: the model manifest names the Go tests {', '.join(sorted(needed - tests.keys()))} in a ci "
+                        f"leg or a property of {model}, and its go_tests do not hold them")
+        return
+    if binaries.keys() != needed:
+        problems.append(f"{label}: MODELS_DECLARED names the Go tests {', '.join(sorted(binaries)) or 'none'}, and the ci "
+                        f"legs and Go faults of {model} in the model manifest run {', '.join(sorted(needed)) or 'none'}")
+        return
+    if faults != go_faults:
+        wrong = sorted(fault for fault in faults.keys() | go_faults.keys() if faults.get(fault) != go_faults.get(fault))
+        problems.append(f"{label}: MODELS_DECLARED and the model manifest differ in the Go faults {', '.join(wrong)}: "
+                        "each needs the manifest's patch, and as baseline the go_test of the property it violates")
+        return
+    runs = [(output, test) for test, output in binaries.items()]
+    used = set(binaries.values())
+    for fault, output in outputs.items():
+        baseline = faults[fault][1]
+        if fault in copies:
+            if output != binaries[baseline]:
+                problems.append(f"{label}: Go fault {fault} patches only files, so it runs the binary of its go_test")
+        elif output in used:
+            problems.append(f"{label}: MODELS_DECLARED gives Go fault {fault} the output {output}, which another "
+                            "fault or Go test of the model already uses")
+        else:
+            used.add(output)
+            runs.append((output, baseline))
+    if set(held) != used:
+        problems.append(f"{label}: its data and MODELS_DECLARED differ in the inner tests "
+                        f"{', '.join(sorted(set(held) ^ used))}")
+        return
+    others = [converter, *(copy for files in copies.values() for copy in files)]
+    shared = {output for output in others if others.count(output) > 1 or output in used}
+    if shared:
+        problems.append(f"{label}: MODELS_DECLARED gives {', '.join(sorted(shared))} more than one use, and each patched "
+                        "copy belongs to one file of one Go fault")
+    unheld = set(others) - set(data)
+    if unheld:
+        problems.append(f"{label}: MODELS_DECLARED names {', '.join(sorted(unheld))}, which its data does not hold")
+    for output, test in runs:
+        if inners[output].package != tests[test][0]:
+            problems.append(f"{label}: MODELS_DECLARED runs the go_test {test} of {tests[test][0]} in {output}")
+    patterns = "|".join(sorted(tests[test][1] for test in legs[leg]))
+    if {run} != ({(binaries[test], patterns) for test in legs[leg]} or {None}):
+        problems.append(f"{label}: its go_runs differ from the Go tests the model manifest gives its leg")
+    if legs[leg] and ("go-case-cap" not in strings(attributes, "tags") or GO_WRAPPER not in data
+                      or env.get("LEGION_MODELS_GO_EXEC") != f"$(rlocationpath {GO_WRAPPER})"):
+        problems.append(f"{label}: its leg runs Go tests without {GO_WRAPPER} and the tag go-case-cap "
+                        "(model_go_case_cap), so no case of them has a time limit")
+
+
+def check_fault_binaries(label, package, args, held):
+    """A test of cmd/faultbinaries runs one pattern in a baseline and in the binary of each planted
+    fault. Its flags stand first, since it reads none after its first plain word, and --baseline is the
+    last. The words from there on are those binaries, so they name each inner it holds once."""
+    words = target_args(label, args)
+    binaries = [LABEL_VARIABLE.fullmatch(word) for word in words[7:]]
+    if (words[:3] + words[4:7:2] != FAULT_FLAGS or len(binaries) < 2 or not all(binaries)
+            or sorted(absolute(binary[1], package) for binary in binaries) != sorted(held)):
+        problems.append(f"{label}: its args do not name a baseline and then each other inner test it holds once, "
+                        f"after {', '.join(FAULT_FLAGS)} in that order, so the binaries it compares cannot be read")
+
+
 def target_args(label: str, args) -> list:
     """A target's args as Bazel tokenizes them. Quoting Bazel refuses is a problem of the target, and
     its words stand as they are written."""
@@ -1073,11 +1200,17 @@ def go_tests(saved=None, *, graph=None) -> dict:
         elif rule.get("ruleClass") == "sh_test" or label in by_hand:
             env = env_of(attributes)
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
-                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
-    for label, package, args, data, wrapped, model_binary in wrappers:
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY"), attributes))
+    for label, package, args, data, wrapped, model_binary, attributes in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
+        if "MODELS_DECLARED" in env_of(attributes):
+            check_model_leg(label, package, attributes, held, inners)
+            continue
+        if strings(attributes, "srcs") == [FAULT_BINARIES]:
+            check_fault_binaries(label, package, args, held)
+            continue
         if model_binary is not None:
             check_model_inner(label, package, data, held, inners, model_binary)
             continue
@@ -1468,6 +1601,27 @@ def model_go_tests() -> list:
             package = (Path(test["module"]) / test["package"]).as_posix()
             tests.append((model["id"], test["name"], package, test["run"], test["name"] in ci_tests))
     return tests
+
+
+def lean_model(model) -> tuple:
+    """What the model manifest gives a Lean model, the one kind for which the models command reads
+    MODELS_DECLARED: the Go tests of each ci leg, {leg: [go_test]}; the planted faults that a Go test
+    must catch, whose property has a go_test and no theorem, {fault: (patch, go_test)}; and the package
+    and pattern of each Go test, {go_test: (package, run)}."""
+    manifest = json.loads(Path("tests/models/manifest.json").read_text())
+    entry = next((entry for entry in manifest["models"] if entry["id"] == model and entry.get("kind") == "lean"), {})
+    legs = {leg["name"]: leg.get("go_tests", []) for leg in entry.get("depths", {}).get("ci", {}).get("legs", [])}
+    caught = {prop["name"]: prop["go_test"] for prop in entry.get("properties", [])
+              if prop.get("go_test") and not prop.get("theorem")}
+    faults = {fault["name"]: (fault["patch"], caught[fault["violates"]])
+              for fault in entry.get("faults", []) if fault.get("violates") in caught}
+    tests = {test["name"]: ((Path(test["module"]) / test["package"]).as_posix(), test["run"])
+             for test in entry.get("go_tests", [])}
+    texts = [*tests, *faults, *caught.values(), *(test for names in legs.values() for test in names),
+             *(run for _, run in tests.values()), *(patch for patch, _ in faults.values())]
+    if not all(isinstance(text, str) for text in texts):
+        raise TypeError("a name, a run pattern or a patch is no string")
+    return legs, faults, tests
 
 
 def main() -> str | None:
