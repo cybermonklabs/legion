@@ -1,0 +1,31 @@
+# nats-declared-input-rows-unchecked: Declared no longer checks the context-source stream rows and fan-out readers a caller hands it, so it declares a stream row with no subject, a reader of a stream that is neither the presence nor the position bucket's, and a reader whose durable is two tokens.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/first-hold
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/stream-no-subject/containment
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/first-hold
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-other-stream/containment
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/first-hold
+# must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-durable-dotted/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -742,20 +742,6 @@
+ 			return err
+ 		}
+ 	}
+-	for _, source := range in.ContextSourceStreams {
+-		if err := checkContextStream(source); err != nil {
+-			return err
+-		}
+-	}
+-	streams := fanoutReaderStreams()
+-	for _, reader := range in.FanoutReaders {
+-		if !slices.Contains(streams, reader.Stream) {
+-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
+-		}
+-		if err := checkReader(reader); err != nil {
+-			return err
+-		}
+-	}
+ 	for _, live := range in.CatchupLiveSubjects {
+ 		if live == "" {
+ 			return errors.New("natslayout: a catch-up live subject is empty")

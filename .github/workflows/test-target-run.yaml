@@ -95,6 +95,7 @@ jobs:
         with:
           host-go: 'true'
           export-go-env: 'true'
+          restore-repository-cache: 'false'
           require-remote-cache: ${{ inputs.shared_cache }}
           cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
