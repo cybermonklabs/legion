@@ -540,8 +540,8 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 			if tc.stoppedBy == root {
 				rootBy, rootActor = root, tc.actor
 			}
-			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_actor)
-				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'in_progress', 'B', 14, $2, $3)`, root, rootBy, rootActor); err != nil {
+			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_actor, stop_seq)
+				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'in_progress', 'B', 14, $2, $3, case when $2 <> '' then 14 else 0 end)`, root, rootBy, rootActor); err != nil {
 				t.Fatal(err)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: tc.key, Project: "LEGION", Open: true, Labeled: true, Status: tc.status, Revision: 15}
@@ -551,8 +551,9 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 				payload["status_role"] = tc.statusRole
 			}
 			if tc.key == child {
-				if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_actor)
-					values ($1, $2, $2, 'LEGION', 'Child', 'implementing', 1, 'in_progress', 'B', 14, $3, $4)`, child, root, tc.stoppedBy, tc.actor); err != nil {
+				if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_actor, stop_seq)
+					values ($1, $2, $2, 'LEGION', 'Child', 'implementing', 1, 'in_progress', 'B', 14, $3, $4, case when $3 <> '' then 14 else 0 end)`,
+					child, root, tc.stoppedBy, tc.actor); err != nil {
 					t.Fatal(err)
 				}
 				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: root, TaskKey: "default/child"}
