@@ -686,7 +686,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		set last_sync_at = now(), last_error = $3,
 		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
 		    failed_tree_at = case when $5::text is null then null else now() end,
-		    succeeded_at = coalesce(succeeded_at, '-infinity')
+		    succeeded_at = succeeded_at
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild))
 	if err != nil {
