@@ -360,7 +360,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 					roundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
 					roster.end("s1")
 					if kept.expires {
-						served.rosters.ttl = time.Nanosecond
+						expireStoredRoster(t, served)
 					}
 				}
 				snapshot.armed.Store(true)

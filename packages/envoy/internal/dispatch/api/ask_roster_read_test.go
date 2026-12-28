@@ -8,8 +8,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -116,5 +120,29 @@ func TestAnAskListAnswersTheNewerRosterAnotherProcessStoredWhileItHeldItsSnapsho
 				t.Errorf("the listener saw %d calls, want one from each process and none from %s", got, list)
 			}
 		})
+	}
+}
+
+// A queued read names the answer that the process kept when it was queued, so the stored row leaves
+// that answer out. An answer kept between the query and its row is another one and is not the read's.
+func TestAQueuedRosterReadAnswersTheRosterItsQueryNamed(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.set("s1")
+	_, _, served := cachedRouteStatusServer(t, roster)
+	served.rosters.ttl = pastTheRun
+	stored := readRoster(t, served, t.Context())
+	var batch pgx.Batch
+	read := served.queueRouteRoster(&batch)
+	later := buildRouteRoster(nil)
+	later.sent = stored.sent.Add(time.Second)
+	served.rosters.keep(later)
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored answer: %v", err)
+	}
+	got, err := read.finish(t.Context(), served)
+	if err != nil || !got.sent.Equal(stored.sent) || got.state("s1") != envoy.StateLive {
+		t.Fatalf("a roster kept between the read's query and its answer gave the answer sent at %s with s1 %s (%v), want the stored one sent at %s with s1 live",
+			got.sent, got.state("s1"), err, stored.sent)
 	}
 }
