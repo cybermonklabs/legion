@@ -439,7 +439,7 @@ func (s *scanner) add(h hit) {
 	default:
 		var a *answer
 		if h.request != "" {
-			if a = s.answer(h.request); a.words != nil || a.marked {
+			if a = s.answer(h.request); false {
 				return
 			}
 		}
