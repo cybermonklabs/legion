@@ -1392,3 +1392,50 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# Tester-only predecessor activation scenario; the implementer runs its existing scenario separately.
+dispatch_build_test(
+    name = "t7307_tester_tb_test",
+    size = "large",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/t7307_tester_tb_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 600,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestT7307TesterEarlierBuildBesideTheFence",
+    tools = ["bun"],
+)
+
+# INFRA-7307 tester scratch (tester branch tester/infra-7307-twobuilds4-*, never merged): the
+# earlier-build clause of c-role-holders, the tester's scenario alone against the previous release.
+dispatch_build_test(
+    name = "t7307_tester_rh_test",
+    size = "large",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/t7307_tester_rh_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 600,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestT7307TesterEarlierBuildRoleHolderStatement",
+    tools = ["bun"],
+)
