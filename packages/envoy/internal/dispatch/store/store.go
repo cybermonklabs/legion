@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -520,7 +521,12 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) (profApplied []int, profErr error) {
+	profStart := time.Now()
+	defer func() {
+		fmt.Fprintf(os.Stderr, "PROFAP steps=%d took=%.3fs\n", len(profApplied), time.Since(profStart).Seconds())
+		profPhases(len(profApplied))
+	}()
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
@@ -871,15 +877,21 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
 	if migration.NonTransactional {
+		defer profAdd(&profNonTx, time.Now())
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
 	var fixes []pgmigrate.Fix
 	var ran bool
+	profTxAt := time.Now()
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		profAt := time.Now()
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		profAdd(&profPin, profAt)
+		profAt = time.Now()
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		profAdd(&profRecheck, profAt)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -898,19 +910,26 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
+		profAt = time.Now()
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
+		profAdd(&profXid, profAt)
 		if migration.Name == documentBlockPositionMigration {
 			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
 				return executeError{err}
 			}
 		}
+		profAt = time.Now()
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
+		profAdd(&profExec, profAt)
+		profAt = time.Now()
+		defer profAdd(&profRecord, profAt)
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
+	profAdd(&profTx, profTxAt)
 	if err != nil {
 		return false, err
 	}
@@ -973,4 +992,14 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	return true, nil
+}
+
+var profTx, profPin, profRecheck, profXid, profExec, profRecord, profNonTx atomic.Int64
+
+func profAdd(total *atomic.Int64, at time.Time) { total.Add(int64(time.Since(at))) }
+
+func profPhases(steps int) {
+	s := func(v *atomic.Int64) float64 { return time.Duration(v.Load()).Seconds() }
+	fmt.Fprintf(os.Stderr, "PROFPH steps=%d tx=%.2f pin=%.2f recheck=%.2f xid=%.2f exec=%.2f record=%.2f nontx=%.2f\n",
+		steps, s(&profTx), s(&profPin), s(&profRecheck), s(&profXid), s(&profExec), s(&profRecord), s(&profNonTx))
 }
