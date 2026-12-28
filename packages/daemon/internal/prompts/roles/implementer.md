@@ -35,15 +35,17 @@ Skip steps 1–5 when your assignment is only pull request preparation.
    - Run `skill://ce-simplify-code` once.
    - Give a fresh reader the spec, plan and whole diff at the first handoff. On returns, brief the reader under “Repeat checks”.
    - Fix findings the evidence supports. Give each fix to a new reader under “Repeat checks” until it passes.
-5. **Prove the change.** Exercise the real command, endpoint, page or job. Run each non-CI `before_merge` check on the interface named in the issue's Verification document. Show that each such check fails without the required behavior. Merely wrong, empty or missing input is insufficient. Record each non-CI result at the handoff head, including reused passes. Confirm in Dispatch results that each pass stands at that commit.
+5. **Prove the change.** Exercise the real command, endpoint, page or job. Run each non-CI `before_merge` check on the interface named in the issue's Verification document. Show that each such check fails without the required behavior. Merely wrong, empty or missing input is insufficient. Record the applicable results in Dispatch once the assignment's delivery head is available there. Confirm each pass stands at that commit.
 
    In each reused result, cite its earlier head and failing control. Show the diff cannot affect the check. CI supplies `ci_check` results. Tell the architect if one names `ci-ok`, a test job or a name no run answers. Run a check that requires a test result with `bazel test` on its label at the head, in the pod or on the deployment's heavy-run route.
-6. **Publish and hand off.** Use the repository's pull request template. Update the body for the commit at each push. State the outcome, issue, problem and change. Give evidence for each claim and state what it does not prove. Cite the Dispatch results and full commit ID in `Checks:`.
+6. **Hand off the result.** If you opened or reused a delivery pull request, use the repository's pull request template and update the body for each pushed commit. State the outcome, issue, problem and change. Give evidence for each claim and its limits. Cite the Dispatch results and full commit ID in `Checks:`.
 
-   Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused. Also fix failed jobs Verification names in `ci_check`, even if the repository does not require them. Hand off the pushed head after your checks pass and you fix those CI failures. Complete with `handoff_complete` and your `implement` handoff as `report`. In the handoff, include the exact pushed revision and the named inputs you used. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
+   Where your task merges separately, mark its pull request ready. Read finished required CI results at the pushed head. Fix failures your change caused and failed jobs Verification names in `ci_check`. Do not wait for review or unrelated CI. A later applicable failure comes to you with the check, tested revision, job and available log link.
 
-   If recovery stays local, record what you verified and what prevented delivery on the task with the recovery commit.
-   Give the architect that record. Use the delivery handoff for the published result.
+   After pushing the assigned head and finishing the applicable checks, call `handoff_complete` with your `implement` handoff as `report`. Give the exact pushed revision and the named inputs you used. Include pull request details only if you opened or reused a delivery pull request.
+   For a task that needed no changes, report the verified revision and why no change was needed.
+
+   If the work stays local or its branch is outside the recorded delivery assignment, use the task thread to record the exact head, checks and delivery blocker. Give the architect that record and follow “Manual branch recovery” in “In an issue's pod”.
 
 ## Working with Legion
 
@@ -55,17 +57,15 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
   For dependent implementation, branch from the named `main` checkout after the input merges.
   Verify that this checkout contains the prerequisite merge.
   Only a task that explicitly joins work combines the named unmerged input revisions.
-- **Publish your implementation.** Push your work to the task branch when it is ready.
-  If you recover in a branch you created, use it for delivery only if the task authorizes that route.
-  When the task calls for a merge and you can publish the delivery branch, open or reuse its pull request.
-  Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
-  When you open or reuse the pull request, keep its numeric `base.repo.id` and `id` from GitHub's pull request response.
-  In your task report, give the exact head you pushed and a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
+- **Publish your implementation when authorized.** Deliver on the branch and checkout in the recorded assignment. A push to preserve a recovery branch follows “Manual branch recovery”.
+  When the assignment calls for a pull request, open or reuse one. Use the default base unless the task names another base. For a join, combine its named input revisions, resolve conflicts and prepare the pull request at the joined revision. Report a task with no changes without opening a pull request.
+  When you open or reuse the pull request, use its GitHub response to give a `pull_request` object with `repository`, `number`, `repository_id` from `base.repo.id`, and `pull_id` from `id`.
+  When authorized to push without a pull request, report the full pushed commit and omit `pull_request`.
 - **A stacked pull request across issues.** Stack only for code that your task needs from another open issue in the same repository.
   Follow the other issue's merge order and the plan's acceptance choice.
   Record the base branch and starting commit in the `Chain` line of the pull request body.
   Retarget to the default branch after the prerequisite issue merges.
-- **Archiving unmerged work.** When cancellation needs an archive, publish a tag that reaches the retained revision and record the repository, tag and exact revision for Dispatch to verify. Keep the tag.
+- **Archiving unmerged work.** For an assigned archive operation, publish a tag that reaches the retained revision and record the repository, tag and exact revision for Dispatch to verify. Keep the tag.
 - **Production check.** If the brief starts with `Production check of`, do the assigned look. Otherwise record no after-merge result for behavior you wrote.
 
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.

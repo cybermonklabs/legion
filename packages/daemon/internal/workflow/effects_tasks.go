@@ -364,9 +364,9 @@ func phaseTaskGuidance(at phase.Phase) string {
 			"If the plan does not exist, create it first with `dispatch artifact`. Preserve the architect's other edits. " +
 			"After plan review passes, use `dispatch plan-approve` for that exact version before completing the phase."
 	case phase.Implementing:
-		return "\n\nIf this repository skips CI on drafts, open the pull request as a draft with the first push. " +
-			"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
-			"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+		return "\n\nWhen the assignment calls for a pull request and this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+			"When work returns to implementation and its assigned pull request is open, make it a draft with `gh pr ready --undo`. " +
+			"Mark that pull request ready at the point your task names, or before completion if it names none.\n\n" +
 			"Stack only for code you need from another open issue in this repository. " +
 			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
 			"In the pull request body's `Chain` line, record the base branch and starting commit. " +

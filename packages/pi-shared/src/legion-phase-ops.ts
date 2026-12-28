@@ -464,9 +464,9 @@ export function legionToolDescription(host: {
     "A custom `step` normally omits `report`. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
-    "Use an open pull request at that head, or your task's own pull request with a recorded merge at that head. " +
-    "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. " +
-    "Give `repository` as owner/name and `number` as the pull request number. Do not change the copy in `task_report`.\n" +
+    "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
+    "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
     "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
     "Stand on the recorded head and name it in `report`. If the branch has already merged and the earlier launch has no saved pull number, ask the architect to assign the remaining work with the exact pull request. " +

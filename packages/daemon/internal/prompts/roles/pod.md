@@ -4,7 +4,7 @@
 
 - **Finish the request.** Deliver the whole request in this issue, not in a follow-up.
 
-- **Your task's inputs.** Use the working copy and the exact input revisions your task brief names. The brief gives the checkout to use even when the working copy's current head has moved.
+- **Your task's inputs.** Use the exact input revisions in your task brief. Start with the named checkout even if its current head has moved. Follow “Manual branch recovery” if the assigned branch cannot be prepared safely.
 
 - **Spec.** Judge the work against the approved spec's goal and requirements. For a child issue, use the child spec version its parent architect approved. Until then, use the parent's approved spec. If no approval applies, use the spec at the issue's entry to `in_progress`. Send requests to change them to the architect. Act on those requests only after the new spec version is approved.
 
@@ -13,6 +13,8 @@
 - **Another tree's files.** If your fix overlaps another tree's open pull request, give its architect the affected paths and evidence in a comment on that issue, even when its session changed. Explain what the change affects.
 
 - **Roles.** The plan assigns who builds, tests and reviews. Within your role, make fixes that the plan does not assign to another role. Exchange evidence directly through Envoy using Legion role addresses. If your role approves work, approve only behavior you did not write.
+
+- **Stop on request.** Stop work immediately when told to stop. Do not inspect, save, commit or push workspace files in response to a stop.
 
 - **Parallel work.** Run independent work in parallel unless coordination costs more than serial work. Continue without waiting on unrelated work. Resolve conflicts agents created. Record why you chose the resolution.
 
@@ -52,7 +54,7 @@
 - **The current state first.** On a relaunch or a wake, call `read_record` before you act. Use the `Task instructions` section for the owner's task text. In a retained brief that fences the task text, that text is inside the fence.
 - **A session can outlive its task.** Finish the assignment with a report. The plan may reuse the same session on another task.
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
-- **Report your current attempt.** Complete with `handoff_complete` and give `summary` what the next worker needs. Where your role writes a handoff, give it in `report` as JSON with `head` set to the exact revision you worked on. Identify the required inputs you used, including indirect inputs at their revisions in their own repositories. In a failing check that attests several tasks, give the failed task IDs in `failed_tasks`. Copy `task_report` unchanged from this task's `Task report identity:` line. Do not reuse it for a different task or attempt. For a returned report, copy the identity from the return notice, including `after_receipt`. If the answer is lost, repeat the same call. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`.
+- **Report your current attempt.** When the role instructions call for completion, use `handoff_complete` and give `summary` what the next worker needs. Where your role writes a handoff, give it in `report` as JSON with `head` set to the exact revision you worked on. Identify the required inputs you used, including indirect inputs at their revisions in their own repositories. In a failing check that attests several tasks, give the failed task IDs in `failed_tasks`. Copy `task_report` unchanged from this task's `Task report identity:` line. Do not reuse it for a different task or attempt. For a returned report, copy the identity from the return notice, including `after_receipt`. If the answer is lost, repeat the same call. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`.
 - **On a refused completion,** follow the refusal. If the attempt was replaced or stopped, read the task record before acting again.
 - **Wakes.** Wait for the result's wake. Do not poll or sleep.
 - **Run or head events.** For a run attempt with a workflow completion event, subscribe to `github.<owner>.<repo>.workflow.<file>.completed` (each dot in the file name written `_`). Act only on the delivery whose `run_id` and `run_attempt` match: it carries the run's conclusion. Unsubscribe when you know the attempt has ended, from its event or a read. Envoy skips the workflow event when the run lists a pull request, its path is neither `.github/workflows/ci-results.yaml` nor `.github/workflows/ci-results-push.yaml`, and either the head is not on the repository's own default branch (or its branch or repository is missing), or the trigger is missing, `pull_request` or `pull_request_target`. A delivery without a workflow file name or action has no workflow topic either. `github.<owner>.<repo>.job.<run id>.completed` carries completed GitHub Actions checks with an Actions job URL, no pull request on the check, and a check-suite head branch matching the default branch. A job event does not end the run. For a pull request's CI, wait on `github.<owner>.<repo>.pr.<n>.checks` and match the settlement's `sha` to the awaited head; that event does not identify a run attempt.
@@ -83,9 +85,8 @@
   7. Otherwise, or if authorship is uncertain, run `jj -R <workspace> new '<start>'` to set the inherited edits aside. Never describe or split the working-copy commit you inherited. Commit only your own paths from the new change.
   8. Merge missing input commits now if the brief assigns you branch preparation.
 
-- **Manual branch recovery.** If the assigned branch cannot be prepared safely, use a separate checkout.
-  You may create your own branch from the verified base. Use the exact input revisions the task requires.
-  Apply only your own edits. Keep the assigned branch, its checkout and inherited edits intact.
-  Continue work whose required inputs you can verify. Tell the architect which other inputs you could not verify.
-  Record the actual repository, branch and commit you used on the task.
-  Publish from that branch only if the task authorizes it. Use the normal push hooks and branch protections.
+- **Manual branch recovery.** If the assigned branch cannot be prepared safely, continue only if you have authority to work locally and can verify the base and every required input revision. If either is unknown, stop recovery and tell the architect what is missing.
+  Create your own branch from the verified base in a separate checkout. Use the exact input revisions and apply only your own edits. Keep the assigned branch, its checkout and inherited edits intact.
+  Record the actual repository, checkout path, branch and commit on the task. If the assignment authorizes a push to preserve the work, use the normal hooks and branch protections and record the full pushed head.
+  If the recorded assignment cannot deliver that exact branch and checkout, tell the architect what prevents delivery through the ordinary task thread. Keep evidence there. Do not submit a linked result, complete the task, create a pull request as a workaround or reuse a report identity for the recovery branch.
+  When instructed to resume, read the task record and verify the recorded revisions. Deliver only through the checkout, branch and report identity of the new or resumed assignment.

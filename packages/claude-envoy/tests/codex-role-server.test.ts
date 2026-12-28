@@ -378,9 +378,13 @@ test.each(["pod", "pane"] as const)(
     const subject = kind === "pod" ? fixtureSecret("proj") : "fixture-pane-registrar"
     const subjectType = kind === "pod" ? SUBJECT_TOKEN_TYPE_KUBERNETES : SUBJECT_TOKEN_TYPE_PANE
     const brokerToken = fixtureSecret("dsp")
-    await writeFile(join(root, ROLE_KEY_FILE), privateKey.export({ type: "pkcs8", format: "pem" }), {
-      mode: 0o600,
-    })
+    await writeFile(
+      join(root, ROLE_KEY_FILE),
+      privateKey.export({ type: "pkcs8", format: "pem" }),
+      {
+        mode: 0o600,
+      },
+    )
     await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
     await writeFile(
       marker,
@@ -532,6 +536,18 @@ test.each(["pod", "pane"] as const)(
         }),
       ).rejects.toThrow("native parent thread")
       expect(calls).toEqual([])
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, report: JSON.stringify({ head: "b".repeat(40) }) },
+          _meta: { threadId },
+        }),
+      ).rejects.toThrow(`workspace stands on, ${head}`)
+      expect(calls).toEqual([])
+      const listed = await client.listTools()
+      expect(listed.tools.find((tool) => tool.name === "legion")?.description).toContain(
+        "Open or reuse a pull request only when the assignment calls for one",
+      )
       const answer = await client.callTool({
         name: "legion",
         arguments: args,

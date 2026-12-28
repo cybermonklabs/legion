@@ -581,7 +581,8 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
     const repeated = toolAnswer(reopened.client, "the repeated completion's tool reply", call)
     if (outcome === "accepted") await expect(repeated).resolves.toMatchObject({ content })
     else await expect(repeated).rejects.toThrow(refusalMessage)
-    expect(sent).toEqual([sent[0], sent[0]])
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
     expect(await readFile(join(pane.root, "checkout-reads"), "utf8")).toBe("read\n")
     expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
   } finally {

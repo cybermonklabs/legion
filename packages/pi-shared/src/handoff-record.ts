@@ -330,9 +330,11 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       origin === "" ? (knownHead ?? (lookup?.state === "merged" ? lookup.head : undefined)) : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
-        const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
         throw new Error(
-          `the pull request on ${bookmark} merged at ${mergedHead}, as this task's pull request names it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. Work beyond ${mergedHead} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R ${copy} bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${mergedHead} with no push of ${bookmark}: fetch it into a local tag with \`git -C ${copy} fetch origin +${mergedHead}:refs/tags/legion-merged/${bookmark.slice("legion/".length)}\` and run \`jj -R ${copy} new ${mergedHead}\`; then complete again with your report's \`head\` set to ${mergedHead}`
+          `the pull request on ${bookmark} merged at ${mergedHead}, as this task's pull request names it, and ${bookmark} is not on origin, so this round's commit is ${mergedHead}, not the commit this workspace stands on, ${stands}. ` +
+            `Preserve the newer work in its checkout. Record checkout ${JSON.stringify(workspace)}, branch ${bookmark}, and commit ${stands} in the task thread. ` +
+            "Ask the architect for the assignment that covers that work. " +
+            `When instructed to finish the original handoff, use its assigned checkout at ${mergedHead} and set report.head to that commit.`
         );
       }
       if (head !== mergedHead) {

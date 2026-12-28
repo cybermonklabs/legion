@@ -247,13 +247,9 @@ test("the Legion tool tells a planner how to link subordinate plan tasks before 
   );
 });
 
-test("the Legion tool tells an architect that a rerun child restarts whether or not its work merged", () => {
+test("the Legion tool omits guidance for the retired rerun_child operation", () => {
   const { description } = toolFor(claimSession("architect"));
-  expect(description).toContain(
-    "The child restarts in your tree as a new generation, whether or not its work merged; Legion reads no merge to decide it."
-  );
-  expect(description).not.toContain("merge read");
-  expect(description).not.toContain("never merged");
+  expect(description).not.toContain("rerun_child");
 });
 
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
@@ -264,110 +260,127 @@ test("the schema exposed to Oh My Pi includes the phase operation fields", () =>
   for (const field of Object.keys(phaseOpParameters(z))) expect(fields).toContain(field);
 });
 
-test("Oh My Pi sends a bound implementer's report from the specified task copy", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const run = "00000000-0000-4000-8000-000000000001";
-  const binding = "00000000-0000-4000-8000-000000000002";
-  const env = {
-    LEGION_ISSUE: "LEGION-208",
-    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
-    DISPATCH_STATE_DIR: reportState(),
-  };
-  const report = JSON.stringify({ head: "a".repeat(40) });
-  const receipt = {
-    id: "00000000-0000-4000-8000-000000000003",
-    issue: env.LEGION_ISSUE,
-    run,
-    launch: 1,
-    session: "ses_208",
-    summary: "Implemented.",
-    body: report,
-    status: "accepted",
-  };
-  const posted: unknown[] = [];
-  const fetchReport = (async (input, init) => {
-    posted.push([
-      init?.method,
-      new URL(input.toString()).pathname,
-      typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    ]);
-    return Response.json(receipt);
-  }) as typeof fetch;
-  const tool = createLegionTool({
-    pi,
-    daemon,
-    env,
-    controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
-    handoffReport: (issue, role, given) =>
-      findHandoffReport({
-        ...issue,
-        env,
-        role,
-        ...(given === undefined ? {} : { report: given }),
-        jj: async (args, cwd) => {
-          expect(cwd).toBe("/state/workspaces/acme/widgets/legion-208.part");
-          const rev = args[args.indexOf("-r") + 1];
-          if (rev === "@-") return "a".repeat(40);
-          expect(rev).toContain('remote_bookmarks(exact:"legion/LEGION-208.part", exact:"origin")');
-          return "";
-        },
-      }),
-    branchHead: noBranchHead,
-    dispatch: async () =>
-      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
-    session: () => claimSession("implementer"),
-  });
-  const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
-  const input = {
-    op: "handoff_complete",
-    summary: receipt.summary,
-    report,
-    task_report: {
+test.each(["pushed", "merged"] as const)(
+  "Oh My Pi reports a bound implementer's %s head from the assigned copy",
+  async (delivery) => {
+    const { calls, daemon } = recordingDaemon({});
+    const run = "00000000-0000-4000-8000-000000000001";
+    const binding = "00000000-0000-4000-8000-000000000002";
+    const env = {
+      LEGION_ISSUE: "LEGION-208",
+      LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+      DISPATCH_STATE_DIR: reportState(),
+    };
+    const report = JSON.stringify({ head: "a".repeat(40) });
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000003",
+      issue: env.LEGION_ISSUE,
       run,
       launch: 1,
-      binding_id: binding,
-      report_write_route: "reports",
-      phase: "implementing",
-      branch: "legion/LEGION-208.part",
-      pull_request: { state: "merged", head: "a".repeat(40) },
-    },
-  };
-  const wrong = await tool.execute(
-    "",
-    schema.parse({
-      ...input,
+      session: "ses_208",
+      summary: "Implemented.",
+      body: report,
+      status: "accepted",
+    };
+    const posted: unknown[] = [];
+    const fetchReport = (async (input, init) => {
+      posted.push([
+        init?.method,
+        new URL(input.toString()).pathname,
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      ]);
+      return Response.json(receipt);
+    }) as typeof fetch;
+    const tool = createLegionTool({
+      pi,
+      daemon,
+      env,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          env,
+          role,
+          ...(given === undefined ? {} : { report: given }),
+          jj: async (args, cwd) => {
+            expect(cwd).toBe("/state/workspaces/acme/widgets/legion-208.part");
+            const rev = args[args.indexOf("-r") + 1];
+            if (rev === "@-") return "a".repeat(40);
+            expect(rev).toContain(
+              'remote_bookmarks(exact:"legion/LEGION-208.part", exact:"origin")'
+            );
+            if (delivery === "pushed") return "a".repeat(40);
+            return "";
+          },
+        }),
+      branchHead: noBranchHead,
+      dispatch: async () =>
+        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+      session: () => claimSession("implementer"),
+    });
+    const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+    const input = {
+      op: "handoff_complete",
+      summary: receipt.summary,
+      report,
       task_report: {
-        ...input.task_report,
-        pull_request: { state: "merged", head: "b".repeat(40) },
-      },
-    }),
-    undefined,
-    undefined,
-    context()
-  );
-  expect(wrong).toHaveProperty("isError", true);
-  expect(wrong.content[0]).toMatchObject({
-    text: expect.stringContaining(`merged at ${"b".repeat(40)}`),
-  });
-  expect(posted).toEqual([]);
-  const result = await tool.execute("", schema.parse(input), undefined, undefined, context());
-  expect(result.details).toEqual(receipt);
-  expect(posted).toEqual([
-    [
-      "PUT",
-      `/api/v2/issues/LEGION-208/runs/${run}/reports`,
-      {
+        run,
         launch: 1,
         binding_id: binding,
-        summary: "Implemented.",
-        commit: "a".repeat(40),
-        body: report,
+        report_write_route: "reports",
+        phase: "implementing",
+        branch: "legion/LEGION-208.part",
+        ...(delivery === "merged"
+          ? { pull_request: { state: "merged", head: "a".repeat(40) } }
+          : {}),
       },
-    ],
-  ]);
-  expect(calls).toEqual([]);
-});
+    };
+    const wrong = await tool.execute(
+      "",
+      schema.parse({
+        ...input,
+        ...(delivery === "merged"
+          ? {
+              task_report: {
+                ...input.task_report,
+                pull_request: { state: "merged", head: "b".repeat(40) },
+              },
+            }
+          : { report: JSON.stringify({ head: "b".repeat(40) }) }),
+      }),
+      undefined,
+      undefined,
+      context()
+    );
+    expect(wrong).toHaveProperty("isError", true);
+    expect(wrong.content[0]).toMatchObject({
+      text: expect.stringContaining(
+        delivery === "merged"
+          ? `merged at ${"b".repeat(40)}`
+          : `workspace stands on, ${"a".repeat(40)}`
+      ),
+    });
+    expect(posted).toEqual([]);
+    expect(tool.description).toContain("When the assignment calls for a pull request");
+    const result = await tool.execute("", schema.parse(input), undefined, undefined, context());
+    expect(result.details).toEqual(receipt);
+    expect(posted).toEqual([
+      [
+        "PUT",
+        `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+        {
+          launch: 1,
+          binding_id: binding,
+          summary: "Implemented.",
+          commit: "a".repeat(40),
+          body: report,
+        },
+      ],
+    ]);
+    expect(calls).toEqual([]);
+  }
+);
 
 test("Oh My Pi completes a bound retro through Dispatch with its plan rating", async () => {
   const { calls, daemon } = recordingDaemon({});

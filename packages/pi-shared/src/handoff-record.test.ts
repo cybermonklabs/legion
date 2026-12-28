@@ -713,7 +713,7 @@ test.each([
   expect(step.workspace).toBe(directory);
 });
 
-test("a task beyond its deleted branch's merged head is told to preserve and move its own working copy", async () => {
+test("a task beyond its deleted branch's merged head records the assigned copy and newer head", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
   const branch = `legion/${ISSUE}.b`;
@@ -737,11 +737,11 @@ test("a task beyond its deleted branch's merged head is told to preserve and mov
   expect(error).toBeInstanceOf(Error);
   const message = error?.message ?? "";
   expect(message).toContain(`the pull request on ${branch} merged at ${TIP}`);
-  expect(message).toContain(`jj -R '${workspace}.b' bookmark create <name> -r @`);
   expect(message).toContain(
-    `git -C '${workspace}.b' fetch origin +${TIP}:refs/tags/legion-merged/${ISSUE}.b`
+    `Record checkout "${workspace}.b", branch ${branch}, and commit ${STANDING}`
   );
-  expect(message).toContain(`jj -R '${workspace}.b' new ${TIP}`);
+  expect(message).toContain("Ask the architect for the assignment that covers that work.");
+  expect(message).not.toContain("new pull request");
   expect(message).not.toContain('"$LEGION_WORKSPACE"');
 });
 
@@ -771,9 +771,7 @@ test("an implementer standing on another commit than the merged head of its dele
         step: taskStep({ ...MERGED, head: TIP }),
       })
     ).rejects.toThrow(
-      new Error(
-        `the pull request on legion/LEGION-208 merged at ${TIP}, as this task's pull request names it, and legion/LEGION-208 is not on origin, so this round's commit is ${TIP}, not the commit this workspace stands on, ${STANDING}. Work beyond ${TIP} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${TIP} with no push of legion/LEGION-208: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${TIP}:refs/tags/legion-merged/LEGION-208\` and run \`jj -R "$LEGION_WORKSPACE" new ${TIP}\`; then complete again with your report's \`head\` set to ${TIP}`
-      )
+      `Record checkout "${env.LEGION_WORKSPACE}", branch legion/LEGION-208, and commit ${STANDING}`
     );
     expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
   }
@@ -1309,7 +1307,7 @@ test.skipIf(withoutJj)(
     const later = await standing();
     head = later;
     await expect(report(merged)).rejects.toThrow(
-      `the pull request on legion/${ISSUE} merged at ${change}, as this task's pull request names it, and legion/${ISSUE} is not on origin, so this round's commit is ${change}, not the commit this workspace stands on, ${later}. Work beyond ${change} does not reach the default branch through this pull request: first keep every change of this workspace on a bookmark of its own with \`jj -R "$LEGION_WORKSPACE" bookmark create <name> -r @\`, which holds the working copy and every commit under it, and carry any work of yours there in a new pull request from the default branch. Then stand on ${change} with no push of legion/${ISSUE}: fetch it into a local tag with \`git -C "$LEGION_WORKSPACE" fetch origin +${change}:refs/tags/legion-merged/${ISSUE}\` and run \`jj -R "$LEGION_WORKSPACE" new ${change}\``
+      `Record checkout "${workspace}", branch legion/${ISSUE}, and commit ${later}`
     );
   },
   60_000

@@ -680,7 +680,7 @@ test.each([false, true])(
         op: "handoff_complete",
         summary: "Implemented.",
         report: body,
-        task_report: { run, launch: 1, binding_id: binding, phase: "implementing" },
+        task_report: { run, launch: 1, binding_id: binding, phase: "implementing", report_write_route: "reports" },
       }
     ).then(
       (receipt) => receipt.status,
@@ -1770,7 +1770,7 @@ test("handoff_complete posts the merged head from task_report.pull_request after
   const fetchReport = (async (url, init) => {
     expect(init?.method).toBe("PUT");
     expect(new URL(url.toString()).pathname).toBe(
-      `/api/v2/issues/${implementer.issue}/runs/${run}/report`
+      `/api/v2/issues/${implementer.issue}/runs/${run}/reports`
     );
     sent.push(JSON.parse(String(init?.body)));
     return Response.json(receipt);
@@ -1789,7 +1789,13 @@ test("handoff_complete posts the merged head from task_report.pull_request after
         ...(given === undefined ? {} : { report: given }),
       }),
   };
-  const task = { run, launch: 1, binding_id: binding, phase: "implementing" };
+  const task = {
+    run,
+    launch: 1,
+    binding_id: binding,
+    phase: "implementing",
+    report_write_route: "reports",
+  };
   const completion = { op: "handoff_complete", summary: "Done.", report };
   await expect(
     executePhaseOp(native, {
