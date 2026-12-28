@@ -55,7 +55,7 @@ const (
 )
 
 var scriptRead = regexp.MustCompile(
-	`(?:\b(delete)` + scriptGap + `+)?\b(?:from|join|using)` + scriptGap + `+(?:only` + scriptGap + `+)?` +
+	`(?:\b(delete)(?:\\n|\s)` + scriptGap + `*|\b|\\n)(?:from|join|using)` + scriptGap + `+(?:only` + scriptGap + `+)?` +
 		`(?:[\w.]+(?:\s+(?:as\s+)?\w+)?\s*,` + scriptGap + `*)*` + scriptTable +
 		`|\bcopy` + scriptGap + `+` + scriptTable + `"?\s*(?:\([^)]*\)\s*)?to\b`)
 
@@ -96,9 +96,12 @@ func blockTextsNamed(root string, directories ...string) (map[string]string, err
 			}
 			read++
 			says := strings.ToLower(string(source))
+			if !strings.Contains(says, blockTextsTable) {
+				return nil
+			}
 			if filepath.Ext(name) != ".go" {
 				says = scriptReads(says)
-			} else if strings.Contains(says, blockTextsTable) {
+			} else {
 				if says, err = stringLiterals(at, source); err != nil {
 					return err
 				}
@@ -188,7 +191,7 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 		"web/e2e/read.ts":           "sql`select text from document_block_texts`;\n",
 		"web/e2e/read.test.ts":      "sql`select text from document_block_texts`;\n",
 		"scripts/read.sh":           "psql -c 'select text from document_block_texts'\n",
-		"scripts/lines.py":          "read = (\"select h.text from artifacts a,\\n\"\n        \"document_block_texts h\")\n",
+		"scripts/lines.py":          "read = (\"select h.text\\nfrom artifacts a,\\n\"\n        \"document_block_texts h\")\n",
 		"scripts/wrapped.sql":       "select text\nFROM\n  public.document_block_texts;\n",
 		"scripts/names.py":          "tables = [\"artifacts\", \"document_block_texts\"]\nload = \"insert into document_block_texts values (%s)\"\nclear = \"delete from document_block_texts\"\n",
 	} {
