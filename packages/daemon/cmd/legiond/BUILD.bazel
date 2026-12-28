@@ -64,10 +64,6 @@ go_test(
         "source_tree",
         "tmux",
     ],  # keep
-    tools = [
-        "go",
-        "tmux",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/control",
