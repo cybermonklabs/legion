@@ -249,7 +249,7 @@ func (r *lockScalarReader) atom(depth int) lockScalarType {
 	token := r.tokens[r.at]
 	switch token.kind {
 	case pgmigrate.TokenOther:
-		if token.text[0] == '$' {
+		if len(token.text) > 1 && token.text[0] == '$' {
 			r.at++
 			return lockScalarParameter
 		}

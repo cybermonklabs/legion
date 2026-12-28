@@ -123,6 +123,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`update t set n = 1`, `insert into t values (1)`, `delete from t`,
 		`with c as (select 1) select * from c`, `select (select 1)`,
 		`select pg_catalog.pg_advisory_lock('unfinished)`, `select $$unfinished`, `select /* unfinished`,
+		`select pg_catalog.pg_advisory_lock($::pg_catalog.int8)`,
 		`select pg_catalog.pg_advisory_lock($1junk)`, `select pg_catalog.pg_advisory_lock((1)`,
 		`"select" pg_catalog.pg_advisory_lock(1)`, ``, `-- select 1`,
 	} {
