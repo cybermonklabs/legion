@@ -90,6 +90,10 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 		} else {
 			queuedID = id
 		}
+		var refusals int
+		if err := pool.QueryRow(ctx, `select refusals from outbox where id=$1`, queuedID).Scan(&refusals); err != nil || refusals != 0 {
+			t.Fatalf("before boot %d, retained start %d has refusal count %d, error %v; want zero", boot, queuedID, refusals, err)
+		}
 		if got := heldUpgradeStartSnapshot(t, pool, queuedID); queuedSnapshot != "" && got != queuedSnapshot {
 			t.Fatalf("before boot %d, start %d changed: before %s; after %s", boot, queuedID, queuedSnapshot, got)
 		} else {
@@ -537,7 +541,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select (to_jsonb(o) - 'write_mark')::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot

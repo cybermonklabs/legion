@@ -55,6 +55,7 @@ bun_test(
         "bunfig.toml",
         "scripts/print-trade.ts",
         "tsconfig.json",
+        "//packages/contracts:fixtures/envoy-native/token-answer.json",
         "//packages/envoy/cmd/cipher:testdata/settings-file-keys.json",
         "//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json",
         "//packages/envoy/internal/cipher/oauth:testdata/refusal-codes.json",
