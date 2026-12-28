@@ -1060,17 +1060,11 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			remade: c.remade, refused: refused, applied: applied}
 		if p := c.projectWake.Load(); p != nil && progress == p.progress {
 			run.projectWake = p
-			id, err := c.projectWakeEvidence(ctx, p, metadata)
-			if err != nil {
-				spec := c.spec
-				logProjectWake(ctx, spec.Logger, slog.LevelError, "intake: project wake stream could not be verified",
-					progress.name, p.subject, metadata, err)
-				if err := message.NakWithDelay(spec.NakDelay); err != nil {
-					spec.Logger.Warn("intake: give back the unverifiable project wake", "consumer", progress.name, "error", err)
-				}
-				return
+			run.wakeStreamID, run.unverified = c.projectWakeEvidence(ctx, p, metadata)
+			if run.unverified != nil {
+				logProjectWake(ctx, c.spec.Logger, slog.LevelWarn, "intake: project wake stream could not be verified",
+					progress.name, p.subject, metadata, run.unverified)
 			}
-			run.wakeStreamID = id
 		}
 		handle := consumeMessage
 		if !inFilter || !wanted {
@@ -1237,7 +1231,7 @@ func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
-	if ownProjectWake(message.Subject(), spec.Project) &&
+	if run.unverified == nil && ownProjectWake(message.Subject(), spec.Project) &&
 		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
 		logProjectWake(ctx, spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
 			projectWakeConsumerName(spec.Project), message.Subject(), metadata, nil)
@@ -1246,6 +1240,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
+	}
+	if run.unverified != nil {
+		return run.failed(ctx, message, metadata, decoded, nakOutcome("intake: a project wake waits until its stream can be verified",
+			"nak the unverifiable project wake", run.unverified))
 	}
 
 	if decoded.Source != "dispatch" || decoded.Fact == nil {

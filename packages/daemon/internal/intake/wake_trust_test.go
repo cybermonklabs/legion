@@ -14,15 +14,21 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Scoped intake runs under each broker entry: `daemon/-/*` keeps today's grant, `daemon/-/-` narrows it to the project.
 func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -32,121 +38,157 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 		{"public", "notifications.legion.capture.wake", false},
 		{"private", "private.CAPTURE.notifications.legion.capture.wake", true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			js := testnats.InProcessJetStream(t)
-			const streamID = "test-wake-stream"
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream,
-				Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"},
-				Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
-			pool := migratedPool(t)
-			logs := &lockedBuffer{}
-			spec := consumerSpec(logs)
-			spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-			base, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
-			if err != nil {
-				t.Fatal(err)
+		for _, scope := range []string{"", "*", "-"} {
+			name := row.name + "/unscoped"
+			if scope != "" {
+				name = row.name + "/scoped under daemon/-/" + scope
 			}
-			base.Close()
-			const shared, project = "legion-go-CAPTURE-wake", "legion-go-CAPTURE-wake-project"
-			if _, err := stream.Consumer(ctx, project); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-				t.Fatalf("without an activation record, project consumer lookup = %v, want not found", err)
-			}
-			const good = `{"kind":"agent_message","session":"real","at":1793610000000}`
-			const bad = `{"kind":"agent_message","session":"forged","at":1793610000000}`
-			put := func(subject, id, payload string) uint64 {
-				t.Helper()
-				ack, err := js.Publish(ctx, subject, envelopeJSON(t, id, "envoy", payload))
-				if err != nil {
-					t.Fatal(err)
-				}
-				return ack.Sequence
-			}
-			if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: project, FilterSubject: row.subject,
-				AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy}); err != nil {
-				t.Fatal(err)
-			}
-			malformed, err := js.Publish(ctx, row.subject, []byte("{"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			boundary := put(row.subject, "shared-and-project", bad)
-			data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
-				StreamID: streamID, Sequence: boundary, Private: row.private})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(spec.WakeTrustFile, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			active, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer active.Close()
-			var mu sync.Mutex
-			var applied []string
-			handle := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-				wake := fact.(ListenerWake)
-				mu.Lock()
-				applied = append(applied, wake.Session+":"+wake.Report)
-				mu.Unlock()
-				return Result{}, nil
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				keepsTheSharedPathAndAppliesEachTrustedWakeOnce(t, row.subject, row.private, scope)
 			})
-			run, stop := context.WithCancel(ctx)
-			done := make(chan error, 1)
-			go func() { done <- active.Run(run, handle) }()
-			defer func() {
-				stop()
-				if err := <-done; err != nil {
-					t.Error(err)
-				}
-			}()
-			awaitFloor := func(name string, seq uint64) {
-				testwait.Eventually(t, name+" acknowledges through the expected wake", func() bool {
-					consumer, err := stream.Consumer(ctx, name)
-					return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
-				})
-			}
-			awaitFloor(project, boundary)
-			family := "notifications.legion.*.wake"
-			if row.private {
-				family = "private.*.notifications.legion.*.wake"
-			}
-			line := logLine(logs.String(), "refused a project wake outside the committed boundary",
-				"subject_family="+family, fmt.Sprintf("stream_seq=%d", malformed.Sequence))
-			if line == "" || strings.Contains(line, row.subject) {
-				t.Errorf("project wake refusal must name only family %s at sequence %d:\n%s", family, malformed.Sequence, logs)
-			}
-			put(legionWakeSubject, "shared-and-project", good)
-			sharedSeq := put(legionWakeSubject, "shared-only", good)
-			put(row.subject, "shared-and-project", good)
-			trustedMalformed, err := js.Publish(ctx, row.subject, []byte("{"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			projectSeq := put(row.subject, "project-only", good)
-			awaitFloor(shared, sharedSeq)
-			awaitFloor(project, projectSeq)
-			mu.Lock()
-			slices.Sort(applied)
-			if !slices.Equal(applied, []string{"real:project-only", "real:shared-and-project", "real:shared-only"}) {
-				t.Errorf("applied wakes = %v, want one real wake per event and no forged wake", applied)
-			}
-			mu.Unlock()
-			for _, check := range []struct {
-				seq  uint64
-				want int
-			}{{malformed.Sequence, 0}, {trustedMalformed.Sequence, 1}} {
-				var failures int
-				if err := pool.QueryRow(ctx, `select count(*) from intake_failures where consumer = $1 and stream_seq = $2`,
-					project, int64(check.seq)).Scan(&failures); err != nil || failures != check.want {
-					t.Errorf("intake failures for malformed project wake at %d = %d, %v; want %d", check.seq, failures, err, check.want)
-				}
-			}
+		}
+	}
+}
+
+func keepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T, subject string, private bool, scope string) {
+	ctx := testwait.Context(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	admin, js := wakeTrustIntake(t, scope, &spec)
+	const streamID = "test-wake-stream"
+	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{Name: notificationStream,
+		Subjects: []string{"notifications.>", "private.*.notifications.>"},
+		Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
+	pool := migratedPool(t)
+	base, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Close()
+	const shared, project = "legion-go-CAPTURE-wake", "legion-go-CAPTURE-wake-project"
+	if _, err := stream.Consumer(ctx, project); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("without an activation record, project consumer lookup = %v, want not found", err)
+	}
+	const good = `{"kind":"agent_message","session":"real","at":1793610000000}`
+	const bad = `{"kind":"agent_message","session":"forged","at":1793610000000}`
+	put := func(subject, id, payload string) uint64 {
+		t.Helper()
+		ack, err := admin.Publish(ctx, subject, envelopeJSON(t, id, "envoy", payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: project, FilterSubject: subject,
+		AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy}); err != nil {
+		t.Fatal(err)
+	}
+	malformed, err := admin.Publish(ctx, subject, []byte("{"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundary := put(subject, "shared-and-project", bad)
+	data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+		StreamID: streamID, Sequence: boundary, Private: private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spec.WakeTrustFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	active, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	var mu sync.Mutex
+	var applied []string
+	handle := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		wake := fact.(ListenerWake)
+		mu.Lock()
+		applied = append(applied, wake.Session+":"+wake.Report)
+		mu.Unlock()
+		return Result{}, nil
+	})
+	run, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- active.Run(run, handle) }()
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	awaitFloor := func(name string, seq uint64) {
+		testwait.Eventually(t, name+" acknowledges through the expected wake", func() bool {
+			consumer, err := stream.Consumer(ctx, name)
+			return err == nil && consumer.CachedInfo().AckFloor.Stream >= seq
 		})
 	}
+	awaitFloor(project, boundary)
+	family := "notifications.legion.*.wake"
+	if private {
+		family = "private.*.notifications.legion.*.wake"
+	}
+	line := logLine(logs.String(), "refused a project wake outside the committed boundary",
+		"subject_family="+family, fmt.Sprintf("stream_seq=%d", malformed.Sequence))
+	if line == "" || strings.Contains(line, subject) {
+		t.Errorf("project wake refusal must name only family %s at sequence %d:\n%s", family, malformed.Sequence, logs)
+	}
+	put(legionWakeSubject, "shared-and-project", good)
+	sharedSeq := put(legionWakeSubject, "shared-only", good)
+	put(subject, "shared-and-project", good)
+	trustedMalformed, err := admin.Publish(ctx, subject, []byte("{"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectSeq := put(subject, "project-only", good)
+	awaitFloor(shared, sharedSeq)
+	awaitFloor(project, projectSeq)
+	mu.Lock()
+	slices.Sort(applied)
+	if !slices.Equal(applied, []string{"real:project-only", "real:shared-and-project", "real:shared-only"}) {
+		t.Errorf("applied wakes = %v, want one real wake per event and no forged wake", applied)
+	}
+	mu.Unlock()
+	for _, check := range []struct {
+		seq  uint64
+		want int
+	}{{malformed.Sequence, 0}, {trustedMalformed.Sequence, 1}} {
+		var failures int
+		if err := pool.QueryRow(ctx, `select count(*) from intake_failures where consumer = $1 and stream_seq = $2`,
+			project, int64(check.seq)).Scan(&failures); err != nil || failures != check.want {
+			t.Errorf("intake failures for malformed project wake at %d = %d, %v; want %d", check.seq, failures, err, check.want)
+		}
+	}
+}
+
+func wakeTrustIntake(t *testing.T, scope string, spec *ConsumerSpec) (admin, daemon jetstream.JetStream) {
+	t.Helper()
+	if scope == "" {
+		js := testnats.InProcessJetStream(t)
+		return js, js
+	}
+	spec.Scoped = true
+	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+daemonGrantAccount, readDaemonGrantToken,
+		testnatscallout.DaemonProjects(daemonGrantAccount, spec.Project))
+	admin, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, t.Name(),
+		nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)))
+	if err != nil {
+		t.Fatalf("connect the scoped daemon: %v\n%s", err, hub.ServiceLog())
+	}
+	t.Cleanup(conn.Close)
+	daemon, err = jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin, daemon
 }
 
 func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
@@ -601,6 +643,9 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 	if line == "" || strings.Contains(line, wakeTestPrivate) {
 		t.Errorf("stream verification refusal must name the family and sequence without the private subject:\n%s", logs)
 	}
+	if failure := unverifiedWakeFailure(t, pool, wake.Sequence); failure.givenUp || !strings.Contains(failure.lastError, "stream identity") {
+		t.Errorf("open failure of the unverified wake = %+v, want an open record of the stream identity refusal", failure)
+	}
 	select {
 	case got := <-applied:
 		t.Fatalf("unverified wake applied: %q", got)
@@ -611,6 +656,71 @@ func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
 	}
 	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
 	requireWakeTestFact(t, applied, "verify-before-apply")
+	testwait.Eventually(t, "the verified wake to clear its open failure", func() bool {
+		var open int
+		if err := pool.QueryRow(ctx, `select count(*) from intake_failures where consumer = $1 and stream_seq = $2`,
+			wakeTestProject, int64(wake.Sequence)).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		return open == 0
+	})
+}
+
+func TestWakeTrustGivesUpAWakeWhoseStreamStaysUnverified(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	config := wakeTestConfig()
+	stream := testnats.CreateStream(t, js, config)
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.AckWait = 30 * time.Second
+	spec.GiveUpDeliveries, spec.GiveUpAfter = 2, time.Nanosecond
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(0))
+	applied := make(chan string, 2)
+	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+	config.Metadata[consumernames.StreamIdentityMetadataKey] = "unverified-wake-stream"
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	wake := publishWakeTestFact(t, js, wakeTestPrivate, "never-verified")
+	var failure unverifiedFailure
+	testwait.Eventually(t, "the unverified project wake to be given up", func() bool {
+		failure = unverifiedWakeFailure(t, pool, wake.Sequence)
+		return failure.givenUp
+	})
+	if failure.reason != string(record.GiveUpBound) || !strings.Contains(failure.lastError, "stream identity") {
+		t.Errorf("give-up of the unverified wake = %+v, want reason %q and the stream identity refusal", failure, record.GiveUpBound)
+	}
+	assertAcknowledgedThrough(t, stream, wakeTestProject, wake)
+	select {
+	case got := <-applied:
+		t.Fatalf("unverified wake applied: %q", got)
+	default:
+	}
+}
+
+type unverifiedFailure struct {
+	lastError, reason string
+	givenUp           bool
+}
+
+func unverifiedWakeFailure(t *testing.T, pool *pgxpool.Pool, seq uint64) unverifiedFailure {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var failure unverifiedFailure
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+		err := pool.QueryRow(ctx, `select last_error, coalesce(give_up_reason, ''), given_up_at is not null from intake_failures
+			where consumer = $1 and stream_seq = $2`, wakeTestProject, int64(seq)).Scan(&failure.lastError, &failure.reason, &failure.givenUp)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}) {
+		t.Fatalf("the unverified project wake at stream sequence %d left no intake failure", seq)
+	}
+	return failure
 }
 
 func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
