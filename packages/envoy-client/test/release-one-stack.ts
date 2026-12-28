@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { groupLeader, groupOf, killGroupOf, runs } from "@legion/test-fixtures/process-end";
 import { until } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import type { Server, Subprocess } from "bun";
@@ -1085,11 +1086,16 @@ export async function startCodexSession(
       work,
       "Start the session.",
     ],
-    { cwd: work, env: { ...env, TERM: "xterm-256color" }, terminal }
+    { cwd: work, env: { ...env, TERM: "xterm-256color" }, terminal, detached: true }
   );
+  const group = groupLeader(child.pid);
   cleanup.push(async () => {
-    child.kill("SIGKILL");
+    const members = groupOf(group);
+    killGroupOf(group);
     await child.exited;
+    await until(`the processes of Codex session ${label} to end`, () =>
+      members.some(runs) ? undefined : true
+    );
     terminal.close();
   });
   const exited = child.exited.then((code): never => {

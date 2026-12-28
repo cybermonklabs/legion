@@ -15,6 +15,9 @@ import { running, type StackHarness } from "./stack-harness";
 
 export const ANSWER_NOT_STORED_ROW_BUDGET_MS = 30_000;
 
+/** A post whose answer the older build does not store: a side question, or a typed command. */
+export type UnstoredPost = "btw" | "typed";
+
 interface ToldSession {
   readonly sid: string;
   prompt(text: string): void | Promise<void>;
@@ -27,7 +30,8 @@ export async function tellsWhatWasNotStored(
   harness: StackHarness,
   label: string,
   command: string,
-  start: (stack: SessionStack, cleanup: Cleanup) => Promise<ToldSession>
+  start: (stack: SessionStack, cleanup: Cleanup) => Promise<ToldSession>,
+  posts: readonly UnstoredPost[] = ["btw", "typed"]
 ): Promise<void> {
   const { cleanup, directPost, phase, repliesTo, stand, turnsOf } = harness;
   const dispatch = running(harness.stack, "the Dispatch stack");
@@ -95,25 +99,31 @@ export async function tellsWhatWasNotStored(
     });
   };
 
-  const question = `Which flag gates the rollout ${randomUUID()}`;
-  const answer = `The canary flag gates it ${randomUUID()}.`;
-  stand().answer(async (turn) => {
-    if (turn.label !== label || !newInputText(turn).includes(question)) return undefined;
-    await olderAlone.promise;
-    return [{ type: "text", text: answer }];
-  });
-  const btw = await directPost(session.sid, { body: question, delivery: "btw" });
-  await until(`${label}'s side question at the stand-in model`, () =>
-    turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
-  );
-  const typed = await directPost(session.sid, { body: command });
-  const outcome = await until(`${label}'s outcome of ${command}`, () =>
-    held.get(answersRoute(typed.id))
-  );
-  const lost = [
-    { post: btw.id, text: answer },
-    { post: typed.id, text: DirectReply.required().parse(JSON.parse(outcome)).body },
-  ];
+  const askedAside = async (): Promise<{ post: string; text: string }> => {
+    const question = `Which flag gates the rollout ${randomUUID()}`;
+    const answer = `The canary flag gates it ${randomUUID()}.`;
+    stand().answer(async (turn) => {
+      if (turn.label !== label || !newInputText(turn).includes(question)) return undefined;
+      await olderAlone.promise;
+      return [{ type: "text", text: answer }];
+    });
+    const { id } = await directPost(session.sid, { body: question, delivery: "btw" });
+    await until(`${label}'s side question at the stand-in model`, () =>
+      turnsOf(label, 0).some((turn) => newInputText(turn).includes(question))
+    );
+    return { post: id, text: answer };
+  };
+  const typedCommand = async (): Promise<{ post: string; text: string }> => {
+    const { id } = await directPost(session.sid, { body: command });
+    const outcome = await until(`${label}'s outcome of ${command}`, () =>
+      held.get(answersRoute(id))
+    );
+    return { post: id, text: DirectReply.required().parse(JSON.parse(outcome)).body };
+  };
+  const lost: { post: string; text: string }[] = [];
+  for (const kind of posts) lost.push(await (kind === "btw" ? askedAside() : typedCommand()));
+  const first = lost[0];
+  if (first === undefined) throw new Error("the row names no post");
 
   let triesLeft = true;
   const triesOver = Promise.withResolvers<void>();
@@ -130,7 +140,7 @@ export async function tellsWhatWasNotStored(
   olderAlone.resolve();
 
   expect(
-    await runs(["comment", "--reply-to", btw.id, "--body", `My own answer ${randomUUID()}.`]),
+    await runs(["comment", "--reply-to", first.post, "--body", `My own answer ${randomUUID()}.`]),
     `the result of ${label}'s own answer while the older build alone serves`
   ).toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
 

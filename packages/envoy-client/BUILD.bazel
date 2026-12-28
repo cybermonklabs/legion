@@ -658,7 +658,7 @@ _RELEASE_ONE_CLAUDE_LANES = [
     ]
 ]
 
-_RELEASE_ONE_CODEX_LANE = "src/__tests__/release-one-stack/answer-not-stored-codex.live.test.ts"
+_RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live.test.ts"])
 
 [
     bun_script_test(
@@ -674,7 +674,7 @@ _RELEASE_ONE_CODEX_LANE = "src/__tests__/release-one-stack/answer-not-stored-cod
                 ":release_one_claude_plugin",
                 "//packages/claude-envoy:channel_server",
             ] if lane in _RELEASE_ONE_CLAUDE_LANES else []
-        ) + ([":release_one_codex_plugin"] if lane == _RELEASE_ONE_CODEX_LANE else []) + ([
+        ) + ([":release_one_codex_plugin"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
             "//packages/contracts:dist",
             "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
             "//packages/dispatch:e2e_harness_data",
@@ -689,7 +689,7 @@ _RELEASE_ONE_CODEX_LANE = "src/__tests__/release-one-stack/answer-not-stored-cod
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CLAUDE_PLUGIN": "$(rlocationpath :release_one_claude_plugin)",
         } if lane in _RELEASE_ONE_CLAUDE_LANES else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
-        } if lane == _RELEASE_ONE_CODEX_LANE else {}) | ({
+        } if lane in _RELEASE_ONE_CODEX_LANES else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
         } if lane.endswith("/browser.live.test.ts") else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_T0_CLAUDE,
@@ -706,7 +706,7 @@ _RELEASE_ONE_CODEX_LANE = "src/__tests__/release-one-stack/answer-not-stored-cod
             "envoy_stack",
             "omp",
             "tmux",
-        ] + (["codex"] if lane == _RELEASE_ONE_CODEX_LANE else []) + ([
+        ] + (["codex"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
             "node",
             "playwright_chromium",
         ] if lane.endswith("/browser.live.test.ts") else []),
