@@ -145,6 +145,12 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
+	MeaningVectorArms         *bool              `pulumi:"meaningVectorArms,optional"`
+	MeaningPrewarmScope       *string            `pulumi:"meaningPrewarmScope,optional"`
+	MeaningPrewarmSessions    *int               `pulumi:"meaningPrewarmSessions,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -245,9 +251,12 @@ type DispatchArgs struct {
 
 	AllowedNamespaces []string `pulumi:"allowedNamespaces,optional"`
 
-	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
-	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
-	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+	AzureEmbedEndpoint           pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
+	AzureEmbedDeployment         pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
+	AzureEmbedHedgeDeployment    pulumi.StringInput `pulumi:"azureEmbedHedgeDeployment,optional"`
+	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
+	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
+	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -560,6 +569,15 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("issueCreateOutageProjects[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
+	if args.MeaningPrewarmScope != nil && bus.HoldsSeed(*args.MeaningPrewarmScope) {
+		return "meaningPrewarmScope", true
+	}
+	if args.AzureEmbedKeepWarmInterval != nil && bus.HoldsSeed(*args.AzureEmbedKeepWarmInterval) {
+		return "azureEmbedKeepWarmInterval", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -659,6 +677,12 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
+	meaningVectorArms                           *bool
+	meaningPrewarmScope                         *string
+	meaningPrewarmSessions                      *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -731,10 +755,11 @@ func (s dispatchSettings) serverURL() string {
 }
 
 type dispatchAzure struct {
-	embedder        bool
-	key, keyless    bool
-	tokensPerMinute int
-	audience        string
+	embedder         bool
+	key, keyless     bool
+	tokensPerMinute  int
+	audience         string
+	keepWarmInterval string
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
@@ -770,6 +795,9 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	if !azure.embedder {
 		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "every azureEmbed input configures the Azure embedder, which the endpoint turns on", []dispatchInput{
 			{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+			{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+			{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+			{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 			{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 			{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		}); err != nil {
@@ -791,6 +819,13 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	}
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
+	if args.AzureEmbedKeepWarmInterval != nil {
+		interval, err := newDispatchKeepWarmInterval(*args.AzureEmbedKeepWarmInterval)
+		if err != nil {
+			return dispatchAzure{}, err
+		}
+		azure.keepWarmInterval = interval
+	}
 	return azure, nil
 }
 
@@ -878,6 +913,89 @@ func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
 	return answerer, nil
 }
 
+const dispatchKeepWarmIntervalMin = time.Second
+
+func newDispatchKeepWarmInterval(raw string) (string, error) {
+	if raw == "" {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval is empty; leave it unset, or set it to 0, for no keep-warm")
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value < 0 || (value > 0 && value < dispatchKeepWarmIntervalMin) {
+		return "", core.InputErrorf("azureEmbedKeepWarmInterval", "azureEmbedKeepWarmInterval %q is not a Go duration of at least %s, such as 45s, or 0 for no keep-warm", raw, dispatchKeepWarmIntervalMin)
+	}
+	return raw, nil
+}
+
+const (
+	dispatchGraphBuildWorkersMax      = 8
+	dispatchGraphBuildMemoryMinKB     = 64 << 10
+	dispatchGraphBuildMemoryCeilingKB = 44 << 20
+	dispatchMaintenanceWorkMemMaxKB   = 2147483647
+)
+
+var (
+	dispatchGraphBuildMemoryPattern = regexp.MustCompile(`^([0-9]+)(kB|MB|GB|TB)$`)
+	dispatchGraphBuildMemoryUnitsKB = map[string]int64{"kB": 1, "MB": 1 << 10, "GB": 1 << 20, "TB": 1 << 30}
+)
+
+func refuseDispatchMeaning(args *DispatchArgs) error {
+	workers := 0
+	if args.MeaningGraphBuildWorkers != nil {
+		workers = *args.MeaningGraphBuildWorkers
+	}
+	if workers < 0 || workers > dispatchGraphBuildWorkersMax {
+		return core.InputErrorf("meaningGraphBuildWorkers", "meaningGraphBuildWorkers %d must be from 0 to %d", workers, dispatchGraphBuildWorkersMax)
+	}
+	cpus, unset := 1, " (its value when unset)"
+	if args.MeaningGraphBuildCpus != nil {
+		cpus, unset = *args.MeaningGraphBuildCpus, ""
+	}
+	if cpus < 1 {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d must be at least 1", cpus)
+	}
+	if cpus < 1+workers {
+		return core.InputErrorf("meaningGraphBuildCpus", "meaningGraphBuildCpus %d%s is under 1 + meaningGraphBuildWorkers %d: each build counts one CPU and one for each worker", cpus, unset, workers)
+	}
+	if args.MeaningGraphBuildMemory != nil {
+		if err := refuseDispatchGraphBuildMemory(strings.TrimSpace(*args.MeaningGraphBuildMemory), workers); err != nil {
+			return err
+		}
+	}
+	if args.MeaningPrewarmScope != nil {
+		switch scope := strings.TrimSpace(*args.MeaningPrewarmScope); scope {
+		case "", "graphs", "rerank":
+		default:
+			return core.InputErrorf("meaningPrewarmScope", "meaningPrewarmScope %q must be graphs or rerank", scope)
+		}
+	}
+	if args.MeaningPrewarmSessions != nil && *args.MeaningPrewarmSessions < 1 {
+		return core.InputErrorf("meaningPrewarmSessions", "meaningPrewarmSessions %d must be a positive integer", *args.MeaningPrewarmSessions)
+	}
+	return nil
+}
+
+func refuseDispatchGraphBuildMemory(memory string, workers int) error {
+	if memory == "" {
+		return nil
+	}
+	parts := dispatchGraphBuildMemoryPattern.FindStringSubmatch(memory)
+	if parts == nil {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is no PostgreSQL size: write a whole number and kB, MB, GB or TB, such as 44GB", memory)
+	}
+	unitKB := dispatchGraphBuildMemoryUnitsKB[parts[2]]
+	number, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || number > dispatchMaintenanceWorkMemMaxKB/unitKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than PostgreSQL's largest maintenance_work_mem, %dkB", memory, int64(dispatchMaintenanceWorkMemMaxKB))
+	}
+	if number*unitKB < dispatchGraphBuildMemoryMinKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is under 64MB, the least a graph build gets", memory)
+	}
+	if workers > 0 && number*unitKB > dispatchGraphBuildMemoryCeilingKB {
+		return core.InputErrorf("meaningGraphBuildMemory", "meaningGraphBuildMemory %q is more than 44GB with meaningGraphBuildWorkers %d: a parallel build takes nearly all of it as one shared-memory segment", memory, workers)
+	}
+	return nil
+}
+
 type dispatchRollingUpdate struct {
 	maxUnavailable, maxSurge int
 }
@@ -947,6 +1065,12 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
+		{"meaningVectorArms", args.MeaningVectorArms != nil},
+		{"meaningPrewarmScope", args.MeaningPrewarmScope != nil},
+		{"meaningPrewarmSessions", args.MeaningPrewarmSessions != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1031,6 +1155,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"allowedNamespaces", len(args.AllowedNamespaces) > 0},
 		{"azureEmbedEndpoint", args.AzureEmbedEndpoint != nil},
 		{"azureEmbedDeployment", args.AzureEmbedDeployment != nil},
+		{"azureEmbedHedgeDeployment", args.AzureEmbedHedgeDeployment != nil},
+		{"azureEmbedKeepWarmInterval", args.AzureEmbedKeepWarmInterval != nil},
+		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
@@ -1916,6 +2043,11 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMeaning(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
+	s.meaningVectorArms, s.meaningPrewarmScope, s.meaningPrewarmSessions = args.MeaningVectorArms, args.MeaningPrewarmScope, args.MeaningPrewarmSessions
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

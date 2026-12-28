@@ -1,6 +1,15 @@
 {
   "additionalProperties": false,
   "properties": {
+    "calls": {
+      "items": {
+        "$ref": "#/components/schemas/SearchEmbedCall"
+      },
+      "type": "array"
+    },
+    "dropped": {
+      "$ref": "#/components/schemas/SearchColdDrops"
+    },
     "name": {
       "type": "string"
     },

@@ -111,6 +111,7 @@ func (startup *startupState) configureRuntime() {
 		}
 		embedder = client
 	}
+	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
 	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
@@ -153,6 +154,7 @@ func (startup *startupState) configureRuntime() {
 		Docs:           documentService,
 		SpecForm:       &specForm,
 		Embedder:       embedder,
+		HedgeEmbedder:  hedge,
 		Events:         broker,
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
@@ -164,6 +166,11 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+	}
+	built.MeaningVectors = api.NewMeaningVectorResidency()
+	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
+	if keepWarm != nil {
+		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
@@ -194,6 +201,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterMeaningVectorRepeatMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -214,6 +222,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.keepWarm = keepWarm
 	startup.gitHubCalls = gitHubCalls
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
@@ -284,6 +293,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	if !boot.MeaningVectorArms {
+		built.MeaningVectors = nil
+	}
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true

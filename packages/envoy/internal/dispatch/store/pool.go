@@ -107,8 +107,10 @@ type Pool struct {
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
 	// (healthPool).
-	closed       bool
-	healthClosed bool
+	closed            bool
+	healthClosed      bool
+	repeatBacklog     atomic.Int64
+	repeatBacklogRead atomic.Bool
 }
 
 // Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
@@ -1114,11 +1116,15 @@ var productionPoolSizes = PoolLimits{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
-//     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
+//     acquireStepConn), and the two index builds. The search index build (BuildSearchIndexes) runs
+//     its builds on one connection, and its lock watch reads on a second. The meaning graph builder
+//     (BuildMeaningVectorIndexes) holds one connection for its coordinator and one for each build in
+//     flight, at most 2 × DISPATCH_MEANING_GRAPH_BUILD_CPUS, and each build's lock watch takes
+//     another. A watch, and a holder's diagnosis after a timed-out wait, acquire their connection
+//     only within a bound (searchIndexWatchConn). The coordinator waits for a build's connection only
+//     within a bound, and a pass that can start nothing, for want of a connection or because a key it
+//     probes is held, ends once nothing of its own is in flight and frees its own connection. So at
+//     two connections the graph builds run one at a time, and every caller is still served.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -1737,7 +1743,7 @@ func (p *Pool) Close() {
 		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := p.separatePoolsLocked()
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1764,6 +1770,25 @@ func (p *Pool) Close() {
 	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
 	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
 	p.healthRetirementsDone.Wait()
+}
+
+func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
+	return []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
+	}
 }
 
 // Config returns a copy of the pool's configuration.

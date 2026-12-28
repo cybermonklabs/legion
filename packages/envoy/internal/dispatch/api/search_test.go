@@ -363,7 +363,7 @@ func searchResultOf(body displaymodel.SearchResponse, kind, id string) *displaym
 	return nil
 }
 
-func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
+func createSearchIssue(t testing.TB, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": project, "title": title, "spec": spec, "force": true,

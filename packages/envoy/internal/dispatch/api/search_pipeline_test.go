@@ -1,8 +1,12 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -20,6 +24,13 @@ var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 		inputs.EmbedderIdentity = "azure:example.openai.azure.com/text-embedding-3-large"
 	},
 	"EmbeddedTextVersion": func(inputs *searchPipelineInputs) { inputs.EmbeddedTextVersion = refs.EmbeddedTextVersion + 1 },
+	"HedgeIdentity": func(inputs *searchPipelineInputs) {
+		inputs.HedgeIdentity = "azure:example.services.ai.azure.com/eval-embed-v-4-0"
+	},
+	"KeepWarmInterval": func(inputs *searchPipelineInputs) { inputs.KeepWarmInterval = 45 * time.Second },
+	"KeepWarmIdentity": func(inputs *searchPipelineInputs) {
+		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
+	},
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {
@@ -33,6 +44,40 @@ func TestEachPipelineInputChangesTheVersion(t *testing.T) {
 	}
 }
 
+// A server's pipeline inputs name the second call's deployment and the keep-warm where they are
+// set, so turning either on or off records a version of its own; a keep-warm with no deployment or
+// no interval runs nothing and names nothing. With none of them set, the version is the one the
+// three older inputs alone gave, so a deployment that sets none records what it recorded before.
+func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
+	t.Parallel()
+	primary, err := embed.NewAzure(embed.AzureConfig{Endpoint: "https://embed.example/models", Deployment: "embed-v-4-0", TokensPerMinute: 300_000, APIKey: "k"})
+	if err != nil {
+		t.Fatalf("NewAzure: %v", err)
+	}
+	hedge := primary.ForDeployment("eval-embed-v-4-0")
+	inputs := searchPipelineInputsOf(Deps{Embedder: primary, HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity()})
+	if inputs.HedgeIdentity != hedge.Identity() || inputs.KeepWarmInterval != 45*time.Second || inputs.KeepWarmIdentity != hedge.Identity() {
+		t.Errorf("the inputs of a server with the hedge and a warm-other keep-warm are %+v, want the hedge's identity, 45s and the hedge's identity", inputs)
+	}
+	for name, deps := range map[string]Deps{
+		"no deployment": {Embedder: primary, EmbedKeepWarmInterval: 45 * time.Second},
+		"no interval":   {Embedder: primary, EmbedKeepWarmIdentity: primary.Identity()},
+	} {
+		if inputs := searchPipelineInputsOf(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
+			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)
+		}
+	}
+	plain := searchPipelineInputsOf(Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
+	older, _ := json.Marshal(struct {
+		BuildCommit         string
+		EmbedderIdentity    string
+		EmbeddedTextVersion int
+	}{plain.BuildCommit, plain.EmbedderIdentity, plain.EmbeddedTextVersion})
+	sum := sha256.Sum256(older)
+	if want := hex.EncodeToString(sum[:])[:searchPipelineVersionHex]; searchPipelineVersion(plain) != want {
+		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", searchPipelineVersion(plain), want)
+	}
+}
 func TestEqualPipelineInputsGiveOneVersion(t *testing.T) {
 	t.Parallel()
 	again := searchPipelineInputs{EmbeddedTextVersion: refs.EmbeddedTextVersion, EmbedderIdentity: embed.BedrockModel}

@@ -96,19 +96,21 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 
 type outageRig struct {
 	*brokerTokenRig
-	caller *brokerCaller
-	path   string
+	caller   *brokerCaller
+	path     string
+	embedder *fakeEmbedder
 }
 
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
+	embedder := &fakeEmbedder{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}, embedder: embedder})
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
 	caller := newBrokerCaller(t)
 	rig.broker.Says("daemon", liveDaemonToken(caller.jkt))
-	return &outageRig{brokerTokenRig: rig, caller: caller, path: "/api/v2/projects/" + brokerTestProject + "/legion-outages"}
+	return &outageRig{brokerTokenRig: rig, caller: caller, path: "/api/v2/projects/" + brokerTestProject + "/legion-outages", embedder: embedder}
 }
 
 func (r *outageRig) send(t *testing.T, key string, body map[string]any) *httptest.ResponseRecorder {
@@ -157,15 +159,20 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 	}
 }
 
-// A join opens one issue, assigned to the project's default and holding the error as a comment;
-// another obligation adds a comment; a repeat of an effect adds nothing; a changed body under the
-// same effect is refused; the end closes the issue through the issue writer once.
+// A join opens one issue, assigned to the project's default and holding the error as a comment, and
+// embeds nothing, since an outage's create runs no related-item check; another obligation adds a
+// comment; a repeat of an effect adds nothing; a changed body under the same effect is refused; the
+// end closes the issue through the issue writer once.
 func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
 	first := r.send(t, "o-1", outageJoin(1, 11, "A/x", "launch refused: no pod"))
 	if first.Code != http.StatusOK {
 		t.Fatalf("first join: %d %s", first.Code, first.Body.String())
+	}
+	r.served.readWorkers.Wait()
+	if r.embedder.calls != 0 {
+		t.Errorf("the join that opened the outage's issue embedded %d texts, want none: no check reads them", r.embedder.calls)
 	}
 	opened := decodeBody[legionOutageRecord](t, first)
 	var assignee, status string

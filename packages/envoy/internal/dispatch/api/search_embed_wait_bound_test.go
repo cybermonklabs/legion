@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -26,8 +27,11 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 	t.Helper()
 	e := newGatedQueryEmbedder("sextant", nil)
 	statements := &backendStatements{}
-	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held()})
+	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, tracer: statements, clock: clocktest.Held(), embedBudget: pastTheRun})
 	endSearchStatementsAt(t, srv, bound)
+	if !srv.meaningVectorsFilled(t.Context()) {
+		t.Fatal("the server reads the meaning vector fill not done on a database whose fill is done")
+	}
 	createInteractionIssue(t, handler, "WAITBOUND", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	mark := len(statements.statements())
@@ -120,6 +124,18 @@ func requireWithinTheBound(t *testing.T, what string, seen []backendStatement, r
 		t.Errorf("%s: the page statement ran under a statement_timeout of %d ms after a %d ms read and a %d ms wait for the embedding, want at most %d ms, the %s bound less both",
 			what, left, read/1000, wait/1000, limit, bound)
 	}
+	const setting = "set local "
+	boundAt := -1
+	for at := countAt + 1; at < pageAt; at++ {
+		if seen[at].pid == seen[pageAt].pid && strings.Contains(seen[at].sql, "set local statement_timeout = ") {
+			boundAt = at
+		}
+	}
+	for at := max(boundAt, countAt) + 1; at < pageAt; at++ {
+		if statement := strings.TrimSpace(seen[at].sql); seen[at].pid == seen[pageAt].pid && !strings.HasPrefix(statement, setting) {
+			t.Errorf("%s: the page statement's statement_timeout was set before this statement of its transaction ran, so the page statement had its time as well:\n%.300s", what, statement)
+		}
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -155,6 +171,32 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	}
 	if got.took > bound+time.Second {
 		t.Errorf("the search took %s, want it within its %s bound and a second of serving", got.took, bound)
+	}
+}
+
+// The meaning queue's helpers read the embedding's error (vectorFor) as soon as the embedding has
+// ended, while the search that cut it collects it. So the words collect adds to that error are in
+// its own answer alone, and it writes nothing that a helper reads.
+func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T) {
+	t.Parallel()
+	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"sextant": embeddingHangs}}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, embedBudget: pastTheRun})
+	embedding := served.startQueryEmbedding(withSearchTrace(t.Context(), newSearchTrace()), searchParameters{text: "sextant"})
+	helper := make(chan error, 1)
+	go func() {
+		_, err := embedding.vectorFor(t.Context())
+		helper <- err
+	}()
+	_, _, collected := embedding.collect(time.Now())
+	read := testwait.Receive(t, "the helper's read of the embedding", helper)
+	if collected == nil || !strings.Contains(collected.Error(), "embedding did not answer before") {
+		t.Errorf("the search collected %v, want an error that says the embedding did not answer in its time", collected)
+	}
+	_, after := embedding.vectorFor(t.Context())
+	for when, err := range map[string]error{"as the search collected it": read, "after the search collected it": after} {
+		if err == nil || strings.Contains(err.Error(), "embedding did not answer") {
+			t.Errorf("a helper that read the embedding %s got %v, want the embedding's own error", when, err)
+		}
 	}
 }
 

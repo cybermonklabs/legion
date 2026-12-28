@@ -117,6 +117,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/asof/pool_reads.go", "SendBoundedRead"}, Reason: "sends its caller's read in a read-only transaction of its own, so it writes nothing"},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},

@@ -77,6 +77,37 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerSearchColumns = []string{
+	"meaning_vectors.comment_bits",
+	"meaning_vectors.document_bits",
+	"meaning_vectors.text_repeat",
+	"meaning_vectors_owner_repairs.order_at",
+	"meaning_vectors_repeat_queue.id",
+	"meaning_vectors_repeat_queue.kind",
+	"meaning_vectors_repeat_queue.owner_id",
+	"meaning_vectors_repeat_queue.project_key",
+	"meaning_vectors_repeat_queue.queued_at",
+	"meaning_vectors_residency.epoch",
+	"meaning_vectors_residency.graph_filenode",
+	"meaning_vectors_residency.graph_oid",
+	"meaning_vectors_residency.partition_filenode",
+	"meaning_vectors_residency.partition_oid",
+	"meaning_vectors_residency.read_at",
+	"meaning_vectors_residency_epochs.epoch",
+	"meaning_vectors_residency_epochs.server_started",
+	"meaning_vectors_residency_epochs.singleton",
+	"meaning_vectors_stale_sweep.after_kind",
+	"meaning_vectors_stale_sweep.after_owner",
+	"meaning_vectors_stale_sweep.done",
+	"meaning_vectors_stale_sweep.done_at",
+	"meaning_vectors_stale_sweep.singleton",
+	"related_checks.cross_project_drop_reason",
+	"related_checks.cross_project_dropped",
+	"related_checks.cross_project_ms",
+	"search_records.degraded",
+	"search_records.degraded_cause",
+}
+
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -187,8 +218,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	wantUnread := append(slices.Clone(readerSearchColumns), readerColumnBeforeTheCutover)
+	slices.Sort(wantUnread)
+	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
+		t.Errorf("reader cannot read %v at the cutover, want %v; name non-secret columns in the grant migration", unread, wantUnread)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -244,6 +277,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"pull_request_heads.commit_trailer_keys",
 				"pull_request_heads.read_inputs_digest",
 			)
+			wantUnread = append(wantUnread, readerSearchColumns...)
 			slices.Sort(wantUnread)
 			if unread := unreadColumns(readColumnCensus(t, tx)); !slices.Equal(unread, wantUnread) {
 				t.Errorf("before the additive grant the census finds %v unread, want %v", unread, wantUnread)

@@ -10,11 +10,13 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func presentPageParams(parameters searchParameters, meaning bool) searchBM25Params {
@@ -52,10 +54,10 @@ func presentPageStatement(parameters searchParameters, meaning bool) string {
 	case until:
 		return statements.meaningJoinedUntil
 	case several:
-		statement, _ := meaningStatementForSeveral(statements, parameters.filtered())
+		statement, _ := meaningStatementForSeveral(&statements.searchMeaningForms, parameters.filtered())
 		return statement
 	}
-	statement, _ := meaningStatementFor(statements, parameters.project, parameters.filtered())
+	statement, _ := meaningStatementFor(&statements.searchMeaningForms, parameters.project, parameters.filtered())
 	return statement
 }
 
@@ -79,7 +81,8 @@ func inStatementCount(t testing.TB, page string, parameters searchParameters, me
 	if strings.Count(page, bound) != 1 {
 		t.Fatalf("the page statement binds no one count (%s):\n%s", bound, page)
 	}
-	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched)"
+	counted := "counted as (select (" + searchBM25CountSQL(parameters.projectScope(), parameters.kinds.candidateKinds(), p) + ") as matched, " +
+		searchParam(p.count) + "::bigint as bound)"
 	return strings.Replace(page, bound, counted, 1)
 }
 
@@ -107,11 +110,16 @@ func newCountWorld(t *testing.T) *store.Store {
 	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
-	written, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
-		select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
-		       lpad(n::text, 20, '0'), now(), now()
-		  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+	var written pgconn.CommandTag
+	err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		written, err = tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+			select 'OTHER-' || n, 'OTHER', n, 'Orrery bulk ' || n, 'todo', jsonb_build_object('kind', 'user', 'id', 'alice'),
+			       lpad(n::text, 20, '0'), now(), now()
+			  from generate_series(1001, 1000 + $1::int) n`, countCrowd)
+		return err
+	})
 	if err != nil {
 		t.Fatalf("write OTHER's crowd: %v", err)
 	}
@@ -172,12 +180,9 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 					t.Fatalf("countBM25 counted in a statement of its own: %t, want %t", read.matched != nil, counts)
 				}
 				page := presentPageStatement(parameters, row.meaning)
-				got := readStatementAnswer(t, ctx, database, page,
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true), nil)
-				inside := read
-				inside.matched = nil
-				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning),
-					searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), inside, true), nil)
+				arguments := searchBM25StatementArguments(presentPageArguments(ctx, parameters, row.meaning), read, true)
+				got := readStatementAnswer(t, ctx, database, page, arguments, nil)
+				want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, row.meaning), arguments, nil)
 				if want.total == 0 {
 					t.Fatalf("the page statement with its count inside counts nothing for %q: the fixture tests no row", row.text)
 				}
@@ -203,7 +208,6 @@ func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 		read.matched = &wrong
 		page := presentPageStatement(parameters, false)
 		got := readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
-		read.matched = nil
 		want := readStatementAnswer(t, ctx, database, inStatementCount(t, page, parameters, false),
 			searchBM25StatementArguments(presentPageArguments(ctx, parameters, false), read, true), nil)
 		if slices.Equal(got.rows, want.rows) || got.total != want.total+1 {
