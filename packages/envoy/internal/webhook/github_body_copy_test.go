@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -416,7 +418,7 @@ func TestARetrysBodyCopyRepeatsTheBodyTheStreamHolds(t *testing.T) {
 // cappedPublisher is the listener's publisher over a client of the hub at url whose limit is capped
 // at limit: the client refuses, before it sends, any message that is past limit with its headers,
 // and the publisher advertises limit, so an envelope within 8 KiB of it goes as the omitted marker.
-func cappedPublisher(t *testing.T, url string, limit int64) (Publisher, *bus.Client) {
+func cappedPublisher(t *testing.T, url string, limit int64) (loweredPayload, *bus.Client) {
 	t.Helper()
 	client, err := connectOwningStream(t, []string{url}, bus.WithReplicas(1), bus.WithMaxPayloadCap(limit))
 	if err != nil {
@@ -590,5 +592,133 @@ func TestABodyCopyOmissionNamesTheMarkerTheStreamHolds(t *testing.T) {
 	want := fmt.Sprintf("github body copy omitted delivery=%q event=pull_request topic=%s body_bytes=%d ", delivery, openedPullRequestBody, len(first))
 	if lines := linesStarting(logged.String(), "github body copy omitted "); len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
 		t.Errorf("the retry logged %q; want one line that starts %q (the retry's body is %d bytes)", lines, want, len(retried))
+	}
+}
+
+// stalledLookup is the capped publisher whose read of whether the stream holds a body copy, where
+// stall is set, answers only when its context ends, as a stream read past its deadline does. It
+// counts the reads it is asked for.
+type stalledLookup struct {
+	loweredPayload
+	stall   bool
+	lookups int
+}
+
+func (p *stalledLookup) HoldsWithin(ctx context.Context, item contracts.Envelope, since, until time.Time) (bool, error) {
+	p.lookups++
+	if !p.stall {
+		return p.loweredPayload.Publisher.HoldsWithin(ctx, item, since, until)
+	}
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// deadlineObserver is a merge-state observer that honours its context, as the listener's does (a
+// branch push's scan reads the stream under it): a call whose context has ended fails with the
+// context's error. Where hold is set, a call waits until only hold of its context's time is left.
+// live counts the calls made while the context lasted.
+type deadlineObserver struct {
+	hold        time.Duration
+	calls, live int
+}
+
+func (o *deadlineObserver) Observe(ctx context.Context, _ string, _ map[string]any) error {
+	o.calls++
+	if deadline, ok := ctx.Deadline(); ok && o.hold > 0 {
+		select {
+		case <-time.After(time.Until(deadline) - o.hold):
+		case <-ctx.Done():
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	o.live++
+	return nil
+}
+
+// serveWithin serves a signed pull_request delivery whose request context ends after left, which
+// then is the handler's work deadline.
+func serveWithin(handler http.Handler, delivery string, body []byte, left time.Duration) *httptest.ResponseRecorder {
+	ctx, cancel := context.WithTimeout(context.Background(), left)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhook/github", bytes.NewReader(body))
+	req.Header.Set("X-GitHub-Delivery", delivery)
+	req.Header.Set("X-GitHub-Event", "pull_request")
+	req.Header.Set("X-Hub-Signature-256", githubSign("s", body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// A body copy left out for its size is the delivery's optional step: it runs after the required
+// work, the merge-state observer included, with only the time that work left, so a slow read of
+// whether the stream holds the copy cannot fail the delivery. Each retry has 2 s left on its
+// request; the stream holds the delivery's envelope with its body whole and no copy, and the retry
+// goes through a client whose limit fits the envelope as the marker but refuses the copy. In the
+// first row the stream read stalls until its deadline. In the last the observer holds until 100 ms
+// are left, less than the handler keeps for its answer, so the read is skipped. Both answer 200,
+// with the observer told while its context lasted, and log the omission once. The controls are the
+// same retry with a read that answers at once, and a retry whose copy write fails for a cause
+// other than its size, which still fails the delivery before the observer is told.
+//
+//nolint:paralleltest // captureLog changes the process-wide logger.
+func TestASlowBodyCopyReadSpendsNoneOfTheDeliverysTime(t *testing.T) {
+	logged := captureLog(t)
+	url := testnats.URL(t)
+	rig := newCILaneRigOn(t, url, nil)
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	body := bodyVariant(t, githubFixtureBody(t, "recorded/pull_request-opened.json"), func(decoded map[string]any) {
+		decoded["pull_request"].(map[string]any)["body"] = strings.Repeat("A description long enough that its body copy outgrows the marker. ", 256)
+	})
+	production := ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test"))
+	for _, row := range []struct {
+		name                             string
+		stall, refuseCopy                bool
+		hold                             time.Duration
+		status, live, lookups, omissions int
+	}{
+		{"the stream read stalls until its deadline", true, false, 0, http.StatusOK, 1, 1, 1},
+		{"control: the stream read answers at once", false, false, 0, http.StatusOK, 1, 1, 1},
+		{"control: the copy write fails for another cause than its size", true, true, 0, http.StatusServiceUnavailable, 0, 0, 0},
+		{"the observer leaves less time than the answer keeps", true, false, 100 * time.Millisecond, http.StatusOK, 1, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			delivery := uuid.NewString()
+			first := GitHubHandler("s", "@legion", "", &refusingBodyCopy{Publisher: production}, &mockRecorder{}, budget, WithBodies(true))
+			if rec := serveSigned(first, "pull_request", delivery, body, "", ""); rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("the first attempt, its body copy refused: HTTP %d %q, want 503", rec.Code, rec.Body.String())
+			}
+			own := storedOn(t, rig, openedPullRequestSubject, delivery)
+			if len(own) != 1 || bodyState(own[0]) != "whole" {
+				t.Fatalf("after the first attempt the stream holds %d envelopes on %s, want 1 with the body whole", len(own), openedPullRequestSubject)
+			}
+			_, limit := markerLimit(t, own[0], body, delivery)
+			capped, _ := cappedPublisher(t, url, limit)
+			lookup := &stalledLookup{loweredPayload: capped, stall: row.stall}
+			var publisher Publisher = lookup
+			if row.refuseCopy {
+				publisher = &refusingBodyCopy{Publisher: lookup}
+			}
+			observer := &deadlineObserver{hold: row.hold}
+
+			logged.Reset()
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, budget, WithBodies(true), WithMergeState(observer))
+			if rec := serveWithin(handler, delivery, body, 2*time.Second); rec.Code != row.status {
+				t.Errorf("GitHub's retry with 2 s left: HTTP %d %q, want %d", rec.Code, rec.Body.String(), row.status)
+			}
+			if observer.live != row.live {
+				t.Errorf("the merge-state observer was told %d times while its context lasted, of %d calls; want %d", observer.live, observer.calls, row.live)
+			}
+			if lookup.lookups != row.lookups {
+				t.Errorf("the retry read the stream for the body copy %d times, want %d", lookup.lookups, row.lookups)
+			}
+			if omitted := linesStarting(logged.String(), "github body copy omitted "); len(omitted) != row.omissions {
+				t.Errorf("the retry logged %d github body copy omitted lines, want %d:\n%s", len(omitted), row.omissions, logged.String())
+			}
+			if copies := storedOn(t, rig, openedPullRequestBody, delivery); len(copies) != 0 {
+				t.Errorf("the stream holds %d body copies, want none", len(copies))
+			}
+		})
 	}
 }
