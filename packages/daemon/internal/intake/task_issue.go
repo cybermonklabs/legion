@@ -462,8 +462,8 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	return change, issue, nil
 }
 
-// TaskStopEvent is one stored event of an issue whose lifecycle can stop it: a park or the removal
-// of the legion label, with the event's identity and its issue fact.
+// TaskStopEvent is one stored lifecycle event of an issue: a park or the removal of the legion label,
+// which can stop it, or a move to todo that resumes it, with the event's identity and its issue fact.
 type TaskStopEvent struct {
 	Hint   IssueHint
 	Change TaskIssueLifecycle
@@ -477,15 +477,22 @@ type TaskStopNotice struct {
 	Fact  StopReached
 }
 
-// ReadTaskMissedStops reads the issue's stored events after `after` through `through`. It answers, in
-// sequence order, each park and each label removal since the last move to todo that resumes the issue
-// (TaskIssueLifecycle.Resumed), and each issue.stopped notice since the last such move that resumes a
-// stop (a person's todo, or any resuming todo of a child). The issue worker takes them at their own
-// events where it missed those events and only a later one reached it; a stop that the issue's own
-// authorized move has resumed since holds nothing more.
-func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskStopEvent, []TaskStopNotice, error) {
-	var stops []TaskStopEvent
-	var notices []TaskStopNotice
+// TaskMissedEvent is one stored event that the issue worker takes at its own event where it missed
+// it: a lifecycle event (Lifecycle) or an issue.stopped notice (Notice).
+type TaskMissedEvent struct {
+	Lifecycle *TaskStopEvent
+	Notice    *TaskStopNotice
+}
+
+// ReadTaskMissedStops reads the issue's stored events after `after` through `through` and answers, in
+// sequence order, each park, each label removal, each move to todo that can resume the issue (a
+// person's or the controller's, TaskIssueLifecycle.Resumed, or the daemon's own, OwnTodo) and each
+// issue.stopped notice. It drops none: the issue worker takes each at its own event (R36), so a stop
+// it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
+// stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
+// does (settleStopReached).
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
+	var missed []TaskMissedEvent
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case StopReachedEventType:
@@ -493,26 +500,20 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
 			}
-			notices = append(notices, TaskStopNotice{Event: event.ID, Fact: fact.(StopReached)})
+			missed = append(missed, TaskMissedEvent{Notice: &TaskStopNotice{Event: event.ID, Fact: fact.(StopReached)}})
 		case "issue.updated":
 			change, fact, err := decodeTaskIssueLifecycle(event)
 			if err != nil {
 				return err
 			}
-			switch {
-			case change.Resumed:
-				stops = nil
-				if fact.Parent != "" || fact.DispatchUser() != "" {
-					notices = nil
-				}
-			case change.Parked || change.RemovedLabel:
-				stops = append(stops, TaskStopEvent{Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true},
-					Change: change, Issue: fact})
+			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
+				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
+					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
 			}
 		}
 		return nil
 	})
-	return stops, notices, err
+	return missed, err
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
