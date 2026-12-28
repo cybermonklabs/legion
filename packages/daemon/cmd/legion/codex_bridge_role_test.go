@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -122,6 +123,9 @@ exit 1
 }
 
 func TestCodexBridgeReportsItsOwnStopWhenCodexEndsFirst(t *testing.T) {
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	for _, tc := range []struct {
 		name, status string
 		stopped      bool
