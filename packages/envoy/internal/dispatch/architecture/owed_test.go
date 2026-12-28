@@ -404,7 +404,8 @@ func TestAPersonsSyncReadsAgainWhenTheReadThatTookItsSourceStoredNoAnswer(t *tes
 }
 
 // A read asks GitHub nothing unless its claim is its own and live, with the read's time left, and a
-// read whose claim ended stores nothing: no answer, no failure and no retry time.
+// read whose claim ended stores nothing: no answer, no failure and no retry time, not even when its
+// give-back of the claim waited on the row past the claim's end.
 func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T) (a, b *Importer, database *store.Store, branch *movingBranch, requests *allRequests, claim *readClaim) {
@@ -484,6 +485,53 @@ func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
 		}
 		if owed, _, _ := sourceState(t, database); !owed {
 			t.Fatal("the source is not owed after a read whose claim ended; want it owed to the next claim")
+		}
+	})
+	t.Run("a failed read's give-back that waits on a row lock past the claim's end", func(t *testing.T) {
+		t.Parallel()
+		a, _, database, _, _, claim := setup(t)
+		ctx := context.Background()
+		if _, err := database.Pool.Exec(ctx, `
+			update architecture_sources set read_claim_until = clock_timestamp() + interval '3 seconds' where read_claim is not null
+		`); err != nil {
+			t.Fatalf("end the claim 3 seconds from now: %v", err)
+		}
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that locks the row: %v", err)
+		}
+		defer holder.Rollback(ctx)
+		if _, err := holder.Exec(ctx, `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
+			t.Fatalf("lock the source's row, as a store of another source of the project does, without changing it: %v", err)
+		}
+		done := make(chan struct{})
+		began := time.Now()
+		go func() {
+			defer close(done)
+			a.endClaim(claim, true)
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		var live bool
+		if err := holder.QueryRow(ctx,
+			`select read_claim_until > clock_timestamp() from architecture_sources where project_key = 'CORE'`).Scan(&live); err != nil || !live {
+			t.Fatalf("the claim had ended (live %t, err %v) before the give-back queued on the row; the test cannot show a give-back that waited past the end", live, err)
+		}
+		testwait.Eventually(t, "the claim to end by the database's clock while the give-back waits on the row", func() bool {
+			var ended bool
+			err := database.Pool.QueryRow(ctx,
+				`select read_claim_until <= clock_timestamp() from architecture_sources where project_key = 'CORE'`).Scan(&ended)
+			return err == nil && ended
+		})
+		if waited := time.Since(began); waited >= releaseTimeout {
+			t.Fatalf("the claim ended %s after the give-back began, at or past its %s timeout; the give-back gives up before the row is let go, so the test cannot show what it writes then", waited, releaseTimeout)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the row go: %v", err)
+		}
+		testwait.Receive(t, "the give-back to return", done)
+		if lastError, failures, retry, claimed := state(t, database); lastError != nil || failures != 0 || retry != nil || !claimed {
+			t.Fatalf("after the give-back that waited past the claim's end the source holds last_error %v, %d failures, retry %v, claimed %v; want the ended claim left as it was, with no failure and no retry time",
+				lastError, failures, retry, claimed)
 		}
 	})
 }

@@ -254,7 +254,9 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if updated.Repo == source.Repo && updated.Branch == source.Branch {
+	// Only a save in Settings changes a source's branch, and the save fences the read whose claim
+	// came before it, so only a change of repository is a move (see lockSourceRow).
+	if updated.Repo == source.Repo {
 		return updated, errFenced
 	}
 	return updated, errSourceMoved
@@ -347,6 +349,10 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 	return tx.Commit(ctx)
 }
 
+// lockSourceRow locks the source's row for a store. Only a save in Settings changes a source's branch,
+// and the save came after the claim of the read that stores, so a branch other than the read's is a
+// fence: the read stores nothing, and a person's sync waits for the read the save owes. moved says
+// the source's repository changed, or the row is gone.
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
@@ -358,7 +364,8 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *r
 		}
 		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
 	}
-	return locked, repo != source.Repo || branch != source.Branch, nil
+	locked.fenced = locked.fenced || branch != source.Branch
+	return locked, repo != source.Repo, nil
 }
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
@@ -383,7 +390,8 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 		if id == source.ID {
 			found = true
 			locked = state
-			moved = repo != source.Repo || branch != source.Branch
+			locked.fenced = state.fenced || branch != source.Branch
+			moved = repo != source.Repo
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -402,7 +410,8 @@ func fencedColumn(token, saves string) string {
 }
 
 // lockedSource is a source's row as a store's transaction locked it. fenced says the read that
-// stores no longer holds the source (fencedColumn), so the store writes nothing.
+// stores no longer holds the source (fencedColumn), or a save in Settings changed its branch, so the
+// store writes nothing.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string

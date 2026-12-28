@@ -542,30 +542,55 @@ func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	mux.ServeHTTP(w, r)
 }
 
-// newMovingArchitectureServer serves CORE with legion/arch's head at shaOne, then shaTwo once the
-// test moves it. It answers the hold of shaOne's trees, which holds each read of them until the
-// test lets it go; the holds are let go before the GitHub server closes.
-func newMovingArchitectureServer(t *testing.T) (http.Handler, *store.Store, *server, *movingArchitectureHead, *treeHold) {
+// movingArchitectureRig is a server whose GitHub serves legion/arch's head at shaOne, then shaTwo
+// once the test moves it. heldOne holds each tree read of shaOne until the test lets it go; the holds
+// are let go before the GitHub server closes.
+type movingArchitectureRig struct {
+	handler  http.Handler
+	database *store.Store
+	served   *server
+	moving   *movingArchitectureHead
+	heldOne  *treeHold
+	options  testServerOptions
+}
+
+// newMovingArchitectureServer serves CORE with the rig's GitHub.
+func newMovingArchitectureServer(t *testing.T) movingArchitectureRig {
 	t.Helper()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
 	}
-	moving := &movingArchitectureHead{
+	rig := movingArchitectureRig{moving: &movingArchitectureHead{
 		next: fake.handler(t), head: shaOne, holds: map[string]*treeHold{},
 		files: map[string]map[string]string{shaOne: archFiles(), shaTwo: infraFiles()},
-	}
-	options := architectureAppOptions(t, fake)
-	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: moving.ServeHTTP})
-	held := moving.hold(t, shaOne)
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	createTestProject(t, handler, "CORE")
-	return handler, database, served, moving, held
+	}}
+	rig.options = architectureAppOptions(t, fake)
+	rig.options.githubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: rig.moving.ServeHTTP})
+	rig.heldOne = rig.moving.hold(t, shaOne)
+	rig.handler, rig.database, _, rig.served = newRegisteredTestServer(t, rig.options)
+	createTestProject(t, rig.handler, "CORE")
+	return rig
+}
+
+// anotherProcess starts a second server on the rig's database and GitHub, as a second process of
+// one deployment: its importer shares no flight with the first server's.
+func (rig movingArchitectureRig) anotherProcess(t *testing.T) http.Handler {
+	t.Helper()
+	options := rig.options
+	options.store = rig.database
+	handler, _, _, _ := newRegisteredTestServer(t, options)
+	return handler
 }
 
 func saveArchSource(t *testing.T, handler http.Handler, what string) {
 	t.Helper()
-	saved := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	saveArchSourceOn(t, handler, "main", what)
+}
+
+func saveArchSourceOn(t *testing.T, handler http.Handler, branch, what string) {
+	t.Helper()
+	saved := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": branch}, "alice")
 	if saved.Code != http.StatusOK {
 		t.Fatalf("%s of CORE's legion/arch: status=%d body=%s", what, saved.Code, saved.Body.String())
 	}
@@ -612,7 +637,8 @@ func requireArchSourceSettledAt(t *testing.T, handler http.Handler, database *st
 // the Settings PUT.
 func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing.T) {
 	t.Parallel()
-	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
+	rig := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
 	claimOf := func() (claim *string, saves int64) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -653,7 +679,8 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 // stay at the moved head. The save goes through the Settings PUT.
 func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *testing.T) {
 	t.Parallel()
-	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
+	rig := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
 
 	saveArchSource(t, handler, "the first save")
 	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, heldOne.reached)
@@ -674,13 +701,16 @@ func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *test
 	}
 }
 
-// A person's Refresh whose read another Refresh took waits for a stored answer that covers its
-// mark. A save in Settings after that answer clears the source's read and owes a new one, and the
-// stored answer no longer covers the mark: the waiting Refresh answers the row the save's read
-// stores, never the row the save cleared. The Refreshes and the save go through the HTTP routes.
+// A person's Refresh whose read another process's Refresh took waits for a stored answer that covers
+// its mark. A save in Settings after that answer clears the source's read and owes a new one, and
+// the stored answer no longer covers the mark: the waiting Refresh answers the row the save's read
+// stores, never the row the save cleared. The Refreshes and the save go through the HTTP routes; the
+// second Refresh goes to a second server on the same database, as a second process, since a second
+// Refresh in one process joins the first's flight.
 func TestARefreshWhoseCoverASettingsSaveClearedAnswersTheSavesRead(t *testing.T) {
 	t.Parallel()
-	handler, database, served, moving, heldOne := newMovingArchitectureServer(t)
+	rig := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
 	refresh := func() <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -695,17 +725,23 @@ func TestARefreshWhoseCoverASettingsSaveClearedAnswersTheSavesRead(t *testing.T)
 	testwait.Eventually(t, "the first Refresh's read to wait at the tree read of "+shaOne+" beside the save's read",
 		func() bool { return heldOne.waiting.Load() == 2 })
 	moving.moveHead(shaTwo)
-	if second := syncSource(t, handler, "CORE", "legion/arch"); second.LastCommit == nil || *second.LastCommit != shaTwo {
-		t.Fatalf("the second Refresh answered %s; want legion/arch at %s", second, shaTwo)
+	other := rig.anotherProcess(t)
+	if second := syncSource(t, other, "CORE", "legion/arch"); second.LastCommit == nil || *second.LastCommit != shaTwo {
+		t.Fatalf("the second process's Refresh answered %s; want legion/arch at %s", second, shaTwo)
 	}
 	heldTwo := moving.hold(t, shaTwo)
 	saveArchSource(t, handler, "the save after the second Refresh")
 	testwait.Receive(t, "the save's read to reach its tree read at "+shaTwo, heldTwo.reached)
+	var answeredMarks int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select answered_marks from architecture_sources where project_key = 'CORE'`).Scan(&answeredMarks); err != nil || answeredMarks != 0 {
+		t.Fatalf("after the save the source's answered mark is %d (err %v); want 0: an answer stored before the save covers no mark", answeredMarks, err)
+	}
 	heldOne.letGo()
-	testwait.Quiet(t, "the first Refresh's answer while the save's read is held", first, 2*time.Second,
+	testwait.Quiet(t, "the first Refresh's answer while the save's read is held", first, 5*time.Second,
 		"a Refresh that waits for a cover looks at the row each 250 ms and leaves no state the test can read, "+
 			"its Postgres I/O cannot run in synctest, and the one later action that ends its wait, letting the "+
-			"save's read go, is what the span is before; 2 s is eight of its looks")
+			"save's read go, is what the span is before; 5 s is twenty of its looks after the rest of its read")
 	heldTwo.letGo()
 	answer := testwait.Receive(t, "the first Refresh's answer once the save's read is let go", first)
 	if answer.Code != http.StatusOK {
@@ -716,6 +752,40 @@ func TestARefreshWhoseCoverASettingsSaveClearedAnswersTheSavesRead(t *testing.T)
 	}
 	awaitBackgroundWrites(t, served)
 	requireArchSourceSettledAt(t, handler, database, shaTwo)
+}
+
+// A save in Settings that moves a source to another branch while a person's Refresh reads the old
+// branch fences that read: the Refresh stores nothing, then reads the new branch and answers it,
+// never the row the save cleared. The Refresh and both saves go through the HTTP routes.
+func TestARefreshDuringASaveThatChangesTheBranchAnswersTheNewBranch(t *testing.T) {
+	t.Parallel()
+	rig := newMovingArchitectureServer(t)
+	handler, database, served, moving, heldOne := rig.handler, rig.database, rig.served, rig.moving, rig.heldOne
+	answered := make(chan *httptest.ResponseRecorder, 1)
+
+	saveArchSource(t, handler, "the save on main")
+	testwait.Receive(t, "the save's read to reach its tree read at "+shaOne, heldOne.reached)
+	go func() {
+		answered <- dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
+	}()
+	testwait.Eventually(t, "the Refresh's read of main to wait at the tree read of "+shaOne+" beside the save's read",
+		func() bool { return heldOne.waiting.Load() == 2 })
+	moving.moveHead(shaTwo)
+	saveArchSourceOn(t, handler, "release", "the save on release, during the Refresh")
+	heldOne.letGo()
+	answer := testwait.Receive(t, "the Refresh's answer", answered)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the Refresh answered %d %s; want 200", answer.Code, answer.Body.String())
+	}
+	got := decodeStrict[architectureSourceWrite](t, answer).architectureSourceResponse
+	if got.Branch != "release" || got.LastCommit == nil || *got.LastCommit != shaTwo || got.LastError != nil {
+		t.Fatalf("the Refresh answered %s; want legion/arch on release at %s with no error, not the row the save cleared", got, shaTwo)
+	}
+	awaitBackgroundWrites(t, served)
+	requireArchSourceSettledAt(t, handler, database, shaTwo)
+	if got := syncedCommits(t, database); slices.Contains(got, shaOne) || !slices.Contains(got, shaTwo) {
+		t.Fatalf("architecture.synced events name %v; want %s and never %s: the reads of main store nothing", got, shaTwo, shaOne)
+	}
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {

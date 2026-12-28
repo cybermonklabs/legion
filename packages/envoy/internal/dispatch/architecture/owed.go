@@ -312,7 +312,9 @@ func (i *Importer) readWindow(ctx context.Context, clk clock.Clock, claim *readC
 // endClaim gives back a claim whose read stored nothing: a read that failed before any store waits
 // read_retry_at, and a read the process's stop ended leaves the source to the next claim at once.
 // A claim another read took, a store already gave back, or that ended by the database's clock is
-// left as it is: it writes no failure and no retry time.
+// left as it is: it writes no failure and no retry time. It locks the row before it compares the
+// claim's end with the clock: a statement that waits on a lock another transaction holds without
+// changing the row compares with the moment before its wait.
 func (i *Importer) endClaim(claim *readClaim, failed bool) {
 	if claim == nil || claim.stored {
 		return
@@ -320,6 +322,11 @@ func (i *Importer) endClaim(claim *readClaim, failed bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
 	defer cancel()
 	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			select 1 from architecture_sources where project_key = $1 and id = $2 and read_claim = $3 for update
+		`, claim.project, claim.id, claim.token); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			update architecture_sources
 			set read_claim = null, read_claim_until = null,
