@@ -1,6 +1,5 @@
 import {
   type CanonicalScope,
-  type HeartbeatRefusal,
   decodeHeartbeatRequest,
   decodeRoleCatchupRequest,
   decodeRoleClaimRequest,
@@ -10,6 +9,7 @@ import {
   decodeRoleReleaseRequest,
   decodeRoleRequestAuthority,
   ENVOY_CATCHUP_PREFIX,
+  ENVOY_CATCHUP_REPLY_TOKEN,
   ENVOY_HEARTBEAT_VERB,
   ENVOY_ROLE_CALL_VERBS,
   ENVOY_ROLE_SERVICE_PREFIX,
@@ -19,6 +19,7 @@ import {
   encodeRoleEndAnswer,
   encodeRoleLeaseRead,
   encodeRolePush,
+  type HeartbeatRefusal,
   ROLE_AUTHORITY_HEADER,
   type RoleClaimRequest,
   type RoleLeaseHolder,
@@ -99,6 +100,7 @@ export class StandInRoleService {
   isSilentTo: (text: string) => boolean = () => false;
   heartbeatsWait: number | undefined;
   readonly #pushes: NatsConnection;
+  readonly #heartbeats: NatsConnection | undefined;
   readonly #clock: NativeClock;
   readonly #roles = new Map<string, Role>();
   readonly #beats = new Map<string, number>();
@@ -108,6 +110,7 @@ export class StandInRoleService {
 
   constructor({ calls, pushes, heartbeats }: Connections, clock: NativeClock = systemClock) {
     this.#pushes = pushes;
+    this.#heartbeats = heartbeats;
     this.#clock = clock;
     for (const verb of ENVOY_ROLE_CALL_VERBS) {
       calls.subscribe(`${ENVOY_ROLE_SERVICE_PREFIX}${verb}.>`, {
@@ -233,6 +236,7 @@ export class StandInRoleService {
     if (this.isSilentTo(text)) return;
     const fault = this.#planned.get(verb)?.shift();
     if (fault?.request === "lost") return;
+    const respond = this.#answersAt(message, named);
     const serve = () => {
       const raw = this.#serve(message, verb);
       const answer = fault?.answer;
@@ -241,11 +245,20 @@ export class StandInRoleService {
       if (answer !== undefined && "raw" in answer) said = answer.raw;
       if (answer !== undefined && "refusal" in answer) said = refusalOf(message, answer.refusal);
       if (answer !== undefined && "lateBy" in answer) {
-        this.#clock.setTimer(answer.lateBy, () => message.respond(said));
-      } else message.respond(said);
+        this.#clock.setTimer(answer.lateBy, () => respond(said));
+      } else respond(said);
     };
     if (fault?.request === undefined) serve();
     else this.#clock.setTimer(fault.request.lateBy, serve);
+  }
+
+  #answersAt(message: Msg, named: Verb): (answer: string) => void {
+    if (named !== "heartbeat") return (answer) => message.respond(answer);
+    const { sid, ctx } = callerOf(message);
+    if (message.reply) this.faults.push(`a heartbeat asks for its answer at ${message.reply}`);
+    const { request_id } = decodeHeartbeatRequest(message.data, sid);
+    const address = `${sessionReplyPrefix(sid, ctx)}.${ENVOY_CATCHUP_REPLY_TOKEN}.${request_id}`;
+    return (answer) => this.#heartbeats?.publish(address, answer);
   }
 
   #read(message: Msg, named: Verb): { verb: Verb; text: string; role: string } {
@@ -271,7 +284,6 @@ export class StandInRoleService {
   #serve(message: Msg, verb: Verb): string {
     const { sid, ctx } = callerOf(message);
     if (verb === "heartbeat" || verb === "end") {
-      this.#replyIsUnder(message, `${sessionReplyPrefix(sid, ctx)}.catchup.`);
       const request = decodeHeartbeatRequest(message.data, sid);
       if ("end" in request) this.#beats.delete(sid + request.end);
       else this.beat(sid, request.presence.client_instance_id);

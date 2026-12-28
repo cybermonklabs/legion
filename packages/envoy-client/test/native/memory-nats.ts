@@ -29,6 +29,10 @@ export class MemoryHub {
     return connection as MemoryConnection & NatsConnection;
   }
 
+  get connected(): number {
+    return this.#connections.size;
+  }
+
   later(run: () => void): void {
     this.#clock.setTimer(HOP_MS, run);
   }

@@ -28,6 +28,15 @@ const REQUESTS = {
   release: { verb: "release", request: { ...HELD, mode: "release" } },
 } as const satisfies Record<RoleRequest["verb"], RoleRequest>;
 
+const RIGHTS = {
+  scope: "named",
+  read_only: false,
+  approve_only: false,
+  projects: ["ACME"],
+  binding_generation: 0,
+  on_behalf_of: "person:someone",
+} as const;
+
 class Wire {
   readonly sent: { readonly body: string; readonly headers?: MsgHdrs }[] = [];
   readonly pushed: unknown[] = [];
@@ -38,9 +47,9 @@ class Wire {
   constructor() {
     this.link = new RoleLink({
       connection: {
-        publish: (_: string, body: string, options: { reply: string; headers?: MsgHdrs }) => {
-          this.sent.push({ body, headers: options.headers });
-          this.#reply = options.reply;
+        publish: (_: string, body: string, options?: { reply: string; headers?: MsgHdrs }) => {
+          this.sent.push({ body, headers: options?.headers });
+          this.#reply = options?.reply ?? "";
         },
         subscribe: (
           subject: string,
@@ -51,14 +60,7 @@ class Wire {
         },
         status: async function* () {},
       } as unknown as NatsConnection,
-      rights: {
-        scope: "named",
-        read_only: false,
-        approve_only: false,
-        projects: ["ACME"],
-        binding_generation: 0,
-        on_behalf_of: "person:someone",
-      },
+      rights: RIGHTS,
       session: SESSION,
       process: "p1",
       presence: () => ({
@@ -83,8 +85,8 @@ class Wire {
     });
   }
 
-  answers(): void {
-    this.#deliver(this.#reply.replace(/[^.]+$/, "*"), this.#reply);
+  answers(address = this.#reply): void {
+    this.#deliver(address.replace(/[^.]+$/, "*"), address);
   }
 
   pushes(): void {
@@ -169,7 +171,11 @@ const SWAPS: Record<string, readonly [swap: () => unknown, path: () => unknown, 
       wire.link.beat(false, (answer) => taken.push(answer));
       const { request_id } = JSON.parse(wire.sent[0]?.body ?? "");
       reads("decodeHeartbeatAnswer", { request_id, result: { presence: SWAPPED } })();
-      wire.answers();
+      const prefix = native.sessionReplyPrefix(
+        SESSION,
+        native.tokenAnswerContextId(RIGHTS, SESSION)
+      );
+      wire.answers(`${prefix}.${native.ENVOY_CATCHUP_REPLY_TOKEN}.${request_id}`);
       return taken;
     },
     [{ result: SWAPPED }],

@@ -10,6 +10,7 @@ import {
 import type { TokenAnswer } from "@legion/contracts/envoy-native";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { until } from "@legion/test-fixtures/wait";
+import { StandInBroker } from "../../test/native/stand-in-broker";
 import {
   NATS_START_HOOK_MS,
   NATS_STOP_HOOK_MS,
@@ -17,7 +18,6 @@ import {
   natsServer,
   useNatsServerDirectory,
 } from "../../test/nats-server";
-import { StandInBroker } from "../../test/native/stand-in-broker";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/role-links";
 import type { SessionNatsCredential } from "../nats-credential";

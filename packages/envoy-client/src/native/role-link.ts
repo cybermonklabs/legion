@@ -72,7 +72,7 @@ export class RoleLink implements Omit<RoleWire, "close"> {
     this.#authority.set(ROLE_AUTHORITY_HEADER, encodeRoleRequestAuthority({ scope: rights }));
     this.#roles = new ReplyInbox(
       connection,
-      roleServiceReplyPrefix("session", session, this.#context)
+      `${roleServiceReplyPrefix("session", session, this.#context)}.${randomToken()}`
     );
     this.#catchup = new ReplyInbox(
       connection,
@@ -85,25 +85,26 @@ export class RoleLink implements Omit<RoleWire, "close"> {
   }
 
   send(call: RoleRequest, answer: (answer: RoleAnswer) => void): () => void {
+    const { connection, session } = this.#options;
     return this.#roles.request(
-      roleCallSubject(call.verb, this.#options.session, this.#context),
-      bodyOf(call),
+      randomToken(),
       (body) => {
         const read = this.#read(`a ${call.verb}`, () => answerOf(call.verb, body));
         if (read !== undefined) answer(read);
       },
-      this.#authority
+      (reply) =>
+        connection.publish(roleCallSubject(call.verb, session, this.#context), bodyOf(call), {
+          reply,
+          headers: this.#authority,
+        })
     );
   }
 
   beat(end: boolean, answer: (answer: HeartbeatAnswer) => void): () => void {
-    const { session, process, presence } = this.#options;
+    const { connection, session, process, presence } = this.#options;
     const request_id = randomToken();
     return this.#catchup.request(
-      sessionServiceSubject(ENVOY_HEARTBEAT_VERB, session, this.#context),
-      encodeHeartbeatRequest(
-        end ? { request_id, end: process } : { request_id, presence: presence() }
-      ),
+      request_id,
       (body) => {
         const read = this.#read("a heartbeat", () => decodeHeartbeatAnswer(body));
         if (read === undefined || read.request_id !== request_id) return;
@@ -111,7 +112,14 @@ export class RoleLink implements Omit<RoleWire, "close"> {
         else if (read.refusal.code === "unavailable") {
           answer({ result: "unavailable", retry_after_ms: read.refusal.retry_after_ms ?? 0 });
         } else answer({ result: "refused", code: read.refusal.code });
-      }
+      },
+      () =>
+        connection.publish(
+          sessionServiceSubject(ENVOY_HEARTBEAT_VERB, session, this.#context),
+          encodeHeartbeatRequest(
+            end ? { request_id, end: process } : { request_id, presence: presence() }
+          )
+        )
     );
   }
 

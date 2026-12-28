@@ -94,7 +94,10 @@ A lint rule in `biome.json` holds that.
   A renewed token with the same rights keeps the connection, which comes back with it.
   One with other rights gets a connection of its own, since the subjects of a session name its rights, and the old connection ends only after the new one stands.
 
-- The role service and the read service answer only below an address of their own under the session's inbox, so each has its own `ReplyInbox`.
+- A role call names the address of its answer, which the role service checks.
+  A call to the read service names none: that service works the address out from the call's subject and its `request_id`, since a hub that splits the accounts hides from it where a given address leads.
+  The two answer below different prefixes, so each has its own `ReplyInbox`.
+  A second program of the session hears the read service's answers too, so a last word that the library does not know is ignored.
   A push comes on the session's live name beside the frames of the listener, and only the header `Nats-Stream` tells them apart.
 
 - A session whose sign-in states no rights makes no call for a role, and its mail stays with the listener.

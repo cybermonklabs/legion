@@ -88,6 +88,17 @@ test("after a reconnect the session listens again where the hub refused it befor
   expect(bench.hears()).toEqual(["presence-answers"]);
 });
 
+test("rights that are gone at a later sign-in end the calls, and nothing is silent after that", async () => {
+  const bench = new Bench();
+  const others = bench.hub.connected;
+  const program = bench.start({ session: SESSION });
+  await bench.run(1);
+  program.signInAgain(undefined);
+  await bench.run(10 * 60);
+  expect(bench.hears()).toEqual(["reviewer held", "no-rights"]);
+  expect(bench.hub.connected).toBe(others);
+});
+
 describe.skipIf(process.env.LEGION_E2E !== "1")("role mail over a real NATS server", () => {
   const refusing = `${sessionReplyPrefix(SESSION, tokenAnswerContextId(rightsTo("ACME"), SESSION))}.catchup.>`;
   const server = natsServerWithConfig(
@@ -299,6 +310,12 @@ authorization { users: [
     await open(undefined);
     const connection = await connect({ servers: [server.url] });
     const inbox = new ReplyInbox(connection, "_INBOX.test");
+    const ask = (word: string, subject: string, name: string) =>
+      inbox.request(
+        word,
+        () => taken.push(name),
+        (reply) => connection.publish(subject, "", { reply })
+      );
     const asked: Msg[] = [];
     connection.subscribe("ask", {
       callback: (_error, message) => {
@@ -306,10 +323,9 @@ authorization { users: [
       },
     });
     const taken: string[] = [];
-    const take = (name: string) => () => taken.push(name);
-    inbox.request("nobody", "", take("nobody"));
-    const drop = inbox.request("ask", "", take("dropped"));
-    inbox.request("ask", "", take("kept"));
+    ask("one", "nobody", "nobody");
+    const drop = ask("two", "ask", "dropped");
+    ask("three", "ask", "kept");
     await until("both requests", () => asked.length === 2);
     drop();
     for (const message of asked) message.respond("answer");
@@ -381,20 +397,6 @@ authorization { users: [
     await until("the word", () => said.length > 0);
     await until("the connection to end", () => connections[0]?.isClosed() === true);
     expect([said, service.seen]).toEqual([["no-rights"], []]);
-  });
-
-  test("rights that are gone at a later sign-in end the calls, and nothing is silent after that", async () => {
-    const clock = faster(400);
-    const { said, connections, start, signInAgain } = await open(rightsTo("ACME"), clock);
-    start().want(REVIEWER);
-    await until("the role to be held", () => said.includes("reviewer held"));
-    signInAgain(undefined);
-    await until("the word", () => said.includes("no-rights"));
-    await until("both connections to end", () => connections.every((c) => c.isClosed()));
-    expect(connections).toHaveLength(2);
-    const later = clock.now() + 4 * 60_000;
-    await until("four minutes to pass", () => clock.now() > later);
-    expect(said).toEqual(["reviewer held", "no-rights"]);
   });
 
   test("a sign-in that fails is tried again", async () => {
