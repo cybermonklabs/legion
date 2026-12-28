@@ -117,6 +117,8 @@ var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 // to make (unmarked), and when it last failed. A read request has no episode, and is remembered as
 // episode zero in a map of its own (readFailed).
 //
+// jobs counts the failures among them that were the list of a re-run's jobs (readRerunJobs).
+//
 // suiteRuns is the run ids of each GitHub Actions check suite that had not completed at the last
 // whole read of the head, by suite id (suiteJudgement.runs), which the next read compares its own
 // with (judgeSuites): a run that read finds and suiteRuns lacks holds the answer. It outlives the
@@ -125,6 +127,7 @@ type verifyFailure struct {
 	episode   uint64
 	revision  uint64
 	failures  int
+	jobs      int
 	retryAt   time.Time
 	gaveUp    bool
 	unmarked  bool
@@ -229,9 +232,9 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
 // what was read is written, and the listener asks again on its own waits. Given up as a failed
 // read, it would delete every read request of the head unread for verifyForget. Any other failure
-// of the list has the head read again after the backoff, and is passed over in the same way once
-// the request has failed rerunJobsTries times in a row, so a list that keeps failing is read only
-// as long as the listener asks. A verify request passes it over at once: the settlement it holds
+// of the list has the head read again after the backoff, and is passed over in the same way at its
+// rerunJobsTries-th failure since the head was last read whole, so a list that keeps failing is
+// read only as long as the listener asks. A verify request passes it over at once: the settlement it holds
 // back waits on no job's attempt. A rate limit is never passed over.
 //
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
@@ -592,6 +595,7 @@ func verifyHeadKey(head contracts.CIHead) string {
 type requestedRead struct {
 	what     string
 	err      error
+	jobs     bool
 	stopped  bool
 	goOn     bool
 	changed  bool
@@ -615,11 +619,13 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
 	// unpaced count leaves no gap between requests (pace).
 	answer, err := r.readWhole(ctx, pull, c)
+	jobs := false
 	if err == nil {
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
 		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
 		if err == nil {
 			err = r.readRerunJobs(ctx, pull, held, lastTry, &answer, c)
+			jobs = err != nil
 		}
 	}
 	if err != nil {
@@ -629,7 +635,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 		if ctx.Err() != nil {
 			return requestedRead{stopped: true}
 		}
-		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err}
+		return requestedRead{what: "GitHub's answer for the head was not read whole", err: err, jobs: jobs}
 	}
 	// The answer of a verify request is two writes in this order, never one: what GitHub answered
 	// (record, the runs in one compare-and-swap), and then V0 as the record's verified_rev
@@ -1184,7 +1190,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.failures+1 >= rerunJobsTries, &c, nil)
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, failed.jobs+1 >= rerunJobsTries, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if !read.stopped && read.err == nil {
 		decided = true
@@ -1197,6 +1203,9 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return read.goOn
 	}
 	if read.err != nil {
+		if read.jobs {
+			failed.jobs++
+		}
 		fail(read.what, read.err)
 		return true
 	}

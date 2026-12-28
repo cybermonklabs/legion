@@ -570,6 +570,23 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			})
 		})
 	}
+	t.Run("a failed answer after two failures of another list", func(t *testing.T) {
+		t.Parallel()
+		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			h.github.failNext(checkRunsPath)
+			h.github.failNext(checkRunsPath)
+			h.github.failNext(rerunJobsPath)
+			h.wantRerunSettled(settlements, 16*time.Minute, 2, 0, 2)
+			if listed := h.github.countPath(rerunJobsPath); listed != 2 {
+				t.Fatalf("GitHub was asked for the run's jobs %d times, want 2", listed)
+			}
+			if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+				t.Fatal("the list was passed over at its first failure")
+			}
+		})
+	})
 	t.Run("an outage of half an hour", func(t *testing.T) {
 		t.Parallel()
 		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
