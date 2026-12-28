@@ -302,5 +302,5 @@ func (c *CancelClient) refused(owner, repo string, set cancelTokenSet, used canc
 	}
 	c.mu.Unlock()
 	c.client.grants.forget(used.installation)
-	c.client.repositories.forget(owner + "/" + repo)
+	c.client.repositories.forget(repositoryKey(owner + "/" + repo))
 }

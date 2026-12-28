@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,77 +174,212 @@ func TestOneRecordForAPullRequestInAnyLetterCase(t *testing.T) {
 	}
 }
 
-// TestARecordAnEarlierReleaseKeptInAnotherCaseMovesWhole: a record an earlier release kept under
-// GitHub's spelling CyberMonkLabs/Legion#6058 moves to the one record of the pull request at the
-// listener's first pass, whole. Its owed read, its standing conflict, the head it told and the
-// session it reached carry over; its queued copy goes out under the stream key it was queued with;
-// the read after the move asks GitHub once and tells no session the standing conflict again; and a
-// webhook in GitHub's spelling then finds the one record.
-func TestARecordAnEarlierReleaseKeptInAnotherCaseMovesWhole(t *testing.T) {
+// TestARecordAnEarlierReleaseKeptInAnotherCaseStaysAsItWas: a record an earlier release kept under
+// GitHub's spelling CyberMonkLabs/Legion#6058 is not moved, owed or scanned again. The listener's
+// start (RefreshSubscribed) owes a read on the pull request's one record, cybermonklabs/legion#6058,
+// which it creates; its scans keep that record subscribed; and a base push in either spelling owes
+// that record a read. The earlier record keeps the revision it had, so its interest lapses.
+func TestARecordAnEarlierReleaseKeptInAnotherCaseStaysAsItWas(t *testing.T) {
 	mixed := PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"}
 	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
-	listener, bucket, stream := newTestListener(nil)
-	listener.Subscribers = foldedSubscribers{subject: mixed, sessions: []string{"s1", "s2"}}
+	listener, bucket, _ := newTestListener(nil)
+	listener.Subscribers = foldedSubscribers{subject: mixed, sessions: []string{"s1"}}
 	now := time.Unix(100, 0)
 	listener.Now = func() time.Time { return now }
 	standing := Event{Head: "h1", Base: "main", ConfirmedAt: ms(now)}
 	if _, _, err := update(bucket, mixed, true, func(r *Record) error {
-		r.Owe("main")
-		r.Standing = &standing
+		r.OwedSeq, r.Base, r.Standing = 1, "main", &standing
 		r.Told = []string{"h1"}
 		r.recordDelivery("h1", "s1")
-		r.queue(standing, "s2")
+		r.Observed = []string{"s1"}
+		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	earlier := bucket.values[Key(mixed)].revision
+	if err := listener.RefreshSubscribed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if started, found := readRecord(t, bucket, lower); !found || !started.Owed {
+		t.Fatalf("after the listener's start the record of %s/%s#%s is %+v (found %t); want it created, owing a read",
+			lower.Owner, lower.Repo, lower.Number, started, found)
+	}
+	for start := now; now.Before(start.Add(4 * ScanInterval)); now = now.Add(ScanInterval) {
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		if err := listener.PublishPending(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned, _ := readRecord(t, bucket, lower); scanned.InterestUntil <= ms(now) {
+		t.Fatalf("after four scans the record of %s/%s#%s holds interest until %d (now %d); want the subscription keeping it read",
+			lower.Owner, lower.Repo, lower.Number, scanned.InterestUntil, ms(now))
+	}
+	for _, push := range []PullRequest{mixed, lower} {
+		if _, _, err := update(bucket, lower, false, func(r *Record) error {
+			r.Owed = false
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := listener.Observe(context.Background(), "push", pushEvent(push.Owner, push.Repo)); err != nil {
+			t.Fatal(err)
+		}
+		if pushed, _ := readRecord(t, bucket, lower); !pushed.Owed {
+			t.Fatalf("a base push as %s/%s left the record of %s/%s#%s owing no read; want it owing one", push.Owner, push.Repo, lower.Owner, lower.Repo, lower.Number)
+		}
+	}
+	old, _ := readRecord(t, bucket, mixed)
+	if revision := bucket.values[Key(mixed)].revision; revision != earlier || old.MovedTo != nil || old.Owed {
+		t.Fatalf("the earlier release's record of %s/%s#%s is at revision %d (was %d): %+v; want it as it was, neither moved nor owed",
+			mixed.Owner, mixed.Repo, mixed.Number, revision, earlier, old)
+	}
+}
+
+// spelledSubscribers subscribes each subscription's sessions under the subscription's own spelling,
+// and matches a pull request in any letter case, as the listener's subscriber registry does.
+type spelledSubscribers []Subscription
+
+func (s spelledSubscribers) Sessions(p PullRequest) []string {
+	var sessions []string
+	for _, sub := range s {
+		if strings.EqualFold(p.Owner, sub.Owner) && strings.EqualFold(p.Repo, sub.Repo) && p.Number == sub.Number {
+			sessions = append(sessions, sub.Sessions...)
+		}
+	}
+	slices.Sort(sessions)
+	return slices.Compact(sessions)
+}
+
+func (s spelledSubscribers) Subscriptions() ([]Subscription, error) { return s, nil }
+
+// writeCounter counts the writes to each key of a bucket.
+type writeCounter struct {
+	*memBucket
+	writes map[string]int
+}
+
+func (b *writeCounter) Create(key string, value []byte) (uint64, error) {
+	b.writes[key]++
+	return b.memBucket.Create(key, value)
+}
+
+func (b *writeCounter) Update(key string, value []byte, last uint64) (uint64, error) {
+	b.writes[key]++
+	return b.memBucket.Update(key, value, last)
+}
+
+// TestTwoSpellingsOfATopicScanTheRecordOnce: sessions subscribed to CyberMonkLabs/Legion#6058 and to
+// cybermonklabs/legion#6058 join the pull request's one record. A scan copies its standing conflict
+// to each session once, and a quiet scan writes the record once, not once for each spelling.
+func TestTwoSpellingsOfATopicScanTheRecordOnce(t *testing.T) {
+	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	listener, mem, stream := newTestListener(nil)
+	bucket := &writeCounter{memBucket: mem, writes: map[string]int{}}
+	listener.Bucket = bucket
+	listener.Subscribers = spelledSubscribers{
+		{PullRequest: PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058", TopicOnly: true}, Sessions: []string{"s1"}},
+		{PullRequest: PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058", TopicOnly: true}, Sessions: []string{"s2"}},
+	}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	standing := Event{Head: "h1", Base: "main", ConfirmedAt: ms(now)}
+	if _, _, err := update(mem, lower, true, func(r *Record) error {
+		r.OwedSeq, r.Base, r.Standing = 1, "main", &standing
+		r.Told = []string{"h1"}
 		r.Observed = []string{"s1", "s2"}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if keys := canonicalKeys(bucket, mixed.Number); len(keys) != 1 {
-		t.Fatalf("UNKNOWN: the earlier release's record is at %v, want one key", keys)
-	}
-	if err := listener.PublishPending(context.Background()); err != nil {
+	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
-	old, _ := readRecord(t, bucket, mixed)
-	moved, found := readRecord(t, bucket, lower)
-	if !old.MoveCommitted || old.MovedTo == nil || *old.MovedTo != lower || !found || !moved.Owed || moved.Standing == nil || moved.Standing.Head != "h1" ||
-		!slices.Equal(moved.Told, []string{"h1"}) || !slices.Contains(moved.Delivered["h1"], "s1") || len(moved.Observed) != 2 {
-		t.Fatalf("after the listener's first pass the earlier record is %+v and the record of %s/%s#%s is %+v (found %t); want the earlier record moved to it whole",
-			old, lower.Owner, lower.Repo, lower.Number, moved, found)
-	}
-	want := Copy(mixed, standing, "s2").DedupeKey
-	if len(stream.stored) != 1 {
-		t.Fatalf("the move published %d copies, want the one queued copy to s2", len(stream.stored))
-	}
+	copies := map[string]int{}
 	for _, env := range stream.stored {
-		if env.Topic != contracts.LegacyAgentSubject("s2") || env.DedupeKey != want {
-			t.Fatalf("the queued copy went to %s under stream key %s, want s2 under %s", env.Topic, env.DedupeKey, want)
+		copies[env.Topic]++
+	}
+	for _, session := range []string{"s1", "s2"} {
+		if copies[contracts.LegacyAgentSubject(session)] != 1 {
+			t.Fatalf("the first scan copied the standing conflict %v; want one copy to s1 and one to s2", copies)
 		}
 	}
-	github := &conflictGitHub{}
-	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}
-	reader.Pass(context.Background())
+	for range 2 {
+		now = now.Add(ScanInterval)
+		clear(bucket.writes)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		if got := bucket.writes[Key(lower)]; got != 1 {
+			t.Fatalf("a quiet scan wrote the record of %s/%s#%s %d times; want once for its two subscribed spellings", lower.Owner, lower.Repo, lower.Number, got)
+		}
+	}
+	if len(stream.stored) != 2 {
+		t.Fatalf("after three scans the stream holds %d copies; want the two of the first scan", len(stream.stored))
+	}
+}
+
+// renamedSubscribers is foldedSubscribers for a repository renamed from former: MovedRepository
+// maps a pull request under former, in any letter case, to the subject's repository as the rename
+// spells it.
+type renamedSubscribers struct {
+	foldedSubscribers
+	former [2]string
+}
+
+func (s renamedSubscribers) MovedRepository(p PullRequest) (PullRequest, bool) {
+	if strings.EqualFold(p.Owner, s.former[0]) && strings.EqualFold(p.Repo, s.former[1]) {
+		return PullRequest{Owner: s.subject.Owner, Repo: s.subject.Repo, Number: p.Number}, true
+	}
+	return PullRequest{}, false
+}
+
+// descendingBucket lists its keys in descending order, as a store that lists the key written last
+// first can.
+type descendingBucket struct{ *memBucket }
+
+func (b descendingBucket) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
+	keys := slices.Sorted(maps.Keys(b.values))
+	slices.Reverse(keys)
+	for _, key := range keys {
+		if keyMatches(filter, key) {
+			if err := visit(key, slices.Clone(b.values[key].value)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// TestARenameMovesIntoTheCanonicalRecord: a record under the former name SJawhar/Legion moves into
+// the pull request's canonical record, cybermonklabs/legion#6058, and not into the record an
+// earlier release kept as CyberMonkLabs/Legion#6058, which the bucket lists after the canonical one.
+func TestARenameMovesIntoTheCanonicalRecord(t *testing.T) {
+	former := PullRequest{Owner: "SJawhar", Repo: "Legion", Number: "6058"}
+	mixed := PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"}
+	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	listener, mem, _ := newTestListener(nil)
+	listener.Bucket = descendingBucket{mem}
+	listener.Subscribers = renamedSubscribers{foldedSubscribers{subject: mixed, sessions: []string{"s1"}}, [2]string{"SJawhar", "Legion"}}
+	for _, p := range []PullRequest{former, mixed, lower} {
+		if _, _, err := update(mem, p, true, func(r *Record) error {
+			r.OwedSeq, r.Told = 1, []string{"told-as-" + p.Owner}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	earlier := mem.values[Key(mixed)].revision
 	if err := listener.PublishPending(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(github.read) != 1 || !github.read[lower] || len(stream.stored) != 1 {
-		t.Fatalf("the read after the move asked GitHub for %v and the stream holds %d copies; want %s/%s#%s read once and no copy beyond the queued one",
-			github.read, len(stream.stored), lower.Owner, lower.Repo, lower.Number)
-	}
-	if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(mixed, "synchronize")); err != nil {
-		t.Fatal(err)
-	}
-	var active []string
-	for _, key := range canonicalKeys(bucket, mixed.Number) {
-		if r, err := decode(key, bucket.values[key].value); err != nil {
-			t.Fatal(err)
-		} else if r.MovedTo == nil {
-			active = append(active, key)
-		}
-	}
-	if after, _ := readRecord(t, bucket, lower); len(active) != 1 || !after.Owed {
-		t.Fatalf("after a webhook as %s/%s the pull request's records are %v and the record of %s/%s owes a read %t; want one record, owing one",
-			mixed.Owner, mixed.Repo, active, lower.Owner, lower.Repo, after.Owed)
+	moved, _ := readRecord(t, mem, former)
+	canonical, _ := readRecord(t, mem, lower)
+	if moved.MovedTo == nil || *moved.MovedTo != lower || !slices.Contains(canonical.Told, "told-as-SJawhar") || mem.values[Key(mixed)].revision != earlier {
+		t.Fatalf("after the listener's pass the record under %s/%s moved to %v, the canonical record told %v and the earlier release's record of %s/%s is at revision %d (was %d); want the move into %s/%s#%s alone",
+			former.Owner, former.Repo, moved.MovedTo, canonical.Told, mixed.Owner, mixed.Repo, mem.values[Key(mixed)].revision, earlier, lower.Owner, lower.Repo, lower.Number)
 	}
 }
