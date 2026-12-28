@@ -627,6 +627,9 @@ Both start from the prebuilt, migrated cluster (`:layout_postgres_template`), so
 In the single-loss case the stand-in model holds the rest of the second reply until the case has seen the unfinished draft.
 `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
 Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
+Right after each kill that case moves the run's heartbeat ahead, so no process takes the run or ends it while the page reconnects. It takes that time back when it ages the run.
+Before each kill, both cases move the page's pin to the surviving process, so a new completion read goes there.
+Then they wait until no completion read is out at the process they kill: a read left at a killed process stays open until the page's own 30-second deadline, because the proxy sends it again to the process's kept socket.
 To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.
