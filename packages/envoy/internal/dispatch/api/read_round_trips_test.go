@@ -88,17 +88,16 @@ func (r roundTripRoute) target(c threadCorpus) string {
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 var (
-	askCountsStage         = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
-	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
-	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
-	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
-	listedAskThreadStage   = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
-	approvalGateStage      = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
-	readReplySides         = readStage{"scopedCommentSideTablesQuery", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
-	readDocumentStage      = readStage{"artifactByIDStatement"}
-	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
-	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes"}
-	commentAbsenceStage    = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
+	askCountsStage       = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	askDetailsStage      = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
+	askListDetailsStage  = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
+	singleAskThreadStage = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
+	listedAskThreadStage = readStage{"inboxsql.AskReplyChains", "inboxsql.AskEdits", "inboxsql.AskFollowers", "inboxsql.AskReaches"}
+	approvalGateStage    = readStage{"inboxsql.GateReviews", "inboxsql.GateOpenAsks", "inboxsql.GateVersions"}
+	readReplySides       = readStage{"scopedCommentSideTablesQuery", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	readDocumentStage    = readStage{"artifactByIDStatement"}
+	readCommentStage     = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
+	commentAbsenceStage  = readStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 
 var roundTripRoutes = []roundTripRoute{
@@ -129,7 +128,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), slices.Concat(readReplySides, readStage{"refs.BlockEmbeddingStatesQuery"}), {commitRead}}},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, readCommentStage, readReplySides, {"itemBlockRowsQueries(comment)"}, {"refs.loadCommentNodes"}, {"refs.BlockEmbeddingStatesQuery"}, {commitRead}}},
 }
 
 func myRepliesStages(count, agent bool) []readStage {
@@ -196,13 +195,14 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 }
 
 type statementProbe struct {
-	sql string
+	sql  string
+	args []any
 }
 
 var errStatementProbe = errors.New("round-trip test captured the SQL")
 
-func (p *statementProbe) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	p.sql = sql
+func (p *statementProbe) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
+	p.sql, p.args = sql, args
 	return nil, errStatementProbe
 }
 
@@ -319,7 +319,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		}
 	}
 	probe := new(statementProbe)
-	_, _, _ = refs.Node(t.Context(), probe, model.Actor{}, "comment", missingReadID, false)
+	_, _, _ = refs.Node(t.Context(), probe, model.ServerReader, "comment", missingReadID, false)
 	add("refs.loadCommentNodes", probe.sql)
 	probe = new(statementProbe)
 	_, _ = delivery.ResolveSessionTitles(t.Context(), probe, ids)

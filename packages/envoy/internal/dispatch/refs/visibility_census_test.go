@@ -54,7 +54,7 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
 		mu       sync.Mutex
 		recorded = map[string]bool{}
@@ -135,8 +135,8 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":      noNode,
 	"IssueRepositoryAfter": noNode + " - compares the proposed close basis internally and returns no repository to the caller",
 	"ItemBlockAt":          nodeDetail,
+	"ItemBlockTextsAt":     nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index":  serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
-	"ItemTextsAt":          nodeDetail + " - the reference list reads the source text of blocks, and the whole body of comments, refs.Edges already held to its caller",
 	"ItemsOwedWindows":     serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
 		"read through OwedBlockNode, read off the index's row of that block",
@@ -187,7 +187,9 @@ var readsWithoutAViewer = map[string]string{
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether each source a saved short answer read still stands and is of a project its reader may read, " +
+		"through the access clause of each source's kind",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -315,8 +317,8 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
-	who := model.Actor{Kind: "user", ID: "alice"}
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
@@ -372,18 +374,6 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		})
 	}
-	family("QueueCommentNode", func(recorder *recordingQueryer, record recordCall) {
-		record("QueueCommentNode", "QueueCommentNode of a missing comment", func() error {
-			var batch pgx.Batch
-			var node model.GraphNode
-			QueueCommentNode(&batch, who, "00000000-0000-4000-8000-000000000002", &node)
-			err := sendQueued(recorder, &batch)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		})
-	})
 	family("QueueAskBacklinkCounts", func(recorder *recordingQueryer, record recordCall) {
 		record("QueueAskBacklinkCounts", "QueueAskBacklinkCounts of an ask", func() error {
 			batch := &pgx.Batch{}

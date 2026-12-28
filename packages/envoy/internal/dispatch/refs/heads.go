@@ -2,7 +2,6 @@ package refs
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -12,8 +11,6 @@ import (
 const firstLineRunes = 160
 
 const excerptRunes = 240
-
-const itemExcerptWindowRunes = excerptRunes + mentions.LongestWholeReferenceRunes + 1
 
 const BlockExcerptRunes = 480
 
@@ -36,12 +33,6 @@ func firstLineOfPiece(piece string, origins text.Origins) string {
 
 func ItemExcerpt(body string, origins text.Origins) string {
 	return mentions.HeadRefs(body, excerptRunes, "", origins)
-}
-
-// ExcerptWindowCut is whether text, a comment's or a message's body as the references read loads
-// it, may be cut short of the whole body: the loader reads its first itemExcerptWindowRunes runes.
-func ExcerptWindowCut(text string) bool {
-	return utf8.RuneCountInString(text) >= itemExcerptWindowRunes
 }
 
 func BlockExcerpt(markdown string, origins text.Origins) string {

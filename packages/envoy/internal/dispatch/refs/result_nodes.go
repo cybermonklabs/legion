@@ -6,9 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const ResultNodeKind = "result"
@@ -24,14 +23,19 @@ func allowsResultNodes(ctx context.Context) bool {
 	return allowed
 }
 
-var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes))
+var _ = declareNodeKind(ResultNodeKind, resolvedKind(loadResultNodes).withAccess(resultSourceReadable))
 
-func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	if !allowsResultNodes(read.ctx) {
+func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	if !allowsResultNodes(ctx) {
 		return nil
 	}
 	storedJoin, storedColumns := storedNode(ResultNodeKind, "r.id::text")
-	return read.query(kind, `
+	args := []any{ids, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, ResultNodeKind, "r.id::text", false)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `
 		select r.id::text, r.check_issue_key, coalesce(i.project_key, ''), r.verdict, r.observed, r.commit_sha,
 		       r.actor, r.created_at, `+storedColumns+`
 		from check_results r
@@ -39,11 +43,12 @@ func loadResultNodes(read nodeRead, kind string, _ bool, ids []string, nodes map
 		`+storedJoin+`
 		where r.id::text = any($1)
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
-		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		func(rows pgx.Rows) error { return scanResultNodes(rows, nodes) }, ids, read.credential)
-}
-
-func scanResultNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
+		  and `+VisibleKind("issue", "r.check_issue_key", "$2")+readable,
+		args...)
+	if err != nil {
+		return fmt.Errorf("load result nodes: %w", err)
+	}
+	defer rows.Close()
 	for rows.Next() {
 		var id, checkIssueKey, project, verdict, observed, commitSHA string
 		var actor []byte

@@ -110,11 +110,11 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	options := dispatchOptions{SigningKey: multiprocessSigningKey}
 	first := startDispatchProcessWith(t, url, options)
 	first.waitHealthy(t)
-	testwait.Until(t, "the first deferred index waiting for the older snapshot", func() (bool, bool) {
+	testwait.Until(t, "covering index waiting for the older snapshot", func() (bool, bool) {
 		var waiting bool
 		if err := database.Pool.QueryRow(ctx, `select exists (
 			select from pg_stat_progress_create_index where datname = current_database()
-			and relid = 'document_block_texts'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
+			and relid = 'user_threads'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
 		)`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
@@ -125,11 +125,10 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "all seven deferred indexes built and recorded", func() (int, bool) {
+	testwait.Until(t, "all six deferred indexes built and recorded", func() (int, bool) {
 		var built int
 		if err := database.Pool.QueryRow(ctx, `select count(*)
-			from (values (20261220085823, 'document_block_texts_first_version'),
-			             (20261221100612, 'user_threads_unread_covering'),
+			from (values (20261221100612, 'user_threads_unread_covering'),
 			             (20261221120305, 'user_threads_dismissed_covering'),
 			             (20261221211037, 'legion_current_tree_above'),
 			             (20261222175303, 'server_build_announcements_unpublished'),
@@ -140,7 +139,7 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
 			t.Fatal(err)
 		}
-		return built, built == 7
+		return built, built == 6
 	})
 }
 
