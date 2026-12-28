@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+const PrivateLegionWakeSubjects = "private.*." + LegionNoticeTopicPrefix + "*.wake"
+
 const (
 	exceptionPrefix = "notifications.envoy.exceptions."
 	keptPrefix      = "notifications.envoy.kept."
@@ -103,6 +105,7 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		{family: PrivateLegionWakeSubjects, read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
 		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},
@@ -166,6 +169,13 @@ func SubjectProjectFamilies() []string {
 }
 
 func familyRest(family, subject string) (string, bool) {
+	if family == PrivateLegionWakeSubjects {
+		scoped, private := strings.CutPrefix(subject, "private.")
+		project, wake, wrapped := strings.Cut(scoped, ".")
+		rest, legion := strings.CutPrefix(wake, LegionNoticeTopicPrefix)
+		token, suffix := strings.CutSuffix(rest, ".wake")
+		return project, private && wrapped && project != "" && legion && suffix && token != "" && !strings.Contains(token, ".")
+	}
 	prefix, wildcard := strings.CutSuffix(family, ">")
 	if !wildcard {
 		return "", subject == family

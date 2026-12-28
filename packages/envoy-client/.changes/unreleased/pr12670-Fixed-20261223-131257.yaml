@@ -1,0 +1,5 @@
+kind: Fixed
+body: Envoy Client includes private Legion wake subjects in its protected interest filters.
+time: 2026-12-23T13:12:57Z
+custom:
+    Issue: pr12670

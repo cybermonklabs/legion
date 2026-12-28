@@ -154,6 +154,49 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
+func TestProjectWakeDecodesLikeItsSharedCopy(t *testing.T) {
+	t.Parallel()
+	const payload = `{"kind":"role_message","role":"legion-capture-capture-208-implementer","at":1793610000000}`
+	data := envelopeJSON(t, "wake-1", "envoy", payload)
+	for _, subject := range []string{
+		"notifications.legion.capture.wake",
+		"private.CAPTURE.notifications.legion.capture.wake",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ListenerWake{Kind: ListenerWakeRole, Role: "legion-capture-capture-208-implementer", At: time.UnixMilli(1793610000000).UTC(), Report: "wake-1"}
+			if got.Source != "envoy" || got.EventID != "wake-1" || !reflect.DeepEqual(got.Fact, want) {
+				t.Fatalf("project wake = %+v, want fact %+v with the original Envoy event identity", got, want)
+			}
+		})
+	}
+}
+
+// The listener's liveness report wakes nothing on any wake subject, so its copy on a project
+// subject cannot stand in for a wake that the shared subject would refuse.
+func TestTheListenersLivenessReportWakesNothingOnAProjectSubject(t *testing.T) {
+	t.Parallel()
+	data := envelopeJSON(t, "ready-1", "envoy", `{"kind":"listener_ready","at":1793610000000}`)
+	for _, subject := range []string{
+		legionWakeSubject,
+		"notifications.legion.capture.wake",
+		"private.CAPTURE.notifications.legion.capture.wake",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Fact != nil {
+				t.Fatalf("the liveness report on %s decodes to the fact %+v, want none", subject, got.Fact)
+			}
+		})
+	}
+}
+
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {

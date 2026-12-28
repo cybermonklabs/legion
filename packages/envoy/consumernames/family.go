@@ -65,7 +65,7 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+var daemonKinds = []string{"dispatch", "github", "wake", "ready", "wake-project"}
 
 func DaemonDurables(project string) []string {
 	names := make([]string, 0, len(daemonKinds)+1)
