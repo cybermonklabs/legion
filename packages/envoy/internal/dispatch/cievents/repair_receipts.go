@@ -105,7 +105,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 					and o.object_id = n.object_id and o.context = n.context and o.attempt = n.attempt
 					and o.stream_epoch = n.stream_epoch and o.raw_stream = n.raw_stream
 					and (o.delivery_guid, o.raw_seq) <> (n.delivery_guid, n.raw_seq)
-				order by o.claimed_through desc, o.claimed_at asc nulls first
+				order by o.claimed_through asc, o.claimed_at asc nulls first
 				limit 1
 			) c)
 		where n.repo = $1 and n.head_sha = $2 and n.kind = $3 and n.object_id = $4 and n.context = $5 and n.attempt = $6
