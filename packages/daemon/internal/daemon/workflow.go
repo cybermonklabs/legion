@@ -154,6 +154,7 @@ type workflowRuntime struct {
 	issueReconcileOwed                                                 issueReconcileOwed
 	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
+	priorityReads                                                      priorityReads
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
 	heldReads                                                          map[string]limitedRead

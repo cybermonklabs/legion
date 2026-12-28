@@ -218,9 +218,13 @@ type liveDispatchIssue struct {
 type liveDispatchPriority struct {
 	own, resolved *int
 	from          string
+	ownOnly       bool
 }
 
 func (p liveDispatchPriority) fields() map[string]any {
+	if p.ownOnly {
+		return map[string]any{"priority": p.own}
+	}
 	var from any
 	if p.from != "" {
 		from = p.from

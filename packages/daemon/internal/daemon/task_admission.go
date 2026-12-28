@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -165,6 +167,26 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	})
 }
 
+type priorityReads struct {
+	mu   sync.Mutex
+	seqs map[string]int64
+}
+
+func (r *priorityReads) note(key string, seq int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seqs == nil {
+		r.seqs = map[string]int64{}
+	}
+	r.seqs[key] = max(r.seqs[key], seq)
+}
+
+func (r *priorityReads) newerThan(key string, seq int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return seq < r.seqs[key]
+}
+
 func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx, listed []intake.DispatchIssue) error {
 	for _, fact := range listed {
 		stored, err := w.records.Issue(ctx, tx, fact.Key)
@@ -172,7 +194,8 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 			return fmt.Errorf("read %s to record the priorities its listing shows: %w", fact.Key, err)
 		}
 		if stored == nil || stored.Project != w.dispatchProject || record.OutOfWorkflow(stored.Status) ||
-			stored.Outdates(record.ReadSeq, fact.Seq) || stored.Priority == fact.Priority && stored.Resolved == fact.Resolved {
+			stored.Outdates(record.ReadSeq, fact.Seq) || w.priorityReads.newerThan(fact.Key, fact.Seq) ||
+			stored.Priority == fact.Priority && stored.Resolved == fact.Resolved {
 			continue
 		}
 		stored.Priority, stored.Resolved = fact.Priority, fact.Resolved
@@ -181,6 +204,34 @@ func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx,
 		}
 	}
 	return nil
+}
+
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+		return nil
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
+	}
+	if snapshot.Revision > issue.Seq {
+		current, err := w.dispatch.IssueRow(ctx, hint.Issue)
+		if err != nil {
+			return err
+		}
+		if current.Key != hint.Issue || current.LastSeq < snapshot.Revision {
+			return fmt.Errorf("Dispatch shows %s at revision %d, behind its workflow at %d", current.Key, current.LastSeq, snapshot.Revision)
+		}
+		issue = intake.ObservedIssue(current)
+	}
+	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		w.priorityReads.note(issue.Key, issue.Seq)
+		return w.recordListedPriorities(ctx, tx, []intake.DispatchIssue{issue})
+	})
 }
 
 func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
