@@ -40,14 +40,16 @@ const (
 	VerdictIncomplete = "incomplete"
 )
 
-// The attempt's end. DefaultFinalizationBound is the one bound of a run's finalization;
-// DeadlineReserve is the part of an attempt's deadline kept for its end, the finalization bound
+// The attempt's end. DefaultFinalizationBound is the one bound of a run's end, from its workload
+// cut; DeadlineReserve is the part of an attempt's deadline kept for its end, the finalization bound
 // among it.
 const (
 	DefaultFinalizationBound = 120 * time.Second
 	DeadlineReserve          = 300 * time.Second
 	killGrace                = 5 * time.Second
 )
+
+const externalTestDSN = "LEGION_TEST_PG_DSN"
 
 const (
 	startedObject = "started.json"
@@ -523,6 +525,7 @@ type AttemptRecorder struct {
 	builds     []BuildResult
 	eventParts []ObjectRef
 	children   []*ProcessSpool
+	endUploads []context.CancelFunc
 }
 
 func (r *AttemptRecorder) validate() error {
@@ -642,7 +645,7 @@ func (r *AttemptRecorder) RecordBuilds(builds []BuildResult) {
 }
 
 // StartChild starts cmd as a child whose output the attempt spools and whose end the
-// finalization awaits.
+// finalization awaits. The upload of its output ends with ctx or with the finalization's bound.
 func (r *AttemptRecorder) StartChild(ctx context.Context, program, instanceID string, cmd *exec.Cmd) (*ProcessSpool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -655,11 +658,19 @@ func (r *AttemptRecorder) StartChild(ctx context.Context, program, instanceID st
 		}
 	}
 	s := &ProcessSpool{Store: r.Store, Program: program, InstanceID: instanceID, PartSize: r.PartSize}
-	if err := s.Start(ctx, cmd); err != nil {
+	uploads, end := context.WithCancel(ctx)
+	if err := s.Start(uploads, cmd); err != nil {
+		end()
 		return nil, err
 	}
-	r.children = append(r.children, s)
+	r.children, r.endUploads = append(r.children, s), append(r.endUploads, end)
 	return s, nil
+}
+
+func (r *AttemptRecorder) runningChildren() []*ProcessSpool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return running(r.children)
 }
 
 func (r *AttemptRecorder) claimEnd() error {
@@ -678,7 +689,7 @@ func (r *AttemptRecorder) WriteFailedBuild(ctx context.Context, builds []BuildRe
 	all := slices.Clone(failures)
 	for _, b := range builds {
 		if b.Error != nil {
-			all = append(all, FailureRecord{Kind: "build", Detail: b.Program + ": " + *b.Error})
+			all = append(all, FailureRecord{Kind: "build", Detail: buildName(b.Program, b.Drive) + ": " + *b.Error})
 		}
 	}
 	if len(all) == len(failures) {
@@ -693,12 +704,13 @@ func (r *AttemptRecorder) WriteFailedBuild(ctx context.Context, builds []BuildRe
 	return rec, ref, err
 }
 
-// FinalizeConfig is one finalization. Bound is DefaultFinalizationBound where 0; WorkloadCutAt
-// is the start of FinalizeAndPublish where zero. CutShort marks an attempt its deadline reserve
-// cut; Failed an execution that failed before it ran its work. Failures are the executor's own
-// reasons the attempt is not complete. ShutdownEvidence runs once every child's output is final,
-// before the finalizers: it completes the execution and load records and returns its own failures.
-// The record's comparison object is a finalizer's (FinalizerResult.Comparison).
+// FinalizeConfig is one finalization. Bound counts from WorkloadCutAt; it is
+// DefaultFinalizationBound where 0, and WorkloadCutAt the start of FinalizeAndPublish where zero.
+// CutShort marks an attempt its deadline reserve cut; Failed an execution that failed before it ran
+// its work. Failures are the executor's own reasons the attempt is not complete. ShutdownEvidence
+// runs once every child's output is final, before the finalizers: it completes the execution and
+// load records and returns its own failures. The record's comparison object is a finalizer's
+// (FinalizerResult.Comparison).
 type FinalizeConfig struct {
 	Bound            time.Duration
 	WorkloadCutAt    time.Time
@@ -710,9 +722,10 @@ type FinalizeConfig struct {
 	ShutdownEvidence func(ctx context.Context, outputs []ProcessOutput, execution *ExecutionRecord, load *LoadSections) []FailureRecord
 }
 
-// FinalizeAndPublish ends the attempt inside one bound and writes its one end record. It sends
-// SIGTERM to each child still running and awaits every child's Wait, both EOFs and its spool's
-// flush; after the bound it kills each child left by its exact process id. It finalizes every
+// FinalizeAndPublish ends the attempt inside one bound from the workload cut, what ran since the cut
+// among it, and writes its one end record. It sends SIGTERM to each child still running and awaits
+// every child's Wait, both EOFs and its spool's flush; after the bound it ends each child's upload
+// that still waits on storage and kills each child left by its exact process id. It finalizes every
 // process_output, completes the shutdown evidence, and runs the finalizers in order only on
 // complete evidence, the recorded workload cut and a copy of the load sections among it; the one
 // finalizer that sets a comparison sets the record's. The record reads complete only when every
@@ -725,7 +738,7 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	}
 	cut := cmp.Or(cfg.WorkloadCutAt, time.Now()).UTC()
 	r.mu.Lock()
-	children := slices.Clone(r.children)
+	children, endUploads := slices.Clone(r.children), slices.Clone(r.endUploads)
 	in := FinalizationInput{RunID: r.RunID, PodUID: r.PodUID, Builds: slices.Clone(r.builds), EventParts: slices.Clone(r.eventParts), Store: r.Store,
 		WorkloadCutAt: cut}
 	execution := r.Execution
@@ -741,16 +754,21 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	failures := slices.Clone(cfg.Failures)
 
 	stopAt := step("stop")
-	deadline := stopAt.Add(bound)
+	deadline := cut.Add(bound)
 	finCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	context.AfterFunc(finCtx, func() {
+		for _, end := range endUploads {
+			end()
+		}
+	})
 	for _, c := range children {
 		_ = c.Signal(syscall.SIGTERM)
 	}
 	timedOut := !awaitChildren(children, deadline)
 	if timedOut {
 		left := running(children)
-		failures = append(failures, FailureRecord{Kind: "finalization_timeout", Detail: fmt.Sprintf("%d child processes had not ended, with their output, %s after the stop; each was killed", len(left), bound), At: new(time.Now().UTC())})
+		failures = append(failures, FailureRecord{Kind: "finalization_timeout", Detail: fmt.Sprintf("%d child processes had not ended, with their output, %s after the workload cut; each was killed", len(left), bound), At: new(time.Now().UTC())})
 		for _, c := range left {
 			_ = c.Signal(syscall.SIGKILL)
 		}
@@ -793,7 +811,7 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	completedAt := time.Now().UTC()
 	if (finCtx.Err() != nil || completedAt.After(deadline)) && !timedOut {
 		timedOut = true
-		failures = append(failures, FailureRecord{Kind: "finalization_timeout", Detail: fmt.Sprintf("the finalization passed its bound of %s", bound), At: new(completedAt)})
+		failures = append(failures, FailureRecord{Kind: "finalization_timeout", Detail: fmt.Sprintf("the finalization passed its bound of %s from the workload cut", bound), At: new(completedAt)})
 	}
 	status := StatusComplete
 	switch {
@@ -828,7 +846,7 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	}
 	publishCtx := finCtx
 	if timedOut {
-		failureDeadline := stopAt.Add(DeadlineReserve)
+		failureDeadline := cut.Add(DeadlineReserve)
 		if r.DeadlineAt.Before(failureDeadline) {
 			failureDeadline = r.DeadlineAt
 		}
@@ -1049,10 +1067,10 @@ func (r *AttemptRecorder) RunExternalTest(ctx context.Context, cfg ExternalTestC
 	if base == nil {
 		base = os.Environ()
 	}
-	base = append(slices.Clone(base), "LEGION_TEST_PG_DSN="+cfg.PostgresDSN)
 	cmd := exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	cmd.Dir = cfg.Dir
-	cmd.Env = append(base, ExpandExternalTestEnv(spec.Env, cfg.RunDir, cfg.PostgresDSN)...)
+	cmd.Env = append(slices.Clone(base), ExpandExternalTestEnv(spec.Env, cfg.RunDir, cfg.PostgresDSN)...)
+	cmd.Env = append(cmd.Env, externalTestDSN+"="+cfg.PostgresDSN)
 	instance := cmp.Or(cfg.InstanceID, "external-test")
 	finalCtx := context.WithoutCancel(ctx)
 

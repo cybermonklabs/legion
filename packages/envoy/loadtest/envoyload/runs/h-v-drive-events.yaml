@@ -63,7 +63,7 @@ phases:
       - event: takeover_stalled_handback
         at: 12m
       - event: role_lane_refused_revoked
-        at: 13m
+        at: 14m
       - event: two_failed_requests
         at: 17m
       - event: resend_in_process

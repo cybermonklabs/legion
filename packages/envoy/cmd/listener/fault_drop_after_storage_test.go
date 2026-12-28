@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -254,8 +256,26 @@ func TestStoredDeliveryDiscardLeavesRetentionGapForTheNextUnselectedFrame(t *tes
 	awaitAcked(t, rig.consumers, sessionID, laterSeq)
 }
 
+func storedDiscardLoad(t *testing.T, sessionID, role string) []contracts.Envelope {
+	t.Helper()
+	var load []contracts.Envelope
+	for _, row := range []struct{ source, summary string }{
+		{"agent", "Load workload"},
+		{"agent", "Load synthetic profile"},
+		{"dispatch", "Load synthetic profile"},
+		{"github", "push to example/load"},
+		{"slack", "Profile callback"},
+		{"envoy", "CI copy reference"},
+	} {
+		load = append(load, contracts.AgentSendEnvelope(sessionID, id.New(), contracts.Message{Source: row.source, Text: row.summary}))
+	}
+	forward := contracts.AgentSendEnvelope(sessionID, id.New(), contracts.Message{Source: "agent", Text: "Load synthetic role profile-7-1"})
+	forward.Role = role
+	return append(load, forward)
+}
+
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.
-func TestStoredDeliveryDiscardIgnoresReadinessControlAndEventTraffic(t *testing.T) {
+func TestStoredDeliveryDiscardTakesEveryKindOfLoadAndNoControlTraffic(t *testing.T) {
 	rig := newStoredDiscardRig(t, 1)
 	sessionID := "load-session-" + id.New()
 	probeID := "probe-" + id.New()
@@ -265,17 +285,17 @@ func TestStoredDeliveryDiscardIgnoresReadinessControlAndEventTraffic(t *testing.
 		standIns[sessionID] = startSessionStandIn(t, rig.url, sessionID, answerDone)
 		rig.register(t, sessionID)
 	}
+	role := "stored-discard-" + id.New()
+	claimRoles(t, rig.harness.registry, sessionID, role)
 	rig.relays.setOwned(true)
 	for sessionID := range standIns {
 		rig.awaitStarted(t, sessionID)
 	}
+	delivered := 0.0
 	for _, row := range []struct{ sessionID, source, summary string }{
-		{sessionID, "agent", "load readiness marker"},
-		{sessionID, "agent", "scheduled role send"},
-		{sessionID, "agent", "fault lost_publish_answer 7 1"},
-		{sessionID, "agent", "reconnect_all event marker"},
-		{sessionID, "envoy", "Load workload"},
-		{sessionID, "github", "Load workload"},
+		{sessionID, "agent", "load event 7 (" + harnessdrop.ControlMarker + "): the role path"},
+		{sessionID, "agent", "fault lost_publish_answer (" + harnessdrop.ControlMarker + ") seed 7 at 1"},
+		{sessionID, "dispatch", "LOAD-2 comment created: load event 9 (" + harnessdrop.ControlMarker + "): the stored mention"},
 		{probeID, "agent", "Load workload"},
 		{eventID, "agent", "Load workload"},
 	} {
@@ -283,25 +303,45 @@ func TestStoredDeliveryDiscardIgnoresReadinessControlAndEventTraffic(t *testing.
 		seq := storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(row.sessionID), item)
 		requireFrames(t, standIns[row.sessionID].receive(t, 1), item)
 		awaitAcked(t, rig.consumers, row.sessionID, seq)
+		delivered++
 	}
 	if lines := linesIn(rig.harness.logs.String(), storedDiscardLine, nil); len(lines) != 0 {
-		t.Fatalf("non-workload deliveries were discarded: %v", lines)
+		t.Fatalf("control deliveries were discarded: %v", lines)
 	}
-	item, seq := storeDiscardWorkload(t, rig.relayRig, sessionID)
-	if !faultDropAfterStorageEnabled {
-		requireFrames(t, standIns[sessionID].receive(t, 1), item)
+
+	var stored []uint64
+	for _, item := range storedDiscardLoad(t, sessionID, role) {
+		stored = append(stored, storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), item))
+		if !faultDropAfterStorageEnabled {
+			requireFrames(t, standIns[sessionID].receive(t, 1), item)
+			delivered++
+		}
 	}
-	marker, markerSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	if faultDropAfterStorageEnabled {
+		for _, frame := range []string{"a frame that is no JSON", `{"kind":"JSON that is no envelope"}`} {
+			ack, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(sessionID), []byte(frame))
+			if err != nil {
+				t.Fatalf("store %q: %v", frame, err)
+			}
+			stored = append(stored, ack.Sequence)
+		}
+	}
+	marker := contracts.AgentSendEnvelope(sessionID, id.New(), contracts.Message{Source: "agent", Text: harnessdrop.ControlMarker})
+	markerSeq := storeDiscardEnvelope(t, rig.relayRig, contracts.LegacyAgentSubject(sessionID), marker)
 	standIns[sessionID].noneBefore(t, marker)
+	delivered++
 	awaitAcked(t, rig.consumers, sessionID, markerSeq)
 	if faultDropAfterStorageEnabled {
-		requireStoredDiscard(t, rig.relayRig, sessionID, rig.streamID(t), seq, 1, true)
+		var discarded []uint64
+		for _, line := range awaitLines(t, rig.relayRig, storedDiscardLine, sessionID, len(stored)) {
+			seq, _ := line["stream_seq"].(float64)
+			discarded = append(discarded, uint64(seq))
+		}
+		if !slices.Equal(discarded, stored) {
+			t.Fatalf("the fault discarded the deliveries at %v, want every kind of load at %v", discarded, stored)
+		}
 	}
-	want := 10.0
-	if faultDropAfterStorageEnabled {
-		want = 9
-	}
-	awaitDiscardOutcomes(t, rig, want, want, want)
+	awaitDiscardOutcomes(t, rig, delivered, delivered, delivered)
 }
 
 //nolint:paralleltest // Every relay in the test process shares the fault's retained decisions and denominator.

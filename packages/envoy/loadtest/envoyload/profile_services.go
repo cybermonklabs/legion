@@ -226,10 +226,8 @@ func (w *loadWorkload) listenerConsumerNames() (consumernames.Mode, error) {
 	if w.oc == nil || w.oc.Run == nil {
 		return consumernames.ModeFixed, nil
 	}
-	for _, build := range w.oc.Run.Builds {
-		if build.Program == programListener {
-			return consumernames.ParseMode(build.Settings[consumernames.ModeEnvVar])
-		}
+	if build, ok := buildFor(w.oc.Run.Builds, programListener, ""); ok {
+		return consumernames.ParseMode(build.Settings[consumernames.ModeEnvVar])
 	}
 	return consumernames.ModeFixed, nil
 }
@@ -257,13 +255,11 @@ func (w *loadWorkload) programBeforeCounters(program string) bool {
 	if w.oc == nil || w.oc.Run == nil {
 		return false
 	}
-	for _, build := range w.oc.Run.Builds {
-		if build.Program == program {
-			return build.BeforeCounters
-		}
+	if build, ok := buildFor(w.oc.Run.Builds, program, ""); ok {
+		return build.BeforeCounters
 	}
 	for _, build := range w.oc.Run.Run.Builds {
-		if build.Program == program {
+		if build.Program == program && build.Drive == "" {
 			return build.BeforeCounters
 		}
 	}
@@ -296,7 +292,7 @@ func (w *loadWorkload) freshListenerConsumer(ctx context.Context, durable string
 func (r *profileServiceReaders) read(ctx context.Context, reader *profileServiceReader) (profileServiceRecord, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	reply, err := r.work.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+reader.name, nil)
+	reply, err := requestNATS(ctx, r.work.conn, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+reader.name, nil)
 	at := time.Now().UTC()
 	if err != nil {
 		return profileServiceRecord{}, fmt.Errorf("read the consumer %s: %w", reader.name, err)
@@ -312,7 +308,7 @@ func (r *profileServiceReaders) read(ctx context.Context, reader *profileService
 		return profileServiceRecord{}, fmt.Errorf("read the consumer %s: %w", reader.name, answer.Error)
 	}
 	info := &answer.ConsumerInfo
-	r.work.observeServiceConsumer(at, info)
+	r.work.observeConsumer(at, info)
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
@@ -348,6 +344,11 @@ func (r *profileServiceReaders) record(ctx context.Context, action string, recor
 	return r.work.emit(ctx, "profile_service_readers", profileServiceEvent{Action: action, Readers: records})
 }
 
+func (r *profileServiceReaders) reads(id int) bool {
+	reader, found := r.readers[id]
+	return !found || !reader.real
+}
+
 func (r *profileServiceReaders) Fetch(ctx context.Context, id int) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -359,17 +360,13 @@ func (r *profileServiceReaders) Fetch(ctx context.Context, id int) error {
 		return fmt.Errorf("profile services: no modeled reader %d", id)
 	}
 	if reader.real {
-		return nil
+		return fmt.Errorf("profile services: %s is read by its own program, not by the harness", reader.name)
 	}
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	actionCtx, cancel := context.WithTimeout(ctx, profileServiceActionBound)
 	defer cancel()
-	began := time.Now()
 	_, err := r.pull(actionCtx, reader, profileServiceBatch)
-	r.work.mu.Lock()
-	r.work.fetchTimes = append(r.work.fetchTimes, time.Since(began))
-	r.work.mu.Unlock()
 	return err
 }
 
@@ -409,12 +406,6 @@ func (r *profileServiceReaders) Drain(ctx context.Context) error {
 }
 
 func (r *profileServiceReaders) drain(ctx context.Context, reader *profileServiceReader) (profileServiceRecord, error) {
-	began := time.Now()
-	defer func() {
-		r.work.mu.Lock()
-		r.work.fetchTimes = append(r.work.fetchTimes, time.Since(began))
-		r.work.mu.Unlock()
-	}()
 	for {
 		record, err := r.read(ctx, reader)
 		if err != nil {
@@ -430,7 +421,7 @@ func (r *profileServiceReaders) drain(ctx context.Context, reader *profileServic
 				return record, err
 			}
 		}
-		if err := r.work.conn.FlushWithContext(ctx); err != nil {
+		if err := flushNATS(ctx, r.work.conn); err != nil {
 			return record, fmt.Errorf("profile services: send %s's acknowledgements: %w", reader.name, err)
 		}
 		if fetched > 0 {
@@ -478,11 +469,13 @@ func (r *profileServiceReaders) pull(ctx context.Context, reader *profileService
 	if err != nil {
 		return 0, err
 	}
+	began := time.Now()
+	defer func() { r.work.addSample(&r.work.fetchTimes, began, time.Now()) }()
 	if err := r.work.conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+reader.name, reader.pull.Subject, request); err != nil {
 		return 0, fmt.Errorf("profile services: pull %s: %w", reader.name, err)
 	}
 	for received < batch {
-		msg, err := reader.pull.NextMsgWithContext(ctx)
+		msg, err := nextNATS(ctx, reader.pull)
 		if err != nil {
 			return received, fmt.Errorf("profile services: pull %s: %w", reader.name, err)
 		}

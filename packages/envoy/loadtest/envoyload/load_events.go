@@ -111,13 +111,21 @@ func (e *EventContext) loadFollowed(id string, topics []string) {
 }
 
 func (e *EventContext) away(explains func(LoadError) bool) (back func()) {
+	return e.awayTo(explains, nil)
+}
+
+func (e *EventContext) listenerAway(old ReplicaProcess, successors []ReplicaProcess) (back func()) {
+	return e.awayTo(atListeners(old.InstanceID), atListeners(instancesOf(successors)...))
+}
+
+func (e *EventContext) awayTo(explains, takeOver func(LoadError) bool) (back func()) {
 	machines := map[string]bool{}
 	for _, replica := range e.Replicas {
 		machines[replica.MachineID] = true
 	}
 	now := e.now()
 	bound := eventWaitTime(e.load.event, EventRun{Settle: e.bound(), Listeners: len(machines)})
-	end := e.load.outages.open(e.load.event.Name, e.load.record, now, now.Add(bound), explains)
+	end := e.load.outages.open(e.load.event.Name, e.load.record, now, now.Add(bound), explains, takeOver)
 	return func() { end(e.now()) }
 }
 
@@ -141,14 +149,24 @@ func (e *EventContext) refused(ctx context.Context, kind, session string, began 
 	}
 	due, _ := ctx.Value(scheduledAtKey{}).(time.Time)
 	failed := LoadError{Action: kind, ScheduledAt: due.UTC(), StartedAt: began.UTC(), EndedAt: e.now().UTC()}
+	failed.Program, failed.Listener = lastCalled(ctx)
 	if session != "" {
 		failed.SessionID = &session
 	}
 	failed, goesOn := e.load.outages.keep(failed, err, e.lapsed(failed, err))
 	if outcome, _ := ctx.Value(loadOutcomeKey{}).(*loadOutcome); goesOn && outcome != nil {
+		outcome.unsent = failed.Cause != nil
 		outcome.refuse(loadRefusal{status: failed.Status, explained: failed.Event != nil}, lost)
 	}
 	return goesOn
+}
+
+func (e *EventContext) keepAlivesRefused(kept *ScheduleKept, refused []refusedKeepAlive) {
+	for _, one := range refused {
+		e.load.outages.keep(LoadError{Action: actionKeepAlive, SessionID: &one.SessionID, Program: programListener, Listener: &one.ListenerInstance,
+			ScheduledAt: one.due.UTC(), StartedAt: one.SentAt.UTC(), EndedAt: one.At.UTC()}, one.err, true)
+	}
+	kept.Errors, _ = e.load.outages.kept()
 }
 
 type registeredSessions interface {
@@ -203,17 +221,17 @@ func (e *EventContext) churn(ctx context.Context, id string) error {
 		return err
 	}
 	defer open()
-	began := e.now()
-	if err := e.Sessions.StopSession(ctx, id); err != nil && !e.refused(ctx, actionChurn, id, began, err) {
+	began, stopping := e.now(), recordingCalls(ctx)
+	if err := e.Sessions.StopSession(stopping, id); err != nil && !e.refused(stopping, actionChurn, id, began, err) {
 		return err
 	}
 	for {
-		began = e.now()
-		err := e.Sessions.StartSession(ctx, spec)
+		began, starting := e.now(), recordingCalls(ctx)
+		err := e.Sessions.StartSession(starting, spec)
 		if err == nil {
 			break
 		}
-		if !e.refused(ctx, actionChurn, id, began, err) {
+		if !e.refused(starting, actionChurn, id, began, err) {
 			return err
 		}
 		if err := e.sleep(ctx, churnPause); err != nil {

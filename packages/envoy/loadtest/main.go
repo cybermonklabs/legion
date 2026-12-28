@@ -95,16 +95,12 @@ commands:
                    with each private host, bucket, domain and identity the rules file declares
                    replaced by one placeholder everywhere and every credential removed; refuses,
                    writing nothing, a file it cannot clean (envoyload/capture_scrub.go)
-  envoy-broker-standin
-                   -config <identities.json> -bearer-file <file> [-addr 127.0.0.1:0]: answer the
-                   listener's POST /v1/oauth/introspect, and an edge's GET /v1/project-repositories,
-                   for each identity of a run as the secrets broker answers it; prints the address
-                   it serves on (envoyload/brokerstandin.go)
   envoy-profiles   show -version <v> [-scale <1|10|fanout|topics>], or compare -version <v>
                    -traffic <file> [-profiles <path>]: resolve or compare the versioned load profiles
   envoy-job        render -run <run file> -results-folder <folder> -bucket <bucket> -label-domain <domain>
-                   -harness-commit <commit> ... -out <file>: fill the harness Job of a run file, refusing
-                   an unset private input; prints the run id (envoyload/job.go)
+                   -harness-commit <commit> -compute-class <class> -storage-class <class> ...
+                   -out <file>: fill the harness Job of a run file, refusing an unset private input;
+                   prints the run id (envoyload/job.go)
   envoy-run        -run <run file> [-dry-run] [-observers <a,b>] ...: the driver of one attempt of a run
                    in its Job: check the run file, write started.json, prepare the observers, fetch or
                    build each program, run the executor and write the one end record; -dry-run prints
@@ -120,11 +116,13 @@ commands:
                    (envoyload/corpus_generator.go)
   envoy-stage      bundle -bucket <bucket> -results-folder <folder> -run <run id> -commit <commit>,
                    or corpus -dir <dir> -bucket <bucket> -results-folder <folder> -name <name>:
-                   verify and stage a run input, written once (envoyload/stage.go)
+                   verify and stage a run input, written once; a corpus only where the repository
+                   commits it (envoyload/stage.go)
   envoy-judge      -check <check id> (-record <results.json> | -bucket <bucket> -results-folder <folder>
-                   -run <run id> -job-record <job.json>) [-copy <kind>] [-json]: judge each clause of a
-                   check from a run's end record, read once the saved manager Job record shows the Job
-                   ended; exit 1 unless the check passed (envoyload/judge.go)
+                   -run <run id> -job-record <job.json>) [-copy <kind>] [-merge-commit <commit>]
+                   [-copy-of <results.json>] [-json]: judge each clause of a check from a run's end
+                   record, read once the saved manager Job record shows the Job ended; h-v-production
+                   needs -merge-commit; exit 1 unless the check passed (envoyload/judge.go)
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -222,8 +220,6 @@ func main() {
 		err = runReplayPlan(os.Args[2:])
 	case "envoy-capture":
 		err = envoyload.Capture(os.Args[2:], os.Stdout)
-	case "envoy-broker-standin":
-		err = envoyload.RunBrokerStandInCommand(os.Args[2:])
 	case "envoy-profiles":
 		err = envoyload.RunProfilesCommand(os.Args[2:])
 	case "envoy-job":

@@ -9,8 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
+
+const postgresProgram = "postgres"
 
 func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir string, command func(context.Context, string, ...string) *exec.Cmd, readyTimeout time.Duration) (string, error) {
 	if command == nil {
@@ -50,11 +54,11 @@ func startRecordedPostgres(ctx context.Context, rec *AttemptRecorder, workDir st
 	}
 	script := `trap '"$1" -D "$2/data" -m fast -w stop || exit $?' EXIT
 trap 'exit 0' TERM INT
-"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433 -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off" -w start || exit
+"$1" -D "$2/data" -l "$2/server.log" -o "-k $2 -c listen_addresses= -p 55433 -c max_connections=400 -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off" -w start || exit
 : > "$2/ready"
 while :; do sleep 1 & wait $!; done`
 	cmd := command(ctx, "/bin/sh", "-c", script, "postgres-supervisor", bin, dir)
-	supervisor, err := start("postgres", "postgres", cmd)
+	supervisor, err := start(postgresProgram, postgresProgram, cmd)
 	if err != nil {
 		return "", err
 	}
@@ -91,4 +95,17 @@ while :; do sleep 1 & wait $!; done`
 		return "", errors.New("Postgres setup: vector extension failed; see postgres-vector output")
 	}
 	return dsn, nil
+}
+
+func recordedPostmasterPID(workDir string) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(workDir, "postgres", "data", "postmaster.pid"))
+	if err != nil {
+		return 0, fmt.Errorf("Postgres setup: %w", err)
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	pid, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		return 0, fmt.Errorf("Postgres setup: postmaster.pid: %w", err)
+	}
+	return pid, nil
 }

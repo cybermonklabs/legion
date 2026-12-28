@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -27,6 +28,36 @@ func writeBuildTestFile(t *testing.T, name string, data []byte) {
 	}
 	if err := os.WriteFile(name, data, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// One commit at one set of build settings is one program: the directory its checkout lies in leaves
+// no trace in the binary, so two runs of the commit record the same binary_sha256.
+func TestOneCommitBuildsTheSameBinaryInAnyDirectory(t *testing.T) {
+	t.Parallel()
+	environment := append(os.Environ(), "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
+	run := func(_ context.Context, dir string, args ...string) error {
+		switch {
+		case slices.Equal(args[:min(3, len(args))], []string{"git", "worktree", "add"}):
+			module := filepath.Join(args[4], "packages", "envoy")
+			writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
+			writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nfunc main() {}\n"))
+		case args[0] == "go":
+			profileControlCommand(t, dir, environment, args[0], args[1:]...)
+		}
+		return nil
+	}
+	var hashes []string
+	for range 2 {
+		result, err := BuildProgram(t.Context(), BuildSpec{Program: programListener, Commit: testHarnessCommit}, filepath.Join(t.TempDir(), "listener"),
+			nil, GitBuild{Repo: t.TempDir(), WorkDir: t.TempDir(), Run: run}.Build)
+		if err != nil || result.BinarySHA256 == nil {
+			t.Fatalf("the build is %+v (%v), want a recorded binary", result, err)
+		}
+		hashes = append(hashes, *result.BinarySHA256)
+	}
+	if hashes[0] != hashes[1] {
+		t.Errorf("one commit built in two directories has the hashes %q, want one", hashes)
 	}
 }
 
@@ -106,7 +137,7 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 			LDFlags: []string{"-s", "-w"},
 			Flags:   map[string]string{"presenceIntervalBuild": "1s", "maxWindowBuild": "2s"},
 		}, []string{
-			"go", "build", "-tags", "envoyharnessfault,envoy_observation_test",
+			"go", "build", "-trimpath", "-tags", "envoyharnessfault,envoy_observation_test",
 			"-ldflags", "-s -w -X example.test/envoy/internal/window.maxWindowBuild=2s -X main.presenceIntervalBuild=1s",
 		}, "./cmd/listener"},
 		{"the probe from cmd/envoy-probe", BuildSpec{
@@ -114,7 +145,7 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 			Tags:    []string{"envoy_observation_test"},
 			Flags:   map[string]string{"presenceIntervalBuild": "3s", "heartbeatBuild": "4s"},
 		}, []string{
-			"go", "build", "-tags", "envoy_observation_test",
+			"go", "build", "-trimpath", "-tags", "envoy_observation_test",
 			"-ldflags", "-X example.test/envoy/cmd/envoy-probe/probe.heartbeatBuild=4s -X main.presenceIntervalBuild=3s",
 		}, "./cmd/envoy-probe"},
 	} {
@@ -272,5 +303,24 @@ func TestAListenerBuildFromACommitKeepsTheServedSeriesItsWorktreeHolds(t *testin
 	r, err := BuildProgram(ctx, BuildSpec{Program: programListener, Digest: digest}, filepath.Join(t.TempDir(), programListener), fetch, nil)
 	if err != nil || r.Error != nil || r.ServedSeries != nil || recorded(t, r) {
 		t.Errorf("a build by digest answered %v, error %v, served series %q, want none and no served_series in its record", err, r.Error, r.ServedSeries)
+	}
+}
+
+// One entry of tags is one build tag: an entry that go would read as several, or as none, is
+// refused, so no entry compiles a tag that the checks on the entries do not see.
+func TestEachEntryOfTagsIsOneBuildTag(t *testing.T) {
+	t.Parallel()
+	spec := BuildSpec{Program: programListener, Commit: testHarnessCommit}
+	for _, tag := range []string{dropBuildTag, faultBuildTag, observationBuildTag, "go1.26"} {
+		spec.Tags = []string{tag}
+		if err := spec.Validate(); err != nil {
+			t.Errorf("tag %q: %v", tag, err)
+		}
+	}
+	for _, tag := range []string{faultBuildTag + ",other", faultBuildTag + " other", "!" + faultBuildTag, "", "-race"} {
+		spec.Tags = []string{dropBuildTag, tag}
+		if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("tags[1] %q is not one build tag", tag)) {
+			t.Errorf("tag %q: %v, want a refusal naming the entry", tag, err)
+		}
 	}
 }

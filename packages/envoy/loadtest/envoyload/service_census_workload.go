@@ -12,21 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func (w *loadWorkload) observeServiceConsumers(read consumerRead, survivors killWindowRead, killed bool) {
+func (w *loadWorkload) observeConsumers(read consumerRead, survivors killWindowRead, killed bool) {
 	if !killed {
 		for _, page := range read.pages {
 			answered := read.requests[page.slot].AnsweredAt
-			if answered == nil {
+			if answered == nil || page.stream != bus.Stream {
 				continue
 			}
 			for _, info := range page.healthy {
-				w.observeServiceConsumer(*answered, info)
+				w.observeConsumer(*answered, info)
 			}
 		}
 		for _, direct := range read.directReads {
 			answered := read.requests[direct.slot].AnsweredAt
-			if direct.value != nil && answered != nil {
-				w.observeServiceConsumer(*answered, direct.value)
+			if direct.value != nil && answered != nil && direct.stream == bus.Stream {
+				w.observeConsumer(*answered, direct.value)
 			}
 		}
 		return
@@ -54,7 +54,7 @@ func (w *loadWorkload) observeServiceConsumers(read consumerRead, survivors kill
 					}
 					for _, info := range stream.Consumers {
 						if info != nil {
-							w.observeServiceConsumer(*page.read.CompletedAt, info)
+							w.observeConsumer(*page.read.CompletedAt, info)
 						}
 					}
 				}
@@ -63,9 +63,12 @@ func (w *loadWorkload) observeServiceConsumers(read consumerRead, survivors kill
 	}
 }
 
-func (w *loadWorkload) observeServiceConsumer(readAt time.Time, info *jetstream.ConsumerInfo) {
-	if info == nil || info.Name == "" ||
-		strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) ||
+func (w *loadWorkload) observeConsumer(readAt time.Time, info *jetstream.ConsumerInfo) {
+	if info == nil || info.Name == "" {
+		return
+	}
+	w.streamReads.observe(readAt, info)
+	if strings.HasPrefix(info.Name, consumernames.SessionFixedPrefix) ||
 		info.Config.Metadata[consumernames.SessionIDMetadataKey] != "" {
 		return
 	}

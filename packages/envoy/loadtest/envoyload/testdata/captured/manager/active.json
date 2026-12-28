@@ -9,11 +9,11 @@
         "generateName": "envoy-spike-spike-20261209-234456-",
         "generation": 2,
         "labels": {
-            "kueue.x-k8s.io/queue-name": "build-on-demand",
+            "kueue.x-k8s.io/queue-name": "identity-11",
             "owner": "identity-6",
             "project": "infra",
-            "domain-1/omp-session": "01a252f8-ad0d-74f0-893f-558e92a16ffc",
-            "domain-1/submitter-account": "legion.legion-infra-worker"
+            "domain-1/omp-session": "identity-13",
+            "domain-1/submitter-account": "identity-9"
         },
         "name": "envoy-spike-spike-20261209-234456-fzbcm",
         "namespace": "builds",
@@ -51,15 +51,15 @@
                     "batch.kubernetes.io/job-name": "envoy-spike-spike-20261209-234456-fzbcm",
                     "controller-uid": "e5bcbdae-5f9e-4332-b4b0-554013ab67b2",
                     "job-name": "envoy-spike-spike-20261209-234456-fzbcm",
-                    "kueue.x-k8s.io/cluster-queue-name": "builds-on-demand",
-                    "kueue.x-k8s.io/local-queue-name": "build-on-demand",
+                    "kueue.x-k8s.io/cluster-queue-name": "identity-12",
+                    "kueue.x-k8s.io/local-queue-name": "identity-11",
                     "kueue.x-k8s.io/podset": "main",
                     "owner": "identity-6",
                     "project": "infra",
                     "domain-1/cpu-qos": "guaranteed",
                     "domain-1/kind": "envoy-harness",
-                    "domain-1/omp-session": "01a252f8-ad0d-74f0-893f-558e92a16ffc",
-                    "domain-1/submitter-account": "legion.legion-infra-worker"
+                    "domain-1/omp-session": "identity-13",
+                    "domain-1/submitter-account": "identity-9"
                 }
             },
             "spec": {
@@ -129,11 +129,11 @@
                             },
                             {
                                 "name": "IMAGE",
-                                "value": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348"
+                                "value": "host-1.example/identity-1/identity-10@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348"
                             },
                             {
                                 "name": "SESSION",
-                                "value": "01a252f8-ad0d-74f0-893f-558e92a16ffc"
+                                "value": "identity-13"
                             },
                             {
                                 "name": "TITLE",
@@ -196,7 +196,7 @@
                                 }
                             }
                         ],
-                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "image": "host-1.example/identity-1/identity-10@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
                         "imagePullPolicy": "IfNotPresent",
                         "name": "driver",
                         "resources": {
@@ -249,7 +249,7 @@
                                 "value": "1"
                             }
                         ],
-                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "image": "host-1.example/identity-1/identity-10@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
                         "imagePullPolicy": "IfNotPresent",
                         "name": "nats-0",
                         "resources": {
@@ -302,7 +302,7 @@
                                 "value": "1"
                             }
                         ],
-                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "image": "host-1.example/identity-1/identity-10@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
                         "imagePullPolicy": "IfNotPresent",
                         "name": "nats-1",
                         "resources": {
@@ -355,7 +355,7 @@
                                 "value": "1"
                             }
                         ],
-                        "image": "host-1.example/identity-1/legion/worker-infra@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
+                        "image": "host-1.example/identity-1/identity-10@sha256:f72a03358a4e594c3f0a4f6d9c922d013087a9770ddb8a80532e4f6cbe89d348",
                         "imagePullPolicy": "IfNotPresent",
                         "name": "nats-2",
                         "resources": {

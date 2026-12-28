@@ -287,6 +287,7 @@ func TestTheAuthorizationFileGivesEachUserItsGrant(t *testing.T) {
 		{"the edge's release write", RefuseEdgeReleaseWrite, authEdgeG1, EdgeReleaseWriteSubjects()},
 		{"the session consumers' create", RefuseSessionConsumerCreate, authListenerG1, SessionConsumerCreateSubjects()},
 		{"the interest store's put", RefuseInterestPut, authListenerG1, InterestPutSubjects()},
+		{"the session bucket's read from its leader", RefuseSessionLeaderRead, authListenerG1, SessionLeaderReadSubjects()},
 	} {
 		before := authUser(t, spec, row.user)
 		narrowed, err := row.refuse(spec, row.user)

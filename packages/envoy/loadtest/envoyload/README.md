@@ -30,7 +30,6 @@ It says what each command and file does, not that a command ran.
 The harness has two sides.
 Side A, which this README covers, is the Job, the profiles, the events and faults, the reads, the API audit tally, the replay, the drives and the results.
 Side B is the comparison of the two changes' counters with the harness's own counts, the probe and its alerts.
-Side B's makers, checks, comparator and its `comparison` field contract go in `COUNTERS.md` in this directory, which side B writes; this README holds none of them.
 
 ## Interfaces other work reuses
 
@@ -66,6 +65,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
 - **An unsandboxed class.**
   The pod runs unsandboxed, so each NATS container has cgroup v2 files of its own (`memory.current`, `memory.stat`, `memory.max`, `memory.events`, `io.stat`, `io.pressure`) and the drives see real kernel socket queues.
   It runs on demand, so no reclaim cuts a timed run.
+  The render's `-compute-class` names the class, which must run its pods unsandboxed and on demand.
 
 - **Default allocations.**
   `envoy-job render` uses `job.yaml.tmpl`'s default resource requests and limits, except each NATS container's (below).
@@ -85,6 +85,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
   On one shared node disk the three servers, the listeners, Dispatch and its Postgres together used up the disk's operations at two times the profile, so a run measured that disk instead of NATS.
   A volume in memory is no substitute: the kernel counts its pages in `memory.current` and `memory.stat`, which R4 reads.
   The volume is sized for its rates, not its room.
+  The render's `-storage-class` names the volume's class, which must provision a Hyperdisk Balanced volume at the default rates of its size.
   A Hyperdisk Balanced volume gets 3,000 operations a second and 6 more for each GiB, so 265 GiB gets 4,590, the most that the machine type of production's servers lets their own disks do.
   Its 538 MiB/s is above that machine type's 245 MiB/s, so production's servers might not carry a step in which a server here passed 245 MiB/s.
   A stepped run's report gives each server's peak and sustained operations and MiB a second in each step, from its disk's counts in the process samples, and marks such a step.
@@ -99,6 +100,7 @@ The build farm's heavy-work procedure, which the deployment repository documents
 
 - **Dispatch and its Postgres.**
   A run whose profile has a question-map rate above 0 runs Dispatch's server, with a PostgreSQL of its own in the pod and a seed.
+  That server takes 400 connections, not PostgreSQL's default of 100: the run's own Dispatch and the Dispatch processes that a drive starts for itself share it.
 
 - **Native proofs and captures are Jobs too.**
   A capture of a real program's output and every native Go proof run as a Job with `executor: external_test` ("External tests").
@@ -113,18 +115,23 @@ The build farm's heavy-work procedure, which the deployment repository documents
 ## Inputs no committed file names
 
 This repository is public.
-No committed file, run file or fixture names the build farm's bucket, its label domain, a host or a project id.
-So `envoy-job render` takes two required inputs and refuses to render without either:
+No committed file, run file or fixture names the build farm's bucket, its label domain, its compute and storage classes, a host or a project id.
+So `envoy-job render` takes four required inputs and refuses to render without any of them:
 
 - `-bucket <bucket>`: the build farm's bucket for build Job inputs and results.
 - `-label-domain <label-domain>`: the domain of the build farm's label and annotation keys.
+- `-compute-class <class>`: the class of the node the pod runs on.
+- `-storage-class <class>`: the class of each NATS server's store volume, which the record keeps in `cluster.store_volume.storage_class`.
 
 The values live only in commands typed in a pod and in the issue tracker's records of a run.
 The results folder (`-results-folder <folder>`) may carry an issue key, so committed examples use neutral placeholders.
 The render's `-harness-commit <commit>` selects the harness's own build.
 The effective run records both resolved values.
 
-### Capture CLI and the initial spike Job
+No credential goes in the Job's text or in the stored record, which both hold the run file.
+The render refuses a `-repo` with a user part or a credential in it, and a run file with one anywhere in its text; the refusal names the flag, the field or the line, and never prints the value.
+
+### Capture CLI and the spike Job
 
 `loadgen envoy-capture scrub` works on a capture apart from any run.
 It reads a raw capture directory and writes a **new** directory; it never edits the raw evidence.
@@ -141,6 +148,10 @@ Keep this file outside the repository and outside staged build inputs.
 Each distinct value gets one numbered placeholder everywhere, including paths; ids, counts, generations and timestamps not declared private remain unchanged.
 The command removes credential headers, credential fields, URL user information and other credential forms listed in `capture_scrub.go`.
 It refuses residual private values, unsafe names, links and JSON that the scrub would break.
+It also refuses a `submitter-account`, `omp-session` or queue-name label or annotation, and a `SESSION` environment entry, whose value is no `identity` placeholder: declare that value as an `identity`.
+It looks for all of these in the text, in the text with its JSON escapes decoded, and in the content of each field whose name ends in `_b64` or `_base64`, such as a rendered Job's `RUN_FILE_B64`.
+It rewrites neither an escape nor an encoded field, so it refuses the file that holds a private value there, and it refuses an encoded field that does not decode to text.
+It refuses a credential in a YAML block value (`password: |`) for the same reason.
 It writes `scrub-manifest.json` with every output path, its hash and its substitution counts.
 
 **Wire and binary evidence stays byte-exact.**
@@ -150,7 +161,7 @@ This preserves NATS frame lengths and binary profile records.
 The spike cluster uses only public fixture identities, so those captures need no private-name substitution.
 The command's refusal is not a privacy pass; scan actual imported captures before committing them.
 
-`spike.sh` stages and renders `spike/job.yaml.tmpl` for the initial capture spike (production runs render `job.yaml.tmpl` with `loadgen envoy-job render`):
+`spike.sh` stages and renders `spike/job.yaml.tmpl` for the capture spike (production runs render `job.yaml.tmpl` with `loadgen envoy-job render`):
 
 ```sh
 bash loadtest/envoyload/spike.sh stage -out "$TMPDIR/spike-inputs.tgz" \
@@ -200,6 +211,7 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
      -results-folder <folder> -bucket <bucket> -label-domain <label-domain> \
      -harness-commit <commit> -session "$OMP_SESSION_ID" -title '<session title>' \
      -owner <owner> -project <project> -image '<registry>/<worker>@sha256:<digest>' \
+     -compute-class <class> -storage-class <class> \
      -repo https://git.example/owner/legion.git \
      -out "$TMPDIR/<run>.yaml"
    ```
@@ -241,6 +253,13 @@ The harness commit must be pushed, or held by a git bundle staged under `gs://<b
    It refuses a Job record that is still active or that names another run.
    It prints a verdict for every clause the run requires and exits 0 only when every required clause passes, or when the control's exact expected-failure set fails and every other required clause passes.
    `-record <file>` judges a committed record in place of a run; `-copy <kind>` judges a registered copy of a run's record.
+   A record judged with `-record` has no stored objects to open, so the clauses that read them fail: `events.timings`, `events.count-at-send` where that fault is planted, `memory.memstats`, `replay.answers`, `replay.rate` and `replay.signature`.
+   `-copy-of <file>`, beside `-record`, names the record that a made copy of the API audit was changed from ("The checks of side A").
+   `-merge-commit <commit>` is required for `h-v-production` and refused for every other check: it names the pull request's merge commit, which you read from GitHub, never from the record:
+
+   ```sh
+   gh pr view <number> --repo <owner>/<repository> --json mergeCommit --jq .mergeCommit.oid
+   ```
 
 6. Keep the saved Job record with the run's result, then delete the Job on the manager.
 
@@ -316,8 +335,8 @@ expect_fail: []
 
 | Field | Default | What it sets |
 | --- | --- | --- |
-| `checks` | required | The ids of the checks this run serves (`h-v-job`, …). The record keeps the list. |
-| `variant` | `normal` | Every check has `normal` and `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`); each requires the check's clauses that name no variant in `Only`. A check has another variant where a clause of its manifest in `clauses.go` names it in `Only`, and the table `variantKinds` there gives it its kind: a *case* variant requires only the clauses that name it, and an *addition* variant requires the normal clauses and its own. The case variants are `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load: `job.invalid-build`), `repair_window` (`h-v-counters`: `counters.repair-window`), `gauge_two_process` (`h-v-traffic`: `traffic.binding-gauges`) and `gauge_binding_expiry` (`traffic.binding-freshness`). The one addition variant is `unrelayed_plant` (the never-relayed plant control of `h-v-events`: its normal clauses and `events.unrelayed-population`). A run of a variant of the table is refused, naming the check, where a check's manifest has no clause of that variant, since the judge could never pass it. Any other variant is refused with the table's variants listed. The judge reads each record alone: a check whose clauses are split across case runs passes only when the record of each of its run files passes its own variant's clauses. A variant is fixed in the run file, never chosen after a run. |
+| `checks` | required | The ids of the checks this run serves (`h-v-job`, …). Each is a check of the clause manifest (`clauses.go`); any other is refused. The record keeps the list. |
+| `variant` | `normal` | Every check has `normal` and `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`); each requires the check's clauses that name no variant in `Only`. A check has another variant where a clause of its manifest in `clauses.go` names it in `Only`, and the table `variantKinds` there gives it its kind: a *case* variant requires only the clauses that name it, and an *addition* variant requires the normal clauses and its own. The case variants are `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load: `job.invalid-build`), `repair_window` (`h-v-counters`: `counters.repair-window`), `gauge_two_process` (`h-v-traffic`: `traffic.binding-gauges`) and `gauge_binding_expiry` (`traffic.binding-freshness`). The addition variants are `unrelayed_plant` (the never-relayed plant control of `h-v-events`: its normal clauses and `events.unrelayed-population`), and `hold_each_advisory` and `hold_last_advisories` (the two hold controls of `h-v-api-audit`: its normal clauses and `audit.hold-each` or `audit.hold-last`). A run of a variant of the table is refused, naming the check, where a check's manifest has no clause of that variant, since the judge could never pass it. Any other variant is refused with the table's variants listed. The judge reads each record alone: a check whose clauses are split across case runs passes only when the record of each of its run files passes its own variant's clauses. A variant is fixed in the run file, never chosen after a run. |
 | `drive_coverage` | every catalogue drive | An optional non-empty list of distinct drive names from the event catalogue. `h-v-drive-events` requires only the listed drives' evidence clauses, plus `drives.event-exists` and `drives.refusals`. Unselected drives have no evidence-clause verdict in the report. Omission, or YAML null as for the other optional run fields, requires all ten drives, not just those scheduled in the phases. An explicit empty list, an unknown name or a non-drive event is refused. The effective run preserves a list and omits an unset declaration. |
 | `driver` | `listener` | The session driver. Every other value is refused. |
 | `executor` | `load` | `load` runs the phases below. `external_test` runs the `external_test` command instead ("External tests"). Another side may register an executor by name. |
@@ -330,34 +349,37 @@ expect_fail: []
 | `programs` | required for `load` | Each program the run starts and each of its process generations ("Programs and their identities"). |
 | `session_assignment` | required for `load` | The share of the profile's simulated sessions that registers with each listener replica, by `machine_id`. The shares add up to 1, and each names a listener that is not an edge listener; otherwise a session has no replica, and the run is refused. A session's place among the shares is its number times the golden ratio's conjugate, modulo 1, so it keeps its listener at every scale, and each listener's share holds within a few sessions. Every session registers at its replica's own address, never through a balancer, so it moves only at an event that moves it. |
 | `observer_server` | `nats-0` | The NATS server that the harness's stream reader, taps and observers connect to. An event that kills it is refused. |
-| `seed` | required | The seed of every random choice of the schedule and of the sessions' answers. One profile version and one seed offer the same schedule. A run with no seed is refused. |
+| `seed` | required | The seed of the run's own draws: the order in which a replay sends its corpus, which of its deliveries `foreign_secret` signs, and each answer of a session whose policy has shares. The profile's load is the same at every seed, which only names its publications (`profile-<seed>-<n>`) and stands in the text of its API sends. A run with no seed is refused. |
 | `phases` | required for `load` | The phases, in order ("Phases"). |
 | `dispatch` | `on` | `off` runs no Dispatch. It is refused while any phase's question-map rate is above 0. |
-| `corpus` | none | The corpus a replay sends: `name` and `manifest_sha256`. The driver reads `gs://<bucket>/in/<folder>/envoy-harness/corpus/<name>/manifest.json`, refuses a manifest whose SHA-256 differs, and refuses each staged file that differs from the manifest. |
+| `corpus` | none | The corpus a replay sends: `name` and `manifest_sha256`. The driver reads `gs://<bucket>/in/<folder>/envoy-harness/corpus/<name>/manifest.json`, refuses a manifest whose SHA-256 differs, and refuses each staged file that differs from the manifest, one of a larger size before it reads it. |
 | `audit` | none | The audit connections of the API audit tally ("The API audit record"): `pending_limits` (`msgs` and `bytes` of each audit subscription) and `nojs` (`true` adds the account `NOJS` and its user `harness-nojs`). A run with `audit` is the audit run; a run without it has no subscriber to `$JS.EVENT.ADVISORY.API`. |
 | `rule_overrides` | `[]` | Alert rules of the rules file replaced for this run: each entry names an `alert` and gives its `expr`, its `for`, or both. The record names each override. |
 | `settle` | required for `load` | `bound`: the longest the run waits, after a phase or an event, for the work it waits on. |
-| `knobs` | `{}` | Settings that exist for one control each ("Knobs"). |
+| `knobs` | `{}` | Settings that exist for one control each ("Knobs"). A knob that "Knobs" does not list is refused, since nothing reads it. |
 | `nats` | `memory: 32Gi` | `memory`: each NATS container's memory request and limit, a whole number of `Mi` or `Gi`, under which its server runs with the clustered hub's `GOMEMLIMIT` ("Where a run runs"). Below production's `32Gi` is refused. More is refused unless `sized_from` names the run whose cgroup peak it is sized from (`run`) and that peak in bytes (`cgroup_peak_bytes`, a NATS server's `peak_memory_bytes` in that run's record); `sized_from` beside `32Gi` is refused. No committed run file sets it. `store_gib: 265`: the size in GiB of each server's store volume, which sets the volume's rates ("Where a run runs"); below 265 is refused. |
-| `expect_fail` | `[]` | For a control: the exact clause ids that must fail, with each aggregate clause they fail. Every other clause of the check must pass. |
+| `expect_fail` | `[]` | For a control: the exact clause ids that must fail, with each aggregate clause they fail. Each is a clause that the run's `variant` requires of a check in `checks`; any other is refused. Every other clause of the check must pass. |
 | `must_pass` | `false` | For a control that a correct harness passes: every clause of its check must pass. Refused beside a non-empty `expect_fail`. |
 
 ### Builds
 
 Each entry of `builds` is one program under test.
+A run holds one entry for each program it starts, and may hold one more for each pair of a program and a drive that starts that program for itself (`driveStarts` in `drives.go`).
 
 | Field | Default | What it sets |
 | --- | --- | --- |
 | `program` | required | The program: `listener`, `dispatch` or `probe`, built from its main package under `cmd/` (`cmd/listener`, `cmd/dispatch`, `cmd/envoy-probe`); an image carries it as `usr/local/bin/envoy-<program>`. A build of any other program is refused (`BuildSpec.Validate`). |
-| `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
+| `drive` | none | The drive event that alone starts this build, for a process of its own beside the run's (`takeover_stalled_handback` starts two of `dispatch`, and `held_first_delivery_mention` one of `dispatch` and one of `listener`). The run's own programs always run the entry without one, and so does a drive that the run gives no build. Refused where the drive starts no such program or no phase names it. |
+| `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build -trimpath`, so the build's directory changes no recorded hash. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
 | `digest` | one of `commit` and `digest` | An image digest, fetched with `crane export`. |
-| `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets each other setting of package probe (its `*Setting` constants), each of which names a resource of the run ("The probe"), and a probe build that sets one of them, or any other setting, is refused, naming it. A listener build that names `ENVOY_OBSERVATION_ADDR` is refused, naming it: the driver sets it ("The observer driver handle"). |
-| `tags` | `[]` | Go build tags (`envoyharnessdrop`, `envoyharnessfault`, `envoy_observation_test`). The drop and count-at-send tags belong to separate runs. The probe's `envoy_observation_test` build serves its control on `ENVOY_PROBE_CONTROL_ADDR`, which the driver sets for that build alone. The listener's serves its control on `ENVOY_OBSERVATION_ADDR`, which the driver sets to `127.0.0.1:0` on each generation of that build alone, and only in a run that selects an observer other than `core`; every other listener build refuses the setting at its start, and no listener inherits it from the harness's own environment. |
+| `settings` | `{}` | Environment settings of the program, by name. The driver's own values come last, and a build of a listener or of Dispatch that names a setting the driver decides is refused, naming it: the database, the NATS servers and whether they may be another machine's, the identities, the addresses, the webhook secrets and every other setting `programSettings` gives (`workload.go`), so a run reaches no database and no NATS but its own. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment, and a setting that carries a credential, by its name or its value, is refused. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets each other setting of package probe (its `*Setting` constants), each of which names a resource of the run ("The probe"), and a probe build that sets one of them, or any other setting, is refused, naming it. The settings the driver decides include a listener's `ENVOY_OBSERVATION_ADDR` ("The observer driver handle"). |
+| `tags` | `[]` | Go build tags (`envoyharnessdrop`, `envoyharnessfault`, `envoy_observation_test`), one tag in each entry; an entry that is not one build tag is refused. The drop and count-at-send tags belong to separate runs. The probe's `envoy_observation_test` build serves its control on `ENVOY_PROBE_CONTROL_ADDR`, which the driver sets for that build alone. The listener's serves its control on `ENVOY_OBSERVATION_ADDR`, which the driver sets to `127.0.0.1:0` on each generation of that build alone, and only in a run that selects an observer other than `core`; every other listener build refuses the setting at its start, and no listener inherits it from the harness's own environment. |
 | `ldflags` | `[]` | Extra linker flags. |
 | `flags` | `{}` | Test build flags by name (such as the listener's `maxWindowBuild`, `roleKeepWindowBuild` and `presenceIntervalBuild`, and Dispatch's `headWriteMaxDeliveriesBuild`), each passed as `-X` at its linker path in the code at the build's commit. |
 | `controls` | `[]` | Patches under `controls/`, applied with `git apply` to the build's checkout before it is built. |
 | `before_counters` | `false` | `true` marks a build before the delivery change (`main` at `9c715778` among them). |
-| `relay_log_setting` | `ENVOY_RELAY_LOG` | The setting that turns on the delivery change's relay log records. The driver turns it on for every listener of a build with `before_counters: false`; no field turns it off. |
+
+The driver sets `ENVOY_RELAY_LOG=1`, which turns on the delivery change's relay log records, for every listener, and no field turns it off; a build before that change reads no such setting.
 
 `tags`, `ldflags`, `flags` and `controls` need a build from a commit, and are refused beside a `digest`.
 
@@ -370,8 +392,8 @@ Each entry of `builds` is one program under test.
 | `scale` | `"1"` | `"1"`, `"10"` (the ten-times rule), `fanout` or `topics` (the two stress profiles). Refused beside `steps`. |
 | `steps` | none | The stepped schedule: the multiples of the one-times profile, one step each. R4's runs use `[1, 2, 4, 6, 8, 10]`. |
 | `step_duration` | required with `steps` | Each step's duration after its ramp. |
-| `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. |
-| `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). Offered rates rise linearly from zero to the profile's rate during the ramp, with half-rate integrated warmup. That warmup consumes none of the steady window's planned counts or burst. |
+| `axes` | `{}` | A multiplier for each axis, by the axis's name; each other axis stays at its value. Two axes that set the stores of one family are refused together, since one would overwrite the other: `stored_per_s_by_family` and `recipients_per_message_by_kind` set every family's, `webhook_deliveries_per_s` GitHub's, `session_starts_and_ends_per_min` at 2 the resume family's, and `role_sends_per_s` under 1 the agent and kept families'. |
+| `ramp` | `0s` | The time from the start of the phase's schedule to its steady window. A step first starts its sessions and binds its roles (`prepared_at` in the record), and its schedule's clock starts once they all have (`started_at`). Offered rates rise linearly from zero to the profile's rate during the ramp, each stored family and each webhook event on its own, with half-rate integrated warmup. The kept-role sends start with the steady window, because each one claims a role that its session then holds. That warmup consumes none of the steady window's planned counts or burst. |
 | `duration` | required without `steps` | The steady window's length: offered load is measured from the ramp's end (`ramp_end_at`) to the end of the schedule (`ended_at`; later where the step's last event outlasts it), before the settle. |
 | `replay_rate_per_s` | none | Replays the run's corpus at this rate in place of the profile's webhook axis and its webhook-caused stores for the phase. |
 | `events` | `[]` | Events of the catalogue, each `{event: <name>, at: <time from the phase's start>, <parameters>}`. An event the catalogues lack is refused. |
@@ -383,7 +405,9 @@ Its rate is 15 sessions a second (`listenerStartsPerSecond`), the slowest step o
 A step runs its events one after another, so each event's waits push back the events after it and the step's end, but not the load, which runs beside them ("The load and the events").
 Each kind declares its waits beside its maker, as `RegisterEventMaker` takes them: each wait bounded by the settle bound, the drive bound (the settle bound, at least 30 seconds), one of its parameters or a fixed bound of its own, as often as its longest path makes it.
 A kind declares no single request's own timeout or retries, which a path makes once per session, message, server or request, so that their sum bounds nothing a run waits for when its requests are answered, and no wait bounded only by the step's context, such as a process's exit, a node control call or a stream drain: the deadline holds neither.
-The render adds the 300-second deadline reserve.
+The render adds the 300-second deadline reserve and the pod start margin.
+The pod start margin is 2 minutes (`PodStartMargin`): the pod's limit counts from the pod's start, before its volumes are attached and its image is pulled, and the driver can read only its container's start.
+So an attempt's deadline is the pod's limit counted from the container's start, less that margin.
 A step that ends before its clock writes no phase, since nothing of it was measured.
 
 ### Knobs
@@ -396,9 +420,9 @@ The run file names each knob and the record keeps it.
 | `reads_skew` | duration | Delays the start of one server's step reads. | `runs/controls/h-v-memory-skew.yaml` (`6s`) |
 | `reads_response_delay` | duration | Holds the response of each `/jsz` page after the first on one server, including its empty terminal page. | `runs/controls/memory-late-response.yaml` (`6s`) |
 | `audit_pending_limit` | messages | Sets each audit subscription's pending message limit. The control also sets `audit.pending_limits.bytes` to `256`, above its three drain markers' combined size and below an API advisory's size, so drops do not depend on handler speed. | `runs/controls/audit-pending-limit.yaml` |
-| `audit_skip_readiness` | `true` | Makes the first `/varz` read before `/subsz` lists every audit connection. | `runs/controls/audit-skip-readiness.yaml` |
+| `audit_skip_readiness` | `true` | Connects to the first server without a subscription, reads each server's `/subsz` once and makes the first `/varz` reads, then subscribes: the record holds that server's `/subsz` answers, which do not list the connection yet. | `runs/controls/audit-skip-readiness.yaml` |
 | `foreign_secret` | count | Signs that many replayed deliveries with a secret other than the run's. | `runs/h-v-replay.yaml` (`1`) |
-| `handback_proxy` | `stalling` or `reading` | The proxy of `takeover_stalled_handback`. `stalling`, the default, stops reading the client's socket; `reading` reads the bytes and holds them. A drive whose proxy does not do so ends the run; one behind `reading` finishes, and its record of the bytes gone from the client's send queue fails `drives.handback`. | `runs/controls/h-v-drive-events-reading-proxy.yaml` |
+| `handback_proxy` | `stalling` or `reading` | The proxy of `takeover_stalled_handback`. `stalling`, the default, stops reading the client's socket; `reading` reads the bytes, holds them, and forwards them once the standby took over. A drive whose proxy does not do so ends the run; one behind `reading` finishes, and its record of the bytes gone from the client's send queue fails `drives.handback`. | `runs/controls/h-v-drive-events-reading-proxy.yaml` |
 | `drop_concurrency` | an integer from 1 to 64 | Sets how many of the sessions a step drops stop at once ("The session driver"). The default is 4, the run's session concurrency. | none: the stop measure on the one-times cluster runs it at `4` and at `32` |
 | `session_plugins` | a non-empty ordered list of distinct `{plugin, plugin_version}` string pairs | Schedule session `n` registers with entry `n mod len`; carried and churned sessions retain that assignment. Without the knob, both fields are empty. | none: the traffic run offers three versions |
 
@@ -425,8 +449,8 @@ The driver expands no `argv`, so the example's `bash` writes `go test -json`'s o
 | --- | --- |
 | `source_commit` | The commit whose checkout the command runs in, from `packages/envoy`. `head` is the render's `-harness-commit`. |
 | `argv` | The command and its arguments. |
-| `env` | The command's environment. A value may name `$RUN`, the attempt's working directory, and `$LEGION_TEST_PG_DSN`, the connection string of the Job's own Postgres, which the Job sets inside the pod. The driver expands those two names and no other, and the record keeps each value as written, never the expanded string. |
-| `max_duration` | The bound of the build, the setup and the command together. The render adds the 300-second deadline reserve, which includes the 120-second finalization bound. |
+| `env` | The command's environment. A value may name `$RUN`, the attempt's working directory, and `$LEGION_TEST_PG_DSN`, the connection string of the Job's own Postgres, which the Job sets inside the pod. The driver expands those two names and no other, and the record keeps each value as written, never the expanded string. A variable named `LEGION_TEST_PG_DSN` is refused, since the driver sets it, and so is one that carries a credential, by its name or its value. |
+| `max_duration` | The bound of the build, the setup and the command together. The render adds the 300-second deadline reserve, which includes the 120-second finalization bound, and the 2-minute pod start margin. |
 | `expected_artifacts` | The files under `$RUN` that the command must write. Each is stored and cited by its object, size, SHA-256 and generation. |
 | `mode` | `normal`, `capture`, `native_control` or `input_copy`, recorded so that a real failing exit of a control is kept and matched, never relabelled a success. |
 
@@ -437,12 +461,12 @@ The attempt's `status` says whether the attempt finished and stored its evidence
 The descriptor is recorded before observer preparation, builds and setup, so an early failure retains the command and environment as written.
 If setup or the build fails before the external command starts, `instance_id` and `exit` are `null`; the record never invents a command start or exit.
 Observer preparation, target builds, private Postgres setup and the command share the attempt's work deadline.
-That deadline is 300 seconds before the pod's deadline.
+That deadline is 300 seconds before the attempt's deadline.
 No preparation step starts after it, and cooperative work already running receives cancellation then.
 Preparation interrupted by that deadline writes `cut_short` with its failures and `load_offered: false`.
 Finalization stops every child the setup started.
 Caller cancellation or a preparation failure before the work deadline writes `failed`.
-Another side may register an executor that calls the same primitive: side B registers `api_accounting` for its API proof, documented in `COUNTERS.md`.
+Another side may register an executor that calls the same primitive.
 
 ## Programs and their identities
 
@@ -469,9 +493,11 @@ Every measured process generation has identities of its own, set before its firs
 
 The harness's own observers have users and inbox prefixes of their own, apart from every measured program.
 In a run that selects an observer other than `core`, the observer connection connects as `harness-observer` with the inbox prefix `_OBSERVER`, inside which no generation's `inbox_prefix` may lie ("The observer driver handle").
-The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, the connection names the servers saw from it (`/connz` and the servers' logs), and, where side B reads it, the relay log's process id.
+The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, its connection names (`connection_names`), and, where side B reads it, the relay log's process id.
+A measured generation's connection names are those of its NATS user's connections, open or closed, in each server's `/connz`, read once the first generations are ready and again at the end of the run.
 In a `gauge_binding_expiry` run whose observer interposed in a listener generation's NATS path, that generation's row also names the NATS URL it started with, its user and password left out (`interposed_nats_url`).
 The observer connection, once an observer opens it, has a row of its own: program `observer`, not measured, no build, its user, inbox prefix and connection name, the harness's process id, and when it opened and closed.
+A process that a drive starts for itself has a row too: not measured, with that drive's name (`drive`), and no process summary counts it.
 A connection that no row of the map owns makes every comparison that needs it incomplete; no harness identity absorbs an unknown connection.
 A mode the run does not start is listed in `programs_not_run` with its reason, never recorded as a measured zero: Dispatch's `redeliver-webhooks` mode needs a stand-in for GitHub's hook-deliveries API, which no run of this harness starts.
 
@@ -495,7 +521,7 @@ The driver sets each setting that names a resource of the run on each generation
 | `ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_SENDER_ID`, `ENVOY_PROBE_ROLE` | The sessions and the role above. |
 | `ENVOY_PROBE_CONTROL_ADDR` | `127.0.0.1:0`, for a build with the tag `envoy_observation_test` alone: the probe binds a free loopback port and names it in its `listening` line, which the driver reads from the generation's output once it is ready, refusing a start whose output names none, and records as the generation's control address. Every other build refuses the setting at its start, so it is unset there. |
 
-The build's `settings`, the probe's timing alone, come after them, and `HOME` is a directory of the generation's own under the work directory, as for every program; no setting of a listener or of Dispatch reaches the probe.
+The build's `settings`, the probe's timing alone, come before them, and `HOME` is a directory of the generation's own under the work directory, as for every program; no setting of a listener or of Dispatch reaches the probe.
 
 The probe's first generation starts after the setup hooks and the route probe, which asks the probe nothing, and before the rule evaluator, which reads its `/metrics` at its start ("Setup hooks").
 It is ready once `GET /metrics` answers 200, since it serves no `/readyz`; a generation whose process ends before then fails the run, naming it.
@@ -524,6 +550,7 @@ Each account but `AUDIT` exports `$JS.EVENT.ADVISORY.API` to `AUDIT`.
 
 `packages/envoy` holds one NATS chart archive, `infra/internal/natschart/nats-2.15.1.tgz`, which the infra code embeds and tests.
 `nats/render.sh` checks that archive's SHA-256, runs `helm template` with `nats/values.yaml` (three servers, JetStream with three replicas of each stream, `prof_port`, the monitor port, `max_payload`, the account consumer limit, and the accounts above), and the chart's `nats.conf` is committed as `nats/nats.conf.tmpl`.
+The template's header names the archive's version and SHA-256; each run records them (`cluster.chart_archive`), and `job.chart-once` fails a record that names another path or SHA-256.
 Each `loadgen envoy-node` fills its server's name, loopback ports, routes and store directory into that template, and supervises its server: it kills, stops, continues, starts and reloads it, and reads R4's container files, its container's `memory.max` and `memory.events`, and the `GOMEMLIMIT` of its server's `/proc/<pid>/environ`.
 
 Other work that changes the cluster (a NATS exporter, a file store, more accounts) changes `nats/values.yaml`, runs `nats/render.sh` and commits the new `nats/nats.conf.tmpl`.
@@ -532,22 +559,25 @@ Other work that changes the cluster (a NATS exporter, a file store, more account
 ## The session driver
 
 `Sessions` (`sessions.go`) is the one interface through which the workload and the events reach sessions.
-It starts and stops a session, follows topics, sends a direct, role or topic message, and sets each session's answer policy (`AnswerPolicy`): settling, a share for each of `received`, `progress`, `done` and `nak`, slow (one frame answered each 10 seconds), absent or silent.
+It starts and stops a session, follows topics, sends a direct, role or topic message, and sets each session's answer policy (`AnswerPolicy`): settling, a share for each of `received`, `progress`, `done` and `nak`, slow (one receipt each 10 seconds), absent or silent.
 
 A settling session (`Settles`) answers each frame `received` as it arrives and then `done`, as the shipped client does (`packages/envoy-client/src/consumer-delivery.ts`).
 The listener acknowledges a message only on `done`, so it delivers a message to a session that never answers `done` again and again until the run ends.
 A session with shares answers each frame with one word, drawn at those shares from the run's seed; a policy that settles and has a share is refused.
 Slow delays a frame's first answer, and absent and silent leave out every answer, whichever of the two forms the policy has.
+A slow session has each frame as it arrives (`ReceivedAt`), and answers its messages in turn, the first answer to each no sooner than 10 seconds after its last answer.
+The listener sends a message again that waits longer than 3 seconds for its receipt, so a slow session can read a frame of a message it has answered; that frame takes no turn of its own.
 
 Each session writes a transcript: each frame with its stored sequence, its time, its `Envoy-Delivered`, `Envoy-Gap` and `Envoy-Stored-At` headers and its reply subject; each registration answer with the listener that gave it and its `gap`; and each reply it sent.
 A frame's `AnswerWord`, `AnsweredAt` and `AnswerErr` are its last answer, so `done` for a settling session.
+Its `EventID` is the event id of the envelope that the frame itself carried.
 Its `ReceiptAt` is when a settling session answered `received`, and `null` for any other frame and for one whose `received` could not be sent.
 `AnswerErr` names each word that could not be sent; a settling session sends `done` after a `received` that failed, as the shipped client does.
 A gap notice counts once as the client reads it: an answer's gap and the next frame's gap for the same resume point are one notice.
 
 `sessions_listener.go` is the one implementation, on `loadtest/listenerclient`: each simulated session has its own NATS connection and its assigned listener.
 Each session has a client instance id, minted at its start (its first delivery epoch) and kept by a move.
-Its registrations and its role claims (`POST /v1/roles/set`) name it.
+Its registrations and its role claims (`POST /v1/roles/set`) name it, and each registration's transcript keeps it (`ClientInstanceID`) beside the delivery epoch it named (`DeliveryEpoch`).
 
 A session ends as production's stop does.
 It hands back each role it holds, as an unsubscribe of that role's one topic (`POST /v1/interests/unsubscribe`).
@@ -597,6 +627,9 @@ Without it a session would lapse after two or three refusals in a row, where a r
 A keep-alive names the topics the session follows when it is sent, as the plugin's heartbeat does, so it changes no consumer filter.
 A session's keep-alive and its topic change take turns, as the plugin's registrations do: each waits for the other's answer, so the listener takes them in the order the session made them, and a keep-alive never names topics the listener has not taken or ones a topic change has replaced.
 Each phase's `offered` counts the keep-alives of its window in `keep_alives_per_s`, apart from `registrations_per_s` ("The axes and their measures").
+While a step settles, a session that is still owed a message 10 seconds after the load ended registers one heartbeat, 90 seconds, after its last registration, as the plugin does, and keeps its own interval again once the settle ends.
+A session that the listener relays nothing to until its next registration thus gets its message late, inside a settle of 120 seconds, where its keep-alive of 148 seconds could come after it; the message's time from storage to receipt still shows how late.
+A keep-alive the listener refuses is a refusal of the system's like any other ("The load and the events").
 
 ### The load and the events
 
@@ -611,6 +644,7 @@ Each load action starts at its time, whether or not earlier ones have been answe
 - A send waits only while its session, its role's holder or its sender is stopped and started again.
 
 - Each service durable's fetches run one after another and are actions of their own, so a fetch that waits its 5 seconds holds up that durable alone.
+  The harness makes them only for the durables it reads itself; a program under test reads its own, and the schedule plans none for it.
   A durable needed by the next step retains its cursor.
   Before the next step starts, the driver deletes surplus service durables; a new or recreated consumer starts with `DeliverNew`, so it does not replay earlier steps' stores.
   Final cleanup follows the last step's accounting.
@@ -628,28 +662,56 @@ Each phase's record says in `load` how its step kept the schedule:
 
 | Field of `load` | What it holds |
 | --- | --- |
-| `steady` | for each axis a schedule sends, `planned`, what the schedule had due in the steady window, `sent`, what the harness sent in it, and `accepted`, what the system accepted of that, all as totals; `fetches/<durable>` for each service durable's fetches; and for `live_sessions` and `roles_held`, the schedule's number and the mean the step held |
-| `refused` | how much of each axis the system refused over the whole schedule, by status, with what an event explains apart from what nothing does; a message of the burst is counted under its family |
-| `short` | the axes sent, or accepted, more than 20% below their plan |
-| `load_point` | whether `short` is empty: a step that sent less than its schedule, or whose system accepted less, measured another load, so no check counts it as a point of that one |
+| `steady` | for each axis a schedule sends, `planned`, what the schedule had due in the steady window, `sent`, what the harness sent in it, `accepted`, what the system accepted of that, and `expected_refusals`, what it refused as the schedule meant it to, all as totals; `fetches/<durable>` for the fetches of each service durable that the harness reads itself, and none for one that a program under test reads; and for `live_sessions` and `roles_held`, the schedule's number, the mean number the harness held (`sent`) and the mean number the listeners' own rows held (`accepted`) |
+| `stored_by_family` | for each family, `profile`, the messages the profile asks for over the steady window, `stored`, the messages the stream stored in it, and `excused`, how many of the profile's an old build may leave out (below) |
+| `refused` | how much of each axis the system refused over the whole schedule, by status: what an event explains, what nothing does, and, as `expected`, what the schedule meant to be refused, a send to a role that no session holds (404, or 409 for a connected-only one); a message of the burst is counted under its family |
+| `refused_actions` | how many actions the system refused, by kind and status, apart in the same way: each `load_error` line of the step, a load action's or an event's own, and so also what no axis counts, a session's keep-alive (`keep_alive`) and the harness's read of a listener's rows (`row_read`); and each `expected` refusal, which has no such line |
+| `not_served` | how much of an axis the whole schedule had for a route the build under test does not serve: the question map of a Dispatch build marked `before_counters` that has neither of its routes; the harness sent none of it, so it is in neither `sent` nor `accepted`, and the axis is in `short` |
+| `short` | the axes sent more than 20% below their plan, or accepted more than 20% below it where an expected refusal counts as accepted, and the families stored short of their profile (below) |
+| `load_point` | whether `short` is empty: a step that sent less than its schedule, whose system accepted less, or whose stream stored less, measured another load, so no check counts it as a point of that one |
 | `lag` | how late each kind of action began, over the whole schedule |
 | `waited` | the actions that waited for a free place (`bound`) and for their session's or durable's turn (`turn`) |
 | `not_started` | the actions the schedule ended before |
 
+**The accepted `live_sessions` and `roles_held` come from the listeners.**
+At each 10-second sample, and at the window's end, the harness asks one running listener for its interest rows (`GET /v1/interests/`), each listener in turn.
+It counts the sessions it runs whose row is not stopped and was last seen within the listener's live window, and the roles whose topic the row of such a session holds.
+So a listener that lost rows shows a smaller number.
+The session consumers in NATS would not show it, since a consumer outlives its session's row.
+The listener answers from its copy in memory, so the read adds no load on NATS.
+It costs the listener one JSON answer with every row it holds, by estimate 0.8 MB at one times and 8 MB at ten.
+A read that gets no answer gives no number, so a window with none has 0 accepted.
+
+**A step's stored families are set beside the profile, since the schedule alone does not show them.**
+A family that the stream stored short of its profile by more than 20%, and by more than one message, makes the step no load point.
+In a run with a build marked `before_counters`, what a program under test publishes by itself, such as its GitHub rate report of each minute, is `excused`: an old build may not publish it, and that says nothing of the load.
+Where a phase replays a corpus, `profile` leaves out what the profile's own webhooks would have stored, since the replay runs in their place.
+
+**A load point can store more than its profile, so a ten-times step is not exactly ten times.**
+A family above its profile is recorded with both numbers and fails nothing.
+The listener adds messages of the `legion` family by itself: when it already holds back 64 copies for one session's consumer (`deferral_cap`), it reports a wake for each further copy it cannot hold.
+In rehearsals of the stepped schedule the stored `legion` messages passed the plan by 16% at six times, 24% at eight and 28% at ten; at one times the listener reported no such wake.
+
 **A refusal by the system is a result, so a run goes on after it.**
-A load action that got no answer in time, lost its connection, found no responder or was answered a 5xx is counted in `refused`, and its `load_error` line keeps its status, its times and the event that explains it, if one does.
+A load action that got no answer in time, lost its connection, found no responder or was answered a 5xx is counted in `refused` and `refused_actions`, and its `load_error` line keeps its status, its times and the event that explains it, if one does.
 A 404 for a message to a session, or to the role it holds, counts the same where the system refused each registration the session made at that time: the session lapsed because of those refusals.
+A keep-alive that the listener did not accept counts in `refused_actions` whatever its status, and ends no run; its line names its session and its listener.
+A step counts those from the last step's record to its own, so the few between two steps are the later step's, and none is counted after the last step's record, when the load has ended.
+An action that depends on a refused one is not made: the claim of a role whose kept send was refused, and a Slack retry whose original was refused.
+It counts as refused and not as sent; its line keeps the refused action's status and names that action in `cause`, and an event that explains the cause explains it too.
 The step runs its whole time, does its reads, and the next step starts.
 A consumer sample the cluster did not answer whole within its bound, and a step's read that was late or missing, are recorded in the same way: the sample in `consumer_reads.missed`, the read in the step's `failures`, with its server and how long it took.
-A run still ends where the harness is at fault: any other 4xx the run did not plan, an answer it cannot read, an action it cannot make, or evidence it cannot store.
+A run still ends where the harness is at fault: any other 4xx the run did not plan, but a keep-alive's, an answer it cannot read, an action it cannot make, or evidence it cannot store.
+It also ends where a member of what it measures is missing: a process it started that no sample measures, a stream that the cluster names no more, or a bucket that a step's last read lacks, or its first read where the bucket is older than the step.
 
 The checks are as strict as if the run had ended there.
-Outside the stepped schedule each check has a `refusals` clause, which fails on one refusal that no event explains, one missed sample or one step whose reads were not whole.
-The judge gives that clause itself, for both sides' checks (`refusalsVerdict`).
+Outside the stepped schedule each check has a `refusals` clause, which fails on one refusal that no event explains, whichever action or keep-alive it refused, one missed sample or one step whose reads were not whole.
+In a run that replays a corpus it also fails on one replayed delivery that the listener refused or did not answer, but for a `foreign_secret` delivery answered 401.
+The judge gives that clause itself, for both sides' checks (`refusalsVerdict`), as it gives each check's `not-served` clause (`notServedVerdict`).
 `h-v-memory` and `h-v-api-audit` run the stepped schedule, past what the system may serve, so they judge which steps are load points instead.
 
-`memory.points` counts only steps that are load points.
-`events.counts` and `production.counts` fail on a phase that is none, or whose record holds no `load`; `audit.same-schedule` fails on a phase whose `load` says it is none.
+`memory.points` counts only steps that are load points, and passes with five or more of them, one at one time and one at ten times.
+`events.counts` and `production.counts` fail on a phase that is none, or whose record holds no `load` or no `stored_by_family`; `audit.same-schedule` fails on a phase whose `load` says it is none.
 
 The events, the store faults' acts and the drives run one after another in a lane of their own, while load goes on.
 So a maker relies on nothing standing still (`load_events.go`):
@@ -663,18 +725,36 @@ So a maker relies on nothing standing still (`load_events.go`):
 
 - **It says when it takes a service away** (`EventContext.away`), and when it has seen the service back.
   A load action fails where its call has no answer, or an answer that is not a 2xx, a webhook's among them.
-  One that overlaps that window and fails for a reason the event explains counts against the event, and never ends the step.
-  Its `load_error` line keeps its status and the event's name, and the event's record counts such actions in `load_errors`, by kind and status.
+  One that overlaps that window, at a program that the event touches, and fails for a reason the event explains counts against the event, and never ends the step.
+  Its `load_error` line keeps its status, the event's name and the program that the action called last (`program`: `listener`, `dispatch` or `nats`, with the listener's generation in `listener`).
+  The event's record counts such actions in `load_errors`, by kind and status.
+
+- **An event excuses only the programs it touches**: the one it takes away, those that depend on it, and the one that takes over its work.
+  Every program depends on NATS, so a killed NATS server excuses a failure at any of them.
+  A killed or restarted listener excuses the failures at that listener.
+  It also excuses those at a listener that takes over its sessions, whose registrations all come at once, but they are failures of the hand-over: the `load_error` line says `hand_over`, and the event's record counts them in `hand_over_errors` and not in `load_errors`.
+  A failure at any other listener, at Dispatch or at NATS while a listener is away is unexplained.
+  The load's one request to Dispatch, the question map, calls no listener, so no 503 of Dispatch is one of a listener that is away.
   A publish that failed this way may still have been stored, so a loss is judged from what the stream stored alone.
   The harness's own HTTP client closes a connection that is idle for 30 seconds (`clientIdleLimit`), because a listener at `22a9041a` or `9c715778` closes one after 60.
   Go's client does not send again a POST that it lost to that close, so a longer limit would record a `connection_reset` that the system did not cause.
+  Each request to NATS ends within a limit of its own, 5 seconds where its caller sets no other (`requests.go`), so an answer that a killed server took with it is a `timeout` and not a wait to the run's end.
+  The run's work context therefore shows no deadline: nats.go puts its own limit only on a context that shows none.
+
+- **It moves its sessions at once.**
+  `reconnect_all`, `kill_delivering_replica` and `rolling_restart` give each move a goroutine of its own and release them together, so no session waits for another in the harness, as clients whose connection broke do not.
+  `most_registrations_in_flight` is the most of their registrations that were sent and not yet answered at one moment.
+  A move whose connection fails is tried again until the settle bound.
+  A registration that the system refuses is kept as a `load_error`, and its session registers again after the wait of a refused registration.
 
 | Events that open a window | Load errors they explain |
 | --- | --- |
-| `kill_nats_server`, `kill_delivering_replica`, `rolling_restart`, `resend_in_process`, `webhook_replay_in_process` | a refused or reset connection, a timeout, no responder, a moved consumer leader, or a 503 or 504 |
-| `revoke_credential` | a refusal of a registration or churn of a session it revoked |
+| `kill_nats_server`, `resend_in_process`, `webhook_replay_in_process` | at any program, a refused or reset connection, a timeout, no responder, a moved consumer leader, or a 503 or 504 |
+| `kill_delivering_replica`, `rolling_restart` | the same failures at the listener it takes away, and, apart as `hand_over_errors`, at a listener that takes over its sessions |
+| `reconnect_all`, from when its sessions start to reconnect until each is current again | a registration of one of its sessions with a refused or reset connection, a timeout, no responder, a moved consumer leader, or a 503 or 504 |
+| `revoke_credential` | a refusal of a registration, a keep-alive or a churn of a session it revoked |
 | `role_lane_refused_revoked` | a refusal of a message or a role send |
-| each event that reloads the NATS authorization, while a server reloads | an action that found no responder, a refusal that says so, or a registration refused with `consumer_error`, the listener's answer where its consumer call failed, whose cause only its log gives |
+| each event that reloads the NATS authorization, while a server reloads | an action that found no responder, a refusal that says so, a registration or keep-alive refused with `consumer_error`, the listener's answer where its consumer call failed, or a webhook answered 503, whose body names no cause: only the listener's log gives the cause of those two |
 | each event that holds a session's turn (`EventContext.hold`) | a `keep_claim` timeout whose holder session that event held across its completion deadline |
 
 The run's NATS users are static, so an event that changes a grant reloads each server, and a reloading server answers "no responders" for an instant.
@@ -687,41 +767,46 @@ The window closes at the event's own waits at the latest (`eventWaitTime`).
 
 Each name between the two markers below is an event, a planted fault or a drive event of side A.
 Each has a maker in `events.go`, `faults.go` or `drives.go`, and a record field in `testdata/results-v1.schema.json`: `events.<name>`, `faults.<name>` or `drives.<name>`.
-`TestEveryEventOfTheCatalogueHasAMakerAndARecord` reads the names between the markers, and side B's catalogue between the same markers in `COUNTERS.md` where that file is present.
-An event names the evidence outside the program under test that shows it happened; side B's relay-record comparison adds the records each event must cause.
+`TestEveryEventOfTheCatalogueHasAMakerAndARecord` reads the names between the markers.
+An event names the evidence outside the program under test that shows it happened.
+**An event is `made` only once its maker has seen that effect**, and is `failed` with what it did not see otherwise.
+A maker that would act on no session, no replica or no request fails too.
+A session that reads its messages at once is, for `slow_recipients`, `absent_recipients`, `revoke_credential` and `count_at_send`, one whose messages a listener relays, so a session that stopped counts again from the second registration after it; `sessions_left_out` says how many sessions the maker left out for that.
+Where a session stops on one listener and starts on another within milliseconds, the first one's late delete can take the new consumer away, and the listener relays the session's messages again only from its next registration.
+`events.timings` works the effect of `slow_recipients`, `absent_recipients`, `rolling_restart`, `kill_nats_server` and `revoke_credential` out again, from the record's evidence and its transcripts.
 
 <!-- envoyload:catalogue:begin -->
 
 | Name | Kind | Parameters | What the driver does | Evidence outside the program | Record |
 | --- | --- | --- | --- | --- | --- |
-| `register` | event | `sessions` | Registers that many new sessions, each at its assigned replica (`POST /v1/interests/subscribe`). | each registration's answer, with the listener that gave it and its `gap` | `events.register` |
-| `clean_stop` | event | `sessions` | Stops that many sessions as a client's stop does: each hands back its roles, deletes its session (`DELETE /v1/sessions/<id>`) and closes its connection. | each delete's answer | `events.clean_stop` |
-| `new_delivery_epoch` | event | `sessions` | Stops each of that many sessions as `clean_stop` does, then starts it again with a new delivery epoch and client instance. | each registration's answer | `events.new_delivery_epoch` |
-| `reconnect` | event | `sessions` | Each of that many sessions closes its connection and registers again with the same listener. | each registration's answer; frames each session reads while assigned to the same listener, with their reply subjects | `events.reconnect` |
-| `reconnect_all` | event | none | Every session closes its connection at once and registers with the next replica in a fixed order. | each registration's answer; frames each session reads while assigned to its new listener, with their reply subjects | `events.reconnect_all` |
-| `slow_recipients` | event | `share` | That share of sessions answers one receipt each 10 seconds. | the transcripts | `events.slow_recipients` |
-| `absent_recipients` | event | `share` | That share of sessions stops answering; from then on each counts as intentionally absent. | the transcripts | `events.absent_recipients` |
-| `kill_delivering_replica` | event | `machine_id`, `messages_after_move` | Runs the hooks registered before a kill, then sends `SIGKILL` to that replica's process, which does not start again in the run. Each of its sessions registers with a surviving replica, and the driver stores `messages_after_move` messages to the moved sessions that read their messages at once after the move. | the process's Wait result; registration answers at the survivors; frames each moved session reads while assigned to a survivor, with their reply subjects | `events.kill_delivering_replica` |
-| `rolling_restart` | event | `machine_id`, `new_instance_id`, `messages_after_move` | Starts the generation `new_instance_id` with the replica's machine id, its own address and inbox prefix while the old process runs and holds the machine's binding, and waits until it answers on `/v1`. Runs the hooks registered before a `SIGTERM`, sends the old process `SIGTERM`, and moves the replica's sessions to the new address at their next registration. Waits for each moved session's registration answer within the settle bound, then stores `messages_after_move` messages to the moved sessions that read their messages at once and records their delivery. It never waits for a frame before storing those messages. | both processes' starts and Wait results; the new process's `/v1` answer; registration answers; frames each moved session reads while assigned to the new generation, with their reply subjects | `events.rolling_restart` |
-| `kill_nats_server` | event | `server`, `down_for` | Kills that server's `nats-server` through its node supervisor and starts it again after `down_for`. Refused for `observer_server`. | the supervisor's kill and start; the first publish the stream accepts after the kill | `events.kill_nats_server` |
-| `revoke_credential` | event | `sessions` | Takes that many sessions that read their messages at once, none slow or absent. Sends each a message on each path, to it, to a role of its own and to a topic of its own, and waits until each has arrived. Then revokes the credential of each: the broker stand-in answers its token as revoked, and a reload of the NATS authorization drops its user's grant. Then sends each a message on each path again, and watches for 2 s. The credential does not come back in the run: the session goes on registering, NATS refuses its connection, and each later delivery to it counts as absent. | the reload's answer; the stand-in's answers; each path's last message in the session's transcript | `events.revoke_credential` |
-| `nojs_requests` | event | `share` | Sends JetStream API requests from `NOJS` as `harness-nojs`, at that share of the step's calls. Needs `audit.nojs: true`. | the `NOJS` advisories on the audit connections | `events.nojs_requests` |
+| `register` | event | `sessions` | Registers that many new sessions, each at its assigned replica (`POST /v1/interests/subscribe`). | each registration's answer, with the listener that gave it and its `gap`; made once each new session has an accepted one | `events.register` |
+| `clean_stop` | event | `sessions` | Stops that many sessions as a client's stop does: each hands back its roles, deletes its session (`DELETE /v1/sessions/<id>`) and closes its connection. | each delete's answer; made once each says that the registration is gone (`deleted` is `true`) | `events.clean_stop` |
+| `new_delivery_epoch` | event | `sessions` | Stops each of that many sessions as `clean_stop` does, then starts it again with a new delivery epoch and client instance. | each delete's answer, as for `clean_stop`; made once a listener has also accepted a registration of each session that names an epoch and an instance no earlier one named | `events.new_delivery_epoch` |
+| `reconnect` | event | `sessions` | Each of that many sessions closes its connection. Once all are closed, each registers again with the same listener. | each registration's answer, an accepted one for each session within the settle bound; frames each session reads while assigned to the same listener, with their reply subjects | `events.reconnect` |
+| `reconnect_all` | event | none | Every session closes its connection. Once all are closed, at `reconnect_at`, all connect again at once, each registering with the replica after its own. | each registration's answer; frames each session reads while assigned to its new listener, with their reply subjects | `events.reconnect_all` |
+| `slow_recipients` | event | `share` | That share of sessions, taken from those that read their messages at once, gives one receipt each 10 seconds from then on. Stores 3 messages for each of them close together, so that the second and the third wait. | `messages_stored` and `slow_receipts`: when each session had each of those messages and gave its receipt; made once each has a receipt, none sooner than 10 seconds after the session's last one, less 1%, and each later message waited for it. `receipt_waits` holds the waits seen, `not_slowed` the sessions that did not wait | `events.slow_recipients` |
+| `absent_recipients` | event | `share` | That share of sessions, taken from those that read their messages at once and so from none that is slow, stops reading; a message stored from then on counts as absent for it. Stores one message for each of them and watches for 2 seconds. | `messages_stored` and the transcripts; made where no chosen session has received its message. `received_anyway` counts those that have | `events.absent_recipients` |
+| `kill_delivering_replica` | event | `machine_id`, `messages_after_move` | Runs the hooks registered before a kill, then sends `SIGKILL` to that replica's process, which does not start again in the run. From the kill on, all its sessions register with the surviving replicas at once, while the driver stores `messages_after_move` messages, one after another, to those of them that read their messages at once. | the process's Wait result, which must name the kill as its end; registration answers at the survivors; frames each moved session reads while assigned to a survivor, with their reply subjects | `events.kill_delivering_replica` |
+| `rolling_restart` | event | `machine_id`, `new_instance_id`, `messages_after_move` | Starts the generation `new_instance_id` with the replica's machine id, its own address and inbox prefix while the old process runs and holds the machine's binding, and waits until it answers on `/v1`. Runs the hooks registered before a `SIGTERM`, sends the old process `SIGTERM`, and from that signal on moves all the replica's sessions to the new address at once, while the driver stores `messages_after_move` messages to those of them that read their messages at once. Waits for each moved session's registration answer within the settle bound, and records the messages' delivery. Once the old process has ended on its `SIGTERM`, stores one more message to a moved session, which only the new process can deliver, and waits for it (`stored_after_old_process_ended`). | both processes' starts and Wait results; the new process's `/v1` answer; registration answers; frames each moved session reads while assigned to the new generation, with their reply subjects | `events.rolling_restart` |
+| `kill_nats_server` | event | `server`, `down_for` | Kills that server's `nats-server` through its node supervisor and starts it again after `down_for`. From the kill on it publishes a probe every 50 ms, none waiting for another, until the stream accepts one. The event ends once the killed server answers its `/healthz` again. Refused for `observer_server`. | the supervisor's kill and start; the first probe the stream accepted, with when it was sent; the killed server's `/healthz`; the server's id from its `/varz`, which names one process: it answers before the kill, not after it (`nats_down`), and as another process once it is back (`nats_back`) | `events.kill_nats_server` |
+| `revoke_credential` | event | `sessions` | Takes that many sessions that read their messages at once, none slow or absent. Sends each a message on each path, to it, to a role of its own and to a topic of its own, and waits until each has arrived. Then revokes the credential of each: the broker stand-in answers its token as revoked, and a reload of the NATS authorization drops its user's grant. Then sends each a message on each path again, and watches for 2 s. The credential does not come back in the run: the session goes on registering, NATS refuses its connection, and each later delivery to it counts as absent. | the reload's answer; the stand-in's answers; which servers admit a connection with the session's own credential, at least one before the revocation (`admitted_before`) and none after it (`admitted_after`), so a credential that is revoked already fails the event; each path's last message in the session's transcript | `events.revoke_credential` |
+| `nojs_requests` | event | `share` | Sends JetStream API requests from `NOJS` as `harness-nojs`, at that share of the calls the step's `api.total` counts. It reads `api.total` each 5 seconds and sends what the share still lacks, until the step's schedule ends, so the step's requests come within 5% of the share. The event's evidence holds the step's calls at its last read (`step_calls`) and the requests as a share of them (`share_sent`). An event after it in the same step waits for that end. Needs `audit.nojs: true`. | the `NOJS` advisories that the audit connections received of them (`advisories`), one for each request | `events.nojs_requests` |
 | `run_end_stop` | event | none; never in a run file | The driver's own end of every run ("Finalization"): after the workload cut, `SIGTERM` to every listener still running. | each listener's Wait result and both output EOFs | `events.run_end_stop` |
-| `drop_after_storage` | fault | `every` (100) | Requires a dedicated listener build tagged `envoyharnessdrop`, never `envoyharnessfault`. After authorization, frame judgment and successful CI-copy resolution, before `publishFrame`, the listener suppresses each `every`-th distinct workload delivery keyed by session, stream incarnation and stored sequence. It retains decisions for its process lifetime and suppresses every selected retry, calling the consumer's existing `Ack()` without making a recipient receipt. A failed ack still suppresses publication. Pending gap state remains for the next unselected frame. | structured listener discard attempts from process logs, reconciled against the independent full lost set and actual recipient transcripts over the same measured window; missing logs, unmatched identities, received selections or no successful ack-send attempt for a selected tuple fail the fault | `faults.drop_after_storage` |
-| `count_at_send` | fault | `absent_share` (0.1) | Needs every live listener to run a build with `tags: [envoyharnessfault]`, whose `cmd/listener/fault_count_at_send.go` counts a frame `received` where the relay counts it sent; the tag is compiled in, so the fault lasts the listener's whole process. That share of recipients is absent from before the first measured delivery to after the comparison cut. | each listener's raw `/metrics` delivered count read before the clock and again just before the comparison cut, each body stored as an object, against the distinct receipts in the transcripts of the frames that listener sent whose answers lie between its two reads: each delivery answered `received` or `done` counts once, as the listener counts it, and a `progress`, a `nak`, a silent frame or an answer that did not go out counts none; the counts and receipts summed over the listeners give `excess` | `faults.count_at_send` |
-| `lost_publish_answer` | fault | none | At the measured window's start, a running session that reads its frames sends one marked message to another through an answer hop on its own path to its listener (`fault_hop.go`), with its own listener client's bearer and HTTP client. The hop serves on 127.0.0.1, forwards the request whole, waits for the listener's whole answer and records its status, then closes the sender's connection without writing a byte: the listener answered, and the sender gets no answer. It never cancels the forwarded request before its answer. It is no lost NATS publish acknowledgement. | the three sides; `listener_status`, the hop's record of the listener's answer, apart from them; shown where the sender's outcome is `unknown` and a committed effect is present | `faults.lost_publish_answer` |
-| `paused_former_holder` | fault | none | At the measured window's start, pauses the holder of the step's first role with a communication pause, not an OS process suspension: its connection closes and its registrations and frame reads stop, with no deregistration, its session epoch, client instance, roles and resume point kept. A third session publishes 3 marked role messages; another session claims the role with the listener's hard claim, last claim wins, the fault's recorded act (`claim`); the third publishes 3 more; then the former holder resumes with its retained identity. | the three sides, the transcripts holding every receipt and duplicate after the resume; `former_holder` and `current_holder`, read from the role claim store (`envoy_roles`) before and after the act; `former_holder_paused`, whether the driver held the former holder disconnected when the claim landed, and `pause`; shown where it was paused, the two holders differ and a committed effect is present | `faults.paused_former_holder` |
-| `role_transfer_unread_mail` | fault | none | At the measured window's start, the holder of the step's first role stays connected and registered but reads nothing (an absent answer policy) while a third session publishes 3 marked role messages to it. Another session then claims the role with the listener's hard claim, the fault's recorded act (`claim`), and the listener copies the former holder's unread role messages to the role's kept lane (`cmd/listener/role_takeover.go`); then the former holder's answer policy is restored. | the three sides, the committed effects with each kept-lane copy of a marked message; `unread_before`, the marked messages above the acknowledgement floor of the former holder's session consumer, read from that consumer before the claim; `former_holder` and `current_holder` as for `paused_former_holder`; shown where `unread_before` is above 0, the two holders differ and a committed effect is present | `faults.role_transfer_unread_mail` |
-| `expired_or_restored_stream` | fault | none | At the measured window's start, disconnects a running session that reads its frames as `paused_former_holder` pauses its holder, and another session sends it 3 marked messages. 20 seconds later (`faultExpiryWait`) it lowers the notification stream's MaxAge to 10 seconds (`faultExpiryAge`) with a stream update of the configuration it read, the duplicate window lowered with it where longer, since the server refuses a window longer than MaxAge, and nothing else changed. The server removes every message older than 10 seconds across the whole stream at once, and keeps removing them until the listener's keeper puts the deployment's settings back, within one keeper period (30 seconds): so the fault removes only what has gone unread for 10 seconds, its own messages and any other delivery that old. It reads the stream again, then reconnects the session. No backup or restore. | the three sides; `removal_observed`, the marked sequences gone and the stream's first sequence moved, read right after the update; `gap_observed` and `gap_notices`, the session's gap notices since the act, from its registration answers and frames at the comparison cut; `max_age_restored`, MaxAge read after the settle until it is back at its value before the act, for up to two keeper periods, and recorded as read; shown where the removal and the gap are both observed | `faults.expired_or_restored_stream` |
+| `drop_after_storage` | fault | `every` (100) | Requires a dedicated listener build tagged `envoyharnessdrop`, never `envoyharnessfault`. After authorization, frame judgment and successful CI-copy resolution, before `publishFrame`, the listener suppresses each `every`-th distinct delivery to a `load-session-` recipient but those of control messages, keyed by session, stream incarnation and stored sequence. It retains decisions for its process lifetime and suppresses every selected retry, calling the consumer's existing `Ack()` without making a recipient receipt. A failed ack still suppresses publication. Pending gap state remains for the next unselected frame. | structured listener discard attempts from process logs, reconciled against the independent full lost set and actual recipient transcripts over the same measured window; missing logs, unmatched identities, received selections or no successful ack-send attempt for a selected tuple fail the fault | `faults.drop_after_storage` |
+| `count_at_send` | fault | `absent_share` (0.1) | Needs every live listener to run a build with `tags: [envoyharnessfault]`, whose `cmd/listener/fault_count_at_send.go` counts a frame `received` where the relay counts it sent; the tag is compiled in, so the fault lasts the listener's whole process. That share of recipients is absent from before the first measured delivery to after the comparison cut. | each listener's raw `/metrics` delivered count read before the clock, at the start of the measured window and just before the comparison cut, each body stored as an object; the last two reads are compared, so nothing of the ramp shows the fault, with the distinct receipts in the transcripts of the frames that listener sent whose answers lie between them: each delivery answered `received` or `done` counts once, as the listener counts it, and a `progress`, a `nak`, a silent frame or an answer that did not go out counts none; the counts and receipts summed over the listeners give `excess` | `faults.count_at_send` |
+| `lost_publish_answer` | fault | none | At the measured window's start, a running session that reads its frames publishes one marked message (`POST /v1/messages/publish`) on a topic that another session follows for it, through an answer hop on its own path to its listener (`fault_hop.go`), with its own listener client's bearer and HTTP client. The hop serves on 127.0.0.1, forwards the request whole, waits for the listener's whole answer and records its status, then closes the sender's connection without writing a byte: the listener answered, and the sender gets no answer. It never cancels the forwarded request before its answer. It is no lost NATS publish acknowledgement. | the three sides; `listener_status`, the hop's record of the listener's answer, apart from them; shown where the sender's outcome is `unknown`, the hop had the listener's whole answer before it cut the sender, and a committed effect is present | `faults.lost_publish_answer` |
+| `paused_former_holder` | fault | none | At the measured window's start, pauses the holder of the step's first role with a communication pause, not an OS process suspension: its connection closes and its registrations and frame reads stop, with no deregistration, its session epoch, client instance, roles and resume point kept. A third session publishes 3 marked role messages; another session claims the role with the listener's hard claim, last claim wins, the fault's recorded act (`claim`); the third publishes 3 more; then the former holder resumes with its retained identity. The act ends once each message that no transcript holds has its forward to the next holder, or after 10 seconds. | the three sides, the transcripts holding every receipt and duplicate after the resume; `former_holder` and `current_holder`, read from the role claim store (`envoy_roles`) before and after the act; `former_holder_paused`, whether the driver held the former holder disconnected when the claim landed, and `pause`; shown where it was paused, the two holders differ and a committed effect is present | `faults.paused_former_holder` |
+| `role_transfer_unread_mail` | fault | none | At the measured window's start, the holder of the step's first role stays connected and registered but reads nothing (an absent answer policy) while a third session publishes 3 marked role messages to it. Another session then claims the role with the listener's hard claim, the fault's recorded act (`claim`), and the listener copies the former holder's unread role messages to the role's kept lane (`cmd/listener/role_takeover.go`); then the former holder's answer policy is restored. The act ends as `paused_former_holder`'s does. | the three sides, the committed effects with each kept-lane copy of a marked message; `unread_before`, the marked messages above the acknowledgement floor of the former holder's session consumer, read from that consumer before the claim; `former_holder` and `current_holder` as for `paused_former_holder`; shown where `unread_before` is above 0, the two holders differ and a committed effect is present | `faults.role_transfer_unread_mail` |
+| `expired_or_restored_stream` | fault | none | At the measured window's start, takes a running session that reads its frames, stores one message for it where it has read none, so that it holds a resume point, and disconnects it as `paused_former_holder` pauses its holder, and another session sends it 3 marked messages. 20 seconds later (`faultExpiryWait`) it lowers the notification stream's MaxAge to 10 seconds (`faultExpiryAge`) with a stream update of the configuration it read, the duplicate window lowered with it where longer, since the server refuses a window longer than MaxAge, and nothing else changed. The server removes every message older than 10 seconds across the whole stream at once, and keeps removing them until the listener's keeper puts the deployment's settings back, within one keeper period (30 seconds): so the fault removes only what has gone unread for 10 seconds, its own messages and any other delivery that old. It reads the stream again, then reconnects the session. No backup or restore. | the three sides; `removal_observed`, the marked sequences gone and the stream's first sequence moved, read right after the update; `gap_told`, how the session was told of them and how long after the update: by the answer to a registration that named the resume point the session held before the marked messages, or by its first frame after the update; `gap_observed`, whether that came within 150 seconds, since the listener reads the stream's first sequence once a minute and tells a gap at the first heartbeat after that; `gap_notices`, the session's gap notices since the act, from its registration answers and frames at the comparison cut; `max_age_restored`, MaxAge read after the settle until it is back at its value before the act, for up to two keeper periods, and recorded as read; shown where the removal and the gap are both observed | `faults.expired_or_restored_stream` |
 | `interest_registration` | drive | `topics`, `total_bytes` | Registers one session of its own, with a client instance of its own, with that many topics of that total size, the first a wildcard that covers the next quarter of them, and claims a role for it; then sends its heartbeat, then removes its interest record, an unsubscribe of all its topics. That is the drive's interest removal, no session end. The listener's filter on the session's consumer and the manifest of its chunked record hold only the topics that no other covers, and each must fit one message of 1 MiB: 302 topics of this size that none covers are refused with 413. The removal deletes the record's chunks; the drive then waits for the reaper's next pass, and, while a chunk is left, for the passes that may collect it: up to 15 minutes, since the reaper runs every 5 minutes and leaves a chunk alone for 10. | reads `answers`, `interest_record`, `interest_keys_after_register`, `interest_keys_after_heartbeat`, `claim_revisions`, `second_listener`, `interest_keys_after_deregister` and `interest_record_after_deregister` (after the interest removal and that pass): each request's answer, which must be 200 with no `Retry-After`; the topics' count and bytes, and the record's bytes and chunks; the drive's keys in the listener's interest store after each step, with no chunk key left at the last and, if the session's own key is left, its record holding no topic; the role claim's revision before and after the heartbeat; and how many of the topics the other listener answers | `drives.interest_registration` |
-| `held_first_delivery_mention` | drive | none | Makes an issue routed to one session, registers that session as one that takes `steer`, the delivery a mention asks for, refuses Dispatch's own publish to the session's subject, comments on the issue, and, once Dispatch logs the refusal, comments again with a mention of the session. 75 seconds later it grants the publish again. Dispatch sends a mention through the listener, whose grant stands, so only Dispatch's order keeps that send behind the held event. The run gives its Dispatch no identity at the listener, so a build that needs one for a send lets its outbox carry the mention, in the copy of its comment's event. | reads `order`, `held_delivery` and `stored_mention`: the time of each of the event stored, its delivery refused, the mention stored, the mention still pending, the delivery granted again, the event received and the mention's copy received, which must stand in that order; and each copy the session received of the event and of the mention, which must be one of the mention, with its `path`, `mention_send` for the mention's own send or `event_copy` for a copy of the comment's event. Dispatch's log shows the wait: its WARN of a held mention with `held_for` of a minute or more, or, at a build that logs none, its failed publishes of the held event over a minute or more | `drives.held_first_delivery_mention` |
-| `role_holder_kill` | drive | none | Stores role messages for a holder that does not read them, kills that holder, and gives the role to another session. | reads `deliveries_to_next_holder`: the messages owed and each copy the next holder received, which must cover them all; either listener's log holds the line of the take-over's copy, since the next holder's listener makes it | `drives.role_holder_kill` |
-| `takeover_stalled_handback` | drive | knob `handback_proxy` | Forces a take-over of a hold while the hand-back's bytes stay in the client's own kernel send queue, behind `internal/stallrelay`, a proxy that stops reading the client's socket. | reads `deliveries`, `naks` and `client_send_queue` (the client socket's `tx_queue` from `/proc/net/tcp` in the driver container) | `drives.takeover_stalled_handback` |
-| `role_lane_refused_revoked` | drive | none | Refuses a role lane, then revokes it. | reads `self_health_probe` and `rebind`: the listener's lines of each | `drives.role_lane_refused_revoked` |
-| `two_failed_requests` | drive | none | Makes two requests on different subjects fail at the same time. | reads `answers`: each request's answer | `drives.two_failed_requests` |
-| `resend_in_process` | drive | none | Pauses two of the three servers so the stream stores nothing, posts a team publish and a captured publish, posts each again while the first has no answer, and lets the servers go on. | reads `answers`: the two first answers and the two resends', each with when it was sent and answered, the message it names, and whether the stream holds that message once. A resend passes with 200 and the first's stored copy, or with 503 `maybe_stored` and `Retry-After: 1` | `drives.resend_in_process` |
+| `held_first_delivery_mention` | drive | none | Makes an issue routed to one session, registers that session as one that takes `steer`, the delivery a mention asks for, refuses Dispatch's own publish to the session's subject, comments on the issue, and, once Dispatch logs the refusal, comments again with a mention of the session. 75 seconds later it grants the publish again. Dispatch sends a mention through the listener, whose grant stands, so only Dispatch's order keeps that send behind the held event. It acts on the run's own Dispatch and listeners, or, where the run gives the drive builds of its own ("Builds", `drive`), on a Dispatch and a listener that it starts for itself, with a database and NATS users of their own, and stops again. | reads `programs`, `order`, `held_delivery` and `stored_mention`: the Dispatch and the listener it acted on, each with its instance id, its build and whether the drive started it (`own`); the time of each of the event stored, its delivery refused, the mention stored, the mention still pending, the delivery granted again, the event received and the mention received, which must stand in that order; and each copy the session received of the event and of the mention, which must be one of the mention, with its `path`, and the Dispatch that sent it (`sender`). The path must be `mention_send`, Dispatch's own send of the mention: `event_copy` is the outbox's copy of the comment's own event, another message, whose order shows nothing of the send's. A send that Dispatch records as failed is a drive that was not made, and its error is Dispatch's own. Dispatch's log shows the wait: its WARN of a held mention with `held_for` of a minute or more, or, at a build that logs none, its failed publishes of the held event over a minute or more | `drives.held_first_delivery_mention` |
+| `role_holder_kill` | drive | none | Starts two sessions of its own, gives a role of its own to the first, which answers nothing, stores role messages for it, kills it, and gives the role to the second. No schedule names either session, so nothing registers the killed one again. | reads `deliveries_to_next_holder` at the phase's end: the killed holder, the next one, the messages owed, and every copy of them that any session received; the next holder must have received each at least once, and no other session any; either listener's log holds the line of the take-over's copy, since the next holder's listener makes it | `drives.role_holder_kill` |
+| `takeover_stalled_handback` | drive | knob `handback_proxy` | Starts two Dispatch processes of the drive's build ("Builds", `drive`) on a database of their own, each with a NATS user of its own, a GitHub App key made for the drive and a GitHub stand-in that answers 404. The holder of the job intake's durable, `delivery-jobs`, reaches NATS through the proxy; the standby does not. The drive locks the table the holder's handler reads and stores 54 job messages, so all but the first wait in the holder. It stalls the proxy (`internal/stallrelay`, which stops reading the client's socket) and lets the holder acknowledge 37, which fill what the proxy still takes in. Then `SIGTERM` has the holder hand back the 16 that still wait, and the drive names another holder in the hold's row (`duty_holds`), so the holder loses its hold with its naks in its own kernel send queue. The standby creates the durable again, the proxy moves, and the drive ends both processes. A loss that comes more than a second after the stall fails the drive as not made: the holder's NATS client gives up a silent connection by itself two to three seconds after the stall. | reads `client_send_queue`, `handed_back`, `durable_created`, `deliveries`, `naks` and `severed_lines`: the holder's socket in `/proc/net/tcp` before and after the loss; the messages handed back; each incarnation of the durable, with the server's time of its creation; each delivery, with its incarnation, its count and its receiver; each `-NAK`, with its time; and the holder's WARN that it severed its connection. It passes where the naks stood in the holder's send queue, none reached the durable once the standby had created it again, the standby's consumer was delivered each message handed back once, and the WARN is there | `drives.takeover_stalled_handback` |
+| `role_lane_refused_revoked` | drive | none | Takes the role lane's subscription from the listener's grant while the lane is live, which revokes it, and restores the grant; once the lane is back, takes it again until NATS has refused a new subscription and two probes have failed, and restores the grant. A wait that ends without its line fails the drive, and the grant is restored however the drive ends. | reads `grant_changes`, `lane_revoked`, `lane_refused`, `self_health_probe` and `rebind`: when the drive made each change; the listener's lines of a live subscription that NATS ended, which name its `sid`, and of a new one that NATS refused, which name none; and its lines of each failed probe that names the lane and of each recovery. Each clause reads the lines between its own change and the lane's return | `drives.role_lane_refused_revoked` |
+| `two_failed_requests` | drive | none | Starts one listener of the drive's build ("Builds", `drive`) beside the run's own, with a machine id and a NATS user of its own. NATS refuses that user the reads of the session bucket from its stream's leader, and the listener reaches NATS through `internal/unansweredrelay`, a proxy that drops the direct read of one session's key. The drive asks the listener for that session (`GET /v1/registry/<id>`), whose read gets no answer, and 7.5 seconds after the proxy saw that read it deletes another session (`DELETE /v1/sessions/<id>`), whose read NATS refuses. The listener waits 10 seconds for the first read and at most 5 for the second, so the first wait ends inside the second. The two count only where the proxy's own times show that, on one connection of the listener, with no other refused read of that subject beside them. Otherwise the drive makes both again, three times at most, and then ends the run as not made. It shows no consumer create that takes the refusal of a sibling subject: no path of the listener sends such a sibling, so the fix's own tests hold that (`internal/bus/refusal_subject_test.go`). | reads `requests`: each of the two reads with its subject and connection, when the proxy saw it, when the proxy saw NATS refuse it, when the listener's wait for it ended, and its answer with the subjects that answer names. The answer is the route's HTTP answer (`answer_from: http`) or, at a build whose delete answers 200 before it reads the key, the listener's WARN log line `session consumer kept: the session's record could not be read` (`answer_from: log`) | `drives.two_failed_requests` |
+| `resend_in_process` | drive | none | Pauses two of the three servers so the stream stores nothing, posts a team publish and a captured publish, posts each again once the server that leads the stream has carried its first publish, and lets the servers go on once the stream has refused each resend as a duplicate still in process. A first publish that does not reach that server, or a resend that the stream does not refuse, fails the drive. | reads `answers` and `in_process`: the two first answers and the two resends', each with when it was sent and answered, the message it names, and whether the stream holds that message once; and, for each publish, what a connection of the harness to that server read there, the first publish's message id and time (`message_id`, `seen_at`) and the stream's refusal of a later publish under that id (`refused_at`, `refusal`). A resend passes with 200 and the first's stored copy, or with 503 `maybe_stored` and `Retry-After: 1` | `drives.resend_in_process` |
 | `webhook_replay_in_process` | drive | none | Pauses two of the three servers so the stream stores nothing, posts a `push` webhook delivery, posts it again while the first is in process, and lets the servers go on. Before that it pauses the listener's durable, stores a message whose delivery mode no read can tell, and registers a session of its own on that message's topic, whose consumer starts past it; so the listener's delivery exception for it is made while the stream stores nothing. | reads `answers` and `in_process_lines`: the answers, and whether the stream holds the exception; the listener's `<source> publish in process` line of the replay, and its WARN `listener exception publish in process` where a build logs one. A line that says either publish failed is refused | `drives.webhook_replay_in_process` |
-| `undecodable_role_envelope` | drive | none | Publishes directly to a session subject a role frame whose role a read can tell but whose envelope the listener's decode refuses (an event id written as a number). | reads `session_copies` and `kept_lane_copy`: the copies the session that does not hold the role received, which must be none, and those the role's holder received of the frame's kept-lane copy, which must be one; either listener's log holds the line of that copy | `drives.undecodable_role_envelope` |
+| `undecodable_role_envelope` | drive | none | Publishes directly to a session subject a role frame whose role a read can tell but whose envelope the listener's decode refuses (an event id written as a number). | reads `stored_frames`, `session_copies` and `kept_lane_copy`, all at the phase's end: the stream sequence of the frame (`original`), of each copy of it on the role's kept lane (`kept`), which must be one, and of each copy the listener forwarded to a session (`forwarded`); every copy a session that does not hold the role received, which must be none; and every copy the role's holder received, which must be one, the kept-lane copy or one forwarded from it, each with the `path` it came by; either listener's log holds the line of the kept-lane copy | `drives.undecodable_role_envelope` |
 | `unreadable_role_frame_kept` | drive | none | Publishes to the role's kept lane `notifications.envoy.kept.role.<role>` a frame whose role no read can tell, and waits for the sweep that walks the kept lanes, which each listener runs every 5 minutes. | reads `kept_lane_error_line`: the kept-lane walk's ERROR line `listener kept role message cannot be decoded`, in either listener's log, with the error it names | `drives.unreadable_role_frame_kept` |
 
 <!-- envoyload:catalogue:end -->
@@ -730,11 +815,53 @@ A drive event runs at whatever build its run names, so the work that runs the dr
 A run may declare the catalogue drives it covers with `drive_coverage`.
 `runs/h-v-drive-22a9041a.yaml` covers `interest_registration` alone; `runs/h-v-drive-events.yaml` omits that field and requires all ten.
 The first runs its listener at `22a9041a` beside a Dispatch built from the head, because the causal profile needs Dispatch's intake; the drive reads the listener alone.
+
+`takeover_stalled_handback` tells a build that loses its hold safely from one that does not, and two runs of the drive alone show that it does.
+Each runs the head's programs under the profile and gives the drive a Dispatch of its own.
+`runs/h-v-drive-3ee43257.yaml` builds it at `3ee4325799214f7590082f5772083c07ec901565`, which severs a connection that may still carry a hand-back once its hold is lost, and passes.
+`runs/h-v-drive-5cecedcd.yaml` builds it at that commit's first parent, whose naks reach the standby's consumer after the take-over, and declares `drives.handback` as its expected failure.
+If the second run's `drives.handback` passes, the drive tells the two builds apart no longer, and a pass of the first proves nothing.
+
+`two_failed_requests` tells a listener whose failed requests each blame their own subject from one whose do not, and two runs of the drive alone show that it does.
+Each runs the head's programs under the profile and gives the drive a listener of its own.
+`runs/h-v-drive-98b60ceb.yaml` builds it at `98b60ceb546e943d6d670a76f790986b710440be`, where a read takes only the refusal of the subject it sent, and passes.
+`runs/h-v-drive-1fe4920b.yaml` builds it at that commit's first parent, whose unanswered read takes the other read's refusal as its wait ends.
+The refused read then ends as a timeout that names no subject, and the run declares `drives.failed-requests` as its expected failure.
+If the second run's `drives.failed-requests` passes, the drive tells the two builds apart no longer, and a pass of the first proves nothing.
+At the head the drive shows that each request blames its own subject, and not more: there a refused read ends as soon as its refusal arrives, before the unanswered read could take it.
+
+The drive's listener takes no session, is none of the run's replicas and is in no evaluated metric, no process summary and no count of the record.
+While it runs, about 15 seconds and some 12 more each time it makes the two again, it is still one more listener on the run's NATS: it joins the role lane's queue group, so it resolves and forwards a share of the load's role messages, and its durable adds one consumer to the stream, which at the two builds above starts at the stream's first message and at the head at the next one.
+The authorization is reloaded as its user is added and again as it is removed.
+So no other event runs beside it.
+Neither of the two builds serves `/readyz`: the driver takes a listener that answers it 404 as ready once its `/healthz` answers `"status": "healthy"`.
+
+`held_first_delivery_mention` needs Dispatch's own send of the mention, and a listener takes the source `dispatch` from Dispatch's own identity alone.
+So a run that names this drive, and no other run, starts a token issuer in the driver (`startDispatchIdentity` in `drive_mention.go`).
+It gives each Dispatch a token file (`ENVOY_ACCOUNT_TOKEN_FILE`) and each listener but an edge the issuer, its audience, the one account that it admits and that account as Dispatch's principal (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_OIDC_ACCOUNTS`, `ENVOY_DISPATCH_PRINCIPAL`).
+A build from before those settings ignores them, and its listener takes the source from each caller that it admits, so such a Dispatch sends its mention only through a listener that is as old.
+With a newer listener its send is refused, and the drive is recorded as not made, with that refusal.
+
+Two runs of this drive alone show that it tells a Dispatch that keeps the order from one that does not.
+Each runs the head's programs under the profile, which needs routes and an intake that neither older Dispatch has, and gives the drive a Dispatch and a listener of its own at one commit.
+`runs/h-v-drive-5f3d552e.yaml` builds them at `5f3d552e3706edee7885b891890dc17c03e8090e`, whose Dispatch sends the mention after the held event, and passes.
+`runs/h-v-drive-a5fdab4c.yaml` builds them at that commit's first parent, whose Dispatch sends the mention at once while the event waits, and declares `drives.first-delivery` as its expected failure.
+If the second run's `drives.first-delivery` passes, the drive tells the two builds apart no longer, and a pass of the first proves nothing.
+The drive's own Dispatch reads the run's stream, so give the drive no build that binds the durable `legion-state-events`: it would take that durable from the run's Dispatch, which the profile needs.
+A listener of either commit asks a session for its answers on a plain inbox, which the head's session grant refuses, so while the pair runs the driven session's NATS user may publish on every inbox, as it could at those commits.
+While the pair runs, about three minutes, its listener is one more on the run's NATS and takes a share of the load's role messages, so neither run names another event.
+
 Each selected drive still needs its complete made record and every required evidence read.
 The declaration does not excuse an unknown scheduled event, a missing scheduled drive record or incomplete evidence of another recorded drive; those fail `drives.event-exists`.
+The clause takes the schedule from the run file that the record carries (`run.effective`), whose events the phases' own lists cannot vouch for: each event that a phase schedules must be in that phase's list and have a record of that phase, as many times as it is scheduled.
 
-`TestEachDriveParsesItsCapturedLogLines` checks each drive's parse against lines written in each program's own format and against a real run's lines, `testdata/captured/drive-logs/<drive>.txt`: the lines that the drive's record named in a passing run of `runs/h-v-drive-events.yaml` (`testdata/captured/README.md`, "The drives' log lines").
-A store fault's record compares three observations of it, each with its own source and its own read time: `sender_status`, the sender's own call outcomes (`accepted` for a 2xx answer, `refused` for another answer, `unknown` for none, and `mixed` where its sends differ), at its last send's return; `recipient_transcript`, one effect, the stored message's event id, for each distinct session and stream sequence receipt of the fault's messages in the transcripts at the comparison cut, so a second session's copy is a second effect; and `committed_effect`, each of the fault's messages read again from the stream by its sequence after the settle, with the kept-lane copies of a role fault's messages.
+`TestEachDriveParsesItsCapturedLogLines` checks each drive's parse against lines written in each program's own format and against a real program's lines, `testdata/captured/drive-logs/<drive>.txt`: the lines that the drive's record named in a passing run of `runs/h-v-drive-events.yaml`, or, for `role_lane_refused_revoked`, in a passing test on a real listener (`testdata/captured/README.md`, "The drives' log lines").
+A store fault's record compares three observations of it, each with its own source and its own read time: `sender_status`, the sender's own call outcomes (`accepted` for a 2xx answer, `refused` for another answer, `unknown` for none, and `mixed` where its sends differ), at its last send's return; `recipient_transcript`, one effect, the event id that the frame itself carried, for each distinct receipt of the fault's messages in the transcripts at the comparison cut, by session, stream sequence and event id, so a second session's copy is a second effect; and `committed_effect`, each of the fault's messages read again from the stream by its sequence after the settle.
+`sends` sets each send beside its own message, by the number that its text carries: an accepted send has its message once, a refused one has none, and one with no answer at most one.
+`misreceived` names each receipt whose frame carried another event than the stream holds at its sequence, or that reached another session than the one the message was owed to.
+`agree` needs all of it: the two lists of effects equal, each send in agreement with its own message, and nothing misreceived.
+A role fault's message counts there once, whatever copies of it the stream holds, and `handovers` names them: its first store, its copy on the kept lane, that copy's forward to the next holder, and who received it first.
+A message with a forward and no receipt, or with neither, reached nobody.
 Each fault marks its messages with a text of its own, and its act takes them by that text among those stored after the stream's last sequence before its first send.
 A message gone from the stream is an empty observation; an observation that is absent, failed or unreadable is no evidence and fails the fault.
 `agree` is an observation, false or duplicate effects included, and fails nothing; a fault run whose record does not show its fault, or whose observations are missing, fails its check.
@@ -745,8 +872,11 @@ It permits one phase, no stepped schedule, one process generation per listener a
 Before the schedule starts, the driver verifies every live listener's recorded binary and tag, then checks the same process identities and builds at the comparison cut.
 The phase's `every` must match the tagged-only linker string `main.harnessDropEveryBuild`, default `"100"`; set `builds[].flags.harnessDropEveryBuild` to change it, not raw linker flags.
 
-The listener selects only workload envelopes from `agent` with `payload_summary` exactly `Load workload`, addressed to a `load-session-` recipient.
-Setup, readiness, probes, control traffic, authorization, withholding and role takeover keep their normal behavior.
+The listener counts every stored delivery to a `load-session-` recipient, whatever the message's source, summary or form: a frame that is no JSON, or no envelope, counts too.
+It leaves out the harness's own control messages, those of its recovery probes, events, other planted faults and drives: each holds the text `envoyload-control` in its bytes (`harnessdrop.ControlMarker`).
+The listener and the driver take this one rule from `internal/harnessdrop`, and each entry of the `stored_messages` evidence says in `Control` whether the driver read the marker.
+Each listener process drops each `every`-th delivery of its own count, which runs from the process's start and so through the ramp.
+Setup, readiness, probes, authorization, withholding and role takeover keep their normal behavior.
 Normal listener builds compile the hook to a no-op.
 Neither a consumer ack nor a discard line produces an eventline delivery sent, received or done, a fabricated client reply or a recipient transcript.
 
@@ -761,9 +891,17 @@ Removing injector logs changes none of that accounting.
 `dropped` counts distinct selected session/stream/sequence identities in the measured window, while `discarded_attempts` counts their attempts including retries.
 `matched_lost` counts the independently lost identities explained by successful selected ack sends with no recipient transcript.
 `reconciliation` retains `unexplained_lost`, `unmatched_discards`, `received_discards`, `ack_failures`, `outside_window` and `after_cut`.
+A drop of a control message, or of a delivery to a session outside the schedule, is an unmatched discard.
+`reconciliation.eligible` is the window's deliveries that the fault counts.
+`reconciliation.processes` holds each listener process that dropped or delivered one of them, or dropped one stored outside the window: `instance_id`, `process_id`, its `eligible` deliveries of the window, how many of those it `dropped`, and `outside_window`, how many it dropped that were stored outside the window.
+`process_id` is empty for a process that dropped none.
+`reconciliation.processes_dropped` counts the processes with at least one drop inside the window.
+Of any deliveries that follow one another in a process's count, the process drops 1 in `every`, within one; the window's deliveries follow one another unless one stored outside the window reached the process between them.
 The measured storage window is `[measured_from, workload_stopped_at)`, including its first instant and excluding its end.
 Ramp stores and post-window stores remain outside it even when their discard attempts arrive later; a measured delivery's late recipient arrival before the comparison cut still disproves its loss.
-Collateral loss remains in the full `lost` and `lost_share`; the judge applies the unchanged 50% relative tolerance around `1/every` to that full share (0.5–1.5% at every 100), not just to explained drops.
+Collateral loss remains in the full `lost` and `lost_share`: the judge holds that full loss, not only the explained drops, to two bounds.
+It lies within 50% of `1/every` (0.5% to 1.5% at every 100).
+It is `1/every` of the window's `reconciliation.eligible` deliveries too, within one for each process that `reconciliation.processes` lists, since each listener process counts to `every` alone.
 A log-only discard, unmatched identity, selected tuple without a successful ack send, receipt of a selected delivery, missing evidence or out-of-band full loss is incomplete evidence, never a successful expected `events.drop` failure.
 
 An event's `evidence` entries hold JSON in `detail` for these four `kind` values:
@@ -773,7 +911,7 @@ An event's `evidence` entries hold JSON in `detail` for these four `kind` values
 | `registration_transcripts` | Registration answers of the sessions the event acts on; for a replica move, only the moved sessions. |
 | `recipient_transcripts` | Frames of those same sessions. |
 | `moved_registration_transcripts` | Registration answers of the moved sessions, captured after the move's registration wait. |
-| `post_move_recipient_transcripts` | Frames of the moved sessions, captured after the post-move delivery wait. |
+| `post_move_recipient_transcripts` | Frames of the moved sessions, captured once each of the event's messages was delivered. |
 
 Each field is scoped by session, from the step's record-period start through that evidence entry's capture time, not from the event's start.
 The move fields include the moved sessions' pre-move records as well as their records at the new listener; `post_move` describes when evidence is captured, not a time filter.
@@ -790,7 +928,7 @@ The kill and the rolling restart run the hooks registered before a kill and befo
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
 
 Each event's maker that `RunEvent` calls runs inside the event bracket hooks (`RegisterEventBracketHook` in `events.go`): each event and drive event of a step, and the driver's `run_end_stop`.
-A planted fault's own use of a maker (`count_at_send`'s `absent_recipients` when it arms) runs no bracket hook.
+A planted fault that makes sessions absent (`count_at_send`, when it arms) runs no bracket hook.
 The registered hooks run in registration order, the first outermost, around the hooks of the event's context (`EventContext.BracketHooks`).
 In a load run each step's context takes the hooks of the run's runtime options (`WorkloadRuntimeOptions.EventBracketHooks`, which a test sets, and which no other run sees); a hook there with no function is refused before the run starts.
 A hook, and an event's maker, controls the run's probe through `EventContext.Probe`, nil where the run names no probe ("The probe").
@@ -817,7 +955,7 @@ No two hooks of a run share a name: a registration of a taken name panics, and r
 
 ## Session identity sources
 
-A session identity source is what another side adds to reserve the sessions its makers start during a load run (`RegisterSessionIdentitySource` in `workload.go`), beyond the schedule's (`load-session-<n>`), the `register` events' (`load-event-<n>`) and the probe's (`probe-<instance_id>`).
+A session identity source is what another side adds to reserve the sessions its makers start during a load run (`RegisterSessionIdentitySource` in `workload.go`), beyond the schedule's (`load-session-<n>`), the `register` events' (`load-event-<n>`), the `role_holder_kill` drives' (`load-drive-killed-holder-<n>` and `load-drive-next-holder-<n>`) and the probe's (`probe-<instance_id>`).
 A source is a function of the run file as the driver applies it (`EffectiveRun`) that answers how many session ids it reserves under each prefix.
 Each registered source is asked once in each load run, in registration order, which is Go's init order, before the run writes its NATS authorization, and so before NATS, the broker stand-in or any program starts (`prepareCluster`).
 A reserved id is its prefix, a hyphen and its number, from 1 to the prefix's count, in eight digits or more (`<prefix>-00000001`), as the `register` events' ids are, so a run's reserved ids follow from its sources' counts alone.
@@ -906,8 +1044,8 @@ The view (`DriverView`) gives:
 - **The run's own results folder** (`ResultsFolder`): a reader of `results/<results_folder>/envoy-harness/` of the bucket the attempt writes to, which lists the folder's runs and reads a run's newest attempt, the one `ReadAttemptState` finds, with its `results.json` and `artifacts/api-proof.tgz`, each with the generation the bucket lists, its size and its SHA-256.
   It has no write and no delete, and it refuses any name outside that folder.
   A run with no attempt, and a newest attempt with no `results.json` (running, failed or killed), are an error that wraps `ErrNoResults`, which `errors.Is` tells from a read that failed.
-- **The reader cases' driver-held parts** (`ReaderCases`), only in a run whose check's manifest names a reader case (COUNTERS.md, "The reader cases": the clauses `traffic.binding-gauges` and `traffic.binding-freshness`), and nil in every other run.
-  They act on the run, from a hook at `producers_stopped` or `before_end_stop`, or after `Profile` returns: the replica controller; the run file's next generation of a listener; a normal registration and a role claim through a listener generation's `/v1`; `Profile`, which waits until every phase's producers stopped and the last step settled; `DeliverRole`, which publishes a marked message to a role through a listener generation and waits until the role's holder among the run's sessions reads a frame of it from that generation's own connection; and `RecreateDurable`, which deletes a machine's binding durable as `harness-admin` and makes it again with its configuration.
+- **The reader cases' driver-held parts** (`ReaderCases`), only in a run whose check's manifest names a reader case (the clauses `traffic.binding-gauges` and `traffic.binding-freshness`), and nil in every other run.
+  They act on the run, from a hook at `producers_stopped` or `before_end_stop`, or after `Profile` returns: the replica controller; the run file's next generation of a listener; a normal registration and a role claim through a listener generation's `/v1`; `Profile`, which waits until every phase's producers stopped and the last step settled; `DeliverRole`, which publishes a marked message to a role through a listener generation and waits until the role's holder among the run's sessions reads a frame of it while it is that generation's session; and `RecreateDurable`, which deletes a machine's binding durable as `harness-admin` and makes it again with its configuration.
 - **The records only an observed run writes**: each phase record's `offered_labels`, the values the step offered of each label of the listener's that a series keeps whole, from the step's start until its record, as the listener labels them: `source` and `topic_prefix` (`metrics.TopicPrefix`) of `envoy_messages_received_total`, of each message the stream stored that a listener decodes and counts, a forward copy left out; `path` of `envoy_listener_requests_total`, the listener's route pattern of each `/v1` request the run sent a listener; `path` of `envoy_webhook_body_refused_total`, of each webhook delivery, a profile's or the corpus replay's, any of which the body budget can refuse; and `machine` of `envoy_listener_start_time_seconds`, of each listener generation that ran in the step.
   And `served_series` of each listener build from a commit: each line of `packages/envoy/cmd/listener/testdata/served-series.txt` as the build's worktree held it, read before the builder removed the worktree; a build record has no `served_series` for another program, a build by digest or a commit with no such file.
   A run of `core` alone writes neither, so its phase and build records keep their shape.
@@ -925,17 +1063,11 @@ go test -count=1 -parallel=1 -timeout=5m \
 Run it from `packages/envoy`; the fixture builds the child with its observation tag, while the outer test needs none.
 It reads the child's logged loopback control address, and keeps normal-build and core-only cases.
 
-## Side B's makers, checks and comparator
-
-`COUNTERS.md` in this directory holds side B's makers (with their catalogue between the same two markers), its checks (with their table between the same two markers as below), the comparator's rules, the probe and its alerts, and the field contract of the `comparison` object of `results.json`, with its schema `testdata/comparison-v1.schema.json`.
-Side B writes both files.
-Side A's code names no side B symbol: side B fills side A's registries of observers, makers, setup hooks, session identity sources, event bracket hooks, run-file rules, checks, copy kinds and executors.
-
 ## The checks of side A
 
 Each check's runs are committed run files, so a tester runs the same files.
 The clause ids are those of `clauses.go`, which lists every clause of every check before any handler registers; a record without a verdict for a required clause is incomplete and never passes.
-`TestEveryCheckHasItsRunFilesAndControls` reads the three tables between these markers, and side B's in `COUNTERS.md`; together they equal the manifest of `clauses.go`.
+`TestEveryCheckHasItsRunFilesAndControls` reads the three tables between these markers and holds them to the manifest of `clauses.go`.
 
 <!-- envoyload:checks:begin -->
 
@@ -943,25 +1075,25 @@ The clause ids are those of `clauses.go`, which lists every clause of every chec
 | --- | --- | --- | --- |
 | `h-v-job` | `runs/h-v-job-9c715778.yaml` (10 minutes, the listener by digest at `9c715778`, `before_counters: true`); `runs/h-v-job-head.yaml` (10 minutes, built from the head's commit) | `runs/controls/h-v-job-no-such-digest.yaml` (`variant: invalid_build`, a digest that does not exist: the judge reads `failed.json` and no offered load); `runs/controls/h-v-job-drop-listener-series.yaml` (1x, one-minute ramp, five-minute steady load) with `controls/h-v-job-drop-listener-series.patch` on the head's listener build, which then serves no `envoy_sessions_without_consumer`; `controls/h-v-job-not-run-from-scrape.patch` in a copy of the harness's checkout, where the evaluator's test of a dropped listener series fails (below) | `git ls-files 'packages/envoy/**/nats-*.tgz'` prints one path; in a copy of the harness's checkout with `controls/h-v-job-not-run-from-scrape.patch` applied, `go test -count=1 -run '^TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed$/^a_listener_series_the_head_lacks_makes_its_rule_not_served$' ./loadtest/envoyload/` fails |
 | `h-v-profiles` | `runs/h-v-profiles-axes.yaml` (one phase per axis, each 20 minutes after its ramp, with that axis doubled) | `runs/controls/h-v-profiles-coupled.yaml` (the doubled `live_sessions` phase alone, one-minute ramp and five-minute steady load) with `controls/h-v-profiles-coupled-axes.patch` on the harness; `testdata/profiles-missing-axis.yaml` | `go test -run '^TestEveryCommittedProfileVersionHoldsEveryAxis$' ./loadtest/envoyload/`; `go run ./loadtest envoy-profiles compare -version provisional-measure-2026-12-01 -traffic loadtest/envoyload/testdata/traffic-one-axis-25.json`; `go run ./loadtest envoy-profiles show -version provisional-measure-2026-12-01 -scale 10`, then `-scale fanout` and `-scale topics` |
-| `h-v-event-faults` (side A's events check; the sibling issue's `h-v-events` holds its clauses with side B's comparisons and controls) | `runs/h-v-events.yaml` (30 minutes, each event of R3 once, the `core` observer alone: `reconnect_all`, `slow_recipients`, `absent_recipients`, `kill_delivering_replica` and `rolling_restart` each with its `messages_after_move`, `kill_nats_server` and `revoke_credential`); `runs/h-v-events-drop.yaml` (one-minute ramp, ten-minute steady load, two-minute settle, dedicated tagged listener processes, `drop_after_storage`); `runs/h-v-events-faults.yaml` (normal listener builds, 10 minutes each for `lost_publish_answer`, `paused_former_holder`, `role_transfer_unread_mail` and `expired_or_restored_stream`); `runs/h-v-events-count-at-send.yaml` (10 minutes, `count_at_send` with `absent_share: 0.1`) | the planted faults: each fault's run names in `expect_fail` the clauses its fault breaks, and the `count_at_send` run must pass with its positive excess | none |
+| `h-v-event-faults` | `runs/h-v-events.yaml` (30 minutes, each event of R3 once, the `core` observer alone: `reconnect_all`, `slow_recipients`, `absent_recipients`, `kill_delivering_replica` and `rolling_restart` each with its `messages_after_move`, `kill_nats_server` and `revoke_credential`); `runs/h-v-events-drop.yaml` (one-minute ramp, ten-minute steady load, two-minute settle, dedicated tagged listener processes, `drop_after_storage`); `runs/h-v-events-faults.yaml` (normal listener builds, 10 minutes each for `lost_publish_answer`, `paused_former_holder`, `role_transfer_unread_mail` and `expired_or_restored_stream`); `runs/h-v-events-count-at-send.yaml` (10 minutes, `count_at_send` with `absent_share: 0.1`) | the planted faults: each fault's run names in `expect_fail` the clauses its fault breaks, and the `count_at_send` run must pass with its positive excess | none |
 | `h-v-memory` | `runs/h-v-memory.yaml` (the stepped schedule `[1, 2, 4, 6, 8, 10]` on store volumes of 1,000 GiB, no `audit`) | `runs/controls/h-v-memory-skew.yaml` (`reads_skew: 6s`, steps `[1]`); `runs/controls/memory-late-response.yaml` (`reads_response_delay: 6s`, steps `[1]`); `runs/controls/memory-cut-memstats.yaml` (steps `[1]`) with `controls/h-v-memory-cut-memstats.patch` on the harness; `runs/controls/memory-gcsys.yaml` (steps `[1]`) with `controls/h-v-memory-gcsys.patch` on the harness | none |
-| `h-v-api-audit` | `runs/h-v-api-audit.yaml` (run after `runs/h-v-memory.yaml`, with the same profile version, seed, builds, programs, reads and step durations, and `audit`) | `runs/controls/audit-tenth-left-out.yaml` (steps `[1]`) with `controls/h-v-api-audit-tenth-left-out.patch`; `runs/controls/audit-busiest-twice.yaml` (steps `[1]`) with `controls/h-v-api-audit-busiest-twice.patch`; `runs/controls/audit-pending-limit.yaml` (`audit_pending_limit`, steps `[1]`, 256 pending bytes); `runs/controls/audit-skip-readiness.yaml` (`audit_skip_readiness`, steps `[1]`); `runs/controls/audit-nojs-counted.yaml` (`nojs_requests`, steps `[1]`, with `controls/h-v-api-audit-nojs-counted.patch`); `runs/controls/audit-nojs-apart.yaml` (`nojs_requests`, steps `[1]`); `runs/controls/audit-hold-30s.yaml` (steps `[1]`) with `controls/h-v-api-audit-hold-30s.patch`; `runs/controls/audit-close-after-10s.yaml` (steps `[1]`) with `controls/h-v-api-audit-hold-30s.patch` and `controls/h-v-api-audit-close-after-10s.patch`; `runs/controls/audit-hold-3s.yaml` (steps `[1, 2]`) with `controls/h-v-api-audit-hold-3s.patch`; the record `testdata/api-audit-control-record.json` with its copies `testdata/api-audit-control-record-last-20-out.json` and `testdata/api-audit-control-record-timestamps-moved.json` | `go test -run '^TestTheAuditTallyParsesEachCapturedAdvisory$' ./loadtest/envoyload/`; `go test -run '^TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker$' ./loadtest/envoyload/`; `go run ./loadtest envoy-judge -check h-v-api-audit -record loadtest/envoyload/testdata/api-audit-control-record.json`, and the same for each copy |
+| `h-v-api-audit` | `runs/h-v-api-audit.yaml` (run after `runs/h-v-memory.yaml`, with the same profile version, seed, builds, programs, reads and step durations, and `audit`) | `runs/controls/audit-tenth-left-out.yaml` (steps `[1]`) with `controls/h-v-api-audit-tenth-left-out.patch`; `runs/controls/audit-busiest-twice.yaml` (steps `[1]`) with `controls/h-v-api-audit-busiest-twice.patch`; `runs/controls/audit-pending-limit.yaml` (`audit_pending_limit`, steps `[1]`, 256 pending bytes); `runs/controls/audit-skip-readiness.yaml` (`audit_skip_readiness`, steps `[1]`); `runs/controls/audit-nojs-counted.yaml` (`nojs_requests`, steps `[1]`, with `controls/h-v-api-audit-nojs-counted.patch`); `runs/controls/audit-nojs-apart.yaml` (`nojs_requests`, steps `[1]`); `runs/controls/audit-hold-30s.yaml` (`variant: hold_last_advisories`, steps `[1]`) with `controls/h-v-api-audit-hold-30s.patch`; `runs/controls/audit-close-after-10s.yaml` (steps `[1]`) with `controls/h-v-api-audit-hold-30s.patch` and `controls/h-v-api-audit-close-after-10s.patch`; `runs/controls/audit-hold-3s.yaml` (`variant: hold_each_advisory`, steps `[1, 2]`) with `controls/h-v-api-audit-hold-3s.patch`; `runs/controls/audit-made-record.yaml` (steps `[1, 2, 4, 6, 10]`, no Job); the record `testdata/api-audit-control-record.json` of that schedule with its copies `testdata/api-audit-control-record-last-20-out.json` and `testdata/api-audit-control-record-timestamps-moved.json` | `go test -run '^TestTheAuditTallyParsesEachCapturedAdvisory$' ./loadtest/envoyload/`; `go test -run '^TestTheAuditRunReadsAtTheQuietPointAndClosesAtTheMarker$' ./loadtest/envoyload/`; `go test -run '^TestAProgramsCallsAreTalliedUnderTheNamesTheServersSaw$' ./loadtest/envoyload/`; `go run ./loadtest envoy-judge -check h-v-api-audit -record loadtest/envoyload/testdata/api-audit-control-record.json`, and the same for each copy |
 | `h-v-replay` | `runs/h-v-replay.yaml` (10 minutes, the fixture corpus at a stated rate, with `foreign_secret: 1`) | the `foreign_secret` delivery of the same run | `go run ./loadtest envoy-corpus -out "$TMPDIR/corpus"`, then `envoy-stage corpus` |
-| `h-v-drive-events` | `runs/h-v-drive-events.yaml` (each drive event once, at the head); `runs/h-v-drive-22a9041a.yaml` (`interest_registration` at `22a9041abac63b2a8da34a9421dc0d9348a1e92b`, built from its commit) | `runs/controls/h-v-drive-events-unknown.yaml` (an event the catalogue lacks, refused at render and judged on a copy naming it); `runs/controls/h-v-drive-events-reading-proxy.yaml` (`handback_proxy: reading`, `takeover_stalled_handback` alone with `drive_coverage`) | none |
-| `h-v-architecture` (no judge: recorded with `dispatch result` from these commands' output, on side A's branch; the sibling issue runs it again on its own) | none | a copy with a file under no note's path | `git diff --name-status <base>...HEAD`, the base being the branch this one stacks on, then `main` once it holds that branch; `yq --front-matter=extract '.paths, .depends_on' .dispatch/architecture/*.md`; `cd packages/envoy && go list -json <each Go package the change adds or changes>`, each import of another component's package compared with `depends_on`; `cd packages/envoy && go run ./cmd/architecture-check ../../.dispatch/architecture` |
-| `h-v-production` (the tester's, after the merge) | `runs/h-v-production.yaml`, from the merge commit on `main` | the same run from the merge commit's first parent; a production record with a build identity left out | none |
+| `h-v-drive-events` | `runs/h-v-drive-events.yaml` (each drive event once, at the head); `runs/h-v-drive-22a9041a.yaml` (`interest_registration` at `22a9041abac63b2a8da34a9421dc0d9348a1e92b`, built from its commit); `runs/h-v-drive-5f3d552e.yaml` (`held_first_delivery_mention` alone, with its own Dispatch and listener at `5f3d552e3706edee7885b891890dc17c03e8090e`); `runs/h-v-drive-98b60ceb.yaml` (`two_failed_requests` alone, with its own listener at `98b60ceb546e943d6d670a76f790986b710440be`); `runs/h-v-drive-3ee43257.yaml` (`takeover_stalled_handback` alone, with its own Dispatch at `3ee4325799214f7590082f5772083c07ec901565`) | `runs/controls/h-v-drive-events-unknown.yaml` (an event the catalogue lacks, refused at render and judged on a copy naming it); `runs/controls/h-v-drive-events-reading-proxy.yaml` (`handback_proxy: reading`, `takeover_stalled_handback` alone with `drive_coverage`); `runs/h-v-drive-a5fdab4c.yaml` (`held_first_delivery_mention` alone, with its own Dispatch and listener at `a5fdab4c2282fe94a35a5b09304b8336464ac9b6`, the first parent of `5f3d552e`); `runs/h-v-drive-1fe4920b.yaml` (`two_failed_requests` alone, with its own listener at `1fe4920b15825cc0bc6bdb672699731289ef689c`, the first parent of the other's); `runs/h-v-drive-5cecedcd.yaml` (`takeover_stalled_handback` alone, with its own Dispatch at `5cecedcd4336273c28541409396b0fd147b73450`, the first parent of the other's) | none |
+| `h-v-architecture` (no judge: recorded with `dispatch result` from these commands' output) | none | a copy with a file under no note's path | `git diff --name-status <base>...HEAD`, the base being the branch this one stacks on, then `main` once it holds that branch; `yq --front-matter=extract '.paths, .depends_on' .dispatch/architecture/*.md`; `cd packages/envoy && go list -json <each Go package the change adds or changes>`, each import of another component's package compared with `depends_on`; `cd packages/envoy && go run ./cmd/architecture-check ../../.dispatch/architecture` |
+| `h-v-production` (the tester's, after the merge) | `runs/h-v-production.yaml`, from the merge commit on `main` | the same run from the pull request's last head, which holds the harness and is not the merge, judged against the merge commit; a production record with a build identity left out | `gh pr view <number> --repo <owner>/<repository> --json mergeCommit --jq .mergeCommit.oid`, the judge's `-merge-commit` |
 
 | Check | Side A's required clause ids |
 | --- | --- |
-| `h-v-job` | `job.cluster`, `job.replicas`, `job.harness-identity`, `job.target-identity`, `job.not-served`, `job.durable-results`, `job.profile`, `job.chart-once`, `job.refusals`, `job.invalid-build` |
-| `h-v-profiles` | `profiles.axes`, `profiles.burst`, `profiles.question-map`, `profiles.compare`, `profiles.ten-times`, `profiles.recipient-distribution`, `profiles.topic-distribution`, `profiles.stress-fanout`, `profiles.stress-topics`, `profiles.independent-offer`, `profiles.refusals` |
-| `h-v-event-faults` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.refusals` |
-| `h-v-events` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.refusals` |
-| `h-v-memory` | `memory.points`, `memory.complete`, `memory.window`, `memory.heap-default`, `memory.memstats`, `memory.no-audit`, `memory.latencies` |
-| `h-v-api-audit` | `audit.same-schedule`, `audit.readiness`, `audit.pinned`, `audit.quiet`, `audit.drain`, `audit.marker`, `audit.dimensions`, `audit.programs`, `audit.no-next`, `audit.step-volume`, `audit.step-total`, `audit.whole-total`, `audit.no-drop`, `audit.cost-reads` |
-| `h-v-replay` | `replay.corpus`, `replay.answers`, `replay.rate`, `replay.public-input`, `replay.signature`, `replay.refusals` |
-| `h-v-drive-events` | `drives.registration`, `drives.first-delivery`, `drives.role-kill`, `drives.handback`, `drives.refused-role`, `drives.revoked-role`, `drives.failed-requests`, `drives.resends`, `drives.replay-inflight`, `drives.bad-envelope`, `drives.unreadable-role`, `drives.event-exists`, `drives.refusals` |
-| `h-v-production` | `production.merge-build`, `production.cluster`, `production.durable-results`, `production.counts`, `production.profile`, `production.refusals` |
+| `h-v-job` | `job.cluster`, `job.replicas`, `job.harness-identity`, `job.target-identity`, `job.durable-results`, `job.profile`, `job.chart-once`, `job.not-served`, `job.refusals`, `job.invalid-build` |
+| `h-v-profiles` | `profiles.axes`, `profiles.burst`, `profiles.question-map`, `profiles.compare`, `profiles.ten-times`, `profiles.recipient-distribution`, `profiles.topic-distribution`, `profiles.stress-fanout`, `profiles.stress-topics`, `profiles.independent-offer`, `profiles.not-served`, `profiles.refusals` |
+| `h-v-event-faults` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.not-served`, `events.refusals` |
+| `h-v-events` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.not-served`, `events.refusals` |
+| `h-v-memory` | `memory.points`, `memory.complete`, `memory.window`, `memory.heap-default`, `memory.memstats`, `memory.raft-groups`, `memory.no-audit`, `memory.latencies`, `memory.not-served` |
+| `h-v-api-audit` | `audit.same-schedule`, `audit.readiness`, `audit.pinned`, `audit.quiet`, `audit.drain`, `audit.marker`, `audit.dimensions`, `audit.programs`, `audit.no-next`, `audit.step-volume`, `audit.step-total`, `audit.whole-total`, `audit.no-drop`, `audit.cost-reads`, `audit.not-served`, `audit.hold-each`, `audit.hold-last` |
+| `h-v-replay` | `replay.corpus`, `replay.answers`, `replay.rate`, `replay.public-input`, `replay.signature`, `replay.not-served`, `replay.refusals` |
+| `h-v-drive-events` | `drives.registration`, `drives.first-delivery`, `drives.role-kill`, `drives.handback`, `drives.refused-role`, `drives.revoked-role`, `drives.failed-requests`, `drives.resends`, `drives.replay-inflight`, `drives.bad-envelope`, `drives.unreadable-role`, `drives.event-exists`, `drives.not-served`, `drives.refusals` |
+| `h-v-production` | `production.merge-build`, `production.cluster`, `production.durable-results`, `production.counts`, `production.profile`, `production.not-served`, `production.refusals` |
 
 | Control run, copy or input | Expected failing clause ids, or `must_pass` |
 | --- | --- |
@@ -985,11 +1117,16 @@ The clause ids are those of `clauses.go`, which lists every clause of every chec
 | `runs/controls/audit-hold-30s.yaml` | `must_pass` |
 | `runs/controls/audit-close-after-10s.yaml` | `audit.whole-total` |
 | `runs/controls/audit-hold-3s.yaml` | `must_pass` |
+| `runs/controls/audit-made-record.yaml` | `must_pass` |
 | `testdata/api-audit-control-record.json` and its two copies | `must_pass` |
 | the `foreign_secret` delivery of `runs/h-v-replay.yaml` | `replay.signature` |
 | `runs/controls/h-v-drive-events-unknown.yaml` | `drives.event-exists` |
 | `runs/controls/h-v-drive-events-reading-proxy.yaml` | `drives.handback` |
+| `runs/h-v-drive-5cecedcd.yaml` | `drives.handback` |
+| `runs/h-v-drive-1fe4920b.yaml` | `drives.failed-requests` |
+| `runs/h-v-drive-a5fdab4c.yaml` | `drives.first-delivery` |
 | a production record with a build identity left out | `production.merge-build` |
+| a production record of the pull request's last head, judged against the merge commit | `production.merge-build` |
 
 <!-- envoyload:checks:end -->
 
@@ -999,21 +1136,46 @@ Run `git apply --check` on each patch before building its copy.
 
 Short controls keep the main run's profile version, seed and planted fault, but offer only the load needed to expose it.
 Their `expect_fail` also lists failures implied by shortening: `memory.points` for one memory step and `profiles.axes` for one doubled axis.
-The MemStats controls fail `memory.complete` and `memory.window` too, because a parser refusal leaves a required read incomplete.
+The MemStats controls change one server's `debug=1` answer before the run parses and stores it, so the stored file shows the plant.
+They fail `memory.complete` and `memory.window` too, because a parser refusal leaves a required read incomplete.
+Each of the two hold controls must pass, as a run with no hold does, so each names a `variant` whose clause passes only where the record shows its hold.
 The pending-byte control drops every advisory, so its minimum volume and both totals fail; counting NOJS advisories in one step also fails the whole-run total.
 Every unlisted clause must pass.
 
+`go run ./loadtest envoy-judge -make-control-record`, from `packages/envoy`, writes the audit's made record and its two copies.
+The record holds five steps of 2,000 advisories, each step equal to its change of `api.total`, and every other part of a complete audit run's record.
+Its schedule is `runs/controls/audit-made-record.yaml`, which no Job runs.
+One copy leaves the last 20 advisories of the last step out of the tally, and the other sets the timestamps of the 50 nearest the second step's end just past its boundary read.
+Judge each copy beside the record it was changed from:
+
+```sh
+go run ./loadtest envoy-judge -check h-v-api-audit \
+  -record loadtest/envoyload/testdata/api-audit-control-record-last-20-out.json \
+  -copy-of loadtest/envoyload/testdata/api-audit-control-record.json
+```
+
+The judge judges that record first, and no copy passes where it fails.
+It then reads the minimum of 2,000 advisories a step from that record, and every other clause from the copy.
+The two must hold the same boundary reads of each server at each step, or `audit.step-volume` fails: one run's advisories never stand in for another's.
+Judged alone, each copy fails `audit.step-volume`, as every record with a step under 2,000 advisories does.
+
 `h-v-event-faults` is side A's whole events check, judged by side A's judge alone.
-The sibling issue's `h-v-events` holds the same eleven clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
-`events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts, from the raw `/metrics` snapshots and the transcripts.
+`events.timings` holds each event of the record's run file to its phase's list and records as `drives.event-exists` does.
+`events.drop`, `events.count-at-send` and `events.drive-faults` take the planted faults from that run file too, so a planted fault that the record lost reads incomplete, never as none planted.
+`events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts in the measured window.
+It reads both again: the count from the stored `/metrics` bodies of the window's start and of the comparison cut, the receipts from the phase's transcripts.
+`events.drive-faults` works each store fault's comparison out again too, from the act, the committed read and the phase's transcripts, and believes neither `agree` nor `detected`.
 A `count_at_send` read requires a complete raw `/metrics` body.
 A refusal, empty body or body-read error fails the fault; a valid partial prefix is never a snapshot.
-A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing (`job.not-served`); for every other build such a rule fails the run.
+A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing; for every other build such a rule fails the run, by the `not-served` clause of its check.
+Every check has that clause, and the build that decides is the one of the program that owns the series, never another program's.
+A series is served only where the program that owns it answers a sample of it at the run's start: its `# TYPE` line alone, or another program's sample of that name, serves nothing.
 A build that answers `/metrics` with 404 serves no series, so each rule that reads its series is `not_served`.
 A fixed map gives each series of the rules file its program: each `envoy_probe_*` series is the probe's, every other series the listener's.
 A rule whose every series belongs to a program the run file does not start is `not_run`, with the `program` it needs: no rules file that Prometheus loads holds it, so it can never fire, and the record still lists it.
 A rule that reads a series of a program the run starts is evaluated: a listener series absent from the build at the head still makes its rule `not_served`.
-The run file's programs alone decide `not_run`, never a scrape: `job.not-served` passes a `not_run` rule only when the record's run file starts no program of its series, and fails one whose program the run starts.
+The run file's programs alone decide `not_run`, never a scrape: the clause passes a `not_run` rule only when the run file starts no program of its series, and reads as incomplete for one whose program the run starts.
+It is incomplete too for a record with no rules, a rule with any other status though the run file starts no program of its series, a rule that Prometheus did not evaluate or whose evaluation ended in an error, and, in a run that starts no probe, a record that reports no rule `not_run` for the probe.
 Two controls show that a listener series missing at the head keeps its rule `not_served` and never makes it `not_run`.
 `runs/controls/h-v-job-drop-listener-series.yaml` is `runs/h-v-job-head.yaml` with `controls/h-v-job-drop-listener-series.patch` on its listener's build, which registers no `envoy_sessions_without_consumer` gauge, so that build's `/metrics` lacks the series.
 Prometheus still loads `envoy_session_without_consumer`, the record reports it `not_served` with that series missing, no rule is `not_run` for the listener, and `job.not-served` fails while every other clause passes.
@@ -1027,6 +1189,8 @@ Then, from the copy's `packages/envoy`, `go test -count=1 -run '^TestTheEvaluato
 `loadtest/envoyload/profiles.yaml` holds every version of the profile.
 A version that is not built from a 7-day reading of production is marked `provisional`; the first version, `provisional-measure-2026-12-01`, is built from the earlier measurement of production, and each axis names its section of that reading or `assumed` with its basis.
 A version built from a 7-day reading is not provisional, and its name holds the reading's first day (`r1-2026-12-14`).
+Its `seven_day_reading` holds that reading: `from` and `to`, the times it covers, at least 7 days apart, and `source`, the document that holds it.
+A version that is not marked `provisional` and has no `seven_day_reading` is refused at load.
 `TestEveryCommittedProfileVersionHoldsEveryAxis` loads every committed version and names each axis a version lacks.
 
 ```yaml
@@ -1046,6 +1210,7 @@ versions:
   - name: provisional-measure-2026-12-01
     provisional: true
     built_from: <the reading the version was built from>
+    construction: <the block that every version holds, described below>
     axes:
       live_sessions: {value: <n>, source: <section of the reading>}
       session_starts_and_ends_per_min: {value: <n>, assumed: <basis>}
@@ -1064,18 +1229,24 @@ versions:
         source: <section>
       burst: {value: <stored messages>, two_minute_per_s: <rate>, source: <section>}
       question_map_per_s: {value: 85, source: <section>}
+  - name: r1-2026-12-14
+    provisional: false
+    built_from: <the reading the version was built from>
+    seven_day_reading: {from: 2026-12-14T00:00:00Z, to: 2026-12-21T00:00:00Z, source: <document>}
+    axes: <each axis, as above>
 ```
 
 Each axis holds `value` and exactly one of `source` and `assumed`.
 `rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay.
-Each stress profile starts from the ten-times profile.
+A file whose `keep` is not those two axes alone is refused.
+Each stress profile starts from the ten-times profile, and a stress `multiplier` of 1 or less is refused.
 `fanout` multiplies `session` and `service_durable` recipient counts by its `multiplier` and keeps the `role` distribution unchanged: a role has at most one holder.
 `topics` multiplies topic counts by its `multiplier`.
 `envoy-profiles show -scale` names them `10`, `fanout` and `topics`, beside `1`.
 
 The provisional baseline uses 14.31 stores/s, 30.62 GitHub arrivals/s and 21.25 registrations/s from the measured peak hour.
 Its transported W24 quantities and causal allocation factors retain their `assumed` labels; they are not new measurements.
-The `construction` block holds the four modeled projects, role outcomes, direct-send rate, notifying and non-notifying event partitions, independent-axis allocation factors and periodic-source timing assumptions.
+Every version must hold a `construction` block: the four modeled projects, role outcomes, direct-send rate, notifying and non-notifying event partitions, independent-axis allocation factors and periodic-source timing assumptions.
 The physical service-recipient histogram comes from full-subject filter matches.
 Its comparison target remains the independent sourced `service_mean`, 1525/338, rather than the mean achieved by that construction.
 An older profile without `service_mean` compares against its declared histogram mean.
@@ -1087,28 +1258,29 @@ The observed result is `phases[].offered.github_busiest_minute`, counted from ac
 It is a component of the webhook axis, not a twelfth axis or a count of stored notifications.
 
 A steady window must store at least its two-minute burst, and each minute must hold the stores whose times the construction fixes: those of the kept roles, the listeners' ready records and the rate reports.
-A plan and a run of a step use one construction, which refuses an infeasible window with its available and required store counts.
+One construction plans every step, and it refuses an infeasible window with its available and required store counts.
 At the provisional profile the shortest accepted window of whole minutes is 5 minutes, at one and at ten times.
 Lengthen the window: a lower burst or fewer stores would be another profile.
 The render resolves a run file's axes and builds no schedule, so a refused window ends the run after its servers start and before any load.
-`TestEveryCommittedRunHasAFeasibleSchedule` builds the schedule of each phase and step of the run files and the controls without a cluster.
+`TestEveryCommittedRunHasAFeasibleSchedule` builds the schedule of each phase and step of the run files and the controls without a cluster, and fails where a second of a ramp asks for more than the busiest second of its steady window.
 `TestTenTimesAndStressScalesHaveFeasibleSchedules` covers the `10`, `fanout` and `topics` scales.
 Run the committed-run test on a changed run file under `runs/` before its Job.
 
 ### The axes and their measures
 
 The run measures each axis from the harness's own record over a phase's steady window, from the ramp's end to the end of its schedule, never from a program's metric, and writes it under `phases[].offered` of `results.json` by the axis's name.
+What the system accepted of each is in `phases[].load` ("The load and the events").
 
 | Axis | Value in the profile | Measure in the record |
 | --- | --- | --- |
-| `live_sessions` | sessions | the mean of the 10-second counts of registered simulated sessions |
+| `live_sessions` | sessions | the mean of the 10-second counts of the simulated sessions the harness holds registered |
 | `session_starts_and_ends_per_min` | starts a minute, and ends a minute alike | `starts` and `ends`: session starts and session ends a minute |
 | `stored_per_s_by_family` | messages a second by subject family | the harness's own ordered consumer on the stream, each subject given its family by `eventline.SubjectFamily` of the build under test; it sees each stored message, delivered or not |
 | `recipients_per_message_by_kind` | distributions by recipient kind and an optional independent `service_mean` | each kind's eligible-recipient total divided by every in-window store, including stores with no recipient of that kind |
 | `registrations_per_s` | registrations a second | registrations a second |
 | `topics_per_session` | a distribution | the mean of the topics each registration names |
-| `roles_held` | roles | the mean of the 10-second counts of roles the simulated sessions hold |
-| `role_sends_per_s` | role sends a second | role sends a second |
+| `roles_held` | roles | the mean of the 10-second counts of the roles the harness has claimed for its simulated sessions |
+| `role_sends_per_s` | role sends a second | role sends a second, counted where the request is made, so an event's and a drive's are among them |
 | `webhook_deliveries_per_s` | deliveries a second by route and event, plus an optional `github_busiest_minute` | actual request starts by route/event and the largest steady-window GitHub minute |
 | `burst` | stored messages in the busiest minute | the stored messages of the busiest minute |
 | `question_map_per_s` | requests a second | question-map requests a second |
@@ -1168,7 +1340,7 @@ Each axis scales alone: the resolver keeps every axis independent of the others.
 A multiplier of 2 on a distribution axis doubles each value, so its mean doubles and its shape stays.
 Each session's registration interval is the live sessions divided by the registrations a second.
 Recipient counts come from the concrete subject and the sessions' actual follows, not from extra sends to the requested recipients.
-`TestEachAxisScalesAloneAndLeavesTheOthers` has a row for each axis.
+`TestEachAxisScalesAloneAndLeavesTheOthers` builds the schedule of each phase of `runs/h-v-profiles-axes.yaml` and holds what it offers to the committed values, with the phase's own axis doubled, within the 20% that the judge allows the run.
 
 The question-map route is `GET /api/v1/references/questions` with a person's credential, or its successor where the build under test answers the first with 404 (the route probe, "Results").
 The first version's 85 requests a second is the measured rate; the polls route mix of `loadtest/routes-polls.txt` (64.2 a second) is its cross-check.
@@ -1198,7 +1370,7 @@ For each axis it takes the entry this table names, and names each axis whose val
 | `topics_per_session` | T7, the distribution |
 | `roles_held` | T8, peak-hour maximum |
 | `role_sends_per_s` | T9, peak hour |
-| `webhook_deliveries_per_s` | T14 peak-hour rates by route/event, and GitHub arrivals in the busiest minute when declared |
+| `webhook_deliveries_per_s` | T14 peak-hour rates by route/event, and T14 busiest-minute entries of the route `github` alone when declared |
 | `burst` | T1 or T14 busiest-minute entries whose unit is `stored_messages` |
 | `question_map_per_s` | T21, peak hour |
 
@@ -1226,15 +1398,24 @@ Other bytes under that name are refused, and no object is overwritten.
 
 | Object | Written | Holds |
 | --- | --- | --- |
+| `pod-started.json` | once, by the driver container's script, before it asks for the harness's source | `$defs.pod_started` of `testdata/results-v1.schema.json` |
+| `pod-failed.json` | once, by that script, when it exits non-zero | `$defs.pod_failed` of `testdata/results-v1.schema.json` |
 | `started.json` | once, before any build | `$defs.started` of `testdata/results-v1.schema.json` |
 | `events-<n>.jsonl` | from `events-0.jsonl`: one part for an immediate observation, and bounded parts for replay deliveries and step-end request/session timings ("Event parts") | the observations, one `$defs.event_part_line` a line |
-| `reads/<sequence>-<server>-<path>` | at the end of each step, once for the notification stream's description (`reads/<sequence>-cluster-stream-info.json`) when the cluster is prepared, and after each consumer sample's timed read | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat`, `io.stat`, `io.pressure`, `diskstats` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`); and each answer a consumer sample stored ("R3: counts, times and reads"): `cluster-consumer-stream-info.json`, `cluster-consumer-list-offset-<n>.json` and `cluster-consumer-info-<consumer>.json` for each answered send, and each `/jsz` page of a kill window's sample, and each `/varz` of a restarted server it read, under its server's name |
+| `reads/<sequence>-<server>-<path>` | at the end of each step, and after each consumer sample's timed read | each R4 read's raw answer ("Step reads"): the heap profile and its `debug=1` text, `/varz`, each `/jsz` page, `/raftz`, `memory.current`, `memory.stat`, `io.stat`, `io.pressure`, `diskstats` and each `/subsz` read, named by the run's six-digit read sequence, the server and the read's monitor path or cgroup file with each `/`, `?` and `&` written `_` (`reads/<sequence>-nats-0-_raftz`); and each answer a consumer sample stored ("R3: counts, times and reads"): `cluster-consumer-stream-names.json`, `cluster-consumer-stream-info.json`, `cluster-consumer-list-<stream>-offset-<n>.json` and `cluster-consumer-info-<stream>-<consumer>.json` for each answered send, and each `/jsz` page of a kill window's sample, and each `/varz` of a restarted server it read, under its server's name |
 | `audit/<server>/…` | in the audit run | its `/subsz` readiness reads, its quiet, step and drain `/varz` reads and its system-account answer |
 | `audit-subjects.json` | at the audit run's end | the tally by whole API subject |
 | `output/<instance id>/<stream>-<n>` | while each child runs | its stdout or stderr, part by part ("Process output") |
 | `metrics/<instance id>-<n>.prom` | at each scrape the record cites | a program's raw `/metrics` answer |
 | `artifacts/<path>` | after an external test's child exits, or during a load run's shutdown evidence | each expected artifact; for load, each existing NATS server log as `artifacts/<name>.log` |
-| `results.json` or `failed.json` | once, last | the end record, `testdata/results-v1.schema.json` |
+| `results.json` or `failed.json` | once, last of the driver's objects | the end record, `testdata/results-v1.schema.json` |
+
+The script that starts the driver fetches the harness's source, applies its controls and compiles it first, so a pod can fail before the driver writes anything.
+`pod-started.json` names that attempt all the same: its `run_id`, `status: started`, `started_at`, `attempt.pod_uid`, `job`, and the run file and harness commit the Job named (`run.file`, `run.file_sha256`, `harness.commit`), each under its name in `started.json`.
+`pod-failed.json` holds the same identities with `status: failed`, `attempt.started_at` and `attempt.ended_at`, the script's `exit_code`, the `stage` it was in (`inputs`, `source`, `controls`, `compile` or `driver`) and one entry of `failures`, of kind `pod`, whose `detail` names the stage, the exit code and the command as the script writes it, with no value expanded.
+A driver that exits non-zero leaves one too, with `stage: driver`, beside the end record it wrote, if it wrote one.
+A pod killed outright leaves no `pod-failed.json`.
+The script writes each under the same condition, that no object of its name exists, and takes a 412 as an earlier try of the same upload, since nothing else writes under the pod's UID.
 
 ### Attempt states
 
@@ -1246,10 +1427,13 @@ Other bytes under that name are refused, and no object is overwritten.
 | A4 | started | the workload ends and every child output and finalizer has finished | `results.json` with `status: complete`, written once, only after the final `process_output` manifests and the finalizers' verdicts; a drain, EOF, flush or finalizer that fails or passes the bound writes `status: incomplete`, never `complete` |
 | A5 | started | the pod is killed (memory, the deadline, a lost node) | no end object; once the Job's conditions read `Complete` or `Failed`, the judge reads the attempt as killed, which fails the check |
 | A6 | killed or failed | the Job retries the pod | a second attempt under a new pod UID; the judge reads the newest attempt and names each earlier one |
-| A7 | started | the deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check; a step the cut finds before its clock writes no phase, and a `cut_during_starts` failure names it with how many of its sessions had started and how many it carried |
+| A7 | started | the attempt's deadline is 300 seconds away | the driver starts no further observer preparation, build, setup, command or phase, ends the one running, runs the same finalization inside that reserve and writes `results.json` with `status: cut_short`, which fails the check; a step the cut finds before its clock writes no phase, and a `cut_during_starts` failure names it with how many of its sessions had started and how many it carried |
 | A8 | started | a load run writes no event part for 10 minutes ("The progress watch") | the driver ends the run at once, runs the same finalization and writes `failed.json` with `status: failed` and the `workload` failure `no progress for 10m0s`; its driver exits non-zero, as at every failed attempt |
 
+A pod that failed before its driver started leaves a folder with neither `started.json` nor an end record: `ReadAttemptState` gives that attempt the time of its first object, and reads it as killed (row A5) once the Job has ended.
+
 `complete` says that the attempt ran and stored its evidence; the judge decides each clause.
+
 Every status but `complete` lists its reasons in `failures`, each with a `kind` and a `detail`.
 Every load record in `results.json` keeps all load sections.
 An unobserved cluster is `null`.
@@ -1257,6 +1441,18 @@ The schema permits that only for `cut_short`, `incomplete` or `failed` with `loa
 Preparation retains each server or stream it observed before a cut or failure.
 A collection is empty only when no work of its kind began.
 Records that completed or offered load retain the strict observed-cluster schema.
+
+The judge takes nothing from the record that the record should be held to.
+
+- `ReadEndRecord` refuses a record that gives a member twice or does not hold `testdata/results-v1.schema.json`, before any clause reads it, and names each field that the record lacks.
+  The record of an older harness is refused in that way.
+- The judge program holds the committed run files, and a record names its own (`run.file`).
+  The phases, steps, events, faults, programs, servers, scale, duration, seed and profile version that a check expects come from that file.
+  A record whose effective run differs from it fails, with each difference.
+  `h-v-api-audit` holds each step to `runs/h-v-memory.yaml` too.
+- A clause works out each count, time and comparison again from the record's frames, registrations, log lines, reads and event parts.
+  `load_point`, `within_5s`, `minimum_met`, `within_tolerance`, `shown`, `agree`, `detected`, `excess` and `fault_seen` are the driver's own, and no clause passes on one.
+- A run that expects no failure fails where its Job did not complete, and every run fails where the Job ran more pods than storage holds attempts of.
 
 ### The progress watch
 
@@ -1268,11 +1464,12 @@ None of a step's reads that reports nothing lasts past 5 minutes, a planted faul
 
 ### Finalization
 
-Every run ends the same way, inside one 120-second bound that lies within the 300-second deadline reserve; `finalization` in the record gives each step's time.
-Shutdown-evidence collection, artifact uploads, finalizers and successful end publication share that deadline.
+Every run ends the same way, inside one 120-second bound that counts from the workload cut and lies within the 300-second deadline reserve; `finalization` in the record gives each step's time.
+The stop of the listeners, the last event parts, the upload of each child's output, shutdown-evidence collection, artifact uploads, finalizers and successful end publication share that deadline.
+`started.json` and the `failed.json` of a failed build, which follow no cut, each have 120 seconds of their own.
 
 1. Keep the settled workload cut: the metrics, taps and transcripts as the phase's fence left them.
-   The driver records the cut (`workload_cut_at`) once the hooks of `before_end_stop` return, after every observer's settle, and before the sessions end and `run_end_stop`; a run that ends before then records its cut when its workload ends.
+   The driver records the cut (`workload_cut_at`) once the hooks of `before_end_stop` return, after every observer's settle, and before the sessions end and `run_end_stop`; a run that ends before then records its cut when its work ends, before it stops what it started.
 2. Stop the measured programs and the workload's producers, every remaining listener among them (`run_end_stop`), while any start hold of a control still denies.
    Keep the NATS servers, the audit subscriptions and the capture of shutdown evidence running.
 3. Collect each listener's Wait result, both of its output EOFs and its spool flush.
@@ -1284,8 +1481,8 @@ Shutdown-evidence collection, artifact uploads, finalizers and successful end pu
 
 A timeout, a missing Wait result, EOF or flush, or a capture error makes the record `incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
 If a listener stop fails, `run_end_stop.listeners` retains every listener already signalled, including one whose wait failed; it is an empty array when none was signalled.
-After the bound, the supervisor ends each child it owns by its exact process id.
-An already-timed-out finalization can publish its failure once under a separate deadline capped by the remaining 300-second reserve and the attempt's deadline.
+After the bound, the supervisor ends each upload of a child's output that still waits on storage, and each child it owns by its exact process id.
+An already-timed-out finalization can publish its failure once under a separate deadline, 300 seconds from the workload cut or the attempt's deadline, whichever is first.
 A failed or stalled end publication returns its error, and the driver begins no second publication after it; the repeated uploads of one publication stay inside its deadline.
 Load shutdown evidence stores each existing NATS server log byte-for-byte as `artifacts/<name>.log`, with its size, SHA-256 and object generation in `execution.artifacts`.
 The shutdown hook artifact `artifacts/driver-programs-stopped.json` records the moment, phase, start and end, and each hook's observer, start, end and error, for audit and non-audit runs.
@@ -1312,9 +1509,11 @@ It retains at most the failed part, records how many later bytes it discarded, a
 - **The run:** `run_id`; `run.file` and its SHA-256; `run.effective`, the run file as the driver applied it, with the render's flags and the `-observers` override; `run.checks`, `run.variant`, `run.expect_fail`, `run.must_pass` and `run.knobs`.
 - **The attempt and the Job:** `attempt.pod_uid` and its times; `job.name`, `job.uid` and `job.pod_name`, which the judge checks against the saved Job record.
 - **The harness:** `harness.commit`, each harness control with its SHA-256, the `loadgen` binary's SHA-256, the Go version, the rules file (`packages/envoy/alerts/delivery.rules.yaml` rendered at the harness commit, beside the committed production render `packages/envoy/alerts/delivery.rules.rendered.yaml`) and the Prometheus version and archive digest.
-- **Each build under test, apart from the harness:** what the run file asked for (`commit`, `digest` or `baseline`), the resolved commit or digest, tags, linker flags, test build flags, controls, settings, `before_counters`, the relay log setting, the binary's SHA-256, the build's error, and `served_series`, the listener's served-series list at a commit, which only a run that selects an observer other than `core` writes ("The observer driver handle").
+- **Each build under test, apart from the harness:** what the run file asked for (`commit`, `digest` or `baseline`), the drive that alone starts it (`drive`), where one does, the resolved commit or digest, tags, linker flags, test build flags, controls, settings, `before_counters`, the relay log setting, the binary's SHA-256, the build's error, and `served_series`, the listener's served-series list at a commit, which only a run that selects an observer other than `core` writes ("The observer driver handle").
 - **Each process generation:** the program map ("Programs and their identities").
-- **The cluster:** the NATS server version, the chart archive's path and SHA-256, the rendered configuration's SHA-256, each server's name, id and loopback ports, each account with whether it has JetStream, and each stream's replica count from `/jsz`.
+- **The cluster:** the NATS server version, the chart archive's path and SHA-256, the rendered configuration's SHA-256, each server's name, id and loopback ports, and each account with whether it has JetStream.
+  `cluster.streams` holds what each server's `/jsz` lists at the end of the last step: for each stream on each server, how many servers its raft group names, the answering one included, with the page that lists it.
+  `job.replicas` and `production.cluster` pass only where each server lists each of those streams with three.
 - **The profile:** each phase's version, whether it is provisional, its scale or steps, its axis multipliers and the run's seed, under `phases[].profile`.
 
 ### The routes each build serves
@@ -1327,24 +1526,38 @@ A workload or event that needs a route its build lacks is recorded in `not_run` 
 ### R3: counts, times and reads
 
 A delivery is one pair of a stored message and one of its eligible recipients, which the harness computes from its own session, topic and role state.
-When an envelope cannot be decoded but its role can be read, the frame is owed to that role's holder, not the session whose subject carried it.
-The harness links a takeover's kept copy to the original stream sequence from its stored message id, then links its observed dedupe key to the holder's forward.
+That state is the one of the moment the stream stored the message: the harness keeps each follow and each role claim with the time it asked for it and the time the listener accepted it.
+A follow that changed later neither adds nor removes a delivery.
+A message stored between the asking and the accepting can rightly reach the session or not: with a receipt it is delivered, and without one it is undecided.
+A role message is owed to the session whose subject carries it, where that session has held the role, whoever holds it by the count.
+On the subject of a session that never held the role, as a frame that does not decode can be stored, it is owed to the role's holder of when it was stored.
+The harness links a takeover's kept copy to the message it copies, by the stream sequence in its stored message id, then links its observed dedupe key to the next holder's forward, through every later move of the role.
 Only a transcript receipt proves delivery; storing the kept copy alone does not.
-The original frame and its forward remain distinct physical stores, so the holder's forward receipt can satisfy both deliveries, and a missed forward leaves both lost.
+The original message and its forward remain distinct physical stores, so the next holder's receipt of the forward satisfies both deliveries, and a missed forward leaves both lost.
+A kept copy that no forward follows leaves the original lost.
 
 | Field of each phase | What it counts |
 | --- | --- |
 | `counts.stored` | the messages the ordered consumer saw stored, delivered or not |
 | `counts.eligible` | the deliveries the harness owes |
-| `counts.delivered` | the deliveries with at least one receipt in a transcript |
+| `counts.delivered` | the deliveries with at least one receipt in a transcript, a session that went absent or was revoked later among their recipients |
 | `counts.delivered_twice` | the deliveries whose recipient received a second frame of the message |
-| `counts.lost` | the deliveries with no receipt by the settle, whose recipient was not intentionally absent; a stored message no transcript received is lost, never left out |
-| `counts.absent` | the deliveries to intentionally absent recipients, a session whose credential the run revoked among them, counted apart |
+| `counts.lost` | the deliveries with no receipt by the settle that are neither absent nor undecided; a stored message no transcript received is lost, never left out |
+| `counts.absent` | the deliveries with no receipt whose message was stored once its recipient had gone: from when the run made it absent, or began to revoke its credential |
+| `counts.undecided` | the deliveries with no receipt of a message stored while the recipient's follow was changing, and those that can have been on their way when their recipient went: the message was stored within the settle bound before, and the recipient received no later message, which it would only receive after this one. `delivered`, `lost`, `absent` and `undecided` add up to `eligible`, which `events.no-loss` checks |
 | `counts.gaps` | the gap notices, counted as the client reads them |
 | `counts.storage_to_receipt` | the time from storage to each first receipt: p50, p99 and max |
 | `lost_deliveries` | each delivery `counts.lost` counts, as that count counts it: the session, and the stored message's `stream_seq`, `subject` and `stored_at`; empty where it counts none |
+| `undecided_deliveries` | each delivery `counts.undecided` counts, in the same form |
+| `unowed_receipts` | each message a session received by the settle that the harness did not owe it, in the same form: a fault of the harness's record of who follows what, or a delivery the system should not have made |
+| `role_forwards` | each role message of the measured window whose kept copy the listener forwarded: its `stream_seq`, `subject` and `stored_at`, the `session_id` it was owed to, and each of its `forwards` in stream order, with the session, the `stream_seq` and `counted`, whether the phase counts the forward as a delivery of its own too; a receipt of a forward is a receipt of the message |
+| `unreadable_messages` | the stored messages the harness could not read, which no count holds; `events.counts` fails a phase with one |
 | `settled_at` | when the step's drain and settle ended; `null` where the step ended before them, as at a failure, so its counts hold what was owed at `comparison_cut_at`, not what was lost, and `events.no-loss` reads them as incomplete |
 | `comparison_cut_at` | when the step took the transcripts it counts |
+
+**"Received" has two rules, since the two counts answer two questions.**
+`counts.delivered` and `counts.storage_to_receipt` say what the session's client had, so they take a frame from when the client had it (`ReceivedAt`), whether or not its answer went out, and a slow session's wait to answer is no part of the time.
+`count_at_send` sets the listener's own counter beside the transcripts, and the listener counts a message once a `received` or a `done` for it arrives, so there a frame counts only where such an answer went out, from when it was sent (`CountDistinctReceipts`).
 
 Every duration is in milliseconds as `count`, `p50_ms`, `p99_ms` and `max_ms`; with no sample the three statistics are `null`, never 0.
 The record holds each value below, and the last column names the event-part lines that hold each value or the records it comes from ("Event parts").
@@ -1362,19 +1575,66 @@ Judges that do not check timings leave the transcripts undecoded.
 | the answer time of each send and publish | `phases[].answers.send_direct`, `send_role` and `publish`, each with its answers by outcome and, in `from_schedule`, the same times counted from when the schedule had each request due; `publish` holds the listener's HTTP topic publishes and the harness's native publishes; `request_answers` names the individual observations' parts | `request_answer`; aggregates in `r3_summary` |
 | the time until each session is current again after a reconnect of every session | `events.reconnect_all[].current_again`, with `not_current`; `timing_observations` names the individual observations' parts | `current_again`; aggregates in `event` and `r3_summary` |
 | the time from a replica's kill to the next delivery to each of its recipients | `events.kill_delivering_replica[].next_delivery`, with `no_delivery`; `timing_observations` names the individual observations' parts | `next_delivery`; aggregates in `event` and `r3_summary` |
-| the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms` | `event` (the `kill_nats_server` record), `r3_summary` |
+| the time until the stream accepts again after a server's loss | `events.kill_nats_server[].stream_accepts_again_ms`, with the killed server's own return in `server_serves_again_ms` | `event` (the `kill_nats_server` record), `r3_summary` |
 | the answer time of each webhook delivery | `phases[].answers.webhook` and `replay.answers` | `request_answer` for profile webhooks; `webhook_delivery` for corpus replay, never both for one delivery; aggregates in `r3_summary` and `replay.answers` |
 | the time of each revoked session's last message on each path | `events.revoke_credential[].sessions[].last_message_by_path` (`direct`, `role`, `topic`) | `event` (the `revoke_credential` record), `r3_summary` |
-| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, and `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start) | `consumers`, one line for each read; `r3_summary` |
-| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket, over the step's schedule alone (`started_at` to `ended_at`): the writes of its sessions' starts before the clock, and those after the schedule ends, count in neither the writes nor the time | `r3_summary` |
-| the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`, with `stream_bytes_read` | `r3_summary` |
-| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container and the harness, and each NATS server's `container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
+| the JetStream consumers with their names every 10 seconds | `consumer_reads` (`interval_s`, `reads`, `missed`, `max_gap_s`, the longest time between the starts of two consecutive reads of a step's schedule, which `events.consumer-reads` allows up to 10% over `interval_s` for the time a read takes to start, and `streams`, for each stream the reads that covered it) | `consumers`, one line for each read; `r3_summary` |
+| the key-value writes a second of each bucket | `phases[].kv_writes_per_s`, by bucket, over the step's schedule alone (`started_at` to `ended_at`): the writes of its sessions' starts before the clock, and those after the schedule ends, count in neither the writes nor the time; every bucket that the run's cluster holds has a rate ("The members a run owes") | `r3_summary` |
+| the stream bytes read for each delivered message | `phases[].stream_bytes_per_delivered`: `stream_bytes_read`, what the consumers of the programs under test read, for each of `counts.delivered`; `stream_reads` holds each kind of consumer's part (below) | `r3_summary` |
+| the peak and end memory and CPU of each process | `processes[]`: `peak_memory_bytes`, `end_memory_bytes`, `peak_cpu_cores`, `end_cpu_cores` and `cpu_seconds` of each program generation, each NATS server's container, the harness, Postgres as its whole process tree and Prometheus, and each NATS server's `container` (below) | `process_sample`, with the values so far at each sample; `r3_summary` |
 | each planted fault | `faults.<name>`: a made fault holds every measured field; a failed, refused or not-run one holds the fields it read before it stopped and its `boundaries`, and its `error` says why | `event` (the fault's record) |
+
+What each measure starts and ends at:
+
+| Field | Starts | Ends |
+| --- | --- | --- |
+| `phases[].offered`, `counts` | a message stored at or after `ramp_end_at`, by the stream's own time | a message stored before `ended_at`; its receipts count until `comparison_cut_at`, after the settle |
+| `counts.storage_to_receipt` | the stream's time of the stored message | the session's client has the message's first frame |
+| `answers.send_direct`, `send_role`, `publish`, `webhook` | the request is sent; `from_schedule`: when the schedule had it due | its answer, its refusal, or its own limit |
+| `reconnect_all[].registered_again` | `reconnect_at`: every session's connection is closed, and all start to connect again | the session's first registration that its new listener accepted |
+| `reconnect_all[].current_again` | `reconnect_at` | the later of that registration and the first receipt of the last message that was stored for the session before it |
+| `kill_delivering_replica[].next_delivery` | `killed_at`: the kill was sent | the session's client has the first frame after that, of any message, through the step's end |
+| `rolling_restart[].next_delivery` | the stream's time of each of the event's messages, the first one stored after `sigterm_at` | the session's client has the message's first frame from the new process |
+| `kill_nats_server[].stream_accepts_again_ms` | `killed_at`: the node supervisor's answer to the kill | the acknowledgement of the first probe that was sent after `killed_at` and accepted, whether or not the server is back |
+| `kill_nats_server[].server_serves_again_ms` | `killed_at` | the killed server's first 200 at `/healthz` after `restarted_at`, when its process was started |
+| `revoke_credential[].last_message_by_path` | none: it is a time of day | the session's client has the last frame of each path in the whole step, whichever message it carries |
+| `consumer_reads.max_gap_s` | the start of one read of a step's schedule | the start of the next |
+| `kv_writes_per_s` | each bucket's last sequence at `started_at`, and 0 for a bucket made during the step | its last sequence at `ended_at` |
+| `stream_bytes_read` | as `counts` | the consumer's position in the last consumer read, `stream_reads_through_at`, after the settle |
+| `processes[]` peaks and `end` values | the first `process_sample`, before the first step; a CPU value is the mean between two samples | the last sample, after the last step or before the process is stopped |
+
+**The members a run owes.** Which processes, streams and buckets those rows must hold comes from the run, never from a fixed list.
+A missing member fails the step, and it fails the clause, which names it:
+
+- **Processes** (`events.resources`): the first generation of each program the run file starts, every generation that `programs[]` says an event started, each server of `cluster.servers`, the harness, Prometheus, and Postgres where the run file runs Dispatch.
+  A sample fails while a process that the attempt started runs and nothing measures it.
+
+- **Streams** (`events.consumer-reads`): each stream that a server's `/jsz` lists at the last step's end (`cluster.streams`).
+  A stream that was there at the first sample must be in every sample that was not missed; one that a program made later counts from its first.
+  A sample fails the step where the server names a stream no more that the harness made or an earlier sample read.
+
+- **Buckets** (`events.kv-rate`): each of those streams that is a bucket's (`KV_<bucket>`), in every phase.
+  The harness makes the buckets that a listener copies, and each build makes the others that it needs: at the baseline build 9c715778 a run holds seven, and at a build whose listeners keep the merge state it holds `envoy_merge_state` too, so neither run owes the other's.
+  A step reads every bucket's last sequence just before its clock and just after its schedule, each in one `STREAM.LIST`, and fails where either read has no answer or lacks a bucket that the other holds or an earlier sample named.
+  A bucket whose stream was made after the first read, as a drive's own Dispatch makes one, starts from no write.
+
+`stream_reads` counts, for each kind of consumer, the messages of the phase's `counts` that NATS delivered to it, from the consumer reads the run makes every 10 seconds, so it asks NATS for nothing more.
+It counts the notification stream's consumers alone, and so does the recipient ledger: a bucket's watcher reads no notification.
+A message counts once for each consumer whose filter matches it and whose delivered position passed it, at the size a server counts for the delivery, its headers and its body.
+A consumer's delivery counter shows how many second deliveries it made in the step and not of which messages, so each counts the mean size of that consumer's messages.
+
+| Kind | Consumers |
+| --- | --- |
+| `session` | the sessions' own consumers |
+| `listener` | the durables the listeners bind |
+| `service` | the durables of the other programs the run starts |
+| `stand_in` | consumers the harness runs in the place of services the run does not start; `stream_bytes_read` leaves them out, and the harness's own ordered reader is in no kind |
 
 Each phase entry has its `step` index, `started_at`, `ramp_end_at` and `ended_at`, and, in a run that selects an observer other than `core`, its `offered_labels` ("The observer driver handle").
 Its `request_answers` has `parts`, the event-part names, and `count`, the number of observations assigned to that phase and step across preparation, ramp, steady load and settling.
 Parts can also contain unscoped preparation probes; those rows keep null `phase` and `step` and do not count toward the phase.
 Each request carries its own phase and step, so another step's answers cannot become this step's offered traffic.
+A request is answered once its whole answer is read; one that breaks off is a `transport_error`, whatever its header said.
 A request's `answer_ms` is its monotonic duration, and its `answered_at` is its `started_at` plus that duration, so a wall clock the host adjusts during a request moves neither.
 The answer aggregates use only that step's completions in `[ramp_end_at, ended_at)`, including HTTP refusals, transport failures and native publish errors.
 The rows outside that steady window remain available with their `window` label.
@@ -1393,7 +1653,6 @@ A JetStream publish (`nats_jetstream`) ends in `pub_ack`, JetStream's acknowledg
 A core publish (`nats_core`) ends in `flushed`, the server's answer to its connection's flush after the publish, which shows that the server read it and acknowledges no storage, or in `publish_error`.
 None of these is an HTTP status: the timing verdict refuses a row whose outcome is not its own transport's, such as an HTTP status on a native row or `pub_ack` on an HTTP row.
 An HTTP row names `transport: http`; a row captured before `transport` was written names none and is an HTTP row.
-The filler write of `takeover_stalled_handback` is not recorded: it only fills the stalled proxy's socket, and no answer of the server ends it.
 R4's `publish_ack` ("Step reads") keeps its own population, the profile messages' publishes that JetStream acknowledged, and takes the same encoding-inclusive time as each one's `pub_ack` row.
 
 The HTTP transport and each native publish capture completion before recording the answer, so recorder locks, spill I/O and uploads extend neither the observation nor R4's `publish_ack`.
@@ -1404,12 +1663,13 @@ Only the numeric steady-window samples needed for the exact nearest-rank percent
 Failed and partial steps drain their collected observations too.
 
 Each reconnect or replica-kill event's `timing_observations` has `parts` and `count`, including sessions with no observation.
-A `current_again` row measures from the reconnect event's `started_at` to that session's first successful registration at its assigned new listener, within the existing settle bound.
+A `current_again` row measures from the reconnect event's `reconnect_at` until that session is current: it has registered with its assigned new listener, at `registered_at`, and has received each message stored for it before that moment.
+Both lie within the settle bound, or the row holds no time.
 A `next_delivery` row measures from the actual `killed_at` to that session's first frame received at or after the kill, through the step's `ended_at`.
-It includes every recipient assigned to the killed replica, not only recipients of the post-move stores.
+It includes every recipient assigned to the killed replica, not only recipients of the messages the event stores.
 The harness chooses the earliest receive time in the transcript, not its append order or the frame's storage time.
 `timing_observed_through_at` on the kill event is that step-end boundary.
-The post-move stores, their waits and their failure policy are unchanged; a recipient with no qualifying frame by step end increments `no_delivery`.
+A recipient with no qualifying frame by step end increments `no_delivery`.
 An unobserved answer or frame keeps its session identity with null `observed_at` and `ms`; its known `origin_at` remains present.
 If the kill itself did not occur, `origin_at` is null too.
 These rows describe what each session read while assigned to a listener, not which process an opaque reply inbox identifies.
@@ -1421,6 +1681,10 @@ An absent load section `replay`, `evaluator` or `audit` is written as explicit `
 Each child generation keeps its last successful resource sample if it ends during a `/proc` read; a process that later reuses its PID is not charged to that generation.
 A read or parse error from a live child still fails the step.
 `/proc/<pid>/io` requires each of its seven counters exactly once, in any order; zero values and unknown fields are allowed.
+Postgres is sampled as its whole process tree, the postmaster that `postmaster.pid` names and every process under it, and `tree_processes` says so with the most processes one sample held.
+Its memory is the sum of each process's proportional share (`Pss` in `/proc/<pid>/smaps`), so a page of its shared memory counts once, however many backends hold it, where a sum of their RSS would count it for each.
+Its CPU is each process's own time with that of the children it has reaped, so a backend that ended keeps its time in the tree.
+A backend that ends while the tree is read could count in neither place, so the tree is read again, up to ten times, until the postmaster's reaped time is the same before and after a read.
 During a harness-planted NATS outage, the node keeps reading container memory without inventing a live process or CPU sample.
 The resource summary keeps its last real CPU measurement until restart.
 After restart, it adds each retired generation's last observed CPU ticks to the current generation's ticks.
@@ -1434,14 +1698,18 @@ If the step's sampler fails, the failure record puts the labeled sampler cause b
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.
 The read-start time includes that wait.
-One consumer read (a sample) is the stream's `STREAM.INFO`, every page of its `CONSUMER.LIST` and a `CONSUMER.INFO` of each name a page answers in `missing`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
-A `STREAM.INFO` or `CONSUMER.INFO` with no answer after one second is sent again, once a second, until one send answers or the sample's bound ends; neither starts a gather on the server.
+One consumer read (a sample) is `STREAM.NAMES`, the notification stream's `STREAM.INFO`, every page of the `CONSUMER.LIST` of each stream that `STREAM.NAMES` names and a `CONSUMER.INFO` of each name a page answers in `missing`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
+A `STREAM.NAMES`, `STREAM.INFO` or `CONSUMER.INFO` with no answer after one second is sent again, once a second, until one send answers or the sample's bound ends; none starts a gather on the server.
 A clustered server answers a page once it has gathered the info of each consumer the page lists, and after four seconds it answers with each consumer that did not answer in `missing` (nats-server's `jsClusteredConsumerListRequest`); a page sent again before that answer would start another gather.
 So a `CONSUMER.LIST` page with no answer five seconds after its first send, a second after the server's gather, is sent once more, and never before, so two gathers of one page never overlap; a page that would be due again sooner fails the sample instead of being sent.
 Every send stays open until the sample ends, and the first answer of any send of a request is the one the sample uses.
-The pages of a sample are requested together: offsets 0, 256, 512 and so on, as many pages of 256 as the `consumer_count` of that sample's `STREAM.INFO` needs, at least one.
+The notification stream's pages are requested together: offsets 0, 256, 512 and so on, as many pages of 256 as the `consumer_count` of that sample's `STREAM.INFO` needs, at least one.
+`STREAM.NAMES` is sent beside that `STREAM.INFO`, so the notification stream's pages wait for neither the names nor another stream, and its answer has page 0 of each other stream requested at once.
+Those are the buckets, whose consumers are the listeners' watchers: their number follows the listeners, not the sessions, so one page holds each.
+With the eight buckets of a run at the head, a sample makes nine requests more than one of the notification stream alone, at any scale: 19 in place of 10 at one times, where 2,192 consumers fill nine pages, and about 93 in place of 84 at ten times, where about 21,000 fill 83.
+Twelve watchers of 0.8 kB each and the nine answers around them add about 11 kB to a sample's 2.6 MB at one times and to its 25 MB at ten times, and nine objects to those stored after the timed read.
 The server gathers each clustered page on a goroutine of its own, so the gathers of one sample overlap.
-While the last page is full or its `total` reaches past the pages requested, the pages after it that the total needs, at least one, are requested together too.
+While a stream's last page is full or its `total` reaches past the pages requested, the pages after it that the total needs, at least one, are requested together too.
 A page is full when its positions, the distinct names among its consumer infos, `missing` and `offline`, reach 256.
 NATS 2.15.1 can omit missing consumer infos and can also include an all-peers-offline placeholder whose configuration has a name but whose top-level name is empty.
 The placeholder and its `missing` name occupy one position, not two.
@@ -1452,14 +1720,14 @@ An `offline` entry makes the sample incomplete and increments `missed`, even whe
 A refused or undecodable first answer of a request ends the sample at once, and so does a page at an offset below its `total` that holds no position.
 The read counts once in `reads`; a sample that is not complete, within the bound or at all, is one `missed` read, and keeps its error and the consumers of the pages and direct reads answered before it ended.
 No request a server answered is sent again, no later answer of an answered request is used, and no earlier sample stands in for one.
-`values` holds the infos of the answered pages, less each name a page lists in `missing` or `offline`, then the infos of the direct reads, each consumer once by name.
+`values` holds the infos of the answered pages, less each name a page lists in `missing` or `offline`, then the infos of the direct reads, each consumer once by its stream (`stream_name`) and name.
 Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `source` (`api`), `requests`, `pages` and `direct_reads`.
-Each request holds its `name` (`STREAM.INFO`, `CONSUMER.LIST offset <n>` or `CONSUMER.INFO <consumer>`), `started_at` (the first send), `sends`, `answered_at` (the first answer of any send, null if none answered) and `send_records`, each send in the order they began with its `started_at`, its `answered_at`, null if no answer came before the sample ended, and `raw`, its answer.
-Each answer of each send, `STREAM.INFO`'s and a later answer of an answered request included, and a refused or malformed answer too, is stored unchanged through `storeRead` under `reads/` after the timed read ends and releases the authorization-reload lock.
+Each request holds its `name` (`STREAM.NAMES`, `STREAM.INFO`, `CONSUMER.LIST offset <n>` or `CONSUMER.INFO <consumer>`), its `stream`, absent for `STREAM.NAMES`, `started_at` (the first send), `sends`, `answered_at` (the first answer of any send, null if none answered) and `send_records`, each send in the order they began with its `started_at`, its `answered_at`, null if no answer came before the sample ended, and `raw`, its answer.
+Each answer of each send, `STREAM.NAMES`' and `STREAM.INFO`'s and a later answer of an answered request included, and a refused or malformed answer too, is stored unchanged under `reads/` after the timed read ends and releases the authorization-reload lock.
 No file or object-storage call occurs inside the timed sample, and storage uses the caller's context, not the sample's ended context.
 A sample's replies are stored 16 at a time: the next sample waits for the last of them, and one after another they would take longer than its interval above four times the profile.
-Each `pages` entry names its request and retains `total`, `offset`, `limit`, `consumer_infos` (the raw info-entry count), `missing`, `offline` and `raw`, a reference to the stored answer the sample used, with its exact size, SHA-256 and generation.
-Each `direct_reads` entry names its request and its consumer (`name`), and retains `gone` and `raw`, as a page does.
+Each `pages` entry names its request and its `stream`, and retains `total`, `offset`, `limit`, `consumer_infos` (the raw info-entry count), `missing`, `offline` and `raw`, a reference to the stored answer the sample used, with its exact size, SHA-256 and generation.
+Each `direct_reads` entry names its request, its `stream` and its consumer (`name`), and retains `gone` and `raw`, as a page does.
 The referenced JSON retains every field and every consumer info, including placeholders and fields the harness does not parse.
 Earlier accepted replies remain stored when a later request goes unanswered; no absent reply is invented.
 If storage fails, that send, and the page or direct read that used its answer, has `raw: null` and `error`, and the step fails without retrying the write or changing the timed read's result.
@@ -1472,19 +1740,21 @@ A `/jsz` sample reads the step's `/jsz` query of each server the kill left runni
 The sample in flight when the window opens gives up its API read, keeps none of its rows, and reads `/jsz` within what is left of its own bound.
 A server serves one of the sampler's `/jsz` reads at a time.
 A read waits for its server's answer past its sample's bound, with no client timeout, since nats-server goes on building an answer its client gave up on, and a read still unanswered when the next sample is due fails that sample, which begins no read.
-The sample is complete once every server read answered and the answers together name as many consumers of the stream as any answer's `consumer_count`.
+The sample is complete once every server read answered, the answers hold every stream of the run, and they together name as many consumers of each stream as any answer's `consumer_count`.
 A server counts a stream's consumers before it lists them, so a consumer that ends in between is counted and not named: the sample then reads each server again, 250 ms later, within the same 10 s, and is the last of those reads.
 A server that does not answer, a consumer no answer names in any of them, and a sample past 10 s each make the sample one `missed` read, as an API sample's failure does.
-`values` holds each consumer the answered pages name, once, by name, as the first server read that names it answered it, with `num_pending`, `num_waiting` and `cluster.leader` null: a follower's values of those are not the leader's.
+`values` holds each consumer the answered pages name, once, by its stream and name, as the first server read that names it answered it, with `num_pending`, `num_waiting` and `cluster.leader` null: a follower's values of those are not the leader's.
 The sampler stays on the API outside that window, since only the leaders' answers hold those three values.
 In one pair of stepped runs, neither sampler missed a sample up to six times the profile; the servers used about 0.2 of a core more under the API form at one times.
-The window ends at the first complete sample whose answers name, for every consumer, the same leader on a live server; the next sample reads the API again.
+The window ends at the first complete sample whose answers name, for every consumer of every stream, the same leader on a live server; the next sample reads the API again.
+A bucket's watcher has one copy, on one server, so no survivor's answer names a watcher that the killed server held, and the API answers for it only with an error (`consumer is offline`) until its listener makes another in its place or that server is back.
+So the window records in `sole_copies` each consumer whose only copy was on the killed server at the last API sample before the kill, and with any there it ends only once that server serves again: its first 200 at `/healthz` after its restart, which `kill_nats_server` waits for (`WaitServer`).
 A live server is one the kill left running, or the killed server once the harness's restart of it has completed (`kill_nats_server` after its `down_for`) and the server has answered a read of its own since then: during an election a follower's `cluster.leader` can still name the killed server, so a name alone ends nothing.
 No read the harness already makes is that server's own and timed between its restart and the next sample, so each `/jsz` sample after the restart reads `/varz` of the restarted server alone, beside the `/jsz` reads, until one answer comes from it (its `server_name`) by the sample's cut, the time its last `/jsz` read answered; that read's failure fails nothing, and the restarted server's `/jsz` is never read.
 An answer that comes after the cut is kept in `restart_reads` with its own times and counts in no sample, so the next sample reads that `/varz` again.
 A `/jsz` sample's line has `source` `jsz`, no `requests`, `pages` or `direct_reads`, and `jsz_rounds`, how many times it read its servers, `jsz_reads` and `kill_window`, and `restart_reads` where it read a restarted server.
 `jsz_reads` holds each read of the sample, in order: an entry names its `server` and holds each page the read began, with `started_at`, `completed_at`, `object` and `error` as a step read holds them and its reply stored unchanged after the timed read, and the read's `error`, null where it answered.
-`kill_window` holds `killed`, the servers the window's kills took down, `started_at`, when the harness asked for the kill, `ended_at`, when the last answer of the sample that ended the window came, null in the samples before it, and `restarted` once a restart completed: each restarted server with `restarted_at`, when the harness's restart of it completed, and `answered_at`, when its `/varz` first answered since then, null until it has.
+`kill_window` holds `killed`, the servers the window's kills took down, `started_at`, when the harness asked for the kill, `ended_at`, when the last answer of the sample that ended the window came, null in the samples before it, and `restarted` once a restart completed: each restarted server with `restarted_at`, when the harness's restart of it completed, `answered_at`, when its `/varz` first answered since then, and `serves_at`, when its `/healthz` first answered 200 since then, each null until it has.
 Each `restart_reads` entry names its `server` and holds its `read`, timed as a step read with its answer stored unchanged after the timed read.
 A run with no planted kill reads the API in every sample.
 
@@ -1492,7 +1762,7 @@ The focused paging cases run from `packages/envoy`:
 
 ```sh
 go test -count=1 -parallel=1 -timeout=3m \
-  -run '^(TestConsumerPaging.*|TestIncompleteLoadRunPreservesNATSServerLogs|TestAKillWindow.*|TestTheSampleInFlightAtAKill.*|TestAJszSample.*|TestASurvivorServesOneSamplerJszReadAtATime|TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered|TestAnInfoRequestWithNoAnswerIsSentAgainEachSecond|TestAPageWithNoAnswerIsSentOnceMoreAfterTheGather|TestASampleFailsWhereAnInfoRequestStaysUnansweredOrAPageIsSentAgainInItsGather)$' ./loadtest/envoyload
+  -run '^(TestConsumerPaging.*|TestASampleReadsTheConsumersOfEveryStream|TestASampleMissesWhereAnotherStreamsPageDoesNotAnswer|TestAStreamTheServerNamesNoMoreFailsTheStep|TestIncompleteLoadRunPreservesNATSServerLogs|TestAKillWindow.*|TestTheSampleInFlightAtAKill.*|TestAJszSample.*|TestASurvivorServesOneSamplerJszReadAtATime|TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered|TestAnInfoRequestWithNoAnswerIsSentAgainEachSecond|TestAPageWithNoAnswerIsSentOnceMoreAfterTheGather|TestASampleFailsWhereAnInfoRequestStaysUnansweredOrAPageIsSentAgainInItsGather)$' ./loadtest/envoyload
 ```
 
 `TestConsumerPagingAtScaleOne2169` retains the scale-1 population of 2169 and the ten-second whole-sample bound.
@@ -1502,6 +1772,9 @@ Three controls must each fail the sample: a direct read that stays unanswered, a
 In each case every page is sent at the sample's start and each direct read when its page answers, each once where it answers in time; the unanswered direct read is sent again each second, and the late page once more five seconds after its first send.
 These cases test the reader against a scripted server; only a run on a three-server cluster shows a live sample's pages overlapping.
 
+`TestASampleReadsTheConsumersOfEveryStream` reads three streams, one of them a bucket of 257 consumers and one with none, checks each stored answer against the script's bytes, and checks that neither the stream bytes nor the recipient ledger counts a bucket's consumer.
+Its two controls are a bucket's page that never answers, which makes the sample a miss at the ten-second bound, and a stream the server names no more, which ends the step.
+
 `TestAnInfoRequestWithNoAnswerIsSentAgainEachSecond` answers a `STREAM.INFO`, and in another case a `CONSUMER.INFO`, only on its third send, a second after the second, and checks every send's start, answer time and stored answer, including an earlier send's answer that came after a later send's, which the sample does not use.
 `TestAPageWithNoAnswerIsSentOnceMoreAfterTheGather` leaves a page's first send unanswered; its second send, five seconds in, answers four seconds later and completes the sample.
 Two controls must each fail the sample (`TestASampleFailsWhereAnInfoRequestStaysUnansweredOrAPageIsSentAgainInItsGather`): a direct read no send answers, sent each second to the bound, and a page due again two seconds into its gather.
@@ -1510,6 +1783,7 @@ The kill window cases kill `nats-2` of a three-server cluster through the worklo
 `TestAKillWindowRunsFromTheKillToTheFirstAnswersThatNameALiveLeaderForEveryConsumer` reads the API before the kill and after the window, and `/jsz` from the kill until the first answers that name one live leader for every consumer, with the window's start and end in the record; a consumer with no leader, one led by the killed server and one the survivors name different leaders for each keep the window open.
 `TestTheSampleInFlightAtAKillReadsTheSurvivorsJszWithinItsOwnBound` kills three seconds into a sample whose page never answers: it completes at seven seconds with no API row, or misses at ten where the survivors answer eight seconds after the kill.
 `TestAJszSampleRecordsTheLeadersOwnFieldsAsNullAndEveryOtherFieldAsAnswered` checks the null fields, every other field as answered, the stored pages and their times, and the schema.
+`TestAKillWindowCoversTheConsumersOfEveryStream` gives each server a bucket's watcher of its own: the window's samples name the survivors' two, record the killed server's in `sole_copies`, and end the window once that server serves again.
 Three controls must each fail the sample: a survivor that does not answer and a consumer no answer names (`TestAKillWindowSampleFailsWhereASurvivorDoesNotAnswerOrNoAnswerNamesAConsumer`), and a second read started beside an unanswered one (`TestASurvivorServesOneSamplerJszReadAtATime`, which also reads a server again once it answered).
 `TestALeaderOnTheKilledServerIsLiveOnceItsRestartCompletedAndItAnswered` restarts `nats-2` through the node exchange: a leader the survivors name on it keeps the window open while the restart is under way and after it completed while its `/varz` has not answered, and the first sample in which that `/varz` answers ends the window.
 Its other rows hold the cut: an answer at the cut ends the window, while an answer that comes after the cut and before the sample collects its read, or one that names another server, keeps it open.
@@ -1520,7 +1794,7 @@ These cases use no real server kill; the proof is an `h-v-events` run on a Job.
 
 Each line of `events-<n>.jsonl` is one JSON object with `at` and `kind`.
 The load workload also writes `value`, the record of that kind; its timing kinds require the typed value in `$defs.event_part_line`.
-`at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `load_error` (`ended_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time the delivery was sent).
+`at` is the time the harness wrote the line, except for `request_answer` (`answered_at`), `load_error` (`ended_at`), `current_again` and `next_delivery` (`observed_through_at`), and `webhook_delivery` (the time just before the delivery's request).
 `event_parts` in the record lists each part with its size, SHA-256 and generation.
 A part that has begun its serialized write has a separate 30-second publication bound, so an action's deadline cannot leave a stored part behind an unadvanced index.
 An already-ended caller starts no new part.
@@ -1542,15 +1816,15 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
 | `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, `source`, per-request `requests`, each accepted page's metadata and raw-object reference in `pages`, and each accepted direct read's in `direct_reads`; in a kill window's `/jsz` sample, each server's read in `jsz_reads`, each read of a restarted server in `restart_reads` and the window in `kill_window` (`$defs.consumer_sample`) |
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `scheduled_at` (absent for a request no schedule made), `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
-| `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
-| `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
+| `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `registered_at` (`null` for `next_delivery`), `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
+| `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no whole HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`, an answer that broke off after its header among them), `error` (a transport error's alone), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `scheduled_at` (when the replay's schedule had the delivery due), `started_at` (just before the request, after the signing), `answered_at` and `request_kind` (`webhook`) |
 | `profile_state_bootstrap` | after Dispatch admits the run's initial whole state, before the first causal phase's measurement | the source URL, state/run identities, admitted sequence and slot, owed-read state, and persisted read id and timestamps |
 | `profile_state_admission` | once the phase's terminal synthetic state is admitted inside measurement | the same admission witness, `measured_until` and the remaining `margin_ms` |
 | `profile_kept_completion` | after the kept role's forward, cursor and done receipt complete by the hard cutoff `at + 3.5 s` (2.51 s after `exchangeAt`), inside the same measured minute because stored messages are counted by minute | role, holder, event identity, kept/forward/cursor sequences, cursor state, actual receipt, scheduled exchange time (`exchange_at`), observation time and deadline |
 | `profile_service_readers` | at causal reader preparation, drain and close | `action` and each reader's role/replica, real-or-synthetic identity (`real`), `stand_in_for` (omitted except for a synthetic consumer standing in for an absent post-baseline real durable — `listener-ci-repairs` or `dispatch-ci-notifications` — on an owning `before_counters: true` build, where it names that absent durable), consumer name, creation/filter/read evidence, raw consumer info and retirement time |
 | `profile_webhook_attempt` | after each causal Slack original or retry, including failure | serial and original linkage, retry number, event id, subject, original body digest/size, scheduled/send/answer times, HTTP status, original answer/store, actual duplicate window and its read time, phase/step and any error |
 | `profile_role_release` | after each causal role release, including failure, outside the frozen phase comparison | action, phase/step, role and holder, listener and client-instance identities, request and response, removal/refusal outcomes, before/after role-state reads (`holder_epoch` is `null` when unserved on a `before_counters: true` listener, and no epoch is sent on its unsubscribe request), vacancy confirmation, completion and any error |
-| `load_error` | at step end, one line for each call of a load action that failed while the step went on ("The load and the events") | `event` (`null` where none explains it), `action`, `session_id` (of a registration, churn or kept-role claim), `status`, `error`, `scheduled_at`, `started_at` and `ended_at` |
+| `load_error` | at step end, one line for each call of a load action that failed while the step went on ("The load and the events") | `event` (`null` where none explains it), `hand_over`, `action`, `session_id` (of a registration, churn, kept-role claim or keep-alive), `program`, `listener` (`null` for another program), `status`, `error`, `cause` (the refused action this one depended on, with its `action`, `started_at` and `ended_at`; `null` for an action that was made), `scheduled_at`, `started_at` and `ended_at` |
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
 | `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |
@@ -1563,9 +1837,11 @@ The recorder accepts any line with `at` and `kind` (`AttemptRecorder.WriteEventP
 
 ### Step reads (R4)
 
-At the end of each step the driver reads from each NATS server: the heap profile on `prof_port` in its default form and as `/debug/pprof/heap?debug=1`, `/varz`, `/jsz?accounts=true&streams=true&consumers=true&config=true` with each of its pages, `/raftz`, and the container's `memory.current`, `memory.stat`, `io.stat` and `io.pressure`, and the counts of its store's disk from `/proc/diskstats`.
+At the end of each step the driver reads from each NATS server: the heap profile on `prof_port` in its default form and as `/debug/pprof/heap?debug=1`, `/varz`, `/jsz?accounts=true&streams=true&consumers=true&config=true` with each of its pages, `/raftz`, `/raftz?acc=<account>` of each account `/jsz` lists, and the container's `memory.current`, `memory.stat`, `io.stat` and `io.pressure`, and the counts of its store's disk from `/proc/diskstats`.
 In a planted kill's window the consumer sampler reads the same `/jsz` pages of each server the kill left running ("R3: counts, times and reads"), apart from these reads and outside their window.
 In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.API` of each account, which must list no subscriber (`advisory_subscribers`).
+`/raftz` with no account lists the system account's groups alone, so `raftz_accounts` holds each account's own count (`groups`) beside the replicated streams and consumers that `/jsz` named (`replicated`).
+`memory.raft-groups` fails a server that lists no group of the account `ENVOY`, or whose two counts differ by more than 1% and by more than 5: the two reads are moments apart, and consumers come and go between them.
 
 - **One five-second window.**
   The driver collects the reads at once.
@@ -1577,6 +1853,7 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
   `memstats` holds each value of it by its `runtime.MemStats` name in snake case; `Stack`, `MSpan` and `MCache` print two numbers each, which become `stack_inuse` and `stack_sys`, `mspan_inuse` and `mspan_sys`, and `mcache_inuse` and `mcache_sys`.
   `memstats_sum_holds` says whether `sys` equals `heap_sys` plus `stack_sys`, `mspan_sys`, `mcache_sys`, `buck_hash_sys`, `gc_sys` and `other_sys`, as Go's `runtime.MemStats` states.
   A section that is missing (`memstats: null`) or does not sum is a failure of the step.
+  `memory.memstats` opens each stored `debug=1` file and fails where its section is missing, does not sum or is not the `memstats` of the record.
 
 - **The disk.**
   `diskstats_values` counts what the disk of the server's store has completed since it was attached, from the kernel's `/proc/diskstats`, so its rate over a step is the difference of two readings.
@@ -1586,7 +1863,8 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
   `io_pressure_values` holds the share of time in which some or all of the container's tasks waited for a disk.
   No clause judges these values; a missing read is a failure of the step as any other is.
 - **Latency.**
-  Each step records the publish-acknowledgement and fetch latency (`publish_ack`, `fetch`).
+  Each step records the publish-acknowledgement and fetch latency (`publish_ack`, `fetch`), of the publishes and pull requests that ended in its steady window, the window of the phase's `answers`.
+  `fetch` holds one time for each pull request, a drain's too, from its publish to its last message or its status; a drain's other reads and waits are in none.
   `publish_ack` holds each profile message's publish that JetStream acknowledged, from before envelope encoding to the successful publish's return, excluding recording and spill I/O.
   Its `pub_ack` row holds that same time; failed publishes and the harness's other publishes have only their `request_answer` rows.
 - **The audit run's reads.**
@@ -1602,15 +1880,29 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 
 - **The connections** (`audit.connections`): one to each server, as `harness-audit`, to that server's own URL, with peer discovery off and no reconnect.
   Each records the server's id at connect and makes one subscription, `>` in `AUDIT`; a disconnect, a second subscription, a dropped message or a slow-consumer event fails the tally of each step it touches, and no dropped advisory is counted.
+  A drop or a slow-consumer event reported while a boundary's `/varz` reads run fails the steps on both sides of that boundary.
+  `unparsed` counts the messages it took that do not read; the tally leaves them out, so one fails `audit.no-drop`.
 - **Readiness** (`audit.readiness`): before the first `/varz` read, `/subsz?subs=1&test=$JS.EVENT.ADVISORY.API&acc=<account>` of each server and account lists that server's audit connection.
-- **The quiet point** (`audit.quiet_point`): each server's first `/varz` read comes before any program that makes JetStream API calls starts, the harness's own among them, with `api.inflight` absent or 0.
-- **The steps** (`audit.steps`): each server's two `/varz` reads by `now` and `jetstream.stats.api.total`; the advisories of accounts with JetStream that its connection received, that name that server and whose `timestamp` lies between its two reads; the tally by API operation (the subject with each name cut to `*`, by the committed table of `api_subjects.go`), by client name, by server and by account; the advisories with no client (`no_client`); the advisories of accounts without JetStream, apart (`no_jetstream_accounts`); any `$JS.API.CONSUMER.MSG.NEXT.` pull (`next_pulls`), which fails the tally; and any client name no program of the map uses (`unknown_clients`), which fails it too.
+  Each entry keeps the last answer's object and whether it lists the connection (`listed`).
+- **The quiet point** (`audit.quiet_point`): each server's first `/varz` read, with `api.inflight` absent or 0.
+  The harness makes the notification stream and the buckets before it and waits for each answer, so a server's `api.total` at this read counts the calls it answered and can be above 0.
+  The harness's own consumer of the stream (`audit.stream_consumer_started_at`) and every program start after it.
+- **The steps** (`audit.steps`): each server's two `/varz` reads by `now` and `jetstream.stats.api.total`; the advisories of accounts with JetStream that its connection received, that name that server and whose `timestamp` lies between its two reads; the tally by API operation (the subject with each name cut to `*`, by the committed table of `api_subjects.go`), by client name, by program, by server and by account; the advisories with no client (`no_client`); the advisories of accounts without JetStream, apart (`no_jetstream_accounts`); any `$JS.API.CONSUMER.MSG.NEXT.` pull (`next_pulls`), which fails the tally; and any client name that no program of the map uses, or that the program of its NATS user does not use (`unknown_clients`), which fails it too.
   A step passes when it holds at least 2,000 such advisories and their total is within 5% of the sum of the changes of `api.total`.
   The advisories of a connection the program map files as an observer's, the observer connection's ("The observer driver handle"), stand apart by client name in `observers`: `by_client` and every total count them, as the servers count them, and no measured program made them.
-  A program generation's user is filed under that generation's connection name, whatever name an auxiliary client chooses; for a listener this is `envoy-listener <instance_id>`.
-  The probe shares its holder session's user, so it remains attributed by connection name.
+  Each advisory is filed under the client name it carries, its build included.
+  `by_program` holds the calls of each program generation's NATS user, by `instance_id` and then by client name.
+  A name is one its program uses when `programClientNames` in `workload.go` lists it for that generation, its build left out; every other name of that user is in `unknown_clients`.
+  `audit.programs` also fails where a name in `by_program` is not in that generation's `connection_names` of the program map, or where steps that tally advisories tally no call of a listener or Dispatch generation.
 - **The drain** (`audit.drain`): after every program stops, `api.inflight` absent or 0 and `api.total` equal at two reads 10 seconds apart; then the system account's `$SYS.REQ.SERVER.<id>.VARZ` answer, which is the server's last read; then a marker on `$JS.EVENT.ADVISORY.API` through that server's audit connection, whose arrival alone closes that server's tally (a receive-path hold control also records `held_advisories`, how many advisories stayed held back until after the system-account answer).
 - **The whole run** (`audit.whole_run`): the two totals agree within 1%.
+- **The holds** (`audit.holds`): for each server whose receive path held advisories before the tally took them, how many it handed over (`advisories`), how many of them it held (`held`), and the shortest and longest time from an advisory's receipt to its hand-over (`shortest_s`, `longest_s`).
+  Only a hold control holds any, so another run's list is empty.
+  `audit.hold-each` (variant `hold_each_advisory`) passes where one server's receive path held each of its advisories for at least 3 seconds.
+  `audit.hold-last` (variant `hold_last_advisories`) passes where one server's `held_advisories` are at least 3% of the run's and its marker, queued behind them, was taken at least 30 seconds after its system-account answer.
+- **The failures**: `audit.failures` holds every reason the run's tally fails, each with its `kind` and `detail`: each connection's, the drain's, the marker's and the whole run's; each step holds its own (`audit.steps[].failures`).
+  Each kind fails the clause it concerns (`auditFailureClauses` in `judge.go`).
+  A record that lacks either list fails each of those clauses.
 - **Whole subjects** (`audit.subjects`): the tally by whole subject, in `audit-subjects.json` beside `results.json`.
 
 ### Other parts of the record
@@ -1618,10 +1910,10 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 - `evaluator`: the Prometheus version, the rules' paths, the intervals (the probe scraped each 10 seconds, the listener and Dispatch each 60 seconds, the rules evaluated each 30 seconds, the alerts read each 5 seconds), each override, each `/metrics` answer read at the start (its status, SHA-256 and size, its body stored as `metrics/<instance id>-0.prom`), and each rule's status (`served`; `not_served`, with the series a build lacks; or `not_run`, with the program it needs, which the run file does not start) and each change of its state in Prometheus's `/api/v1/rules`, with the time the harness first read it (`read_at`) and the rule's evaluation (`at`).
   Prometheus reports a rule `unknown` until its first evaluation, with the zero time as its `lastEvaluation`: the record keeps that state with its `read_at` and `at` null, which is no evaluation of the rule and no state of its alert; `inactive`, `pending` and `firing` each come from an evaluation.
   A read fails on a rule state that is none of these four, and on `inactive`, `pending` or `firing` with no `lastEvaluation`; `/api/v1/alerts` holds only `pending` and `firing` instances, and a read fails on any other.
-- `replay`: the corpus's name, source, manifest object, SHA-256 and generation, whether each staged file matched its manifest, the stated and offered rates, the deliveries sent, their answers by status and their answer times, and the `foreign_secret` deliveries sent and refused.
+- `replay`: the corpus's name, source, manifest object, SHA-256 and generation, whether each staged file matched its manifest, the stated rate, the offered rate (the sends after the first over the time from the first send to the last, `null` for fewer than two), the deliveries sent, their answers by status (`transport_error` for a delivery with no whole HTTP answer) and their answer times, and the `foreign_secret` deliveries sent and refused.
 - `finalizers`: each observer's finalizer, with its verdict and its record.
 - `setup`: each setup hook that ran, in the order it ran ("Setup hooks"); a run with no setup hook has none.
-- `comparison`: side B's object, by `testdata/comparison-v1.schema.json`. `results-v1.schema.json` requires only its `schema` version, so a record of side A alone is valid with no `comparison` and no side B schema.
+- `comparison`: an object that a finalizer of the run may set. `results-v1.schema.json` requires only its `schema` version, and a record with none is valid.
   At most one finalizer of a run sets it (`FinalizerResult.Comparison`): a second, which the failure names with the first, or one that is no JSON object whose `schema` is a whole number of 1 or more, fails the finalization; the record keeps the comparison of the first finalizer that set one, where it is such an object.
 
 ## The corpus manifest
@@ -1647,8 +1939,12 @@ GitHub's handler refuses a delivery without `X-GitHub-Delivery` and `X-GitHub-Ev
 The fixture corpus's name is `fixtures-<sha256>`, where `<sha256>` is the hex SHA-256 of `manifest.json` as `envoy-corpus` writes it with `name` set to the empty string; a fixture that another change adds makes a new name, never a drift under the old one.
 The fixture corpus holds only this public repository's committed test bodies, so it holds no delivery that another build may not read.
 
+Any build may read a staged corpus, so `envoy-stage corpus` takes only a corpus whose every body this repository commits: it compares the SHA-256 of the directory's `manifest.json` with those of `committedCorpora` (`corpus.go`), the fixture corpus and `testdata/generator-corpus/`, and refuses any other before it uploads anything.
+A fixture corpus built with another `-name` has another manifest, so staging refuses it.
+A change of a fixture changes the fixture corpus's name and manifest, and a test then names the values to write in `committedCorpora` and in `runs/h-v-replay.yaml`.
 `envoy-stage corpus` copies a corpus directory to `gs://<bucket>/in/<folder>/envoy-harness/corpus/<name>/` and prints each object's generation and SHA-256; it takes the render's `-bucket` and `-results-folder` and the directory as `-dir`.
 Before it replays, the driver reads every staged file back and refuses a file whose SHA-256 differs from the manifest, since any build account may replace an object under `in/`.
+It refuses an object larger than the manifest gives it, or than 25 MiB where the manifest gives no size, before it reads a byte of it, and a `manifest.json` larger than 16 MiB.
 
 ### The generator's corpus
 
@@ -1689,9 +1985,9 @@ It neither reopens files nor copies payload bytes; staging still uses the comple
 Each goes on the route `/webhook/github` for `github` and `/webhook/slack` for `slack`, with its headers, its body, the SHA-256 of that body's `files` entry, its event and its action.
 The corpus's name is `webhook-corpus-<sha256>`, where `<sha256>` is the hex SHA-256 of its `manifest.json`, and its source is `webhook-corpus`; a run's `corpus` names it by that name and that SHA-256.
 The `test_secret` signatures of the lines are never sent: the replay signs each delivery again ("Signing").
-The judge's `replay.public-input` passes only the fixture corpus, whose bodies are this repository's committed test bodies; a replay of the generator's corpus leaves it incomplete, since its record carries no such proof.
+The judge's `replay.public-input` passes only a corpus whose `manifest.json` this repository commits, by its SHA-256 (`committedCorpora` in `corpus.go`).
 
-`envoy-stage corpus` stages it as it stages the fixture corpus: it verifies the directory with the same reader, then copies `manifest.json` and every file of `files` byte for byte, the manifest last, under `-name`, the corpus's name.
+`envoy-stage corpus` stages `testdata/generator-corpus/` as it stages the fixture corpus, and no other corpus of the generator until this repository commits its bodies and names it in `committedCorpora`: it verifies the directory with the same reader, then copies `manifest.json` and every file of `files` byte for byte, the manifest last, under `-name`, the corpus's name.
 The driver lists the staged files to read back with the same code for either form, so it reads the whole corpus, and verifies it again before it replays.
 
 `loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>` cuts a smaller corpus of the same form from one the generator wrote, once the reader has checked all of it, supplemental lines included.

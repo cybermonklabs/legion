@@ -3,6 +3,7 @@ package envoyload
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -80,7 +81,7 @@ func TestGitHubArrivalMinuteScalesAndIsObservedIndependently(t *testing.T) {
 
 func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *testing.T) {
 	t.Parallel()
-	schedule, err := BuildSchedule(resolveTestProfile(t, committedTestProfiles(t), "1", nil), 731, 20*time.Minute)
+	schedule, err := buildRampedSchedule(resolveTestProfile(t, committedTestProfiles(t), "1", nil), 731, 0, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +134,8 @@ func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *t
 	if !changed {
 		t.Fatal("no actual GitHub follower was reserved")
 	}
-	if err := schedule.validatePhysical(); err == nil {
-		t.Fatal("altered follower identities still satisfy planned recipients")
+	if err := schedule.validatePhysical(); err == nil || !strings.Contains(err.Error(), "realizes session recipients") {
+		t.Fatalf("altered follower identities against planned recipients: %v", err)
 	}
 }
 
@@ -145,7 +146,8 @@ func TestPeakKeepWindowKeepsHolderFreeThroughCompletionLimit(t *testing.T) {
 		t.Run("scale_"+scale, func(t *testing.T) {
 			t.Parallel()
 			ramp, steady := time.Minute, 5*time.Minute
-			schedule, err := buildRampedSchedule(resolveTestProfile(t, profiles, scale, nil), 20261201, ramp, steady)
+			profile := resolveTestProfile(t, profiles, scale, nil)
+			schedule, err := buildRampedSchedule(profile, 20261201, ramp, steady)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,6 +162,13 @@ func TestPeakKeepWindowKeepsHolderFreeThroughCompletionLimit(t *testing.T) {
 				}
 				if (keep.at-ramp)/time.Minute != (keep.completedBy-ramp)/time.Minute || keep.completedBy >= schedule.Duration {
 					t.Fatalf("keep for role %d leaves its measured minute: at=%v completedBy=%v duration=%v", keep.role, keep.at, keep.completedBy, schedule.Duration)
+				}
+				for _, phase := range profile.construction.ListenerSweepSeconds {
+					for sweep := ramp + time.Duration(phase*float64(time.Second)); sweep < schedule.Duration; sweep += 5 * time.Minute {
+						if sweep >= keep.at-2*time.Second && sweep <= keep.completedBy {
+							t.Fatalf("keep for role %d at %v meets the listener sweep at %v", keep.role, keep.at, sweep)
+						}
+					}
 				}
 				for _, prior := range byHolder[keep.holder] {
 					if prior.exchangeAt <= keep.completedBy && keep.exchangeAt <= prior.completedBy {
@@ -186,6 +195,51 @@ func TestPeakKeepWindowKeepsHolderFreeThroughCompletionLimit(t *testing.T) {
 	}
 }
 
+func checkRampUnderItsWindow(schedule Schedule, ramp time.Duration) error {
+	seconds := map[string]map[time.Duration]int{}
+	add := func(kind string, at time.Duration) {
+		for _, kind := range []string{kind, "actions of every kind"} {
+			if seconds[kind] == nil {
+				seconds[kind] = map[time.Duration]int{}
+			}
+			seconds[kind][at/time.Second]++
+		}
+	}
+	for _, message := range schedule.Messages {
+		add("stores", message.At)
+	}
+	for _, webhook := range schedule.Webhooks {
+		add("webhooks", webhook.At)
+	}
+	for _, registration := range schedule.Registrations {
+		add("registrations", registration.At)
+	}
+	for _, churn := range schedule.Churn {
+		add("session ends", churn.At)
+	}
+	for _, at := range schedule.QuestionMaps {
+		add("question-map requests", at)
+	}
+	for _, request := range schedule.resolved.profile.connected {
+		add("connected role requests", request.at)
+	}
+	var problems []error
+	for _, kind := range slices.Sorted(maps.Keys(seconds)) {
+		rising, steady := 0, 0
+		for second, count := range seconds[kind] {
+			if second*time.Second < ramp {
+				rising = max(rising, count)
+			} else {
+				steady = max(steady, count)
+			}
+		}
+		if rising > steady {
+			problems = append(problems, fmt.Errorf("a second of the ramp holds %d %s, more than the %d of the steady window's busiest second", rising, kind, steady))
+		}
+	}
+	return errors.Join(problems...)
+}
+
 func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 	profiles := committedTestProfiles(t)
 	type window struct {
@@ -201,13 +255,27 @@ func TestEveryCommittedRunHasAFeasibleSchedule(t *testing.T) {
 		if !found {
 			var profile ResolvedProfile
 			if profile, err = ResolveProfile(profiles, version, scale, axes); err == nil {
-				_, err = buildRampedSchedule(profile, seed, ramp, steady)
+				var schedule Schedule
+				if schedule, err = buildRampedSchedule(profile, seed, ramp, steady); err == nil {
+					var stored []StoredMessage
+					for _, message := range schedule.Messages {
+						if message.At >= ramp {
+							stored = append(stored, StoredMessage{Family: message.Family})
+						}
+					}
+					if load := stepLoad(ScheduleKept{}, ramp, schedule.Duration, nil, familyStores(profile.Axes, schedule, ramp, false, false, stored)); !load.LoadPoint {
+						err = fmt.Errorf("a stream that stored all of it is short of the profile: %s", load.shortfall())
+					}
+					if err == nil {
+						err = checkRampUnderItsWindow(schedule, ramp)
+					}
+				}
 			}
 			built[key] = err
 			runtime.GC()
 		}
 		if err != nil {
-			t.Errorf("phase %s: %s at scale %s with axes %v, seed %d, ramp %s and steady window %s has no schedule: %v", phase, version, scale, axes, seed, ramp, steady, err)
+			t.Errorf("phase %s: %s at scale %s with axes %v, seed %d, ramp %s and steady window %s: %v", phase, version, scale, axes, seed, ramp, steady, err)
 		}
 	}
 	runs, err := filepath.Glob("runs/*.yaml")
@@ -281,15 +349,6 @@ func TestProfileStateAndQuietRateUseAdmissibleProductionRepresentations(t *testi
 	change := decoded["events"].([]any)[0].(map[string]any)["changes"].([]any)[0].(map[string]any)
 	if change["field"] != "slot" || change["old"] != float64(1) || change["new"] != float64(2) {
 		t.Fatalf("state change=%s", raw)
-	}
-	decoded["more"] = false
-	if err := validateProfileState(decoded); err == nil {
-		t.Fatal("more:false accepted")
-	}
-	delete(decoded, "more")
-	decoded["project"] = "PROFILE"
-	if err := validateProfileState(decoded); err == nil {
-		t.Fatal("foreign project accepted")
 	}
 	envelope, header, err := profileQuietRateEnvelope("phase", at.Add(-time.Hour), at, 1, nil)
 	if err != nil {

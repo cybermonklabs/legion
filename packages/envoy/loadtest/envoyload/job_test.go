@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io/fs"
 	"math"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,7 +16,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const jobTestLoadRun = `checks: [h-v-job]
@@ -57,7 +62,7 @@ settle:
   bound: 2m
 `
 
-const jobTestExternalRun = `checks: [h-v-capture]
+const jobTestExternalRun = `checks: [h-v-job]
 executor: external_test
 external_test:
   source_commit: head
@@ -84,6 +89,8 @@ func jobTestOptions(run string) JobRenderOptions {
 		Owner:         "owner",
 		Project:       "project",
 		Image:         "registry.example/worker@sha256:" + strings.Repeat("ab", 32),
+		ComputeClass:  "example-compute",
+		StorageClass:  "example-storage",
 	}
 }
 
@@ -145,7 +152,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	}
 
 	starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
-	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2+2)*time.Minute + 2*loadDrainBound + starts + DeadlineReserve).Seconds())
+	wantPod := int((DefaultLoadBuildAllowance + (2+30+1+10+2+2)*time.Minute + 2*loadDrainBound + starts + DeadlineReserve + PodStartMargin).Seconds())
 	if at("apiVersion") != "batch/v1" || at("kind") != "Job" {
 		t.Errorf("apiVersion %v kind %v", at("apiVersion"), at("kind"))
 	}
@@ -185,13 +192,13 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	if _, ok := pod["runtimeClassName"]; ok {
 		t.Error("the pod names a runtimeClassName")
 	}
-	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "build-nosandbox-c4d"}) {
+	if sel := pod["nodeSelector"]; !reflect.DeepEqual(sel, map[string]any{"cloud.google.com/compute-class": "example-compute"}) {
 		t.Errorf("nodeSelector %v", sel)
 	}
 	volumes := map[string]any{"work": map[string]any{"name": "work", "emptyDir": map[string]any{"sizeLimit": "16Gi"}}}
 	for _, server := range jobServers {
 		volumes["store-"+server] = map[string]any{"name": "store-" + server, "ephemeral": map[string]any{"volumeClaimTemplate": map[string]any{"spec": map[string]any{
-			"accessModes": []any{"ReadWriteOnce"}, "storageClassName": "build-scratch", "resources": map[string]any{"requests": map[string]any{"storage": "265Gi"}}}}}}
+			"accessModes": []any{"ReadWriteOnce"}, "storageClassName": "example-storage", "resources": map[string]any{"requests": map[string]any{"storage": "265Gi"}}}}}}
 	}
 	for _, v := range pod["volumes"].([]any) {
 		name := v.(map[string]any)["name"].(string)
@@ -223,7 +230,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		t.Errorf("containers %v, want %v", names, want)
 	}
 	env := driverEnv(t, job)
-	if env["BUCKET"] != "example-bucket" || env["EXECUTOR"] != ExecutorLoad || env["POD_DEADLINE_SECONDS"] != strconv.Itoa(wantPod) || env["OBSERVERS"] != "" || env["HARNESS_CONTROLS"] != "[]" {
+	if env["BUCKET"] != "example-bucket" || env["EXECUTOR"] != ExecutorLoad || env["POD_DEADLINE_SECONDS"] != strconv.Itoa(wantPod) || env["OBSERVERS"] != "" || env["HARNESS_CONTROLS"] != "[]" || env["NATS_STORE_CLASS"] != "example-storage" {
 		t.Errorf("driver env %v", env)
 	}
 	if run, err := base64.StdEncoding.DecodeString(env["RUN_FILE_B64"].(string)); err != nil || string(run) != jobTestLoadRun || env["RUN_FILE_SHA256"] != sha256Hex([]byte(jobTestLoadRun)) {
@@ -272,8 +279,8 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 	external := jobTestOptions(jobTestExternalRun)
 	external.Observers = []string{"core"}
 	ext := renderJobForTest(t, external)
-	if pod, job := yamlAt(t, ext, "spec", "template", "spec", "activeDeadlineSeconds"), yamlAt(t, ext, "spec", "activeDeadlineSeconds"); pod != 2400+300 || job != 2*(2400+300) {
-		t.Errorf("an external test of 40m: pod deadline %v, Job deadline %v; want 2700 and 5400", pod, job)
+	if pod, job := yamlAt(t, ext, "spec", "template", "spec", "activeDeadlineSeconds"), yamlAt(t, ext, "spec", "activeDeadlineSeconds"); pod != 2400+300+120 || job != 2*(2400+300+120) {
+		t.Errorf("an external test of 40m: pod deadline %v, Job deadline %v; want 2820 and 5640: the test, the reserve and the pod's start", pod, job)
 	}
 	if env := driverEnv(t, ext); env["EXECUTOR"] != ExecutorExternalTest || env["OBSERVERS"] != "core" {
 		t.Errorf("external test driver env %v", env)
@@ -288,8 +295,15 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		"-title":          func(o *JobRenderOptions) { o.Title = "" },
 		"-image":          func(o *JobRenderOptions) { o.Image = "registry.example/worker:latest" },
 		"-repo":           func(o *JobRenderOptions) { o.HarnessRepo = "" },
+		"-compute-class":  func(o *JobRenderOptions) { o.ComputeClass = "" },
+		"-storage-class":  func(o *JobRenderOptions) { o.StorageClass = "" },
 		"observer":        func(o *JobRenderOptions) { o.Observers = []string{"absent"} },
 		"executor":        func(o *JobRenderOptions) { o.RunFileData = []byte("checks: [x]\nexecutor: absent\n") },
+		"knobs.nope":      func(o *JobRenderOptions) { o.RunFileData = []byte(jobTestLoadRun + "knobs: {nope: 1}\n") },
+		`"h-v-nope"`: func(o *JobRenderOptions) {
+			o.RunFileData = []byte(strings.Replace(jobTestLoadRun, "[h-v-job]", "[h-v-job, h-v-nope]", 1))
+		},
+		`"job.nope"`: func(o *JobRenderOptions) { o.RunFileData = []byte(jobTestLoadRun + "expect_fail: [job.nope]\n") },
 		"max_duration": func(o *JobRenderOptions) {
 			o.RunFileData = []byte(strings.Replace(jobTestExternalRun, "40m", "forever", 1))
 		},
@@ -304,6 +318,11 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 			t.Errorf("a render with a bad %s: %v, want a refusal naming it", word, err)
 		}
 	}
+	classes := jobTestOptions(jobTestLoadRun)
+	classes.ComputeClass, classes.StorageClass = "two classes", "Not_A_Class"
+	if _, err := RenderJobManifest(classes); err == nil || !strings.Contains(err.Error(), `-compute-class "two classes"`) || !strings.Contains(err.Error(), `-storage-class "Not_A_Class"`) {
+		t.Errorf("a render with two malformed classes: %v, want a refusal naming both", err)
+	}
 
 	dir := t.TempDir()
 	runPath := filepath.Join(dir, "run.yaml")
@@ -315,6 +334,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		{"-run", runPath}, {"-results-folder", o.ResultsFolder}, {"-bucket", o.Bucket}, {"-label-domain", o.LabelDomain},
 		{"-harness-commit", o.HarnessCommit}, {"-repo", o.HarnessRepo}, {"-session", o.Session}, {"-title", o.Title},
 		{"-owner", o.Owner}, {"-project", o.Project}, {"-image", o.Image},
+		{"-compute-class", o.ComputeClass}, {"-storage-class", o.StorageClass},
 	}
 	command := func(omit, out string) error {
 		args := []string{"render"}
@@ -325,7 +345,7 @@ func TestTheJobManifestCarriesTheBuildFarmsFields(t *testing.T) {
 		}
 		return RunJobCommand(append(args, "-out", out))
 	}
-	for _, omit := range []string{"-bucket", "-label-domain"} {
+	for _, omit := range []string{"-bucket", "-label-domain", "-compute-class", "-storage-class"} {
 		out := filepath.Join(dir, "job"+omit+".yaml")
 		if err := command(omit, out); err == nil || !strings.Contains(err.Error(), omit) {
 			t.Errorf("envoy-job render without %s: %v, want a refusal naming it", omit, err)
@@ -419,8 +439,8 @@ func TestARunFileSizesTheNATSStoreVolumes(t *testing.T) {
 		if stores != len(jobServers) {
 			t.Errorf("%s: %d store volumes, want %d", row.name, stores, len(jobServers))
 		}
-		if got := natsStoreRates(row.gib); got.IOPerS != row.ioPerS || got.FasterThanProduction != row.faster || got.ProductionIOPerS != 4590 {
-			t.Errorf("%s: the record's volume is %+v, want %g operations a second beside production's 4590 and faster: %t", row.name, got, row.ioPerS, row.faster)
+		if got := natsStoreRates("example-storage", row.gib); got.StorageClass != "example-storage" || got.IOPerS != row.ioPerS || got.FasterThanProduction != row.faster || got.ProductionIOPerS != 4590 {
+			t.Errorf("%s: the record's volume is %+v, want the class it was made with and %g operations a second beside production's 4590 and faster: %t", row.name, got, row.ioPerS, row.faster)
 		}
 	}
 	if _, err := RenderJobManifest(jobTestOptions("nats: {store_gib: 200}\n" + jobTestLoadRun)); err == nil || !strings.Contains(err.Error(), "nats.store_gib 200 is below 265") {
@@ -490,5 +510,246 @@ func TestEveryCommittedRunFileKeepsProductionsNATSServers(t *testing.T) {
 		if rf.NATS != want {
 			t.Errorf("%s sets nats %+v, want %+v", file, rf.NATS, want)
 		}
+	}
+}
+
+// No input of the render may carry a credential into the Job, whose text and whose record both hold
+// the run file: the refusal names the field, and never prints its value.
+func TestTheRenderRefusesACredentialAndNeverPrintsIt(t *testing.T) {
+	t.Parallel()
+	const secret = "made-up-hunter2"
+	github := "gh" + "p_" + strings.Repeat("a1B2", 9)
+	repo := func(value string) func(*JobRenderOptions) {
+		return func(o *JobRenderOptions) { o.HarnessRepo = value }
+	}
+	withUser := func(scheme string, user *url.Userinfo, host, path string) string {
+		return (&url.URL{Scheme: scheme, User: user, Host: host, Path: path}).String()
+	}
+	run := func(text string, mutate func(*RunFile)) func(*JobRenderOptions) {
+		return func(o *JobRenderOptions) {
+			rf := runTestFile(t, text)
+			mutate(rf)
+			o.RunFileData = []byte(runTestYAML(t, rf))
+		}
+	}
+	setting := func(build int, name, value string) func(*JobRenderOptions) {
+		return run(jobTestLoadRun, func(rf *RunFile) { rf.Builds[build].Settings = map[string]string{name: value} })
+	}
+	for _, row := range []struct {
+		name, field string
+		mutate      func(*JobRenderOptions)
+	}{
+		{"a repository URL with a user and a password", "-repo", repo(withUser("https", url.UserPassword("user", secret), "git.example", "/envoy.git"))},
+		{"a repository URL with a token for its user", "-repo", repo(withUser("https", url.User(github), "git.example", "/envoy.git"))},
+		{"a repository URL with a user alone", "-repo", repo(withUser("ssh", url.User(secret), "git.example", "/envoy.git"))},
+		{"a repository URL with a token in its query", "-repo", repo("https://git.example/envoy.git?" + url.Values{"access_token": {secret}}.Encode())},
+		{"a repository URL that is not one URL", "-repo", repo(withUser("https", url.UserPassword("user", secret), "git.example", "/envoy") + " .git")},
+		{"a listener's setting named as a key", "builds[0] (listener): setting EXAMPLE_SERVICE_KEY", setting(0, "EXAMPLE_SERVICE_KEY", secret)},
+		{"Dispatch's setting that holds an encoded key file", "builds[1] (dispatch): setting DISPATCH_APP_PEM_B64", setting(1, "DISPATCH_APP_PEM_B64", secret)},
+		{"a setting that holds a NATS seed", "builds[1] (dispatch): setting NATS_NKEY_SEED", setting(1, "NATS_NKEY_SEED", secret)},
+		{"a setting whose URL has a user part", "builds[0] (listener): setting EXAMPLE_URL", setting(0, "EXAMPLE_URL", withUser("https", url.UserPassword("user", secret), "service.example", "/"))},
+		{"a setting whose value is a token", "builds[0] (listener): setting EXAMPLE", setting(0, "EXAMPLE", github)},
+		{"a probe's timing that is a token", "builds[1] (probe): setting ENVOY_PROBE_INTERVAL", run(runTestProbeRun, func(rf *RunFile) {
+			rf.Builds[1].Settings["ENVOY_PROBE_INTERVAL"] = github
+		})},
+		{"a build flag that is a token", "builds[0] (listener): flag exampleBuild", run(jobTestLoadRun, func(rf *RunFile) {
+			rf.Builds[0].Flags = map[string]string{"exampleBuild": github}
+		})},
+		{"a build flag refused for its spaces", "build listener: flag exampleBuild", run(jobTestLoadRun, func(rf *RunFile) {
+			rf.Builds[0].Flags = map[string]string{"exampleBuild": secret + " and more"}
+		})},
+		{"an external test's variable named as a token", "external_test.env EXAMPLE_TOKEN", run(jobTestExternalRun, func(rf *RunFile) {
+			rf.ExternalTest.Env["EXAMPLE_TOKEN"] = secret
+		})},
+		{"a field with no name of its own", "line 7", func(o *JobRenderOptions) {
+			o.RunFileData = []byte(strings.Replace(jobTestLoadRun, "    commit: 0123456789abcdef0123456789abcdef01234567\n",
+				"    ldflags: [\"-X main.example="+github+"\"]\n    commit: 0123456789abcdef0123456789abcdef01234567\n", 1))
+		}},
+		{"a comment", "line 1", func(o *JobRenderOptions) { o.RunFileData = []byte("# " + github + "\n" + jobTestLoadRun) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := jobTestOptions(jobTestLoadRun)
+			row.mutate(&opts)
+			_, err := RenderJobManifest(opts)
+			if err == nil || !strings.Contains(err.Error(), row.field) {
+				t.Fatalf("the render answered %v, want a refusal naming %s", err, row.field)
+			}
+			if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), github) {
+				t.Errorf("the refusal prints the credential: %v", err)
+			}
+		})
+	}
+	for name, value := range map[string]string{"EXAMPLE_TOKEN_FILE": "/work/token", "EXAMPLE_KEY": "", "EXAMPLE_TOKENS_PER_MINUTE": "600", "EXAMPLE_URL": "https://service.example/"} {
+		opts := jobTestOptions(jobTestLoadRun)
+		setting(0, name, value)(&opts)
+		if _, err := RenderJobManifest(opts); err != nil {
+			t.Errorf("a setting %s=%q that carries no credential: %v", name, value, err)
+		}
+	}
+}
+
+const podScriptCurl = `#!/bin/bash
+url= header=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H) case "$2" in @*) header=$(cat "${2#@}") ;; esac; shift 2 ;;
+    --data-binary) body=$(cat); shift 2 ;;
+    -o | -w | -m | --retry) shift 2 ;;
+    http*) url=$1; shift ;;
+    *) shift ;;
+  esac
+done
+case "$url" in
+  http://169.254.169.254/*) jq -nc --arg t "$BEARER" '{access_token: $t}'; exit 0 ;;
+  https://storage.googleapis.com/upload/storage/v1/b/example-bucket/o\?*uploadType=media*ifGenerationMatch=0*) ;;
+  *) printf 'unexpected request %s\n' "$url" >&2; exit 3 ;;
+esac
+name=${url##*name=}
+name=$(printf '%b' "${name//%/\\x}")
+if [ "$header" != "Authorization: Bearer $BEARER" ]; then printf 401; exit 0; fi
+printf 'store %s\n' "$name" >> "$JOURNAL"
+if [ -n "$STORAGE_STATUS" ]; then printf '%s' "$STORAGE_STATUS"; exit 0; fi
+mkdir -p "$STORE/$(dirname "$name")"
+printf '%s' "$body" > "$STORE/$name"
+printf 200
+`
+
+const podScriptGit = `#!/bin/bash
+printf 'git\n' >> "$JOURNAL"
+if [ "$1" = clone ]; then
+  [ -z "$CLONE_EXIT" ] || exit "$CLONE_EXIT"
+  mkdir -p "${@: -1}/packages/envoy"
+fi
+`
+
+const podScriptGo = `#!/bin/bash
+printf 'go\n' >> "$JOURNAL"
+[ -z "$BUILD_EXIT" ] || exit "$BUILD_EXIT"
+printf '#!/bin/bash\nexit %s\n' "${DRIVER_EXIT:-0}" > "$3"
+chmod +x "$3"
+`
+
+// The driver container's script stores pod-started.json before it asks for the harness's source, and
+// pod-failed.json when it exits non-zero, whatever it was doing: a pod that fails before the driver
+// starts leaves its attempt and its failure in storage, and is the run's newest attempt after an
+// earlier pod that completed.
+func TestAPodThatFailsBeforeItsDriverLeavesItsFailureInStorage(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Fatalf("the script writes its records with jq: %v", err)
+	}
+	const started, failed = "pod-started.json", "pod-failed.json"
+	for _, row := range []struct {
+		name, env string
+		exit      int
+		stage     string
+		command   string
+		journal   []string
+	}{
+		{"the clone fails", "CLONE_EXIT=128", 128, "source", "git clone", []string{"store " + started, "git", "store " + failed}},
+		{"the harness does not compile", "BUILD_EXIT=2", 2, "compile", "go build", []string{"store " + started, "git", "git", "go", "store " + failed}},
+		{"the driver fails", "DRIVER_EXIT=1", 1, "driver", "", []string{"store " + started, "git", "git", "go", "store " + failed}},
+		{"the driver ends", "DRIVER_EXIT=0", 0, "", "", []string{"store " + started, "git", "git", "go"}},
+		{"storage refuses the first object", "STORAGE_STATUS=503", 1, "", "", []string{"store " + started, "store " + failed}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			work, bin, store, journal := filepath.Join(dir, "work"), filepath.Join(dir, "bin"), filepath.Join(dir, "store"), filepath.Join(dir, "journal")
+			for _, d := range []string{work, bin, store} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, script := range map[string]string{"curl": podScriptCurl, "git": podScriptGit, "go": podScriptGo} {
+				if err := testexec.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			job := renderJobForTest(t, jobTestOptions(jobTestLoadRun))
+			env := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "JOURNAL=" + journal, "STORE=" + store, "BEARER=example", row.env,
+				"POD_UID=pod-2", "POD_NAME=envoy-harness-job-test-1-abcde-2", "NODE_NAME=node-1", "JOB_NAME=envoy-harness-job-test-1-abcde", "JOB_UID=job-uid-1"}
+			for name, value := range driverEnv(t, job) {
+				if value != nil {
+					env = append(env, name+"="+strings.ReplaceAll(value.(string), "/work/", work+"/"))
+				}
+			}
+			script := yamlAt(t, job, "spec", "template", "spec", "containers", 0, "args", 0).(string)
+			cmd := exec.Command("bash", "-c", strings.ReplaceAll(script, "/work/", work+"/"))
+			cmd.Env, cmd.Dir = env, dir
+			out, _ := cmd.CombinedOutput()
+			if code := cmd.ProcessState.ExitCode(); code != row.exit {
+				t.Fatalf("the script exited %d, want %d:\n%s", code, row.exit, out)
+			}
+			if _, err := os.Stat(filepath.Join(work, "control", "stop")); err != nil {
+				t.Errorf("the script left the NATS containers no stop file: %v", err)
+			}
+			prefix := AttemptPrefix("folder", "job-test-1", "pod-2")
+			said, err := os.ReadFile(journal)
+			if err != nil {
+				t.Fatalf("the script did nothing: %v\n%s", err, out)
+			}
+			if got := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(said), prefix, "")), "\n"); !slices.Equal(got, row.journal) {
+				t.Fatalf("the script did %q, want %q\n%s", got, row.journal, out)
+			}
+			if row.name == "storage refuses the first object" {
+				return
+			}
+
+			objects := newMemoryStore()
+			first := startedRecorder(t, objects.at(AttemptPrefix("folder", "job-test-1", "pod-1")), "job-test-1", "pod-1", time.Now().UTC().Add(-time.Hour), ExecutorLoad)
+			if _, _, err := first.FinalizeAndPublish(t.Context(), FinalizeConfig{LoadOffered: true}); err != nil {
+				t.Fatal(err)
+			}
+			records := map[string]map[string]any{}
+			for name, fragment := range map[string]string{started: "#/$defs/pod_started", failed: "#/$defs/pod_failed"} {
+				data, err := os.ReadFile(filepath.Join(store, filepath.FromSlash(prefix), name))
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				value, err := jsonschema.UnmarshalJSON(strings.NewReader(string(data)))
+				if err != nil {
+					t.Fatalf("%s is no JSON: %v\n%s", name, err, data)
+				}
+				if err := resultsSchema(t, fragment).Validate(value); err != nil {
+					t.Errorf("%s breaks its schema: %v\n%s", name, err, data)
+				}
+				records[name] = value.(map[string]any)
+				if _, err := objects.InsertOnce(t.Context(), prefix+name, "application/json", data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, record := range records {
+				if record["run_id"] != "job-test-1" || yamlAt(t, record, "attempt", "pod_uid") != "pod-2" ||
+					!reflect.DeepEqual(record["job"], map[string]any{"namespace": "builds", "name": "envoy-harness-job-test-1-abcde", "uid": "job-uid-1", "pod_name": "envoy-harness-job-test-1-abcde-2"}) ||
+					yamlAt(t, record, "harness", "commit") != testHarnessCommit || yamlAt(t, record, "run", "file") != "loadtest/envoyload/runs/job-test.yaml" {
+					t.Errorf("%s names its attempt as %v", name, record)
+				}
+			}
+			if records[started] == nil || records[started]["status"] != StatusStarted {
+				t.Errorf("pod-started.json reads %v, want status started", records[started])
+			}
+			switch end := records[failed]; {
+			case row.exit == 0 && end != nil:
+				t.Errorf("a pod whose driver ended wrote %v", end)
+			case row.exit != 0:
+				detail, _ := yamlAt(t, end, "failures", 0, "detail").(string)
+				if end["status"] != StatusFailed || end["stage"] != row.stage || end["exit_code"] == nil ||
+					!strings.Contains(detail, row.stage) || !strings.Contains(detail, strconv.Itoa(row.exit)) || !strings.Contains(detail, row.command) {
+					t.Errorf("pod-failed.json reads %v, want stage %s and exit %d of %q", end, row.stage, row.exit, row.command)
+				}
+			}
+			state, err := ReadAttemptState(t.Context(), objects, RunPrefix("folder", "job-test-1"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.Newest.PodUID != "pod-2" || state.Newest.State != "killed" || !state.Retried || state.Earlier[0].State != StatusComplete {
+				t.Errorf("the run's attempts read %+v, want the later pod as the newest, with no end of its own", state)
+			}
+		})
 	}
 }

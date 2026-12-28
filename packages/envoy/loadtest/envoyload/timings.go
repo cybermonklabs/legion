@@ -113,6 +113,29 @@ func (w *loadWorkload) publishStored(ctx context.Context, subject string, data [
 	return err
 }
 
+type timedSample struct {
+	at   time.Time
+	took time.Duration
+}
+
+type timedSamples []timedSample
+
+func (s timedSamples) within(start, end time.Time) []time.Duration {
+	var took []time.Duration
+	for _, sample := range s {
+		if !sample.at.Before(start) && sample.at.Before(end) {
+			took = append(took, sample.took)
+		}
+	}
+	return took
+}
+
+func (w *loadWorkload) addSample(samples *timedSamples, start, end time.Time) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	*samples = append(*samples, timedSample{at: end, took: end.Sub(start)})
+}
+
 func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envelope any) error {
 	answer := w.nativeAnswer(ctx, answerJetStream, subject)
 	start := time.Now()
@@ -121,9 +144,7 @@ func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envel
 	answer.Status = answerPublishError
 	if err == nil {
 		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
-		w.mu.Lock()
-		w.publishAcks = append(w.publishAcks, end.Sub(start))
-		w.mu.Unlock()
+		w.addSample(&w.publishAcks, start, end)
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
@@ -267,7 +288,15 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	}
 	result := R3Answers{}
 	summaries := map[string]*AnswerSummary{"send_direct": &result.SendDirect, "send_role": &result.SendRole, "publish": &result.Publish, "webhook": &result.Webhook}
-	samples, scheduled := map[string][]float64{"webhook": w.replayAnswerSamples}, map[string][]float64{}
+	samples, scheduled := map[string][]float64{"webhook": w.replayAnswerSamples}, map[string][]float64{"webhook": w.replayScheduledSamples}
+	summarize := func() {
+		for kind, summary := range summaries {
+			summary.LatencySummary = latencySummary(samples[kind])
+			if len(scheduled[kind]) > 0 {
+				summary.FromSchedule = new(latencySummary(scheduled[kind]))
+			}
+		}
+	}
 	for _, summary := range summaries {
 		summary.ByStatus = map[string]int{}
 	}
@@ -275,11 +304,9 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 		result.Webhook.ByStatus[status] = count
 	}
 	refs := ObservationParts{Parts: append([]string{}, w.replayParts...), Count: w.replayAnswerCount}
-	w.replayParts, w.replayAnswerSamples, w.replayAnswerStatuses, w.replayAnswerCount = nil, nil, nil, 0
+	w.replayParts, w.replayAnswerSamples, w.replayScheduledSamples, w.replayAnswerStatuses, w.replayAnswerCount = nil, nil, nil, nil, 0
 	if err != nil || file == nil {
-		for kind, summary := range summaries {
-			summary.LatencySummary = latencySummary(samples[kind])
-		}
+		summarize()
 		return result, refs, errors.Join(priorErr, err)
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
@@ -332,12 +359,7 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 			}
 		}
 	}
-	for kind, summary := range summaries {
-		summary.LatencySummary = latencySummary(samples[kind])
-		if len(scheduled[kind]) > 0 {
-			summary.FromSchedule = new(latencySummary(scheduled[kind]))
-		}
-	}
+	summarize()
 	err = flush()
 	return result, refs, errors.Join(priorErr, err)
 }
@@ -375,6 +397,9 @@ func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
 }
 
 func (w *loadWorkload) writeEventRecord(ctx context.Context, record *EventRecord, step int) error {
+	if record.Name == "revoke_credential" {
+		record.Fields["step"] = step
+	}
 	if record.Name == "reconnect_all" || record.Name == "kill_delivering_replica" {
 		record.Fields["step"] = step
 		kind := "current_again"

@@ -1,76 +1,16 @@
 kind: Added
 body: |-
-  Added the Envoy load harness under `packages/envoy/loadtest/envoyload` with
-  external Kubernetes Job rendering (`envoy-job`), isolated NATS cluster and
-  stand-in servers (`envoy-node`, `envoy-broker-standin`), versioned profile
-  axes (`envoy-profiles`), webhook fixture corpus generation (`envoy-corpus`),
-  the workload with its signed corpus replay, ten carried drive events and
-  six real-transport fault injectors and independent fault evidence (`envoy-run`),
-  durable individual request and recovery timings, complete raw metrics reads,
-  the JetStream API audit tally and v2.15.4 subject table, and
-  durable result judgement (`envoy-judge`).
-  The harness's edge setup serves the `LOAD` project with a matching scoped
-  grant, listener configuration and repository lookup.
-  A load run's deadline allows for the sessions each step starts before its
-  clock, for each step's last answers and settle, and for the waits each
-  scheduled event and planted fault declares beside its maker; a deadline that
-  cuts a step before its clock names the step and how many of its sessions had
-  started, with no phase record of it.
-  `drop_after_storage` runs in its own file (`runs/h-v-events-drop.yaml`) on a
-  listener built with `-tags envoyharnessdrop` that discards selected workload
-  deliveries before frame publication and reconciles structured discard logs
-  against the independent stream, recipient and transcript records.
-  A ramp raises action rates linearly without consuming the steady window's
-  message budgets or busiest minute.
-  A steady window too short for its stored two-minute burst, or with a minute
-  that cannot hold the stores whose times are fixed, is refused with the
-  counts it holds and needs.
-  Scheduled Envoy-family publications use their carried dotted subject prefixes
-  rather than falling into the other-family count.
-  A followed-topic publication stores one identity for all matching sessions,
-  rather than sending a separate copy to each expected recipient.
-  Subjects, callers, follows, registration replacements and synthetic-reader
-  filters share one validated executable construction.
-  Service consumers use explicit filters and keep their cursors across steps
-  with unchanged filters; a filter change or retirement ends that lifetime.
-  New consumers begin with new messages rather than replaying earlier steps.
-  Carried sessions remove dropped follows and register replacements without
-  overlapping a keep-alive or handing back held roles.
-  Service-recipient counts use actual consumer creation, filter and delivered
-  position observations within each phase, exclude retention and unread
-  consumers, and retain per-lifetime exclusion counts.
-  A sender counts when its own session follows the stored topic.
-  Fan-out stress increases session and service-durable recipients while keeping
-  the role distribution unchanged.
-  Session-consumer INFO requests retry unanswered reads within the original
-  call deadline, without retrying consumer mutations.
-  A step sends each scheduled request at its time, whether or not earlier ones
-  have been answered, and goes on sending while its events run; a request the
-  system refuses, or does not answer in time, is recorded, with the event that
-  explains it if one does, and ends neither the step nor the run.
-  Each phase records what its schedule planned beside what it sent and what the
-  system accepted, how late each kind of request began, and its answer times
-  from the scheduled time; a step more than 20% short on any axis is no load
-  point, and outside the stepped schedule one refusal that no event explains
-  fails the run's check.
-  Each NATS server has the CPU and memory of a server of the clustered hub and
-  a volume of its own for its store, and each step records what its container
-  read and wrote, how long it waited for its disk, and what that disk
-  completed.
-  The run file can size each store volume with `nats.store_gib`; memory and API
-  audit checks use faster disks for the curve through ten times, and their
-  records keep the provisioned rates beside production's limits.
-  A session retries refused registrations after 20 to 40 seconds; a send to
-  a session whose registrations the system kept refusing records the resulting
-  lapse as a refusal instead of ending the run.
-  The question-map route probe accepts either supported route form without
-  counting the unused alternative as missing.
-  Each simulated session answers `received` and then `done`, as the shipped
-  client does.
-  The keep-alive fixture waits for an answered topic registration and its
-  following heartbeat before measurement closes, including a delayed answer.
-  A load run that writes no event part for 10 minutes ends failed with no
-  progress named as its failure.
+  A load harness for Envoy, `packages/envoy/loadtest/envoyload`, which runs one Kubernetes Job
+  with three NATS servers of its own against any build of the listener, Dispatch and the probe.
+  A run file names the builds, a version of the committed load profile at one to ten times
+  production, the events and one planted fault, and `loadgen envoy-job` renders the Job.
+  The events are a reconnect of every session, slow, absent and revoked sessions, a killed and a
+  restarted listener, a killed NATS server, and ten drives that each reproduce a past defect
+  through the programs of the build a run names.
+  `loadgen envoy-run` stores what the stream held, what each session received, each request's answer
+  and time, the memory and CPU of each process, and each NATS server's memory by holder.
+  It can also replay a corpus of webhooks and tally the JetStream API calls by subject and client.
+  `loadgen envoy-judge` reads a stored record and decides each check from its raw values.
 time: 2026-12-10T08:00:00Z
 custom:
   Issue: envoy-load-harness

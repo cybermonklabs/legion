@@ -1,0 +1,59 @@
+checks: [h-v-drive-events]
+drive_coverage: [two_failed_requests]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: listener
+    drive: two_failed_requests
+    commit: 1fe4920b15825cc0bc6bdb672699731289ef689c
+    before_counters: true
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: two-failed-requests
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0}
+    ramp: 1m
+    duration: 5m
+    events:
+      - event: two_failed_requests
+        at: 2m
+settle:
+  bound: 2m
+expect_fail: [drives.failed-requests]

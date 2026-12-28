@@ -8,7 +8,7 @@ diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loa
 -func auditHoldBack(server string) (newest int, after time.Duration) { return 0, 0 }
 +func auditHoldBack(server string) (newest int, after time.Duration) {
 +	if server == "nats-1" {
-+		return 1400, 30 * time.Second
++		return 1600, 30 * time.Second
 +	}
 +	return 0, 0
 +}

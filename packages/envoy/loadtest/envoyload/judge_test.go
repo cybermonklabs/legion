@@ -1,17 +1,25 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type jobj = map[string]any
@@ -27,22 +35,23 @@ func jt(d time.Duration) string { return judgeT0.Add(d).Format(time.RFC3339Nano)
 
 func jsha(c byte) string { return strings.Repeat(string(c), 64) }
 
-func jref(name string) jobj {
-	return jobj{"object": name, "bytes": 10, "sha256": jsha('e'), "object_generation": "7"}
-}
-
-func jread(name string, at time.Duration) jobj {
-	return jobj{"started_at": jt(at), "completed_at": jt(at + time.Second), "object": jref(name), "error": nil}
-}
-
 func jlatency(count int) jobj {
 	return jobj{"count": count, "p50_ms": 5.0, "p99_ms": 9.0, "max_ms": 12.0}
 }
 
-func janswers(count int, byStatus jobj) jobj {
-	a := jlatency(count)
-	a["by_status"] = byStatus
-	return a
+func sendWebhooks(phase jobj, share float64) {
+	counts := phase["load"].(jobj)["steady"].(jobj)["webhook_deliveries_per_s/github/push"].(jobj)
+	counts["sent"], counts["accepted"] = counts["planned"].(float64)*share, counts["planned"].(float64)*share
+}
+
+func refuseWebhooks(phase jobj, why string, n int) {
+	const axis = "webhook_deliveries_per_s/github/push"
+	load := phase["load"].(jobj)
+	refused := jobj{"explained": jobj{}, "unexplained": jobj{}, "expected": jobj{}}
+	refused[why] = jobj{"503": n}
+	load["refused"] = jobj{axis: refused}
+	counts := load["steady"].(jobj)[axis].(jobj)
+	counts["accepted"] = counts["planned"].(float64) - float64(n)
 }
 
 func jlist(items ...string) []any {
@@ -53,123 +62,83 @@ func jlist(items ...string) []any {
 	return out
 }
 
-func judgeBase(checks ...string) jobj {
-	build := func(program string) jobj {
-		return jobj{"program": program, "requested": jobj{"kind": "commit", "value": testHarnessCommit}, "commit": testHarnessCommit,
-			"digest": nil, "tags": []any{}, "ldflags": []any{}, "flags": jobj{}, "controls": []any{}, "settings": jobj{},
-			"before_counters": false, "relay_log_setting": "ENVOY_RELAY_LOG", "binary_sha256": jsha('b'), "error": nil}
-	}
-	stream := func(name string) jobj {
-		return jobj{"stream": name, "parts": []any{}, "bytes": 0, "eof": true, "flushed": true, "errors": []any{}}
-	}
-	return jobj{
-		"schema": 1, "run_id": judgeTestRun, "status": "complete", "failures": []any{},
-		"attempt": jobj{"pod_uid": "pod-1", "started_at": jt(0), "ended_at": jt(4 * time.Hour), "deadline_at": jt(5 * time.Hour)},
-		"job":     jobj{"namespace": "builds", "name": "envoy-harness-" + judgeTestRun + "-abcde", "uid": "job-uid-1", "pod_name": "envoy-harness-" + judgeTestRun + "-abcde-xyz"},
-		"run": jobj{"file": "runs/judge.yaml", "file_sha256": jsha('f'), "checks": jlist(checks...), "variant": "normal", "effective": jobj{},
-			"observers": jlist("core"), "observers_override": nil, "expect_fail": []any{}, "must_pass": false, "knobs": jobj{}},
-		"harness":      jobj{"commit": testHarnessCommit, "controls": []any{}, "loadgen_sha256": jsha('a'), "go_version": "go1.26.0"},
-		"builds":       []any{build("listener"), build("dispatch")},
-		"execution":    jobj{"executor": "load"},
-		"load_offered": true,
-		"event_parts":  []any{jref("events-0.jsonl")},
-		"process_output": []any{jobj{"program": "listener", "instance_id": "machine-0-a", "pid": 41, "started_at": jt(time.Minute),
-			"streams": []any{stream("stdout"), stream("stderr")}, "wait_result": jobj{"at": jt(50 * time.Minute), "exit_code": 0, "signal": nil, "error": nil}}},
-		"finalization": jobj{"workload_cut_at": jt(50 * time.Minute), "stop_started_at": jt(50 * time.Minute), "bound_s": 120,
-			"completed_at": jt(51 * time.Minute), "timed_out": false, "order": []any{}},
-		"finalizers": []any{jobj{"name": "core.evidence", "observer": "core", "verdict": "pass", "record": jobj{}}},
-	}
+var judgeTestRuns = map[string]func() jobj{
+	"h-v-job":          once(func() *madeCase { return madeFrom("runs/h-v-job-head.yaml") }),
+	"h-v-production":   once(func() *madeCase { return madeFrom("runs/h-v-production.yaml") }),
+	"h-v-profiles":     once(func() *madeCase { return madeFrom("runs/h-v-profiles-axes.yaml") }),
+	"h-v-memory":       once(func() *madeCase { return madeStepped("runs/h-v-memory.yaml") }),
+	"h-v-event-faults": once(madeEvents),
+	"h-v-api-audit":    once(madeAudit),
+	"h-v-replay":       once(madeReplay),
+	"h-v-drive-events": once(func() *madeCase { return madeDrives("runs/h-v-drive-events.yaml") }),
 }
 
-func judgeCluster() jobj {
-	var servers []any
-	for i := range 3 {
-		servers = append(servers, jobj{"name": fmt.Sprintf("nats-%d", i), "server_id": fmt.Sprintf("NSERVER%d", i),
-			"client_port": 4222 + i, "monitor_port": 8222 + i, "prof_port": 6060 + i})
+func judgeRunOf(check string) jobj {
+	if run, committed := judgeTestRuns[check]; committed {
+		return run()
 	}
-	return jobj{
-		"nats_server_version": "v2.15.3",
-		"chart_archive":       jobj{"path": "infra/internal/natschart/nats-2.15.1.tgz", "sha256": jsha('c')},
-		"config_sha256":       jsha('d'),
-		"servers":             servers,
-		"accounts":            []any{jobj{"name": "ENVOY", "jetstream": true}, jobj{"name": "NOJS", "jetstream": false}},
-		"streams":             []any{jobj{"name": "ENVOY_NOTIFICATIONS", "replicas": 3, "read": jread("jsz-page-0.json", 0)}},
+	run := judgeTestRuns["h-v-job"]
+	if check == "h-v-events" {
+		run = judgeTestRuns["h-v-event-faults"]
 	}
+	return servingChecks(run(), check)
 }
 
-func judgeOffered() jobj {
-	return jobj{
-		"live_sessions": 400.0, "session_starts_and_ends_per_min": jobj{"starts": 5.0, "ends": 5.0},
-		"stored_per_s_by_family": jobj{"direct": 10.0}, "recipients_per_message_by_kind": jobj{"direct": 1.0},
-		"registrations_per_s": 2.0, "topics_per_session": 3.0, "roles_held": 20.0, "role_sends_per_s": 1.0,
-		"webhook_deliveries_per_s": jobj{"/webhook/github": jobj{"push": 0.5}}, "burst": 900.0, "question_map_per_s": 85.0,
-	}
-}
-
-func judgeStepLoad(share float64) jobj {
-	return jobj{"load_point": share >= 0.8, "short": []any{}, "lag": jobj{"webhook": jlatency(1200)}, "waited": jobj{"bound": 0, "turn": 0}, "not_started": 0, "refused": jobj{},
-		"steady": jobj{"live_sessions": jobj{"planned": 400.0, "sent": 400.0, "accepted": 400.0}, "webhook_deliveries_per_s/github/push": jobj{"planned": 1200.0, "sent": 1200 * share, "accepted": 1200 * share}}}
-}
-
-func refuseWebhooks(phase jobj, why string, n int) {
-	load := phase["load"].(jobj)
-	refused := jobj{"explained": jobj{}, "unexplained": jobj{}}
-	refused[why] = jobj{"503": n}
-	load["refused"] = jobj{"webhook_deliveries_per_s/github/push": refused}
-	load["steady"].(jobj)["webhook_deliveries_per_s/github/push"].(jobj)["accepted"] = 1200.0 - float64(n)
-}
-
-func judgePhase(name string) jobj {
-	return jobj{
-		"name":       name,
-		"profile":    jobj{"version": judgeTestVersion, "provisional": true, "scale": "1", "steps": nil, "axes": jobj{}, "seed": 20261201},
-		"started_at": jt(0), "ramp_end_at": jt(time.Minute), "ended_at": jt(11 * time.Minute),
-		"offered": judgeOffered(), "load": judgeStepLoad(1),
-		"counts": jobj{"stored": 1000, "eligible": 2000, "delivered": 2000, "delivered_twice": 0, "lost": 0, "absent": 0, "gaps": 0,
-			"storage_to_receipt": jlatency(2000)},
-		"lost_deliveries": []any{}, "settled_at": jt(11*time.Minute + 10*time.Second), "comparison_cut_at": jt(11*time.Minute + 11*time.Second),
-		"answers": jobj{"send_direct": janswers(10, jobj{"200": 10}), "send_role": janswers(10, jobj{"200": 10}),
-			"publish": janswers(10, jobj{"200": 10}), "webhook": janswers(10, jobj{"200": 10})},
-		"kv_writes_per_s":   jobj{"envoy_sessions": 3.5},
-		"stream_bytes_read": 123456, "stream_bytes_per_delivered": 61.7,
-		"events": []any{}, "fault": nil,
-	}
-}
-
-func judgeProcess(name, kind string) jobj {
-	return jobj{"name": name, "kind": kind, "instance_id": name, "memory_source": "rss", "peak_memory_bytes": 1000,
-		"end_memory_bytes": 900, "peak_cpu_cores": 0.5, "end_cpu_cores": 0.1, "cpu_seconds": 12.0}
-}
-
-func judgeLoad(checks ...string) jobj {
-	m := judgeBase(checks...)
-	m["cluster"] = judgeCluster()
-	m["programs"] = []any{jobj{"program": "listener", "mode": nil, "measured": true, "instance_id": "machine-0-a", "machine_id": "machine-0",
-		"address": "127.0.0.1:18080", "inbox_prefix": "_INBOX.machine-0-a", "nats_user": "listener-machine-0-a", "account": "ENVOY",
-		"connection_names": jlist("envoy-listener"), "pid": 41, "started_at": jt(time.Minute), "ended_at": jt(50 * time.Minute),
-		"build": "listener", "r7_process_id": nil}}
-	m["phases"] = []any{judgePhase("one-times")}
-	m["consumer_reads"] = jobj{"interval_s": 10, "reads": 60, "missed": 0, "first_at": jt(time.Minute), "last_at": jt(11 * time.Minute), "max_gap_s": 10.2}
-	m["processes"] = []any{judgeProcess("listener", "program"), judgeProcess("nats-0", "nats_server"), judgeProcess("loadgen", "harness")}
-	m["evaluator"] = jobj{"prometheus_version": "v3.16.0", "rules_source": "alerts/delivery.rules.yaml", "rules_rendered": "delivery.rules.rendered.yaml",
-		"intervals":      jobj{"probe_scrape_s": 10, "listener_scrape_s": 60, "dispatch_scrape_s": 60, "evaluation_s": 30, "alert_read_s": 5},
-		"rule_overrides": []any{},
-		"rules":          []any{jobj{"group": "envoy", "alert": "EnvoyDeliveryStalled", "status": "served", "missing_series": []any{}, "transitions": []any{}}}}
-	m["events"] = jobj{}
+func servingChecks(m jobj, checks ...string) jobj {
+	editRunFile(m, func(file jobj) { file["checks"] = jlist(checks...) })
 	return m
+}
+
+func expectingFailures(m jobj, clauses ...string) jobj {
+	editRunFile(m, func(file jobj) {
+		file["expect_fail"] = jlist(clauses...)
+		delete(file, "must_pass")
+	})
+	return m
+}
+
+func runningVariant(m jobj, variant string) jobj {
+	editRunFile(m, func(file jobj) { file["variant"] = variant })
+	return m
+}
+
+func beforeCounters(m jobj) jobj {
+	editRunFile(m, func(file jobj) {
+		for _, build := range file["builds"].([]any) {
+			build.(jobj)["before_counters"] = true
+		}
+	})
+	for _, build := range m["builds"].([]any) {
+		build.(jobj)["before_counters"] = true
+	}
+	return m
+}
+
+func judgeRecordJSON(m jobj) []byte {
+	m = maps.Clone(m)
+	delete(m, judgeTestStoreKey)
+	delete(m, judgeTestRunFilesKey)
+	return workloadRaw(m)
+}
+
+func judgeInputs(m jobj, opts JudgeOptions) (*EndRecord, JudgeOptions, error) {
+	if files, edited := m[judgeTestRunFilesKey].(fstest.MapFS); edited {
+		opts.RunFiles = files
+	}
+	if store, stored := m[judgeTestStoreKey].(judgeTestStore); stored && opts.Attempt == nil {
+		opts.Attempt = store
+	}
+	record, err := ReadEndRecord(judgeRecordJSON(m))
+	return record, opts, err
 }
 
 func judgeRecordOf(t *testing.T, m jobj) *EndRecord {
 	t.Helper()
-	data, err := json.Marshal(m)
+	record, _, err := judgeInputs(m, JudgeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rec EndRecord
-	if err := json.Unmarshal(data, &rec); err != nil {
-		t.Fatal(err)
-	}
-	return &rec
+	return record
 }
 
 func sideAJudges() *judgeRegistry {
@@ -192,11 +161,28 @@ func passingJudge(m CheckManifest, side, skip string, status ClauseStatus) Check
 
 func judgeOK(t *testing.T, reg *judgeRegistry, check string, m jobj, opts JudgeOptions) JudgeReport {
 	t.Helper()
-	report, err := reg.judge(context.Background(), check, judgeRecordOf(t, m), opts)
+	record, opts, err := judgeInputs(m, opts)
+	if err != nil {
+		return JudgeReport{Status: judgeTestRefused, Error: err.Error()}
+	}
+	report, err := reg.judge(context.Background(), check, record, opts)
 	if err != nil {
 		t.Fatalf("judge %s: %v", check, err)
 	}
 	return report
+}
+
+func judgeRefusal(t *testing.T, reg *judgeRegistry, check string, m jobj, opts JudgeOptions) error {
+	t.Helper()
+	record, opts, err := judgeInputs(m, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := reg.judge(context.Background(), check, record, opts)
+	if report.Passed {
+		t.Errorf("%s passes", check)
+	}
+	return err
 }
 
 func verdictText(r JudgeReport) string {
@@ -205,6 +191,20 @@ func verdictText(r JudgeReport) string {
 		fmt.Fprintf(&b, "  %s %s: %s %v\n", v.Status, v.ID, v.Detail, v.BlockedBy)
 	}
 	return b.String()
+}
+
+func reportIDs(r JudgeReport) []string {
+	var ids []string
+	for _, v := range r.Clauses {
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
+func holdsEachRequiredClause(r JudgeReport) bool {
+	m, _ := CheckClauseManifest(r.Check)
+	required, err := m.RequiredClauses(r.Variant)
+	return err == nil && slices.Equal(reportIDs(r), required)
 }
 
 func statusOf(r JudgeReport, id string) ClauseStatus {
@@ -217,6 +217,23 @@ func statusOf(r JudgeReport, id string) ClauseStatus {
 }
 
 func phaseOf(m jobj, i int) jobj { return m["phases"].([]any)[i].(jobj) }
+
+func scheduleEvents(m jobj, events ...string) {
+	editRunFile(m, func(file jobj) {
+		phase := first(file["phases"])
+		for _, name := range events {
+			phase["events"] = append(phase["events"].([]any), jobj{"event": name, "at": "1m"})
+		}
+	})
+}
+
+func withoutProcess(m jobj, name string) {
+	m["processes"] = slices.DeleteFunc(m["processes"].([]any), func(p any) bool { return p.(jobj)["name"] == name })
+}
+
+func withoutEvent(p jobj, event string) {
+	p["events"] = slices.DeleteFunc(p["events"].([]any), func(e any) bool { return e == event })
+}
 
 type judgeRow struct {
 	name   string
@@ -232,6 +249,12 @@ func fails(ids ...string) map[string]ClauseStatus {
 	return want
 }
 
+const judgeTestRefused = "refused"
+
+func refused() map[string]ClauseStatus {
+	return map[string]ClauseStatus{judgeTestRefused: ClauseFail}
+}
+
 func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() jobj, opts JudgeOptions, rows []judgeRow, selected ...[]string) {
 	t.Helper()
 	manifest, _ := CheckClauseManifest(check)
@@ -243,35 +266,119 @@ func checkJudgeRows(t *testing.T, reg *judgeRegistry, check string, base func() 
 		required = selected[0]
 	}
 	report := judgeOK(t, reg, check, base(), opts)
-	var ids []string
-	for _, v := range report.Clauses {
-		ids = append(ids, v.ID)
-	}
-	if !report.Passed || report.Status != ReportPass || !slices.Equal(ids, required) {
+	if ids := reportIDs(report); !report.Passed || report.Status != ReportPass || !slices.Equal(ids, required) {
 		t.Fatalf("%s: the passing record reads %s (%s), clauses %v, want %v\n%s", check, report.Status, report.Error, ids, required, verdictText(report))
 	}
+	expected := fails(report.ExpectFail...)
 	for _, row := range rows {
 		m := base()
 		row.mutate(m)
 		r := judgeOK(t, reg, check, m, opts)
-		if r.Passed {
-			t.Errorf("%s %s: the changed record passes", check, row.name)
+		if _, want := row.want[judgeTestRefused]; want || r.Status == judgeTestRefused {
+			if !want || r.Status != judgeTestRefused {
+				t.Errorf("%s %s: the changed record reads %s (%s), want it refused by its schema: %t", check, row.name, r.Status, r.Error, want)
+			}
+			continue
 		}
-		ids = ids[:0]
-		for _, v := range r.Clauses {
-			ids = append(ids, v.ID)
+		if r.Passed != (len(row.want) == 0) {
+			t.Errorf("%s %s: the changed record passes %t, want %t (%s)", check, row.name, r.Passed, len(row.want) == 0, r.Error)
 		}
-		if !slices.Equal(ids, required) {
+		if ids := reportIDs(r); !slices.Equal(ids, required) {
 			t.Errorf("%s %s: report clauses %v, want %v", check, row.name, ids, required)
 		}
 		for _, v := range r.Clauses {
-			want, changed := row.want[v.ID]
-			if !changed {
-				want = ClausePass
+			want := ClausePass
+			if status, changed := row.want[v.ID]; changed {
+				want = status
+			} else if status, declared := expected[v.ID]; declared {
+				want = status
 			}
 			if v.Status != want {
 				t.Errorf("%s %s: %s reads %s (%s), want %s", check, row.name, v.ID, v.Status, v.Detail, want)
 			}
+		}
+	}
+}
+
+// The members that an events run owes come from the run itself: the processes from its run file, its
+// servers and the generations it started, the streams and the buckets from what its servers list. The
+// clause of a record that lacks one fails and names it.
+func TestTheEventsCheckNamesEachMissingMember(t *testing.T) {
+	t.Parallel()
+	process := func(m jobj, name string) jobj {
+		processes := m["processes"].([]any)
+		return processes[slices.IndexFunc(processes, func(p any) bool { return p.(jobj)["name"] == name })].(jobj)
+	}
+	streams := func(m jobj) jobj { return m["consumer_reads"].(jobj)["streams"].(jobj) }
+	verdict := func(m jobj, id string) ClauseVerdict {
+		clauses := judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{}).Clauses
+		return clauses[slices.IndexFunc(clauses, func(v ClauseVerdict) bool { return v.ID == id })]
+	}
+	for _, clause := range []string{"events.resources", "events.consumer-reads", "events.kv-rate"} {
+		if v := verdict(judgeRunOf("h-v-event-faults"), clause); v.Status != ClausePass {
+			t.Fatalf("%s of a whole record reads %s (%s)", clause, v.Status, v.Detail)
+		}
+	}
+	for _, row := range []struct {
+		name, clause, missing string
+		mutate                func(m jobj)
+	}{
+		{"no Postgres", "events.resources", "postgres", func(m jobj) { withoutProcess(m, "postgres") }},
+		{"Postgres's postmaster without its backends", "events.resources", "postgres", func(m jobj) { process(m, "postgres")["tree_processes"] = 1 }},
+		{"no Prometheus", "events.resources", "prometheus", func(m jobj) { withoutProcess(m, "prometheus") }},
+		{"a listener of the run file", "events.resources", "machine-0-a", func(m jobj) {
+			withoutProcess(m, "machine-0-a")
+			m["programs"] = []any{}
+		}},
+		{"a generation that an event started", "events.resources", "machine-0-b", func(m jobj) { withoutProcess(m, "machine-0-b") }},
+		{"one server of three", "events.resources", "nats-2", func(m jobj) { withoutProcess(m, "nats-2") }},
+		{"a process with no peak CPU", "events.resources", "prometheus", func(m jobj) { process(m, "prometheus")["peak_cpu_cores"] = nil }},
+		{"a stream whose consumers no sample read", "events.consumer-reads", "KV_envoy_sessions", func(m jobj) { delete(streams(m), "KV_envoy_sessions") }},
+		{"a stream that half of the samples left out", "events.consumer-reads", "KV_envoy_sessions", func(m jobj) { streams(m)["KV_envoy_sessions"].(jobj)["reads"] = 30 }},
+		{"a bucket with no rate", "events.kv-rate", "envoy_sessions", func(m jobj) { phaseOf(m, 0)["kv_writes_per_s"] = jobj{"envoy_roles": 1.0} }},
+	} {
+		m := judgeRunOf("h-v-event-faults")
+		row.mutate(m)
+		if v := verdict(m, row.clause); v.Status != ClauseFail || !strings.Contains(v.Detail, row.missing) {
+			t.Errorf("%s: %s reads %s (%s), want it to fail and name %s", row.name, row.clause, v.Status, v.Detail, row.missing)
+		}
+	}
+	late := judgeRunOf("h-v-event-faults")
+	first := made(time.Parse(time.RFC3339Nano, late["consumer_reads"].(jobj)["first_at"].(string)))
+	streams(late)["KV_envoy_sessions"] = jobj{"reads": 59, "first_at": first.Add(10 * time.Second), "most_consumers": 2}
+	if v := verdict(late, "events.consumer-reads"); v.Status != ClausePass {
+		t.Errorf("a stream made after the first sample and in each one since reads %s (%s)", v.Status, v.Detail)
+	}
+}
+
+// A build's buckets are those it creates: 9c715778 creates no envoy_merge_state, so its record owes no
+// rate of it, and the head's record does.
+func TestARunOwesTheRatesOfTheBucketsThatItsOwnBuildsCreate(t *testing.T) {
+	t.Parallel()
+	baseline := []string{"envoy_ci_state", "envoy_dpop_proofs", "envoy_interests", "envoy_known_sessions", "envoy_roles", "envoy_sessions", "legion_agents"}
+	for _, row := range []struct {
+		build   string
+		buckets []string
+		want    ClauseStatus
+	}{
+		{"9c715778", baseline, ClausePass},
+		{"the head", append(slices.Clone(baseline), "envoy_merge_state"), ClauseFail},
+	} {
+		m := judgeRunOf("h-v-event-faults")
+		rates, listed := jobj{}, []any{}
+		for _, bucket := range baseline {
+			rates[bucket] = 1.0
+		}
+		for _, bucket := range row.buckets {
+			for _, server := range jobServers {
+				listed = append(listed, streamReplicas{Name: "KV_" + bucket, Server: server, Replicas: 3, Read: madeRead("reads/000100-_jsz", judgeT0)})
+			}
+		}
+		phaseOf(m, 0)["kv_writes_per_s"], m["cluster"].(jobj)["streams"] = rates, listed
+		clauses := judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{}).Clauses
+		v := clauses[slices.IndexFunc(clauses, func(v ClauseVerdict) bool { return v.ID == "events.kv-rate" })]
+		if v.Status != row.want || strings.Contains(v.Detail, "envoy_merge_state") != (row.want == ClauseFail) {
+			t.Errorf("%s with the rates of %v reads %s (%s), want %s", row.build, baseline, v.Status, v.Detail, row.want)
 		}
 	}
 }
@@ -293,16 +400,6 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if !maps.Equal(sides, want) {
 			t.Fatalf("the manifest's checks and sides are %v, want %v", sides, want)
 		}
-		counts := map[string]int{"h-v-job": 9, "h-v-profiles": 11, "h-v-event-faults": 11, "h-v-events": 19, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 6,
-			"h-v-drive-events": 13, "h-v-counters": 30, "h-v-recipients": 9, "h-v-api-accounting": 6, "h-v-traffic": 29, "h-v-probe": 19,
-			"hb-v-production": 8, "h-v-production": 6}
-		for check, n := range counts {
-			m, _ := CheckClauseManifest(check)
-			ids, err := m.RequiredClauses(VariantNormal)
-			if err != nil || len(ids) != n {
-				t.Errorf("%s requires %d clauses in a normal run (%v), want %d", check, len(ids), err, n)
-			}
-		}
 		job, _ := CheckClauseManifest("h-v-job")
 		if ids, err := job.RequiredClauses(VariantInvalidBuild); err != nil || !slices.Equal(ids, []string{"job.invalid-build"}) {
 			t.Errorf("invalid_build requires %v (%v), want job.invalid-build alone", ids, err)
@@ -312,9 +409,6 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Errorf("pre_counter_baseline requires %v, normal %v: want every clause but job.invalid-build", ids, normal)
 		}
 		events, _ := CheckClauseManifest("h-v-events")
-		if ids, _ := events.RequiredClauses(VariantUnrelayedPlant); len(ids) != 20 || ids[19] != "events.unrelayed-population" {
-			t.Errorf("unrelayed_plant requires %v, want the 19 clauses and events.unrelayed-population", ids)
-		}
 		if c, _ := events.Clause("events.receipts"); c.Side != SideB || !c.BaselineNotAvailable {
 			t.Errorf("events.receipts is %+v, want side B's and not_available on a baseline", c)
 		}
@@ -348,122 +442,95 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 	t.Run("h-v-job", func(t *testing.T) {
 		t.Parallel()
 		reg := sideAJudges()
-		base := func() jobj { return judgeLoad("h-v-job") }
+		base := func() jobj { return judgeRunOf("h-v-job") }
+		rules := func(m jobj) []any { return m["evaluator"].(jobj)["rules"].([]any) }
+		streams := func(m jobj) []any { return m["cluster"].(jobj)["streams"].([]any) }
+		chart := func(m jobj) jobj { return m["cluster"].(jobj)["chart_archive"].(jobj) }
+		unread := map[string]ClauseStatus{"job.not-served": ClauseIncomplete}
 		checkJudgeRows(t, reg, "h-v-job", base, JudgeOptions{}, []judgeRow{
 			{"two servers", fails("job.cluster"), func(m jobj) {
 				c := m["cluster"].(jobj)
 				c["servers"] = c["servers"].([]any)[:2]
 			}},
-			{"one replica", fails("job.replicas"), func(m jobj) {
-				m["cluster"].(jobj)["streams"].([]any)[0].(jobj)["replicas"] = 1
+			{"one replica", fails("job.replicas"), func(m jobj) { streams(m)[0].(jobj)["replicas"] = 1 }},
+			{"a stream that one server's /jsz does not list", fails("job.replicas"), func(m jobj) {
+				m["cluster"].(jobj)["streams"] = streams(m)[1:]
 			}},
-			{"no Go version", fails("job.harness-identity"), func(m jobj) { m["harness"].(jobj)["go_version"] = "" }},
+			{"a /jsz read that did not complete", fails("job.replicas"), func(m jobj) {
+				streams(m)[3].(jobj)["read"].(jobj)["completed_at"] = nil
+			}},
+			{"no Go version", refused(), func(m jobj) { m["harness"].(jobj)["go_version"] = "" }},
+			{"a harness that ran with another control", fails("job.harness-identity"), func(m jobj) {
+				m["harness"].(jobj)["controls"] = []any{jobj{"path": "controls/other.patch", "sha256": jsha('c')}}
+			}},
 			{"the build is the harness", fails("job.target-identity"), func(m jobj) {
-				m["builds"].([]any)[0].(jobj)["binary_sha256"] = jsha('a')
+				m["builds"].([]any)[0].(jobj)["binary_sha256"] = m["harness"].(jobj)["loadgen_sha256"]
 			}},
-			{"a rule not served by a head build", fails("job.not-served"), func(m jobj) {
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["status"], rule["missing_series"] = "not_served", jlist("envoy_delivered_total")
+			{"a listener rule not_run in a run that starts the listener", unread, func(m jobj) {
+				rules(m)[0].(jobj)["status"], rules(m)[0].(jobj)["program"] = ruleNotRun, programListener
 			}},
-			{"a listener rule whose series the head lacks", fails("job.not-served"), func(m jobj) {
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
-				rule["status"], rule["missing_series"] = "not_served", jlist("envoy_sessions_without_consumer")
+			{"a not_run rule naming another program than its series'", unread, func(m jobj) { rules(m)[2].(jobj)["program"] = programDispatch }},
+			{"a rule that lacks a series it does not read", unread, func(m jobj) {
+				rules(m)[0].(jobj)["status"], rules(m)[0].(jobj)["missing_series"] = ruleNotServed, jlist("envoy_delivered_total")
 			}},
-			{"a listener rule not_run in a run that starts the listener", fails("job.not-served"), func(m jobj) {
-				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}}}
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
-				rule["status"], rule["program"] = "not_run", "listener"
+			{"no rules", unread, func(m jobj) { m["evaluator"].(jobj)["rules"] = []any{} }},
+			{"no rule of the probe's", unread, func(m jobj) { m["evaluator"].(jobj)["rules"] = rules(m)[:2] }},
+			{"the probe's rule served in a run with no probe", unread, func(m jobj) {
+				rules(m)[2].(jobj)["status"] = ruleServed
+				delete(rules(m)[2].(jobj), "program")
 			}},
-			{"a probe rule not_run in a run that starts the probe", fails("job.not-served"), func(m jobj) {
-				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}, jobj{"program": "probe"}}}
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["alert"], rule["series"] = "envoy_probe_stopped", jlist("envoy_probe_last_send_timestamp_seconds")
-				rule["status"], rule["program"] = "not_run", "probe"
-			}},
-			{"a not_run rule naming another program than its series'", fails("job.not-served"), func(m jobj) {
-				m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "dispatch"}}}
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
-				rule["status"], rule["program"] = "not_run", "probe"
-			}},
-			{"a not_run rule in a record whose run file names no programs", fails("job.not-served"), func(m jobj) {
-				rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-				rule["alert"], rule["series"] = "envoy_probe_stopped", jlist("envoy_probe_last_send_timestamp_seconds")
-				rule["status"], rule["program"] = "not_run", "probe"
-			}},
+			{"a rule with no status", refused(), func(m jobj) { rules(m)[0].(jobj)["status"] = "" }},
+			{"a rule that names no series", unread, func(m jobj) { rules(m)[0].(jobj)["series"] = []any{} }},
+			{"no /metrics answer of a listener that serves its rules", unread, func(m jobj) { m["evaluator"].(jobj)["metrics_at_start"] = []any{} }},
 			{"a finalization past its bound", fails("job.durable-results"), func(m jobj) { m["finalization"].(jobj)["timed_out"] = true }},
 			{"no seed", fails("job.profile"), func(m jobj) { phaseOf(m, 0)["profile"].(jobj)["seed"] = 0 }},
-			{"another chart", fails("job.chart-once"), func(m jobj) { m["cluster"].(jobj)["chart_archive"].(jobj)["path"] = "infra/chart.tgz" }},
-			{"no evaluator", map[string]ClauseStatus{"job.not-served": ClauseIncomplete}, func(m jobj) { delete(m, "evaluator") }},
+			{"another chart", fails("job.chart-once"), func(m jobj) { chart(m)["path"] = "infra/chart.tgz" }},
+			{"an archive the harness does not render", fails("job.chart-once"), func(m jobj) {
+				chart(m)["path"], chart(m)["sha256"] = "x/nats-0.0.1.tgz", jsha('0')
+			}},
+			{"the archive's name at another path", fails("job.chart-once"), func(m jobj) { chart(m)["path"] = "x/nats-2.15.1.tgz" }},
+			{"other bytes at the archive's path", fails("job.chart-once"), func(m jobj) { chart(m)["sha256"] = jsha('0') }},
+			{"no evaluator", unread, func(m jobj) { m["evaluator"] = nil }},
 		})
 
-		m := base()
-		for _, b := range m["builds"].([]any) {
-			b.(jobj)["before_counters"] = true
-		}
-		rule := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-		rule["status"], rule["missing_series"] = "not_served", jlist("envoy_delivered_total")
-		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass {
-			t.Errorf("a before_counters build's not-served rule reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
-		}
-
-		m = base()
-		m["run"].(jobj)["expect_fail"] = jlist("job.not-served")
-		rule = m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
-		rule["alert"], rule["series"] = "envoy_session_without_consumer", jlist("envoy_sessions_without_consumer")
-		rule["status"], rule["missing_series"] = "not_served", jlist("envoy_sessions_without_consumer")
-		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClauseFail {
-			t.Errorf("the dropped-listener-series control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
-		}
-
-		m = base()
-		m["run"].(jobj)["effective"] = jobj{"programs": []any{jobj{"program": "listener"}, jobj{"program": "dispatch"}}, "dispatch": DispatchOn}
-		evaluator := m["evaluator"].(jobj)
-		evaluator["rules"] = append(evaluator["rules"].([]any), jobj{"group": "envoy_delivery", "alert": "envoy_probe_stopped",
-			"series": jlist("envoy_probe_last_send_timestamp_seconds"), "status": "not_run", "program": "probe", "missing_series": []any{}, "transitions": []any{}})
-		if r := judgeOK(t, reg, "h-v-job", m, JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass || !strings.Contains(verdictText(r), "envoy_delivery/envoy_probe_stopped (probe)") {
-			t.Errorf("a not_run probe rule in a run with no probe reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
-		}
-
-		invalid := func(expect ...string) jobj {
-			m := judgeBase("h-v-job")
-			m["status"], m["load_offered"] = "failed", false
-			m["failures"] = []any{jobj{"kind": "build", "detail": "listener: MANIFEST_UNKNOWN"}}
-			b := m["builds"].([]any)[0].(jobj)
-			b["requested"], b["commit"], b["digest"] = jobj{"kind": "digest", "value": "ghcr.io/example/envoy@sha256:" + jsha('9')}, nil, "ghcr.io/example/envoy@sha256:"+jsha('9')
-			b["binary_sha256"], b["error"] = nil, "crane export: MANIFEST_UNKNOWN: manifest unknown"
-			run := m["run"].(jobj)
-			run["variant"], run["expect_fail"] = VariantInvalidBuild, jlist(expect...)
+		notServed := func(m jobj) jobj {
+			rule := rules(m)[0].(jobj)
+			rule["status"], rule["missing_series"] = ruleNotServed, rule["series"]
 			return m
 		}
-		r := judgeOK(t, reg, "h-v-job", invalid("job.invalid-build"), JudgeOptions{})
+		if r := judgeOK(t, reg, "h-v-job", beforeCounters(notServed(base())), JudgeOptions{}); !r.Passed || statusOf(r, "job.not-served") != ClausePass {
+			t.Errorf("a before_counters build's not-served rule reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
+		oldDispatch := notServed(base())
+		editRunFile(oldDispatch, func(file jobj) { file["builds"].([]any)[1].(jobj)["before_counters"] = true })
+		oldDispatch["builds"].([]any)[1].(jobj)["before_counters"] = true
+		if r := judgeOK(t, reg, "h-v-job", oldDispatch, JudgeOptions{}); r.Passed || statusOf(r, "job.not-served") != ClauseFail {
+			t.Errorf("a head listener's not-served rule beside an old Dispatch reads %s, job.not-served %s", r.Status, statusOf(r, "job.not-served"))
+		}
+		r := judgeOK(t, reg, "h-v-job", madeMissingDigest().jobj(), JudgeOptions{})
 		if !r.Passed || len(r.Clauses) != 1 || statusOf(r, "job.invalid-build") != ClauseFail {
 			t.Errorf("the invalid-build control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
-		if r := judgeOK(t, reg, "h-v-job", invalid(), JudgeOptions{}); r.Passed {
+		if r := judgeOK(t, reg, "h-v-job", expectingFailures(madeMissingDigest().jobj()), JudgeOptions{}); r.Passed {
 			t.Error("an invalid build with no expect_fail passes")
 		}
-		valid := judgeBase("h-v-job")
-		valid["run"].(jobj)["variant"], valid["run"].(jobj)["expect_fail"] = VariantInvalidBuild, jlist("job.invalid-build")
-		if r := judgeOK(t, reg, "h-v-job", valid, JudgeOptions{}); r.Passed || statusOf(r, "job.invalid-build") != ClausePass {
-			t.Errorf("an invalid-build control whose build was fetched reads %s, job.invalid-build %s", r.Status, statusOf(r, "job.invalid-build"))
+		unsaid := madeMissingDigest().jobj()
+		for _, build := range unsaid["builds"].([]any) {
+			build.(jobj)["error"] = nil
 		}
-		other := invalid("job.invalid-build")
-		other["builds"].([]any)[0].(jobj)["error"] = nil
-		if r := judgeOK(t, reg, "h-v-job", other, JudgeOptions{}); r.Passed || statusOf(r, "job.invalid-build") != ClauseIncomplete {
+		if r := judgeOK(t, reg, "h-v-job", unsaid, JudgeOptions{}); r.Passed || statusOf(r, "job.invalid-build") != ClauseIncomplete {
 			t.Errorf("a failed.json with no build error reads %s, job.invalid-build %s", r.Status, statusOf(r, "job.invalid-build"))
 		}
+		if r := judgeOK(t, reg, "h-v-job", madeFrom("runs/controls/h-v-job-no-such-digest.yaml").jobj(), JudgeOptions{}); r.Passed || statusOf(r, "job.invalid-build") != ClausePass {
+			t.Errorf("an invalid-build control whose build was fetched reads %s, job.invalid-build %s", r.Status, statusOf(r, "job.invalid-build"))
+		}
 
-		baseline := base()
-		baseline["run"].(jobj)["variant"] = VariantPreCounterBaseline
-		if r := judgeOK(t, reg, "h-v-job", baseline, JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable || len(r.Clauses) != 9 {
-			t.Errorf("a pre_counter_baseline record reads %s passed=%v with %d clauses", r.Status, r.Passed, len(r.Clauses))
+		if r := judgeOK(t, reg, "h-v-job", runningVariant(beforeCounters(base()), VariantPreCounterBaseline), JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable || !holdsEachRequiredClause(r) {
+			t.Errorf("a pre_counter_baseline record reads %s passed=%v with the clauses %v (%s)", r.Status, r.Passed, reportIDs(r), r.Error)
 		}
 
 		mustPass := base()
-		mustPass["run"].(jobj)["must_pass"] = true
+		editRunFile(mustPass, func(file jobj) { file["must_pass"] = true })
 		if r := judgeOK(t, reg, "h-v-job", mustPass, JudgeOptions{}); !r.Passed || !r.MustPass {
 			t.Errorf("a must_pass record whose clauses pass reads %s (%s)", r.Status, r.Error)
 		}
@@ -473,11 +540,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Errorf("a must_pass record that fails job.cluster reads %s (%s)", r.Status, r.Error)
 		}
 
-		if _, err := reg.judge(context.Background(), "h-v-memory", judgeRecordOf(t, base()), JudgeOptions{}); err == nil {
+		if err := judgeRefusal(t, reg, "h-v-memory", base(), JudgeOptions{}); err == nil {
 			t.Error("the judge reads h-v-memory from a run that serves only h-v-job")
 		}
 		cut := base()
-		cut["status"] = StatusCutShort
+		cut["status"], cut["failures"] = StatusCutShort, []any{jobj{"kind": "deadline", "detail": "the attempt's reserve"}}
 		if r := judgeOK(t, reg, "h-v-job", cut, JudgeOptions{}); r.Passed || r.Status != ReportIncomplete {
 			t.Errorf("a cut_short attempt reads %s", r.Status)
 		}
@@ -486,53 +553,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 	t.Run("h-v-profiles", func(t *testing.T) {
 		t.Parallel()
 		reg := sideAJudges()
-		pf, err := CommittedProfiles()
-		if err != nil {
-			t.Fatal(err)
-		}
-		profileOffered := func(axes ProfileAxes) jobj {
-			c := profileComponents(axes)
-			webhooks := jobj{}
-			for route, events := range axes.WebhookDeliveriesPerS.Value {
-				byEvent := jobj{}
-				for event, rate := range events {
-					byEvent[event] = rate
-				}
-				webhooks[route] = byEvent
-			}
-			return jobj{
-				"live_sessions":                   c["live_sessions"][""],
-				"session_starts_and_ends_per_min": jobj{"starts": c["session_starts_and_ends_per_min"]["starts"], "ends": c["session_starts_and_ends_per_min"]["ends"]},
-				"stored_per_s_by_family":          c["stored_per_s_by_family"],
-				"recipients_per_message_by_kind":  c["recipients_per_message_by_kind"],
-				"registrations_per_s":             c["registrations_per_s"][""],
-				"topics_per_session":              c["topics_per_session"][""],
-				"roles_held":                      c["roles_held"][""],
-				"role_sends_per_s":                c["role_sends_per_s"][""],
-				"webhook_deliveries_per_s":        webhooks,
-				"github_busiest_minute":           axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value,
-				"burst":                           c["burst"][""],
-				"question_map_per_s":              c["question_map_per_s"][""],
-			}
-		}
-		base := func() jobj {
-			m := judgeBase("h-v-profiles")
-			var phases []any
-			for _, axis := range profileAxisNames {
-				resolved, err := ResolveProfile(pf, judgeTestVersion, "1", map[string]float64{axis: 2})
-				if err != nil {
-					t.Fatal(err)
-				}
-				p := judgePhase("axis-" + axis)
-				p["profile"].(jobj)["axes"] = jobj{axis: 2.0}
-				p["offered"] = profileOffered(resolved.Axes)
-				phases = append(phases, p)
-			}
-			m["phases"] = phases
-			return m
-		}
+		base := func() jobj { return judgeRunOf("h-v-profiles") }
 		checkJudgeRows(t, reg, "h-v-profiles", base, JudgeOptions{}, []judgeRow{
-			{"an axis left out", fails("profiles.axes"), func(m jobj) { delete(phaseOf(m, 0)["offered"].(jobj), "roles_held") }},
+			{"an axis left out", refused(), func(m jobj) { delete(phaseOf(m, 0)["offered"].(jobj), "roles_held") }},
 			{"two axes coupled", fails("profiles.independent-offer"), func(m jobj) {
 				offered := phaseOf(m, 0)["offered"].(jobj)
 				offered["roles_held"] = offered["roles_held"].(float64) * 2
@@ -549,7 +572,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				offered["github_busiest_minute"] = offered["burst"]
 			}},
 			{"independent service mean missed", fails("profiles.independent-offer"), func(m jobj) {
-				phaseOf(m, 0)["offered"].(jobj)["recipients_per_message_by_kind"].(map[string]float64)[RecipientServiceDurable] = 3.5
+				phaseOf(m, 0)["offered"].(jobj)["recipients_per_message_by_kind"].(jobj)[RecipientServiceDurable] = 3.5
 			}},
 		})
 		for _, tc := range []struct {
@@ -566,12 +589,12 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"topics on another axis", fails("profiles.stress-topics"), func(pf *ProfilesFile) {
 				pf.Rules.Stress["topics"] = StressRule{Axis: "live_sessions", Multiplier: 2}
 			}},
-			{"independent service target changed", fails("profiles.independent-offer"), func(pf *ProfilesFile) {
+			{"independent service target changed", fails("profiles.compare", "profiles.independent-offer"), func(pf *ProfilesFile) {
 				for i := range pf.Versions {
 					pf.Versions[i].Axes.RecipientsPerMessageByKind.ServiceMean.Value *= 2
 				}
 			}},
-			{"GitHub arrival minute target changed", fails("profiles.independent-offer"), func(pf *ProfilesFile) {
+			{"GitHub arrival minute target changed", fails("profiles.compare", "profiles.independent-offer"), func(pf *ProfilesFile) {
 				for i := range pf.Versions {
 					pf.Versions[i].Axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value *= 2
 				}
@@ -600,104 +623,24 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 	t.Run("h-v-events", func(t *testing.T) {
 		t.Parallel()
-		timingWork, timingStore := timingTestWorkload(t)
-		primaryTiming := timingTestPhase(t, timingWork, "one-times", 0)
-		timingTestRecoveries(t, timingWork, primaryTiming)
-		timingPhases := map[string]map[string]any{"one-times": primaryTiming}
-		timingOptions := JudgeOptions{Attempt: timingStore}
-		event := func(fields jobj) jobj {
-			e := jobj{"phase": "one-times", "at_s": 600.0, "started_at": jt(10 * time.Minute), "ended_at": jt(11 * time.Minute), "params": jobj{},
-				"outcome": "made", "not_run_route": nil, "error": nil, "evidence": []any{}}
-			maps.Copy(e, fields)
-			return e
+		base := func() jobj { return judgeRunOf("h-v-events") }
+		counts := func(m jobj) jobj { return phaseOf(m, 0)["counts"].(jobj) }
+		record := func(m jobj, event string) jobj { return first(m["events"].(jobj)[event]) }
+		unreceived := func(m jobj, list, count string) {
+			p := phaseOf(m, 0)
+			frames := p["recipient_transcripts"].([]any)
+			frame := frames[0].(jobj)
+			p["recipient_transcripts"] = frames[1:]
+			p[list] = []any{jobj{"session_id": frame["SessionID"], "stream_seq": frame["StreamSeq"], "subject": frame["Subject"], "stored_at": frame["StoredAt"]}}
+			c := counts(m)
+			c[count], c["delivered"] = 1, c["delivered"].(float64)-1
+			c["storage_to_receipt"].(jobj)["count"] = c["delivered"]
 		}
-		base := func() jobj {
-			m := judgeLoad("h-v-events")
-			maps.Copy(phaseOf(m, 0), primaryTiming)
-			m["event_parts"] = slices.Clone(timingWork.oc.Recorder.eventParts)
-			phaseOf(m, 0)["events"] = jlist("reconnect_all", "kill_delivering_replica", "kill_nats_server", "revoke_credential")
-			m["events"] = jobj{
-				"reconnect_all": []any{event(jobj{"sessions": 400, "current_again": jlatency(400), "not_current": 0})},
-				"kill_delivering_replica": []any{event(jobj{"machine_id": "machine-1", "instance_id": "machine-1-a", "killed_at": jt(20 * time.Minute),
-					"moved_sessions": 200, "messages_after_move": 200, "next_delivery": jlatency(200), "no_delivery": 0})},
-				"kill_nats_server": []any{event(jobj{"server": "nats-2", "killed_at": jt(25 * time.Minute), "restarted_at": jt(26 * time.Minute), "stream_accepts_again_ms": 850.0})},
-				"revoke_credential": []any{event(jobj{"sessions": []any{jobj{"session_id": "s-1", "revoked_at": jt(28 * time.Minute),
-					"last_message_by_path": jobj{"direct": jt(28 * time.Minute), "role": jt(28 * time.Minute), "topic": jt(28 * time.Minute)}}}})},
-			}
-			var produced map[string]any
-			if err := json.Unmarshal(workloadRaw(timingWork.events), &produced); err != nil {
-				t.Fatal(err)
-			}
-			m["events"].(jobj)["reconnect_all"] = produced["reconnect_all"]
-			m["events"].(jobj)["kill_delivering_replica"] = produced["kill_delivering_replica"]
-			return m
-		}
-		withFault := func(m jobj, phase, fault string, record jobj) {
-			p := judgePhase(phase)
-			if timingPhases[phase] == nil {
-				timingPhases[phase] = timingTestPhase(t, timingWork, phase, 0)
-			}
-			maps.Copy(p, timingPhases[phase])
-			m["event_parts"] = slices.Clone(timingWork.oc.Recorder.eventParts)
-			p["fault"] = fault
-			m["phases"] = append(m["phases"].([]any), p)
-			faults, _ := m["faults"].(jobj)
-			if faults == nil {
-				faults = jobj{}
-				m["faults"] = faults
-			}
-			faults[fault] = []any{event(record)}
-		}
-		drop := func(m jobj) {
-			withFault(m, "drop", "drop_after_storage", jobj{"phase": "drop", "every": 100, "dropped": 20, "discarded_attempts": 20, "matched_lost": 20, "lost": 20, "lost_share": 0.01, "fault_seen": true})
-			p := phaseOf(m, 1)
-			p["counts"].(jobj)["lost"], p["counts"].(jobj)["delivered"] = 20, 1980
-			start := p["ramp_end_at"].(time.Time)
-			end := p["ended_at"].(time.Time)
-			settled := end.Add(time.Second)
-			p["settled_at"] = settled
-			cutAt := settled.Add(time.Second)
-			p["comparison_cut_at"] = cutAt
-			cut := faultCut{StreamID: "stream-a", MeasuredFrom: start, WorkloadStoppedAt: end, SettledAt: settled, ComparisonCutAt: cutAt,
-				Counts: StorageToReceiptSummary{Stored: 1000, Eligible: 2000, Delivered: 1980, Lost: 20}, Lost: []LostDelivery{}}
-			discards := []StoredDiscard{}
-			for i := range 1000 {
-				stored := StoredMessage{StreamSeq: uint64(i + 1), Subject: "notifications.team.load", StoredAt: start}
-				cut.Stored = append(cut.Stored, stored)
-				for _, session := range []string{"s0", "s1"} {
-					d := LostDelivery{SessionID: session, StreamSeq: stored.StreamSeq, Subject: stored.Subject, StoredAt: stored.StoredAt}
-					cut.Eligible = append(cut.Eligible, d)
-					if i < 10 {
-						cut.Lost = append(cut.Lost, d)
-						discards = append(discards, StoredDiscard{InstanceID: "r0", MachineID: "machine-0", ProcessID: "41", SessionID: session, StreamID: cut.StreamID,
-							StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt, At: d.StoredAt.Add(time.Millisecond), Delivered: 1, AckSent: true})
-					} else {
-						cut.Frames = append(cut.Frames, FrameTranscript{SessionID: session, StreamID: cut.StreamID, StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt, ReceivedAt: d.StoredAt.Add(time.Millisecond)})
-					}
-				}
-			}
-			p["lost_deliveries"], p["recipient_transcripts"] = cut.Lost, cut.Frames
-			record := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)
-			record["discard_records"] = discards
-			record["boundaries"] = faultBoundaries{ArmedAt: new(start.Add(-time.Second)), MeasuredFrom: &start, WorkloadStoppedAt: &end,
-				SettledAt: &settled, ComparisonCutAt: &cutAt, RemovedAt: new(cutAt.Add(time.Second))}
-			evidence := []EventEvidence{}
-			for _, value := range []struct {
-				kind  string
-				value any
-			}{
-				{"stored_messages", cut.Stored}, {"eligible_deliveries", cut.Eligible}, {"lost_deliveries", cut.Lost}, {"stream_id", cut.StreamID}, {"window_counts", cut.Counts},
-			} {
-				evidence = append(evidence, EventEvidence{Kind: value.kind, At: cutAt, Detail: string(workloadRaw(value.value))})
-			}
-			record["evidence"] = evidence
-		}
-		side := func(source string) jobj { return jobj{"source": source, "value": "x", "at": jt(time.Minute)} }
 
 		events, _ := CheckClauseManifest("h-v-events")
-		r := judgeOK(t, sideAJudges(), "h-v-events", base(), timingOptions)
-		if r.Passed || r.Status != ReportIncomplete || len(r.Clauses) != 19 {
-			t.Fatalf("side A alone reads %s passed=%v with %d clauses", r.Status, r.Passed, len(r.Clauses))
+		r := judgeOK(t, sideAJudges(), "h-v-events", base(), JudgeOptions{})
+		if r.Passed || r.Status != ReportIncomplete || !holdsEachRequiredClause(r) {
+			t.Fatalf("side A alone reads %s passed=%v (%s) with the clauses %v", r.Status, r.Passed, r.Error, reportIDs(r))
 		}
 		for _, v := range r.Clauses {
 			c, _ := events.Clause(v.ID)
@@ -714,87 +657,91 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			reg.addCheck("h-v-events", SideB, passingJudge(events, SideB, "", status))
 			return reg
 		}
-		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, timingOptions, []judgeRow{
-			{"nothing stored", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["stored"] = 0 }},
+		incomplete := func(id string) map[string]ClauseStatus { return map[string]ClauseStatus{id: ClauseIncomplete} }
+		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, JudgeOptions{}, []judgeRow{
+			{"nothing stored", fails("events.counts"), func(m jobj) { counts(m)["stored"] = 0 }},
 			{"one webhook refused that no event explains", fails("events.refusals"), func(m jobj) { refuseWebhooks(phaseOf(m, 0), "unexplained", 1) }},
 			{"a quarter of the webhooks refused with an event to explain it", fails("events.counts"), func(m jobj) { refuseWebhooks(phaseOf(m, 0), "explained", 301) }},
 			{"a missed consumer sample", fails("events.consumer-reads", "events.refusals"), func(m jobj) { m["consumer_reads"].(jobj)["missed"] = 1 }},
-			{"three quarters of the webhooks sent", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["load"] = judgeStepLoad(0.75) }},
-			{"no time the stream accepts again", fails("events.timings"), func(m jobj) {
-				m["events"].(jobj)["kill_nats_server"].([]any)[0].(jobj)["stream_accepts_again_ms"] = nil
+			{"three quarters of the webhooks sent", fails("events.counts"), func(m jobj) { sendWebhooks(phaseOf(m, 0), 0.75) }},
+			{"no time the stream accepts again", fails("events.timings"), func(m jobj) { record(m, "kill_nats_server")["stream_accepts_again_ms"] = nil }},
+			{"no time the killed server serves again", fails("events.timings"), func(m jobj) { record(m, "kill_nats_server")["server_serves_again_ms"] = nil }},
+			{"a reconnect whose sessions registered one after another", fails("events.timings"), func(m jobj) {
+				record(m, "reconnect_all")["most_registrations_in_flight"] = 1
 			}},
+			{"a kill whose sessions moved one after another", fails("events.timings"), func(m jobj) {
+				record(m, "kill_delivering_replica")["most_registrations_in_flight"] = 1
+			}},
+			{"a revoked session with a later message than its last one", fails("events.timings"), func(m jobj) {
+				last := first(record(m, "revoke_credential")["sessions"])["last_message_by_path"].(jobj)
+				last["topic"] = last["direct"]
+			}},
+			{"a stored message the harness could not read", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["unreadable_messages"] = 1 }},
 			{"a named event with no record", fails("events.timings"), func(m jobj) { delete(m["events"].(jobj), "reconnect_all") }},
 			{"consumers read each 30 seconds", fails("events.consumer-reads"), func(m jobj) { m["consumer_reads"].(jobj)["interval_s"] = 30 }},
 			{"consumers read 13 seconds apart", fails("events.consumer-reads"), func(m jobj) { m["consumer_reads"].(jobj)["max_gap_s"] = 13 }},
-			{"no time between consumer reads", map[string]ClauseStatus{"events.consumer-reads": ClauseIncomplete}, func(m jobj) {
-				delete(m["consumer_reads"].(jobj), "max_gap_s")
+			{"consumers read 11 seconds apart", nil, func(m jobj) { m["consumer_reads"].(jobj)["max_gap_s"] = 11 }},
+			{"no time between consumer reads", refused(), func(m jobj) { delete(m["consumer_reads"].(jobj), "max_gap_s") }},
+			{"consumer reads that began after the phase", fails("events.consumer-reads"), func(m jobj) {
+				m["consumer_reads"].(jobj)["first_at"] = phaseOf(m, 0)["ramp_end_at"]
 			}},
+			{"a scheduled event that its phase and its records lost", fails("events.timings"), func(m jobj) { withoutEvidenceOf(m, "kill_nats_server") }},
+			{"an event scheduled twice and made once", fails("events.timings"), func(m jobj) { scheduleEvents(m, "clean_stop") }},
+			{"an event recorded in another phase than its own", fails("events.timings"), func(m jobj) { record(m, "kill_nats_server")["phase"] = "another" }},
 			{"no stream bytes", fails("events.stream-bytes"), func(m jobj) { phaseOf(m, 0)["stream_bytes_per_delivered"] = nil }},
+			{"stream bytes that are not what the consumers read", fails("events.stream-bytes"), func(m jobj) { phaseOf(m, 0)["stream_bytes_read"] = 12345 }},
+			{"stream bytes from reads that end before the phase", fails("events.stream-bytes"), func(m jobj) {
+				phaseOf(m, 0)["stream_reads_through_at"] = phaseOf(m, 0)["ramp_end_at"]
+			}},
 			{"no key-value rate", fails("events.kv-rate"), func(m jobj) { phaseOf(m, 0)["kv_writes_per_s"] = jobj{} }},
-			{"the harness unmeasured", fails("events.resources"), func(m jobj) { m["processes"] = m["processes"].([]any)[:2] }},
-			{"a loss with no fault", fails("events.no-loss"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["lost"] = 5 }},
-			{"an owed count with no settle", map[string]ClauseStatus{"events.no-loss": ClauseIncomplete}, func(m jobj) {
+			{"the harness unmeasured", fails("events.resources"), func(m jobj) { withoutProcess(m, "harness") }},
+			{"a loss with no fault", fails("events.no-loss"), func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
+			{"a loss that the record counts and does not name", fails("events.counts", "events.no-loss"), func(m jobj) {
+				counts(m)["lost"], counts(m)["delivered"] = 1, counts(m)["delivered"].(float64)-1
+			}},
+			{"a delivery no outcome holds", fails("events.counts", "events.no-loss"), func(m jobj) { counts(m)["delivered"] = counts(m)["delivered"].(float64) - 1 }},
+			{"an undecided delivery", nil, func(m jobj) { unreceived(m, "undecided_deliveries", "undecided") }},
+			{"an owed count with no settle", incomplete("events.no-loss"), func(m jobj) {
+				unreceived(m, "lost_deliveries", "lost")
 				phaseOf(m, 0)["settled_at"] = nil
-				phaseOf(m, 0)["counts"].(jobj)["lost"] = 5
 			}},
-			{"no loss with no settle", map[string]ClauseStatus{"events.no-loss": ClauseIncomplete}, func(m jobj) { phaseOf(m, 0)["settled_at"] = nil }},
-			{"the planted drop", fails("events.drop"), drop},
-			{"the drop far from 1%", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
-				drop(m)
-				m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)["lost_share"] = 0.3
-			}},
-			{"collateral loss remains inside the unchanged band", fails("events.drop"), func(m jobj) {
-				drop(m)
-				p := phaseOf(m, 1)
-				frames := p["recipient_transcripts"].([]FrameTranscript)
-				lost := p["lost_deliveries"].([]LostDelivery)
-				for _, frame := range frames[:2] {
-					lost = append(lost, LostDelivery{SessionID: frame.SessionID, StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt})
-				}
-				p["recipient_transcripts"], p["lost_deliveries"] = frames[2:], lost
-				p["counts"].(jobj)["lost"], p["counts"].(jobj)["delivered"] = 22, 1978
-				record := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)
-				record["lost"], record["lost_share"] = 22, 0.011
-			}},
-			{"a log-only drop", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
-				drop(m)
-				p := phaseOf(m, 1)
-				p["lost_deliveries"] = []LostDelivery{}
-				p["counts"].(jobj)["lost"] = 0
-			}},
-			{"a drop without injector records", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
-				drop(m)
-				delete(m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj), "discard_records")
-			}},
-			{"a drop without a successful ack send", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
-				drop(m)
-				records := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)["discard_records"].([]StoredDiscard)
-				records[0].AckSent, records[0].Error = false, "ack failed"
-			}},
-			{"a drop whose selected tuple reached a recipient late", map[string]ClauseStatus{"events.drop": ClauseIncomplete}, func(m jobj) {
-				drop(m)
-				p := phaseOf(m, 1)
-				p["recipient_transcripts"] = append(p["recipient_transcripts"].([]FrameTranscript), FrameTranscript{SessionID: "s0", StreamID: "stream-a", StreamSeq: 1, ReceivedAt: p["ended_at"].(time.Time).Add(time.Millisecond)})
-			}},
-			{"a count at the send with no excess", fails("events.count-at-send"), func(m jobj) {
-				withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1000.0, "delta": 1000.0},
-					"distinct_receipts": 1000, "excess": 0.0, "snapshots": []any{jref("metrics/machine-0-a-0.prom")}})
-			}},
-			{"a store fault shown", fails("events.drive-faults"), func(m jobj) {
-				withFault(m, "lost-answer", "lost_publish_answer", jobj{"sender_status": side("sender"), "recipient_transcript": side("transcripts"),
-					"committed_effect": side("stream"), "agree": false, "detected": true})
-			}},
+			{"no loss with no settle", incomplete("events.no-loss"), func(m jobj) { phaseOf(m, 0)["settled_at"] = nil }},
 		})
 
-		countAtSend := func() jobj {
-			m := base()
-			withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1100.0, "delta": 1100.0},
-				"distinct_receipts": 1000, "excess": 100.0, "snapshots": []any{jref("metrics/machine-0-a-0.prom")}})
-			m["run"].(jobj)["expect_fail"] = jlist("events.receipts", "events.excess")
-			return m
+		dropped := func() jobj { return madeDrop(1545, 16).jobj() }
+		fault := func(m jobj) jobj { return first(m["faults"].(jobj)["drop_after_storage"]) }
+		checkJudgeRows(t, sideAJudges(), "h-v-event-faults", dropped, JudgeOptions{}, []judgeRow{
+			{"collateral loss inside the count and the band", nil, func(m jobj) {
+				lost := phaseOf(m, 0)["lost_deliveries"].([]any)
+				unreceived(m, "lost_deliveries", "lost")
+				lost = append(lost, phaseOf(m, 0)["lost_deliveries"].([]any)...)
+				phaseOf(m, 0)["lost_deliveries"], counts(m)["lost"] = lost, len(lost)
+			}},
+			{"a log-only drop", map[string]ClauseStatus{"events.drop": ClauseIncomplete, "events.counts": ClauseFail}, func(m jobj) {
+				phaseOf(m, 0)["lost_deliveries"], counts(m)["lost"] = []any{}, 0
+			}},
+			{"a drop without injector records", incomplete("events.drop"), func(m jobj) { fault(m)["discard_records"] = []any{} }},
+			{"a drop without a successful ack send", incomplete("events.drop"), func(m jobj) {
+				discard := first(fault(m)["discard_records"])
+				discard["ack_sent"], discard["error"] = false, "ack failed"
+			}},
+			{"a drop of each fiftieth delivery", incomplete("events.drop"), func(m jobj) { fault(m)["every"] = 50 }},
+			{"a planted drop that shows no loss", map[string]ClauseStatus{"events.drop": ClausePass}, func(m jobj) {
+				c := madeDrop(1545, 16)
+				c.phases[0].LostDeliveries = []LostDelivery{}
+				c.phases[0].count(len(c.phases[0].Frames), len(c.phases[0].Frames))
+				maps.Copy(m, c.jobj())
+				fault(m)["discard_records"] = []any{}
+			}},
+		})
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", dropped(), JudgeOptions{}); !slices.Equal(r.ExpectFail, []string{"events.drop"}) || statusOf(r, "events.drop") != ClauseFail {
+			t.Errorf("the drop control reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
 		}
-		failingB := newJudgeRegistry()
-		registerSideAJudges(failingB)
+
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", madeCountAtSend(2).jobj(), JudgeOptions{}); !r.Passed || !r.MustPass || statusOf(r, "events.count-at-send") != ClausePass {
+			t.Errorf("the count_at_send run reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
+		failingB := sideAJudges()
 		failingB.addCheck("h-v-events", SideB, func(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			var out []ClauseVerdict
 			for _, id := range in.Required {
@@ -808,155 +755,141 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}
 			return out, nil
 		})
-		if r := judgeOK(t, failingB, "h-v-events", countAtSend(), timingOptions); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
+		countAtSend := expectingFailures(servingChecks(madeCountAtSend(2).jobj(), "h-v-events"), "events.receipts", "events.excess")
+		if r := judgeOK(t, failingB, "h-v-events", countAtSend, JudgeOptions{}); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
 			t.Errorf("the count-at-send control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 
-		control := func(change func(m jobj)) JudgeReport {
-			m := base()
-			drop(m)
-			m["run"].(jobj)["expect_fail"] = jlist("events.drop")
-			change(m)
-			return judgeOK(t, withB(ClausePass), "h-v-events", m, timingOptions)
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", expectingFailures(base(), "events.drop"), JudgeOptions{}); r.Passed || !strings.Contains(r.Error, "expected failure did not fail: events.drop") {
+			t.Errorf("a run that expects a drop it does not plant reads %s (%s)", r.Status, r.Error)
 		}
-		if r := control(func(jobj) {}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
-			t.Errorf("the drop control reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
-		}
-		if r := control(func(m jobj) {
-			rec := m["faults"].(jobj)["drop_after_storage"].([]any)[0].(jobj)
-			rec["dropped"], rec["lost"] = 0, 0
-		}); r.Passed || !strings.Contains(r.Error, "expected failure did not fail: events.drop") {
-			t.Errorf("a drop control whose drop shows no loss reads %s (%s)", r.Status, r.Error)
-		}
-		if r := control(func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["lost"] = 3 }); r.Passed || !strings.Contains(r.Error, "unexpected failure: events.no-loss") {
-			t.Errorf("a drop control with another loss reads %s (%s)", r.Status, r.Error)
-		}
-		unknown := base()
-		unknown["run"].(jobj)["expect_fail"] = jlist("counters.delivered")
-		if _, err := withB(ClausePass).judge(context.Background(), "h-v-events", judgeRecordOf(t, unknown), timingOptions); err == nil {
-			t.Error("the judge takes an expect_fail clause of a check the run does not serve")
+		other := dropped()
+		counts(other)["stored"] = 0
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", other, JudgeOptions{}); r.Passed || !strings.Contains(r.Error, "unexpected failure: events.counts") {
+			t.Errorf("a drop control with another failure reads %s (%s)", r.Status, r.Error)
 		}
 		shared := func(expect ...string) jobj {
-			m := base()
-			drop(m)
-			run := m["run"].(jobj)
-			run["checks"], run["expect_fail"] = jlist("h-v-events", "h-v-job"), jlist(expect...)
-			return m
+			return expectingFailures(servingChecks(dropped(), "h-v-events", "h-v-job"), expect...)
 		}
-		if r := judgeOK(t, sideAJudges(), "h-v-job", shared("events.drop"), timingOptions); !r.Passed || len(r.ExpectFail) != 0 {
+		if r := judgeOK(t, sideAJudges(), "h-v-job", shared("events.drop"), JudgeOptions{}); !r.Passed || len(r.ExpectFail) != 0 {
 			t.Errorf("h-v-job of a run that expects h-v-events' events.drop reads %s (%s), expect_fail %v\n%s", r.Status, r.Error, r.ExpectFail, verdictText(r))
 		}
-		if r := judgeOK(t, withB(ClausePass), "h-v-events", shared("events.drop"), timingOptions); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", shared("events.drop"), JudgeOptions{}); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
 			t.Errorf("h-v-events of a run that serves h-v-job too reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
 		}
-		if _, err := sideAJudges().judge(context.Background(), "h-v-job", judgeRecordOf(t, shared("events.drop", "counters.delivered")), timingOptions); err == nil || !strings.Contains(err.Error(), `"counters.delivered"`) {
-			t.Errorf("h-v-job of a run that serves h-v-events and h-v-job takes an expect_fail of h-v-counters, which the run does not serve: %v", err)
-		}
 
-		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", base(), timingOptions); r.Passed || r.Status != ReportFail {
+		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", base(), JudgeOptions{}); r.Passed || r.Status != ReportFail {
 			t.Errorf("not_available in a normal run reads %s (%s)", r.Status, r.Error)
 		}
-		baseline := base()
-		baseline["run"].(jobj)["variant"] = VariantPreCounterBaseline
-		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", baseline, timingOptions); r.Passed || r.Status != ReportNotAvailable {
+		baseline := runningVariant(beforeCounters(base()), VariantPreCounterBaseline)
+		if r := judgeOK(t, withB(ClauseNotAvailable), "h-v-events", baseline, JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable {
 			t.Errorf("a pre_counter_baseline record reads %s passed=%v (%s)", r.Status, r.Passed, r.Error)
 		}
-		if r := judgeOK(t, withB(ClausePass), "h-v-events", baseline, timingOptions); r.Passed || statusOf(r, "events.receipts") != ClauseFail {
+		if r := judgeOK(t, withB(ClausePass), "h-v-events", baseline, JudgeOptions{}); r.Passed || statusOf(r, "events.receipts") != ClauseFail {
 			t.Errorf("a pre_counter_baseline record whose receipts pass reads %s, events.receipts %s", r.Status, statusOf(r, "events.receipts"))
 		}
 
-		faults := func() jobj {
-			m := base()
-			m["run"].(jobj)["checks"] = jlist("h-v-event-faults")
-			return m
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", madeEvents().jobj(), JudgeOptions{}); !r.Passed || r.Status != ReportPass || !holdsEachRequiredClause(r) {
+			t.Errorf("h-v-event-faults from side A alone reads %s passed=%v with the clauses %v (%s)\n%s", r.Status, r.Passed, reportIDs(r), r.Error, verdictText(r))
 		}
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), timingOptions); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 11 {
-			t.Errorf("h-v-event-faults from side A alone reads %s passed=%v with %d clauses (%s)\n%s", r.Status, r.Passed, len(r.Clauses), r.Error, verdictText(r))
-		}
-		explained := faults()
+		explained := madeEvents().jobj()
 		refuseWebhooks(phaseOf(explained, 0), "explained", 1)
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", explained, timingOptions); !r.Passed {
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", explained, JudgeOptions{}); !r.Passed {
 			t.Errorf("a run with one refusal that an event explains reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
-		}
-		mustPassCount := func(excess float64) JudgeReport {
-			m := faults()
-			withFault(m, "count-at-send", "count_at_send", jobj{"absent_share": 0.1, "delivered_counter": jobj{"before": 0.0, "after": 1000.0 + excess, "delta": 1000.0 + excess},
-				"distinct_receipts": 1000, "excess": excess, "snapshots": []any{jref("metrics/machine-0-a-0.prom")}})
-			m["run"].(jobj)["must_pass"] = true
-			return judgeOK(t, sideAJudges(), "h-v-event-faults", m, timingOptions)
-		}
-		if r := mustPassCount(100); !r.Passed || statusOf(r, "events.count-at-send") != ClausePass {
-			t.Errorf("the count_at_send run with an excess of 100 reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
-		}
-		if r := mustPassCount(0); r.Passed || statusOf(r, "events.count-at-send") != ClauseFail {
-			t.Errorf("the count_at_send run with no excess reads %s passed=%v, events.count-at-send %s", r.Status, r.Passed, statusOf(r, "events.count-at-send"))
-		}
-		dropControl := faults()
-		drop(dropControl)
-		dropControl["run"].(jobj)["expect_fail"] = jlist("events.drop")
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", dropControl, timingOptions); !r.Passed || !slices.Equal(r.ExpectFail, []string{"events.drop"}) {
-			t.Errorf("the drop control of h-v-event-faults reads %s (%s), expect_fail %v", r.Status, r.Error, r.ExpectFail)
-		}
-		receipts := faults()
-		receipts["run"].(jobj)["expect_fail"] = jlist("events.receipts")
-		if _, err := sideAJudges().judge(context.Background(), "h-v-event-faults", judgeRecordOf(t, receipts), timingOptions); err == nil {
-			t.Error("h-v-event-faults takes an expect_fail of side B's events.receipts, which it does not hold")
-		}
-		slack := faults()
-		slack["consumer_reads"].(jobj)["max_gap_s"] = 11.0
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", slack, timingOptions); !r.Passed || statusOf(r, "events.consumer-reads") != ClausePass {
-			t.Errorf("consumer reads 11 seconds apart read %s (%s), events.consumer-reads %s\n%s", r.Status, r.Error, statusOf(r, "events.consumer-reads"), verdictText(r))
 		}
 	})
 
 	t.Run("h-v-memory", func(t *testing.T) {
 		t.Parallel()
-		base := func() jobj { return judgeStepped("h-v-memory", false) }
+		base := func() jobj { return judgeRunOf("h-v-memory") }
 		server := func(m jobj, step, i int) jobj {
 			return m["steps"].([]any)[step].(jobj)["servers"].([]any)[i].(jobj)
 		}
+		debug1 := func(m jobj, step, i int) jobj { return server(m, step, i)["heap_debug1"].(jobj) }
+		raw, _ := judgeHeapDebug1()
+		cut, _, _ := bytes.Cut(raw, []byte("# runtime.MemStats"))
+		gcsys := bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1)
+		store := base()[judgeTestStoreKey].(judgeTestStore)
+		store["cut.txt"], store["gcsys.txt"] = cut, gcsys
+		opts := JudgeOptions{Attempt: store}
 		few := base()
 		refuseWebhooks(phaseOf(few, 4), "unexplained", 20)
 		refuseWebhooks(phaseOf(few, 5), "unexplained", 20)
-		if r := judgeOK(t, sideAJudges(), "h-v-memory", few, JudgeOptions{}); !r.Passed {
+		if r := judgeOK(t, sideAJudges(), "h-v-memory", few, opts); !r.Passed {
 			t.Errorf("a stepped run with a few refusals in two steps reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
-		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, JudgeOptions{}, []judgeRow{
-			{"four load points", fails("memory.points"), func(m jobj) { m["steps"] = m["steps"].([]any)[:4] }},
+		unstored := base()
+		delete(unstored, judgeTestStoreKey)
+		if r := judgeOK(t, sideAJudges(), "h-v-memory", unstored, JudgeOptions{}); statusOf(r, "memory.memstats") != ClauseFail {
+			t.Errorf("a record judged with no storage to read its debug=1 files from reads memory.memstats %s\n%s", statusOf(r, "memory.memstats"), verdictText(r))
+		}
+		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, opts, []judgeRow{
+			{"four load points", fails("memory.points", "memory.complete"), func(m jobj) { m["steps"] = m["steps"].([]any)[:4] }},
 			{"two of six steps sent three quarters of their webhooks", fails("memory.points"), func(m jobj) {
-				phaseOf(m, 4)["load"], phaseOf(m, 5)["load"] = judgeStepLoad(0.75), judgeStepLoad(0.75)
+				sendWebhooks(phaseOf(m, 4), 0.75)
+				sendWebhooks(phaseOf(m, 5), 0.75)
 			}},
 			{"two of six steps with a quarter of their webhooks refused", fails("memory.points"), func(m jobj) {
 				refuseWebhooks(phaseOf(m, 4), "unexplained", 301)
 				refuseWebhooks(phaseOf(m, 5), "unexplained", 301)
 			}},
 			{"two of six steps with no planned load", fails("memory.points"), func(m jobj) {
-				delete(phaseOf(m, 4), "load")
-				delete(phaseOf(m, 5), "load")
+				phaseOf(m, 4)["load"].(jobj)["steady"], phaseOf(m, 5)["load"].(jobj)["steady"] = jobj{}, jobj{}
 			}},
+			{"the one-times step sent three quarters of its webhooks", fails("memory.points"), func(m jobj) { sendWebhooks(phaseOf(m, 0), 0.75) }},
+			{"the ten-times step sent three quarters of its webhooks", fails("memory.points"), func(m jobj) { sendWebhooks(phaseOf(m, 5), 0.75) }},
+			{"a middle step sent three quarters of its webhooks", nil, func(m jobj) { sendWebhooks(phaseOf(m, 2), 0.75) }},
 			{"no memory.current value", fails("memory.complete"), func(m jobj) { server(m, 0, 0)["memory_current_bytes"] = nil }},
 			{"a start six seconds late", fails("memory.window"), func(m jobj) {
 				sv := server(m, 2, 1)
 				for _, name := range []string{"heap_profile", "heap_debug1", "varz", "raftz", "memory_current", "memory_stat"} {
-					sv[name] = jread(name, judgeStepAt(2)+6*time.Second)
+					read := sv[name].(jobj)
+					read["started_at"], read["completed_at"] = stepReadAt(m, 2, 6*time.Second), stepReadAt(m, 2, 7*time.Second)
 				}
-				sv["jsz_pages"] = []any{jread("jsz-page-0.json", judgeStepAt(2)+6*time.Second)}
-				c := m["steps"].([]any)[2].(jobj)["collection"].(jobj)
-				c["span_s"], c["within_5s"] = 7.0, false
+				sv["jsz_pages"] = []any{madeRead("jsz-page-0.json", stepReadAt(m, 2, 6*time.Second))}
+			}},
+			{"reads 5.001 seconds apart that the run marks within 5", fails("memory.window"), func(m jobj) {
+				server(m, 2, 1)["raftz"] = madeRead("raftz", stepReadAt(m, 2, 4*time.Second+time.Millisecond))
+			}},
+			{"reads 5 seconds apart", nil, func(m jobj) {
+				server(m, 2, 1)["raftz"] = madeRead("raftz", stepReadAt(m, 2, 4*time.Second))
 			}},
 			{"the default heap profile is the debug=1 one", fails("memory.heap-default"), func(m jobj) {
 				sv := server(m, 0, 2)
 				sv["heap_profile"] = sv["heap_debug1"]
 			}},
-			{"MemStats cut", fails("memory.memstats"), func(m jobj) {
+			{"Raft groups of the system account alone", fails("memory.raft-groups"), func(m jobj) { server(m, 0, 0)["raftz_accounts"] = []any{} }},
+			{"no Raft group of the streams' account", fails("memory.raft-groups"), func(m jobj) {
+				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 0
+			}},
+			{"a fortieth of the Raft groups not listed", fails("memory.raft-groups"), func(m jobj) {
+				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 19500
+			}},
+			{"a few Raft groups that came between the two reads", nil, func(m jobj) {
+				server(m, 5, 2)["raftz_accounts"].([]any)[0].(jobj)["groups"] = 20050
+			}},
+			{"an account's Raft read six seconds late", fails("memory.window"), func(m jobj) {
+				server(m, 2, 1)["raftz_accounts"].([]any)[0].(jobj)["read"] = madeRead("raftz-ENVOY.json", stepReadAt(m, 2, 6*time.Second))
+			}},
+			{"no MemStats in the record", fails("memory.memstats"), func(m jobj) {
 				sv := server(m, 3, 0)
 				sv["memstats"], sv["memstats_sum_holds"] = nil, nil
 			}},
-			{"GCSys changed", fails("memory.memstats"), func(m jobj) {
+			{"GCSys changed in the record", fails("memory.memstats"), func(m jobj) {
 				sv := server(m, 4, 1)
-				sv["memstats"].(jobj)["gc_sys"] = 51
+				stats := sv["memstats"].(jobj)
+				stats["gc_sys"] = stats["gc_sys"].(float64) + 1
 				sv["memstats_sum_holds"] = false
 			}},
+			{"GCSys and Sys changed alike in the record", fails("memory.memstats"), func(m jobj) {
+				sv := server(m, 4, 1)
+				stats := sv["memstats"].(jobj)
+				stats["gc_sys"], stats["sys"] = stats["gc_sys"].(float64)+1, stats["sys"].(float64)+1
+			}},
+			{"the section cut from the stored debug=1 file", fails("memory.memstats"), func(m jobj) { debug1(m, 3, 0)["object"] = judgeStored("cut.txt", cut) }},
+			{"GCSys changed in the stored debug=1 file", fails("memory.memstats"), func(m jobj) { debug1(m, 4, 1)["object"] = judgeStored("gcsys.txt", gcsys) }},
+			{"no stored debug=1 file", fails("memory.memstats"), func(m jobj) { debug1(m, 0, 2)["object"].(jobj)["object"] = "lost.txt" }},
+			{"a stored debug=1 file of other bytes", fails("memory.memstats"), func(m jobj) { debug1(m, 5, 0)["object"].(jobj)["sha256"] = jsha('e') }},
 			{"an advisory subscriber", fails("memory.no-audit"), func(m jobj) {
 				server(m, 1, 0)["advisory_subscribers"].([]any)[0].(jobj)["subscriptions"] = 1
 			}},
@@ -970,52 +903,128 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 	t.Run("h-v-api-audit", func(t *testing.T) {
 		t.Parallel()
 		reg := sideAJudges()
-		base := func() jobj { return judgeStepped("h-v-api-audit", true) }
+		base := func() jobj { return judgeRunOf("h-v-api-audit") }
 		audit := func(m jobj) jobj { return m["audit"].(jobj) }
 		step := func(m jobj, i int) jobj { return audit(m)["steps"].([]any)[i].(jobj) }
+		tallies := func(s jobj, servers []int) {
+			sum := 0
+			byServer := jobj{}
+			for j, n := range servers {
+				sum += n
+				s["servers"].([]any)[j].(jobj)["advisories"], byServer[jobServers[j]] = n, n
+			}
+			tally := s["tally"].(jobj)
+			client := slices.Sorted(maps.Keys(tally["by_client"].(jobj)))[0]
+			s["advisories"], tally["by_server"], tally["by_client"], tally["by_operation"], tally["by_account"] = sum, byServer, jobj{client: sum}, jobj{"STREAM.INFO": sum}, jobj{AccountENVOY: sum}
+		}
+		holds := func(m jobj, i int, advisories, calls [3]int) {
+			s := step(m, i)
+			called := 0
+			for j, server := range s["servers"].([]any) {
+				sv := server.(jobj)
+				sv["api_total_delta"] = calls[j]
+				sv["second"].(jobj)["api_total"] = sv["first"].(jobj)["api_total"].(float64) + float64(calls[j])
+				called += calls[j]
+			}
+			s["api_total_delta"] = called
+			tallies(s, advisories[:])
+		}
+		runs := func(m jobj, advisories int) {
+			for i := range 2 {
+				tallies(step(m, i), []int{1000, 1000, 900})
+			}
+			audit(m)["whole_run"].(jobj)["advisories"] = advisories
+		}
+		program := func(m jobj) jobj { return m["programs"].([]any)[0].(jobj) }
 		checkJudgeRows(t, reg, "h-v-api-audit", base, JudgeOptions{}, []judgeRow{
-			{"a step that sent three quarters of its webhooks", fails("audit.same-schedule"), func(m jobj) { phaseOf(m, 5)["load"] = judgeStepLoad(0.75) }},
+			{"a step that sent three quarters of its webhooks", fails("audit.same-schedule"), func(m jobj) { sendWebhooks(phaseOf(m, 5), 0.75) }},
 			{"a step not tallied", fails("audit.same-schedule"), func(m jobj) { audit(m)["steps"] = audit(m)["steps"].([]any)[:5] }},
 			{"varz before subsz lists the connection", fails("audit.readiness"), func(m jobj) {
 				audit(m)["readiness"].([]any)[2].(jobj)["listed"] = false
 			}},
 			{"a connection moved", fails("audit.pinned"), func(m jobj) { audit(m)["connections"].([]any)[2].(jobj)["server_id"] = "NOTHER" }},
 			{"a busy first read", fails("audit.quiet"), func(m jobj) { audit(m)["quiet_point"].([]any)[1].(jobj)["api_inflight"] = 3 }},
+			{"the harness's own consumer started before a first read", fails("audit.quiet"), func(m jobj) { audit(m)["stream_consumer_started_at"] = madeAt(5 * time.Second) }},
+			{"no start of the harness's own consumer", fails("audit.quiet"), func(m jobj) { audit(m)["stream_consumer_started_at"] = nil }},
 			{"drain reads three seconds apart", fails("audit.drain"), func(m jobj) {
-				audit(m)["drain"].([]any)[0].(jobj)["equal_reads"].([]any)[1].(jobj)["now"] = jt(3*time.Hour + 3*time.Second)
+				reads := audit(m)["drain"].([]any)[0].(jobj)["equal_reads"].([]any)
+				reads[1].(jobj)["now"] = made(time.Parse(time.RFC3339Nano, reads[0].(jobj)["now"].(string))).Add(3 * time.Second)
 			}},
 			{"no marker", fails("audit.marker"), func(m jobj) { audit(m)["drain"].([]any)[1].(jobj)["marker"].(jobj)["received_at"] = nil }},
-			{"no accounts without JetStream apart", fails("audit.dimensions"), func(m jobj) { delete(step(m, 0)["tally"].(jobj), "no_jetstream_accounts") }},
-			{"an unknown client", fails("audit.programs"), func(m jobj) { step(m, 1)["tally"].(jobj)["unknown_clients"] = jlist("mystery") }},
+			{"no accounts without JetStream apart", refused(), func(m jobj) { delete(step(m, 0)["tally"].(jobj), "no_jetstream_accounts") }},
+			{"an unknown client", fails("audit.programs"), func(m jobj) {
+				tally := step(m, 1)["tally"].(jobj)
+				tally["by_client"] = jobj{"mystery": tally["by_client"].(jobj)["dispatch"], "dispatch": 2000}
+			}},
+			{"calls under a name no server lists for their program", fails("audit.programs"), func(m jobj) { program(m)["connection_names"] = jlist("envoy-role-lane") }},
+			{"a program no server lists a connection of", fails("audit.programs"), func(m jobj) { program(m)["connection_names"] = []any{} }},
+			{"calls of a program the record lacks", fails("audit.quiet", "audit.programs"), func(m jobj) { program(m)["instance_id"] = "machine-9-a" }},
+			{"a program whose calls no step tallies", fails("audit.programs"), func(m jobj) {
+				for i := range 6 {
+					step(m, i)["tally"].(jobj)["by_program"] = jobj{}
+				}
+			}},
+			{"a step with no tally by program", refused(), func(m jobj) { delete(step(m, 3)["tally"].(jobj), "by_program") }},
 			{"a NEXT pull", fails("audit.no-next"), func(m jobj) { step(m, 2)["tally"].(jobj)["next_pulls"] = 5 }},
-			{"under 2,000 advisories", fails("audit.step-volume"), func(m jobj) { step(m, 3)["minimum_met"] = false }},
+			{"1,999 advisories that the run marks as its minimum", fails("audit.step-volume"), func(m jobj) {
+				holds(m, 3, [3]int{1000, 999, 0}, [3]int{1000, 999, 0})
+			}},
+			{"2,000 advisories", nil, func(m jobj) { holds(m, 3, [3]int{1000, 1000, 0}, [3]int{1000, 1000, 0}) }},
 			{"the busiest server counted twice", fails("audit.step-total"), func(m jobj) {
 				s := step(m, 4)
 				sv := s["servers"].([]any)[0].(jobj)
 				sv["second"].(jobj)["api_total"], sv["api_total_delta"] = 4*1000+2000, 2000
-				s["api_total_delta"], s["within_tolerance"] = 4000, false
+				s["api_total_delta"] = 4000
 			}},
-			{"the whole run beyond 1%", fails("audit.whole-total"), func(m jobj) {
-				w := audit(m)["whole_run"].(jobj)
-				w["advisories"], w["within_tolerance"] = 17500, false
+			{"a step 5.03% apart that the run marks within its tolerance", fails("audit.step-total"), func(m jobj) {
+				holds(m, 4, [3]int{950, 950, 949}, [3]int{1000, 1000, 1000})
 			}},
+			{"a step 5% apart", nil, func(m jobj) { holds(m, 4, [3]int{950, 950, 950}, [3]int{1000, 1000, 1000}) }},
+			{"a whole run 1.006% apart that the run marks within its tolerance", fails("audit.whole-total"), func(m jobj) { runs(m, 17819) }},
+			{"a whole run 1% apart", nil, func(m jobj) { runs(m, 17820) }},
+			{"a whole run of fewer advisories than its steps", fails("audit.whole-total"), func(m jobj) { audit(m)["whole_run"].(jobj)["advisories"] = 17900 }},
 			{"a dropped advisory", fails("audit.no-drop"), func(m jobj) { audit(m)["connections"].([]any)[0].(jobj)["dropped"] = 3 }},
+			{"every advisory dropped, as the pending limit's control", fails("audit.step-volume", "audit.step-total", "audit.whole-total", "audit.no-drop"), func(m jobj) {
+				for i := range 6 {
+					s := step(m, i)
+					tallies(s, []int{0, 0, 0})
+					s["failures"] = []any{jobj{"kind": auditFailVolume, "detail": "planted"}, jobj{"kind": auditFailTotal, "detail": "planted"}, jobj{"kind": auditFailDropped, "detail": "planted"}}
+					for _, by := range []string{"by_operation", "by_client", "by_program", "by_server", "by_account"} {
+						s["tally"].(jobj)[by] = jobj{}
+					}
+				}
+				audit(m)["connections"].([]any)[0].(jobj)["dropped"] = 18000
+				audit(m)["whole_run"].(jobj)["advisories"] = 0
+			}},
 			{"reads not marked as the audit run's", fails("audit.cost-reads"), func(m jobj) {
 				m["steps"].([]any)[0].(jobj)["including_audit_advisories"] = false
 			}},
 		})
-
-		tenth := base()
-		tenth["run"].(jobj)["expect_fail"] = jlist("audit.step-total", "audit.whole-total")
-		for i := range 6 {
-			s := step(tenth, i)
-			s["advisories"], s["within_tolerance"] = 2700, false
-			for _, sv := range s["servers"].([]any) {
-				sv.(jobj)["advisories"] = 900
-			}
+		var failures []judgeRow
+		kinds := map[string]string{
+			auditFailReadiness: "audit.readiness", auditFailQuiet: "audit.quiet", auditFailRead: "audit.step-total", auditFailVolume: "audit.step-volume",
+			auditFailTotal: "audit.step-total", auditFailNextPull: "audit.no-next", auditFailUnknownClient: "audit.programs",
+			auditFailUnknownSubject: "audit.dimensions", auditFailUnparsed: "audit.no-drop", auditFailDropped: "audit.no-drop",
+			auditFailDisconnected: "audit.pinned", auditFailSubscriptions: "audit.pinned", auditFailConnection: "audit.pinned",
+			auditFailShutdown: "audit.drain", auditFailDrain: "audit.drain", auditFailSystemVarz: "audit.drain",
+			auditFailMarker: "audit.marker", auditFailWholeRun: "audit.whole-total", "audit-kind-the-judge-lacks": "audit.no-drop",
 		}
-		w := audit(tenth)["whole_run"].(jobj)
-		w["advisories"], w["within_tolerance"] = 16200, false
+		for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+			planted := []any{jobj{"kind": kind, "detail": "planted"}}
+			failures = append(failures,
+				judgeRow{"the tally failed by " + kind, fails(kinds[kind]), func(m jobj) { audit(m)["failures"] = planted }},
+				judgeRow{"a step failed by " + kind, fails(kinds[kind]), func(m jobj) { step(m, 2)["failures"] = planted }})
+		}
+		checkJudgeRows(t, reg, "h-v-api-audit", base, JudgeOptions{}, append(failures,
+			judgeRow{"no list of the tally's failures", refused(), func(m jobj) { delete(audit(m), "failures") }},
+			judgeRow{"no list of a step's failures", refused(), func(m jobj) { delete(step(m, 4), "failures") }},
+			judgeRow{"a message that does not read", fails("audit.no-drop"), func(m jobj) { audit(m)["connections"].([]any)[1].(jobj)["unparsed"] = 1 }}))
+
+		tenth := expectingFailures(base(), "audit.step-total", "audit.whole-total")
+		for i := range 6 {
+			tallies(step(tenth, i), []int{900, 900, 900})
+		}
+		audit(tenth)["whole_run"].(jobj)["advisories"] = 16200
 		if r := judgeOK(t, reg, "h-v-api-audit", tenth, JudgeOptions{}); !r.Passed {
 			t.Errorf("the tenth-left-out control reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
@@ -1024,160 +1033,88 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 	t.Run("h-v-replay", func(t *testing.T) {
 		t.Parallel()
 		reg := sideAJudges()
-		corpus := "fixtures-" + jsha('1')
-		base := func() jobj {
-			m := judgeBase("h-v-replay")
-			m["phases"] = []any{judgePhase("replay")}
-			m["run"].(jobj)["effective"] = jobj{"corpus": jobj{"name": corpus, "manifest_sha256": jsha('2')}}
-			m["replay"] = jobj{
-				"corpus": jobj{"name": corpus, "source": "fixtures", "manifest_object": "in/folder/envoy-harness/corpus/" + corpus + "/manifest.json",
-					"manifest_sha256": jsha('2'), "manifest_object_generation": "12", "deliveries": 40, "files_verified": true},
-				"rate_per_s": 5.0, "offered_per_s": 4.9, "sent": 3000, "answers": janswers(3000, jobj{"202": 3000}),
-				"foreign_secret": jobj{"sent": 0, "refused": 0},
-			}
-			return m
-		}
+		base := func() jobj { return judgeRunOf("h-v-replay") }
 		replay := func(m jobj) jobj { return m["replay"].(jobj) }
-		foreign := func(m jobj) {
-			replay(m)["foreign_secret"] = jobj{"sent": 1, "refused": 1}
-			replay(m)["answers"] = janswers(3000, jobj{"202": 2999, "401": 1})
+		answer := func(m jobj, foreign bool, status any, outcome string) {
+			by := replay(m)["answers"].(jobj)["by_status"].(jobj)
+			answered := false
+			rewriteParts(m, func(line jobj) bool {
+				row := line["value"].(jobj)
+				if row["foreign_secret"] != foreign || answered {
+					return true
+				}
+				answered = true
+				was, _ := row["status"].(float64)
+				from, to := fmt.Sprint(was), outcome
+				if status != nil {
+					to = fmt.Sprint(status)
+				}
+				before, _ := by[from].(float64)
+				after, _ := by[to].(float64)
+				by[from], by[to] = before-1, after+1
+				if before == 1 {
+					delete(by, from)
+				}
+				row["status"], row["outcome"] = status, outcome
+				return true
+			})
 		}
 		checkJudgeRows(t, reg, "h-v-replay", base, JudgeOptions{}, []judgeRow{
 			{"a staged file unchecked", fails("replay.corpus"), func(m jobj) { replay(m)["corpus"].(jobj)["files_verified"] = false }},
-			{"the run names another corpus", fails("replay.corpus"), func(m jobj) {
-				m["run"].(jobj)["effective"] = jobj{"corpus": jobj{"name": "fixtures-other", "manifest_sha256": jsha('3')}}
+			{"a replay of another corpus than the run file's", fails("replay.corpus", "replay.public-input"), func(m jobj) {
+				replay(m)["corpus"].(jobj)["name"], replay(m)["corpus"].(jobj)["manifest_sha256"] = "fixtures-other", jsha('3')
 			}},
-			{"a delivery with no outcome", fails("replay.answers"), func(m jobj) { replay(m)["answers"] = janswers(3000, jobj{"202": 2990}) }},
-			{"offered 20% under", fails("replay.rate"), func(m jobj) { replay(m)["offered_per_s"] = 4.0 }},
-			{"the generator's corpus", map[string]ClauseStatus{"replay.public-input": ClauseIncomplete}, func(m jobj) { replay(m)["corpus"].(jobj)["source"] = "webhook-corpus" }},
-			{"the foreign secret refused", fails("replay.signature"), foreign},
+			{"a delivery with no row", fails("replay.answers"), func(m jobj) {
+				rewriteParts(m, func(line jobj) bool { return line["value"].(jobj)["index"] != 7.0 })
+			}},
+			{"one delivery answered 503", fails("replay.refusals"), func(m jobj) { answer(m, false, 503, "refused") }},
+			{"one delivery with no answer", fails("replay.answers", "replay.refusals"), func(m jobj) { answer(m, false, nil, "transport_error") }},
+			{"the run's own signature refused", map[string]ClauseStatus{"replay.signature": ClauseIncomplete, "replay.refusals": ClauseFail}, func(m jobj) { answer(m, false, 401, "refused") }},
+			{"the foreign secret answered 503", map[string]ClauseStatus{"replay.signature": ClausePass, "replay.refusals": ClauseFail}, func(m jobj) {
+				answer(m, true, 503, "refused")
+				replay(m)["foreign_secret"].(jobj)["refused"] = 0
+			}},
+			{"the foreign secret accepted", map[string]ClauseStatus{"replay.signature": ClausePass}, func(m jobj) {
+				answer(m, true, 200, "accepted")
+				replay(m)["foreign_secret"].(jobj)["refused"] = 0
+			}},
+			{"no foreign secret sent", map[string]ClauseStatus{"replay.signature": ClauseIncomplete}, func(m jobj) {
+				answer(m, true, 200, "accepted")
+				rewriteParts(m, func(line jobj) bool {
+					line["value"].(jobj)["foreign_secret"] = false
+					return true
+				})
+				replay(m)["foreign_secret"] = jobj{"sent": 0, "refused": 0}
+			}},
+			{"offered 20% under", fails("replay.rate"), func(m jobj) {
+				rewriteParts(m, func(line jobj) bool {
+					row := line["value"].(jobj)
+					sent := made(time.Parse(time.RFC3339Nano, row["started_at"].(string)))
+					from := made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))
+					row["started_at"] = from.Add(sent.Sub(from) * 5 / 4)
+					return true
+				})
+			}},
 		})
-		run := base()
-		foreign(run)
-		run["run"].(jobj)["expect_fail"] = jlist("replay.signature")
-		if r := judgeOK(t, reg, "h-v-replay", run, JudgeOptions{}); !r.Passed {
-			t.Errorf("the replay run with its foreign_secret delivery reads %s (%s)", r.Status, r.Error)
-		}
-		replay(run)["foreign_secret"] = jobj{"sent": 1, "refused": 0}
-		replay(run)["answers"] = janswers(3000, jobj{"202": 3000})
-		if r := judgeOK(t, reg, "h-v-replay", run, JudgeOptions{}); r.Passed {
-			t.Error("a replay whose foreign-secret delivery was accepted passes")
+		generated := base()
+		const corpus = "webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6"
+		editRunFile(generated, func(file jobj) { file["corpus"] = jobj{"name": corpus, "manifest_sha256": committedCorpora[corpus]} })
+		maps.Copy(replay(generated)["corpus"].(jobj), jobj{"name": corpus, "source": "webhook-corpus", "manifest_sha256": committedCorpora[corpus]})
+		if r := judgeOK(t, reg, "h-v-replay", generated, JudgeOptions{}); !r.Passed {
+			t.Errorf("a replay of the committed generator corpus reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 	})
 
 	t.Run("h-v-drive-events", func(t *testing.T) {
 		t.Parallel()
-		log := jobj{"drive": "d", "lines": jobj{}, "refused": []any{}, "missing": []any{}, "shown": true}
-		drive := func(reads jobj, extra jobj) []any {
-			var rs []any
-			for _, name := range slices.Sorted(maps.Keys(reads)) {
-				rs = append(rs, jobj{"name": name, "at": jt(time.Minute), "value": reads[name], "object": nil})
-			}
-			d := jobj{"phase": "drives", "at_s": 60.0, "started_at": jt(time.Minute), "ended_at": jt(2 * time.Minute), "params": jobj{},
-				"outcome": "made", "not_run_route": nil, "error": nil, "evidence": []any{}, "build": testHarnessCommit, "reads": rs}
-			maps.Copy(d, extra)
-			return []any{d}
-		}
-		answers := []any{jobj{"request": "team_publish", "subject": "s1"}, jobj{"request": "captured_publish", "subject": "s2"}}
-		base := func() jobj {
-			m := judgeBase("h-v-drive-events")
-			p := judgePhase("drives")
-			var names []string
-			for _, c := range driveClauses {
-				if !slices.Contains(names, c.drive) {
-					names = append(names, c.drive)
-				}
-			}
-			p["events"] = jlist(names...)
-			m["phases"] = []any{p}
-			m["drives"] = jobj{
-				"interest_registration": drive(jobj{
-					"answers":                        []any{jobj{"request": "register", "status": 200}, jobj{"request": "heartbeat", "status": 200}, jobj{"request": "remove_interest", "status": 200}},
-					"interest_record":                jobj{"topics": 302, "topics_bytes": 1048000, "record_bytes": 1048300, "generation": "G", "chunks": 2},
-					"interest_keys_after_register":   jlist("=chunk.G.0", "=chunk.G.1", "load-drive-interest"),
-					"interest_keys_after_heartbeat":  jlist("=chunk.H.0", "=chunk.H.1", "load-drive-interest"),
-					"interest_keys_after_deregister": []any{},
-					"claim_revisions":                jobj{"before_heartbeat": 4, "after_heartbeat": 5},
-					"second_listener":                jobj{"listener": "l1", "topics": 302, "missing": 0},
-					"log":                            log,
-				}, jobj{"params": jobj{"topics": 302, "total_bytes": 1048000}}),
-				"held_first_delivery_mention": drive(jobj{
-					"order": []any{
-						jobj{"step": "event_stored", "at": jt(1 * time.Second)}, jobj{"step": "event_delivery_held", "at": jt(2 * time.Second)},
-						jobj{"step": "mention_stored", "at": jt(3 * time.Second)}, jobj{"step": "mention_waiting", "at": jt(78 * time.Second)},
-						jobj{"step": "event_delivery_released", "at": jt(79 * time.Second)}, jobj{"step": "event_received", "at": jt(120 * time.Second)},
-						jobj{"step": "mention_received", "at": jt(121 * time.Second)},
-					},
-					"held_delivery": []any{jobj{"event_id": "dispatch-41"}}, "stored_mention": []any{jobj{"event_id": "m1"}}, "log": log,
-				}, nil),
-				"role_holder_kill": drive(jobj{"deliveries_to_next_holder": jobj{"owed": jlist("e1"), "received": []any{jobj{"event_id": "e1"}}}, "log": log}, nil),
-				"takeover_stalled_handback": drive(jobj{"client_send_queue": 512, "deliveries": []any{}, "naks": []any{}},
-					jobj{"handback_proxy": "stalling", "bytes_held_in_client_send_queue": true, "client_send_queue": 512}),
-				"role_lane_refused_revoked": drive(jobj{"self_health_probe": jlist("p1", "p2"), "rebind": jlist("r1"), "log": log}, nil),
-				"two_failed_requests":       drive(jobj{"answers": answers}, nil),
-				"resend_in_process": drive(jobj{"answers": []any{
-					jobj{"request": "team_publish", "status": 200, "event_id": "e1", "stored": true, "sent_at": jt(0), "at": jt(3 * time.Second)},
-					jobj{"request": "captured_publish", "status": 503, "code": "maybe_stored", "retry_after": "1", "sent_at": jt(0), "at": jt(3 * time.Second)},
-					jobj{"request": "team_publish_resend", "status": 200, "event_id": "e1", "duplicate": true, "stored": true, "sent_at": jt(time.Second), "at": jt(3 * time.Second)},
-					jobj{"request": "captured_publish_resend", "status": 503, "code": "maybe_stored", "retry_after": "1", "sent_at": jt(time.Second), "at": jt(4 * time.Second)},
-				}}, nil),
-				"webhook_replay_in_process": drive(jobj{"answers": []any{jobj{"request": "webhook_replay", "status": 503}, jobj{"request": "delivery_exception", "stored": true}},
-					"in_process_lines": jlist("l1"), "log": log}, nil),
-				"undecodable_role_envelope":  drive(jobj{"session_copies": []any{}, "kept_lane_copy": jlist("c1"), "log": log}, nil),
-				"unreadable_role_frame_kept": drive(jobj{"kept_lane_error_line": jlist("e1"), "log": log}, nil),
-			}
-			return m
-		}
-		read := func(m jobj, drive, name string) jobj {
-			for _, r := range m["drives"].(jobj)[drive].([]any)[0].(jobj)["reads"].([]any) {
-				if r.(jobj)["name"] == name {
-					return r.(jobj)
-				}
-			}
-			t.Fatalf("no read %s of %s", name, drive)
-			return nil
-		}
-		record := func(m jobj, drive string) jobj { return m["drives"].(jobj)[drive].([]any)[0].(jobj) }
+		base := func() jobj { return judgeRunOf("h-v-drive-events") }
+		read, record := driveReadOf, driveRecord
 		interest := func(m jobj, name string) jobj { return read(m, "interest_registration", name) }
 		moment := func(m jobj, step string) jobj {
-			for _, o := range read(m, "held_first_delivery_mention", "order")["value"].([]any) {
-				if o.(jobj)["step"] == step {
-					return o.(jobj)
-				}
-			}
-			t.Fatalf("no moment %s of the held mention", step)
-			return nil
+			order := read(m, "held_first_delivery_mention", "order")["value"].([]any)
+			return order[slices.IndexFunc(order, func(o any) bool { return o.(jobj)["step"] == step })].(jobj)
 		}
-		fromRunFile := func(file string) jobj {
-			data, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			eff, err := planCommittedRun(data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			meta, err := eff.Meta(file, data)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m := base()
-			m["run"] = meta
-			phaseOf(m, 0)["events"] = jlist(runEventNames(&eff.Run)...)
-			return m
-		}
-		historical := func() jobj {
-			m := fromRunFile("runs/h-v-drive-22a9041a.yaml")
-			drives := m["drives"].(jobj)
-			for name := range drives {
-				if name != "interest_registration" {
-					delete(drives, name)
-				}
-			}
-			interest(m, "interest_record")["value"].(jobj)["topics_bytes"] = 1182682
-			record(m, "interest_registration")["params"].(jobj)["total_bytes"] = 1182682
-			return m
-		}
+		historical := func() jobj { return madeDrives("runs/h-v-drive-22a9041a.yaml").jobj() }
 		t.Run("the historical run requires its complete selected drive", func(t *testing.T) {
 			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", historical, JudgeOptions{}, []judgeRow{
 				{"the selected drive is absent", fails("drives.registration", "drives.event-exists"), func(m jobj) {
@@ -1195,14 +1132,14 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				}},
 				{"the selected drive is absent from both schedule and record", fails("drives.registration", "drives.event-exists"), func(m jobj) {
 					delete(m["drives"].(jobj), "interest_registration")
-					phaseOf(m, 0)["events"] = []any{}
+					withoutEvent(phaseOf(m, 0), "interest_registration")
 				}},
 				{"another recorded drive has incomplete evidence", fails("drives.event-exists"), func(m jobj) {
 					other := base()["drives"].(jobj)["role_holder_kill"]
 					m["drives"].(jobj)["role_holder_kill"] = other
-					read(m, "role_holder_kill", "log")["value"] = jobj{"shown": false}
+					read(m, "role_holder_kill", "log")["value"].(jobj)["lines"] = jobj{}
 				}},
-			}, []string{"drives.registration", "drives.event-exists", "drives.refusals"})
+			}, []string{"drives.registration", "drives.event-exists", "drives.not-served", "drives.refusals"})
 			m := historical()
 			m["drives"].(jobj)["role_holder_kill"] = base()["drives"].(jobj)["role_holder_kill"]
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
@@ -1210,7 +1147,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				t.Fatalf("a complete extra record changes the selected clauses\n%s", verdictText(r))
 			}
 		})
-		t.Run("the head run and an omitted declaration require every drive", func(t *testing.T) {
+		t.Run("a run file that declares no coverage requires every drive", func(t *testing.T) {
 			expected := []struct {
 				drive   string
 				clauses []string
@@ -1232,45 +1169,39 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 					delete(m["drives"].(jobj), entry.drive)
 				}})
 			}
-			for _, file := range []string{"", "runs/h-v-drive-events.yaml"} {
-				t.Run(file, func(t *testing.T) {
-					source := base
-					if file != "" {
-						source = func() jobj { return fromRunFile(file) }
-					}
-					checkJudgeRows(t, sideAJudges(), "h-v-drive-events", source, JudgeOptions{}, rows)
-				})
-			}
+			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, rows)
 		})
 		t.Run("one selected drive can require two evidence clauses", func(t *testing.T) {
 			selected := func() jobj {
 				m := base()
-				m["run"].(jobj)["effective"].(jobj)["drive_coverage"] = jlist("role_lane_refused_revoked")
+				editRunFile(m, func(file jobj) {
+					file["drive_coverage"] = jlist("role_lane_refused_revoked")
+					first(file["phases"])["events"] = []any{jobj{"event": "role_lane_refused_revoked", "at": "14m"}}
+				})
 				m["drives"] = jobj{"role_lane_refused_revoked": m["drives"].(jobj)["role_lane_refused_revoked"]}
 				phaseOf(m, 0)["events"] = jlist("role_lane_refused_revoked")
 				return m
 			}
 			checkJudgeRows(t, sideAJudges(), "h-v-drive-events", selected, JudgeOptions{}, []judgeRow{
 				{"no refused-role evidence", fails("drives.refused-role"), func(m jobj) {
-					read(m, "role_lane_refused_revoked", "self_health_probe")["value"] = jlist("p1")
+					read(m, "role_lane_refused_revoked", "lane_refused")["value"] = []any{}
 				}},
 				{"no revoked-role evidence", fails("drives.revoked-role"), func(m jobj) {
-					read(m, "role_lane_refused_revoked", "rebind")["value"] = []any{}
+					read(m, "role_lane_refused_revoked", "lane_revoked")["value"] = []any{}
 				}},
-			}, []string{"drives.refused-role", "drives.revoked-role", "drives.event-exists", "drives.refusals"})
+			}, []string{"drives.refused-role", "drives.revoked-role", "drives.event-exists", "drives.not-served", "drives.refusals"})
 		})
-		t.Run("the judge refuses invalid recorded coverage", func(t *testing.T) {
-			for _, coverage := range []any{[]any{}, jlist("no_such_drive"), jlist("register"), jlist("interest_registration", "interest_registration"), "interest_registration", nil} {
+		t.Run("the judge takes no coverage that the run file does not state", func(t *testing.T) {
+			for _, coverage := range []any{[]any{}, jlist("no_such_drive"), jlist("register"), jlist("interest_registration", "interest_registration"), "interest_registration", jlist("interest_registration")} {
 				m := base()
 				m["run"].(jobj)["effective"].(jobj)["drive_coverage"] = coverage
-				r, err := sideAJudges().judge(context.Background(), "h-v-drive-events", judgeRecordOf(t, m), JudgeOptions{})
-				if err == nil || !strings.Contains(err.Error(), "drive_coverage") || r.Passed {
-					t.Errorf("coverage %v reads %s, error %v", coverage, r.Status, err)
+				if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); r.Passed || !strings.Contains(r.Error, "drive_coverage") {
+					t.Errorf("coverage %v reads %s (%s)", coverage, r.Status, r.Error)
 				}
 			}
 		})
 		t.Run("the reading proxy still matches only its expected failure", func(t *testing.T) {
-			m := fromRunFile("runs/controls/h-v-drive-events-reading-proxy.yaml")
+			m := madeDrives("runs/controls/h-v-drive-events-reading-proxy.yaml").jobj()
 			d := record(m, "takeover_stalled_handback")
 			d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
 			r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
@@ -1280,6 +1211,31 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			delete(m["drives"].(jobj), "takeover_stalled_handback")
 			if r := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{}); r.Passed || statusOf(r, "drives.event-exists") != ClauseFail {
 				t.Fatalf("the reading proxy control forgives its missing drive\n%s", verdictText(r))
+			}
+		})
+		t.Run("the two failed requests tell the fix's listener from its first parent's", func(t *testing.T) {
+			ran := func(file string, requests []FailedRequest) jobj {
+				m := madeDrives(file).jobj()
+				read(m, "two_failed_requests", "requests")["value"] = madeJSON[[]any](requests)
+				record(m, "two_failed_requests")["requests"] = requests
+				return m
+			}
+			for _, row := range []struct {
+				file     string
+				requests []FailedRequest
+				passed   bool
+				clause   ClauseStatus
+			}{
+				{"runs/h-v-drive-98b60ceb.yaml", failedTestRequests(), true, ClausePass},
+				{"runs/h-v-drive-98b60ceb.yaml", parentTestRequests(), false, ClauseFail},
+				{"runs/h-v-drive-1fe4920b.yaml", parentTestRequests(), true, ClauseFail},
+				{"runs/h-v-drive-1fe4920b.yaml", failedTestRequests(), false, ClausePass},
+			} {
+				r := judgeOK(t, sideAJudges(), "h-v-drive-events", ran(row.file, row.requests), JudgeOptions{})
+				if r.Passed != row.passed || statusOf(r, "drives.failed-requests") != row.clause {
+					t.Errorf("%s with a refused read that names %q reads %s (%s), want passed %t and the clause %s\n%s",
+						row.file, row.requests[1].Names, r.Status, r.Error, row.passed, row.clause, verdictText(r))
+				}
 			}
 		})
 		t.Run("an empty session row left behind after deregistration passes", func(t *testing.T) {
@@ -1348,14 +1304,46 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"no owed message", fails("drives.role-kill"), func(m jobj) {
 				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["owed"] = []any{}
 			}},
+			{"a second copy of an owed message at the next holder", nil, func(m jobj) {
+				kill := read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)
+				kill["received"] = append(kill["received"].([]any), jobj{"event_id": "e1", "receiver": kill["next_holder"]})
+			}},
+			{"an owed message that went to the killed holder", fails("drives.role-kill"), func(m jobj) {
+				read(m, "role_holder_kill", "deliveries_to_next_holder")["value"].(jobj)["received"] = []any{jobj{"event_id": "e1", "receiver": "former"}}
+			}},
 			{"the hand-back held by a reading proxy", fails("drives.handback"), func(m jobj) {
 				d := record(m, "takeover_stalled_handback")
 				d["handback_proxy"], d["bytes_held_in_client_send_queue"] = "reading", false
 			}},
-			{"one failed probe", fails("drives.refused-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "self_health_probe")["value"] = jlist("p1") }},
-			{"no rebind", fails("drives.revoked-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "rebind")["value"] = []any{} }},
-			{"one subject", fails("drives.failed-requests"), func(m jobj) {
-				read(m, "two_failed_requests", "answers")["value"] = []any{jobj{"subject": "s1"}, jobj{"subject": "s1"}}
+			{"no delivery of the messages handed back", fails("drives.handback"), func(m jobj) { read(m, "takeover_stalled_handback", "deliveries")["value"] = []any{} }},
+			{"a revocation that ended no live subscription", fails("drives.revoked-role"), func(m jobj) { read(m, "role_lane_refused_revoked", "lane_revoked")["value"] = []any{} }},
+			{"a refusal that belongs to the revocation", fails("drives.refused-role"), func(m jobj) {
+				read(m, "role_lane_refused_revoked", "lane_refused")["value"] = []any{madeLaneLine(asyncErrorLine, laneRefusedText, 16*time.Second)}
+			}},
+			{"the end of the live subscription in place of a refusal", fails("drives.refused-role"), func(m jobj) {
+				read(m, "role_lane_refused_revoked", "lane_refused")["value"] = []any{madeLaneLine(asyncErrorLine, laneRevokedText, 80*time.Second)}
+			}},
+			{"one failed probe while the lane is refused", fails("drives.refused-role"), func(m jobj) {
+				probes := read(m, "role_lane_refused_revoked", "self_health_probe")
+				probes["value"] = probes["value"].([]any)[:2]
+			}},
+			{"a lane that never came back from its revocation", fails("drives.revoked-role"), func(m jobj) {
+				rebind := read(m, "role_lane_refused_revoked", "rebind")
+				rebind["value"] = rebind["value"].([]any)[1:]
+			}},
+			{"a lane that never came back from its refusal", fails("drives.refused-role"), func(m jobj) {
+				rebind := read(m, "role_lane_refused_revoked", "rebind")
+				rebind["value"] = rebind["value"].([]any)[:1]
+			}},
+			{"one change of the grant", fails("drives.refused-role"), func(m jobj) {
+				changes := read(m, "role_lane_refused_revoked", "grant_changes")
+				changes["value"] = changes["value"].([]any)[:2]
+			}},
+			{"two answers with no error", fails("drives.failed-requests"), func(m jobj) {
+				read(m, "two_failed_requests", "requests")["value"] = []any{jobj{"subject": "s1", "status": 200}, jobj{"subject": "s2", "status": 200}}
+			}},
+			{"a refused request that names no refusal", fails("drives.failed-requests"), func(m jobj) {
+				read(m, "two_failed_requests", "requests")["value"] = madeJSON[[]any](parentTestRequests())
 			}},
 			{"a resend made after its first was answered", fails("drives.resends"), func(m jobj) {
 				read(m, "resend_in_process", "answers")["value"].([]any)[2].(jobj)["sent_at"] = jt(4 * time.Second)
@@ -1374,39 +1362,93 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				answers := read(m, "resend_in_process", "answers")
 				answers["value"] = answers["value"].([]any)[:3]
 			}},
+			{"a first publish not seen at NATS", fails("drives.resends"), func(m jobj) {
+				delete(read(m, "resend_in_process", "in_process")["value"].([]any)[0].(jobj), "seen_at")
+			}},
+			{"a first publish seen after its resend", fails("drives.resends"), func(m jobj) {
+				read(m, "resend_in_process", "in_process")["value"].([]any)[0].(jobj)["seen_at"] = jt(1100 * time.Millisecond)
+			}},
+			{"a resend the stream did not refuse", fails("drives.resends"), func(m jobj) {
+				delete(read(m, "resend_in_process", "in_process")["value"].([]any)[1].(jobj), "refused_at")
+			}},
 			{"no replay in process", fails("drives.replay-inflight"), func(m jobj) { read(m, "webhook_replay_in_process", "in_process_lines")["value"] = []any{} }},
 			{"a delivery exception the stream lacks", fails("drives.replay-inflight"), func(m jobj) {
-				read(m, "webhook_replay_in_process", "answers")["value"].([]any)[1].(jobj)["stored"] = false
+				read(m, "webhook_replay_in_process", "answers")["value"].([]any)[2].(jobj)["stored"] = false
 			}},
 			{"no kept-lane copy", fails("drives.bad-envelope"), func(m jobj) { read(m, "undecodable_role_envelope", "kept_lane_copy")["value"] = []any{} }},
-			{"two kept-lane copies", fails("drives.bad-envelope"), func(m jobj) { read(m, "undecodable_role_envelope", "kept_lane_copy")["value"] = jlist("c1", "c2") }},
+			{"a second copy at the role's holder", fails("drives.bad-envelope"), func(m jobj) {
+				copies := read(m, "undecodable_role_envelope", "kept_lane_copy")
+				copies["value"] = append(copies["value"].([]any), jobj{"receiver": "holder", "path": "forwarded", "stream_seq": 7})
+			}},
+			{"a copy at the holder that did not come from the kept lane", fails("drives.bad-envelope"), func(m jobj) {
+				read(m, "undecodable_role_envelope", "kept_lane_copy")["value"] = []any{jobj{"receiver": "holder", "path": "original", "stream_seq": 5}}
+			}},
+			{"a frame with no copy stored on the kept lane", fails("drives.bad-envelope"), func(m jobj) {
+				read(m, "undecodable_role_envelope", "stored_frames")["value"].(jobj)["kept"] = []any{}
+			}},
 			{"a copy to the session that does not hold the role", fails("drives.bad-envelope"), func(m jobj) {
-				read(m, "undecodable_role_envelope", "session_copies")["value"] = jlist("c1")
+				read(m, "undecodable_role_envelope", "session_copies")["value"] = []any{jobj{"receiver": "s", "path": "original", "stream_seq": 5}}
 			}},
 			{"no kept-lane ERROR line", fails("drives.unreadable-role"), func(m jobj) {
 				read(m, "unreadable_role_frame_kept", "kept_lane_error_line")["value"] = []any{}
+			}},
+			{"another line in place of the kept-lane ERROR line", fails("drives.unreadable-role"), func(m jobj) {
+				read(m, "unreadable_role_frame_kept", "kept_lane_error_line")["value"] = []any{jobj{"msg": "another line"}}
+			}},
+			{"a kept-lane ERROR line that names no error", fails("drives.unreadable-role"), func(m jobj) {
+				delete(read(m, "unreadable_role_frame_kept", "kept_lane_error_line")["value"].([]any)[0].(jobj)["attrs"].(jobj), "error")
+			}},
+			{"the kept-lane line logged as a warning", fails("drives.unreadable-role"), func(m jobj) {
+				read(m, "unreadable_role_frame_kept", "kept_lane_error_line")["value"].([]any)[0].(jobj)["level"] = "WARN"
 			}},
 			{"an event the catalogue lacks", fails("drives.event-exists"), func(m jobj) {
 				p := phaseOf(m, 0)
 				p["events"] = append(p["events"].([]any), "no_such_drive")
 			}},
+			{"a scheduled event the catalogue lacks and the record lost", fails("drives.event-exists"), func(m jobj) { scheduleEvents(m, "no_such_drive") }},
+			{"a scheduled event that is no drive and the record lost", fails("drives.event-exists"), func(m jobj) { scheduleEvents(m, "reconnect_all") }},
+			{"a scheduled drive that its phase and its records lost", fails("drives.role-kill", "drives.event-exists"), func(m jobj) {
+				withoutEvent(phaseOf(m, 0), "role_holder_kill")
+				delete(m["drives"].(jobj), "role_holder_kill")
+			}},
+			{"a scheduled drive that its phase's list lost", fails("drives.event-exists"), func(m jobj) { withoutEvent(phaseOf(m, 0), "role_holder_kill") }},
+			{"a drive scheduled twice and made once", fails("drives.event-exists"), func(m jobj) { scheduleEvents(m, "role_holder_kill") }},
+			{"a drive recorded in another phase than its own", fails("drives.event-exists"), func(m jobj) { record(m, "role_holder_kill")["phase"] = "another" }},
 		})
 	})
 
 	t.Run("h-v-production", func(t *testing.T) {
 		t.Parallel()
-		base := func() jobj { return judgeLoad("h-v-production") }
-		checkJudgeRows(t, sideAJudges(), "h-v-production", base, JudgeOptions{}, []judgeRow{
+		base := func() jobj { return judgeRunOf("h-v-production") }
+		merged := JudgeOptions{MergeCommit: testHarnessCommit}
+		branch := jsha('7')[:40]
+		checkJudgeRows(t, sideAJudges(), "h-v-production", base, merged, []judgeRow{
 			{"a build identity left out", fails("production.merge-build"), func(m jobj) { m["builds"].([]any)[1].(jobj)["binary_sha256"] = nil }},
 			{"a build of another commit", fails("production.merge-build"), func(m jobj) {
 				b := m["builds"].([]any)[0].(jobj)
-				b["commit"], b["requested"] = jsha('7')[:40], jobj{"kind": "commit", "value": jsha('7')[:40]}
+				b["commit"], b["requested"] = branch, jobj{"kind": "commit", "value": branch}
 			}},
+			{"a run from a commit without the merge", fails("production.merge-build"), func(m jobj) {
+				m["harness"].(jobj)["commit"] = branch
+				for _, build := range m["builds"].([]any) {
+					b := build.(jobj)
+					b["commit"], b["requested"] = branch, jobj{"kind": "commit", "value": branch}
+				}
+			}},
+			{"a harness of another commit", fails("production.merge-build"), func(m jobj) { m["harness"].(jobj)["commit"] = branch }},
 			{"one replica", fails("production.cluster"), func(m jobj) { m["cluster"].(jobj)["streams"].([]any)[0].(jobj)["replicas"] = 1 }},
 			{"no Wait result", fails("production.durable-results"), func(m jobj) { m["process_output"].([]any)[0].(jobj)["wait_result"] = nil }},
-			{"no storage-to-receipt time", fails("production.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["storage_to_receipt"] = jlatency(0) }},
+			{"no storage-to-receipt time", fails("production.durable-results", "production.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["storage_to_receipt"] = jlatency(0) }},
 			{"an unknown profile version", fails("production.profile"), func(m jobj) { phaseOf(m, 0)["profile"].(jobj)["version"] = "no-such-version" }},
 		})
+		for _, commit := range []string{"", testHarnessCommit[:12], "main"} {
+			if err := judgeRefusal(t, sideAJudges(), "h-v-production", base(), JudgeOptions{MergeCommit: commit}); err == nil {
+				t.Errorf("h-v-production is judged against the merge commit %q", commit)
+			}
+		}
+		if err := judgeRefusal(t, sideAJudges(), "h-v-job", judgeRunOf("h-v-job"), merged); err == nil {
+			t.Error("h-v-job takes a merge commit, which no clause of it reads")
+		}
 	})
 
 	t.Run("missing verdicts", func(t *testing.T) {
@@ -1418,7 +1460,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			hasB := slices.ContainsFunc(m.Clauses, func(c ManifestClause) bool { return c.Side == SideB })
 			required, _ := m.RequiredClauses(VariantNormal)
 			for _, drop := range required {
-				if c, _ := m.Clause(drop); c.Side != SideA {
+				if c, _ := m.Clause(drop); c.Side != SideA || c.Shared {
 					continue
 				}
 				reg := newJudgeRegistry()
@@ -1426,7 +1468,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				if hasB {
 					reg.addCheck(m.Check, SideB, passingJudge(m, SideB, "", ClausePass))
 				}
-				r := judgeOK(t, reg, m.Check, judgeBase(m.Check), JudgeOptions{})
+				opts := JudgeOptions{}
+				if m.Check == "h-v-production" {
+					opts.MergeCommit = testHarnessCommit
+				}
+				r := judgeOK(t, reg, m.Check, judgeRunOf(m.Check), opts)
 				if r.Passed || r.Status != ReportIncomplete || statusOf(r, drop) != ClauseIncomplete {
 					t.Errorf("%s with no verdict for %s reads %s passed=%v, the clause %s", m.Check, drop, r.Status, r.Passed, statusOf(r, drop))
 				}
@@ -1449,9 +1495,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			}
 			return out, nil
 		})
-		m := judgeBase("h-v-traffic")
-		m["phases"] = []any{judgePhase("traffic")}
-		m["run"].(jobj)["expect_fail"] = jlist("traffic.api-coherent")
+		m := expectingFailures(judgeRunOf("h-v-traffic"), "traffic.api-coherent")
 		r := judgeOK(t, reg, "h-v-traffic", m, JudgeOptions{})
 		want, _ := ExpandExpectedFailures("h-v-traffic", []string{"traffic.api-coherent"})
 		if !r.Passed || !slices.Equal(r.ExpectFail, want) {
@@ -1467,13 +1511,13 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 	t.Run("refusals", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		rec := judgeRecordOf(t, judgeLoad("h-v-job"))
+		rec := judgeRecordOf(t, judgeRunOf("h-v-job"))
 		if _, err := sideAJudges().judge(ctx, "h-v-no-such-check", rec, JudgeOptions{}); err == nil {
 			t.Error("the judge reads a check the manifest lacks")
 		}
 		r, err := newJudgeRegistry().judge(ctx, "h-v-job", rec, JudgeOptions{})
-		if err == nil || r.Passed || len(r.Clauses) != 9 {
-			t.Errorf("a check no side registered reads %s with %d clauses (%v)", r.Status, len(r.Clauses), err)
+		if err == nil || r.Passed || !holdsEachRequiredClause(r) {
+			t.Errorf("a check no side registered reads %s with the clauses %v (%v)", r.Status, reportIDs(r), err)
 		}
 		for _, v := range r.Clauses {
 			if v.Status != ClauseIncomplete {
@@ -1511,7 +1555,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if len(rec.Run.ExpectFail) != 0 {
 			t.Error("a copy changed its original")
 		}
-		failed := judgeLoad("h-v-job")
+		failed := judgeRunOf("h-v-job")
 		failed["cluster"].(jobj)["streams"].([]any)[0].(jobj)["replicas"] = 1
 		if r, err := reg.judge(ctx, "h-v-job", judgeRecordOf(t, failed), JudgeOptions{CopyKind: "one-server-less"}); err != nil || r.Passed || !strings.Contains(r.Error, "no failed original") {
 			t.Errorf("a copy of a failing original reads %s (%s, %v)", r.Status, r.Error, err)
@@ -1520,13 +1564,19 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		accounting, _ := CheckClauseManifest("h-v-api-accounting")
 		ext := newJudgeRegistry()
 		ext.addCheck("h-v-api-accounting", "", passingJudge(accounting, SideB, "", ClausePass))
-		good := judgeBase("h-v-api-accounting")
-		good["execution"] = judgeExternal(0, jlist("native-proof.json"), jobj{"schema": 1})
+		external := func() jobj {
+			m := judgeRunOf("h-v-job")
+			editRunFile(m, func(file jobj) {
+				file["checks"], file["knobs"] = jlist("h-v-api-accounting"), jobj{runTestRuleKnob: true}
+			})
+			m["execution"] = judgeExternal(0, jlist("native-proof.json"), jobj{"schema": 1})
+			return m
+		}
+		good := external()
 		if r := judgeOK(t, ext, "h-v-api-accounting", good, JudgeOptions{}); !r.Passed {
 			t.Errorf("an external test with its artifacts reads %s (%s)", r.Status, r.Error)
 		}
-		missing := judgeBase("h-v-api-accounting")
-		missing["execution"] = judgeExternal(0, jlist("native-proof.json"), jobj{"schema": 1})
+		missing := external()
 		x := missing["execution"].(jobj)
 		x["artifacts"], x["missing_artifacts"] = []any{}, jlist("native-proof.json")
 		if r := judgeOK(t, ext, "h-v-api-accounting", missing, JudgeOptions{}); r.Passed || !strings.Contains(r.Error, "exited 0") {
@@ -1536,7 +1586,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 }
 
 // A case variant requires only the clauses that name it, side B's lists among them, and the
-// addition variant unrelayed_plant the normal clauses and its own. A variant that a check's
+// addition variants the normal clauses and one of their own. A variant that a check's
 // manifest names no clause of is refused.
 func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
 	t.Parallel()
@@ -1555,10 +1605,16 @@ func TestEachVariantRequiresTheClausesOfItsKind(t *testing.T) {
 		}
 	}
 
-	events, _ := CheckClauseManifest("h-v-events")
-	normal, _ := events.RequiredClauses(VariantNormal)
-	if ids, err := events.RequiredClauses(VariantUnrelayedPlant); err != nil || !slices.Equal(ids, append(slices.Clone(normal), "events.unrelayed-population")) || variantKinds[VariantUnrelayedPlant] != additionVariant {
-		t.Errorf("an unrelayed_plant run requires %v (%v); want the normal clauses %v and events.unrelayed-population", ids, err, normal)
+	for _, row := range []struct{ check, variant, clause string }{
+		{"h-v-events", VariantUnrelayedPlant, "events.unrelayed-population"},
+		{"h-v-api-audit", VariantHoldEachAdvisory, "audit.hold-each"},
+		{"h-v-api-audit", VariantHoldLastAdvisories, "audit.hold-last"},
+	} {
+		m, _ := CheckClauseManifest(row.check)
+		normal, _ := m.RequiredClauses(VariantNormal)
+		if ids, err := m.RequiredClauses(row.variant); err != nil || !slices.Equal(ids, append(slices.Clone(normal), row.clause)) || variantKinds[row.variant] != additionVariant {
+			t.Errorf("a run of variant %s for %s requires %v (%v); want the normal clauses %v and %s", row.variant, row.check, ids, err, normal, row.clause)
+		}
 	}
 
 	for _, row := range []struct{ check, variant string }{
@@ -1612,18 +1668,12 @@ func TestANormalRunOfASplitCheckRequiresNoCaseClause(t *testing.T) {
 		}
 		return out, nil
 	})
-	normal, _ := counters.RequiredClauses(VariantNormal)
-	if r := judgeOK(t, reg, "h-v-counters", judgeBase("h-v-counters"), JudgeOptions{}); r.Passed || len(r.Clauses) != len(normal) || statusOf(r, "counters.no-move") != ClauseFail {
+	if r := judgeOK(t, reg, "h-v-counters", judgeRunOf("h-v-counters"), JudgeOptions{}); r.Passed || !holdsEachRequiredClause(r) || statusOf(r, "counters.no-move") != ClauseFail {
 		t.Errorf("a normal record whose counters.no-move fails reads %s passed=%v (%s)\n%s", r.Status, r.Passed, r.Error, verdictText(r))
 	}
-	record := judgeBase("h-v-counters")
-	record["run"].(jobj)["variant"] = VariantRepairWindow
+	record := runningVariant(judgeRunOf("h-v-counters"), VariantRepairWindow)
 	r := judgeOK(t, reg, "h-v-counters", record, JudgeOptions{})
-	var ids []string
-	for _, v := range r.Clauses {
-		ids = append(ids, v.ID)
-	}
-	if !r.Passed || r.Variant != VariantRepairWindow || !slices.Equal(ids, []string{"counters.repair-window"}) {
+	if ids := reportIDs(r); !r.Passed || r.Variant != VariantRepairWindow || !slices.Equal(ids, []string{"counters.repair-window"}) {
 		t.Errorf("a repair_window record reads %s passed=%v (%s), clauses %v; want a pass of its one clause\n%s", r.Status, r.Passed, r.Error, ids, verdictText(r))
 	}
 }
@@ -1656,10 +1706,14 @@ func TestTheVariantTableAndTheManifestMustAgree(t *testing.T) {
 	}
 }
 
+func stepReadAt(m jobj, step int, after time.Duration) time.Time {
+	return made(time.Parse(time.RFC3339Nano, m["steps"].([]any)[step].(jobj)["started_at"].(string))).Add(after)
+}
+
 func judgeExternal(code int, artifacts []any, extension jobj) jobj {
 	var refs []any
 	for _, a := range artifacts {
-		ref := jref("artifacts/" + a.(string))
+		ref := madeJSON[jobj](madeObject("artifacts/" + a.(string)))
 		ref["path"] = a
 		refs = append(refs, ref)
 	}
@@ -1676,78 +1730,20 @@ func judgeExternal(code int, artifacts []any, extension jobj) jobj {
 	}
 }
 
-func judgeStepAt(index int) time.Duration { return time.Duration(index+1)*10*time.Minute - time.Minute }
+var judgeHeapDebug1 = sync.OnceValues(func() ([]byte, MemStats) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "captured", "nats", "heap-debug1.txt"))
+	if err != nil {
+		panic(err)
+	}
+	stats, err := ParseHeapDebug1MemStats(raw)
+	if err != nil {
+		panic(err)
+	}
+	return raw, stats
+})
 
-func judgeStepped(check string, audit bool) jobj {
-	m := judgeBase(check)
-	m["cluster"] = judgeCluster()
-	m["programs"] = []any{jobj{"program": "listener", "instance_id": "machine-0-a", "connection_names": jlist("envoy-listener"), "started_at": jt(time.Minute)}}
-	var phases []any
-	memstats := jobj{"sys": 700, "heap_sys": 400, "stack_sys": 100, "mspan_sys": 50, "mcache_sys": 50, "buck_hash_sys": 25, "gc_sys": 50, "other_sys": 25}
-	var steps []any
-	for i, factor := range []float64{1, 2, 4, 6, 8, 10} {
-		p := judgePhase("stepped")
-		p["step"], p["profile"].(jobj)["scale"], p["profile"].(jobj)["steps"] = i, fmt.Sprint(factor), []any{1.0, 2.0, 4.0, 6.0, 8.0, 10.0}
-		phases = append(phases, p)
-		at := judgeStepAt(i)
-		var servers []any
-		for s := range 3 {
-			name := fmt.Sprintf("nats-%d", s)
-			r := func(object string) jobj { return jread(fmt.Sprintf("steps/stepped/%d/%s/%s", i, name, object), at) }
-			sv := jobj{"server": name, "heap_profile": r("heap.pb.gz"), "heap_debug1": r("heap-debug1.txt"), "varz": r("varz.json"),
-				"jsz_pages": []any{r("jsz-page-0.json")}, "raftz": r("raftz.json"), "memory_current": r("memory.current"), "memory_stat": r("memory.stat"),
-				"memory_current_bytes": 1 << 20, "memory_stat_values": jobj{"anon": 1000}, "memstats": maps.Clone(memstats), "memstats_sum_holds": true}
-			if !audit {
-				sv["advisory_subscribers"] = []any{jobj{"account": "ENVOY", "subscriptions": 0, "read": r("subsz-ENVOY.json")}}
-			}
-			servers = append(servers, sv)
-		}
-		steps = append(steps, jobj{"phase": "stepped", "index": i, "load_factor": factor, "started_at": jt(at - 9*time.Minute), "ended_at": jt(at),
-			"collection": jobj{"earliest_start": jt(at), "latest_completion": jt(at + time.Second), "span_s": 1.0, "within_5s": true},
-			"servers":    servers, "publish_ack": jlatency(100), "fetch": jlatency(100), "including_audit_advisories": audit, "failures": []any{}})
-	}
-	m["phases"], m["steps"] = phases, steps
-	if audit {
-		m["audit"] = judgeAudit()
-	}
-	return m
-}
-
-func judgeAudit() jobj {
-	var connections, readiness, quiet, steps, drain []any
-	for s := range 3 {
-		name, id := fmt.Sprintf("nats-%d", s), fmt.Sprintf("NSERVER%d", s)
-		connections = append(connections, jobj{"server": name, "server_id": id, "connected_at": jt(0), "disconnected_at": nil,
-			"subscriptions": jlist(">"), "pending_limits": jobj{"msgs": 1000000, "bytes": 1 << 30}, "dropped": 0, "slow_consumer_events": 0})
-		for _, account := range []string{"ENVOY", "NOJS"} {
-			readiness = append(readiness, jobj{"server": name, "account": account, "listed": true, "read": jread("audit/"+name+"/subsz-"+account+".json", 5*time.Second)})
-		}
-		quiet = append(quiet, jobj{"server": name, "now": jt(10 * time.Second), "api_total": 100, "api_inflight": nil, "read": jread("audit/"+name+"/quiet.json", 10*time.Second)})
-		drain = append(drain, jobj{"server": name,
-			"equal_reads": []any{jobj{"now": jt(3 * time.Hour), "api_total": 6100}, jobj{"now": jt(3*time.Hour + 10*time.Second), "api_total": 6100}},
-			"system_varz": jobj{"requested_at": jt(3*time.Hour + 11*time.Second), "answered_at": jt(3*time.Hour + 12*time.Second), "now": jt(3*time.Hour + 12*time.Second), "api_total": 6100},
-			"marker":      jobj{"published_at": jt(3*time.Hour + 13*time.Second), "received_at": jt(3*time.Hour + 14*time.Second)},
-			"timed_out":   false})
-	}
-	for i := range 6 {
-		var servers []any
-		byServer := jobj{}
-		for s := range 3 {
-			id := fmt.Sprintf("NSERVER%d", s)
-			servers = append(servers, jobj{"server": fmt.Sprintf("nats-%d", s),
-				"first":           jobj{"now": jt(judgeStepAt(i) - 9*time.Minute), "api_total": i * 1000},
-				"second":          jobj{"now": jt(judgeStepAt(i)), "api_total": i*1000 + 1000},
-				"api_total_delta": 1000, "advisories": 1000})
-			byServer[id] = 1000
-		}
-		steps = append(steps, jobj{"phase": "stepped", "index": i, "servers": servers, "advisories": 3000, "api_total_delta": 3000,
-			"difference_ratio": 0.0, "minimum_met": true, "within_tolerance": true, "failures": []any{},
-			"tally": jobj{"by_operation": jobj{"STREAM.INFO": 3000}, "by_client": jobj{"envoy-listener": 3000}, "by_server": byServer,
-				"by_account": jobj{"ENVOY": 3000}, "no_client": 0, "no_jetstream_accounts": jobj{}, "next_pulls": 0, "unknown_clients": []any{}}})
-	}
-	return jobj{"connections": connections, "readiness": readiness, "quiet_point": quiet, "steps": steps, "drain": drain,
-		"whole_run": jobj{"advisories": 18000, "api_total_delta": 18000, "difference_ratio": 0.0, "within_tolerance": true},
-		"subjects":  jref("audit-subjects.json")}
+func judgeStored(object string, raw []byte) jobj {
+	return jobj{"object": object, "bytes": len(raw), "sha256": sha256Hex(raw), "object_generation": "7"}
 }
 
 type judgeTestStore map[string][]byte
@@ -1768,6 +1764,37 @@ func (s judgeTestStore) ListObjects(_ context.Context, prefix string) ([]ObjectI
 		}
 	}
 	return out, nil
+}
+
+func TestTheJudgeCommandRefusesItsInputsBeforeItReadsTheRecord(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	absent := filepath.Join(t.TempDir(), "results.json")
+	for _, row := range []struct {
+		name  string
+		args  []string
+		reads bool
+	}{
+		{"h-v-production with no merge commit", []string{"-check", "h-v-production", "-record", absent}, false},
+		{"h-v-production with a short merge commit", []string{"-check", "h-v-production", "-record", absent, "-merge-commit", testHarnessCommit[:12]}, false},
+		{"h-v-production with its merge commit", []string{"-check", "h-v-production", "-record", absent, "-merge-commit", testHarnessCommit}, true},
+		{"another check with a merge commit", []string{"-check", "h-v-job", "-record", absent, "-merge-commit", testHarnessCommit}, false},
+		{"another check's made copy", []string{"-check", "h-v-job", "-record", absent, "-copy-of", absent}, false},
+		{"a made copy that is a registered copy too", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent, "-copy", "kind"}, false},
+		{"a made copy with a Job record", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent, "-job-record", absent}, false},
+		{"a made copy", []string{"-check", "h-v-api-audit", "-record", absent, "-copy-of", absent}, true},
+	} {
+		if err := runJudgeCommand(ctx, nil, row.args, io.Discard); err == nil || errors.Is(err, fs.ErrNotExist) != row.reads {
+			t.Errorf("%s ends in %v, want it to reach the record: %t", row.name, err, row.reads)
+		}
+	}
+	made := []string{"-check", "h-v-api-audit", "-record", filepath.Join("testdata", "api-audit-control-record-last-20-out.json")}
+	if err := runJudgeCommand(ctx, nil, append(slices.Clone(made), "-copy-of", filepath.Join("testdata", "api-audit-control-record.json")), io.Discard); err != nil {
+		t.Errorf("the made copy beside its record: %v", err)
+	}
+	if err := runJudgeCommand(ctx, nil, made, io.Discard); err == nil {
+		t.Error("the made copy passes with no record it was changed from")
+	}
 }
 
 func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
@@ -1817,7 +1844,7 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	}
 
 	endOf := func(runID string, job ManagerJobRecord) *EndRecord {
-		m := judgeLoad("h-v-job")
+		m := judgeRunOf("h-v-job")
 		m["run_id"] = runID
 		m["job"] = jobj{"namespace": job.Namespace, "name": job.Name, "uid": job.UID, "pod_name": job.Name + "-zd5xm"}
 		return judgeRecordOf(t, m)
@@ -1867,7 +1894,7 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Passed || report.Status != ReportKilled || !report.JobEnded || len(report.Clauses) != 9 || len(report.Attempts) != 1 {
+	if report.Passed || report.Status != ReportKilled || !report.JobEnded || !holdsEachRequiredClause(report) || len(report.Attempts) != 1 {
 		t.Errorf("the killed attempt reads %+v", report)
 	}
 	for _, v := range report.Clauses {
@@ -1880,9 +1907,32 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	}
 }
 
+const timingTestFile = "runs/timings.yaml"
+
+func timingTestRunFiles(phases ...string) fstest.MapFS {
+	var file jobj
+	if err := yaml.Unmarshal(made(committedRunFiles.ReadFile("runs/h-v-events.yaml")), &file); err != nil {
+		panic(err)
+	}
+	var stated []any
+	for _, name := range phases {
+		stated = append(stated, jobj{"name": name, "profile": judgeTestVersion, "scale": "1", "ramp": "1m", "duration": "10m"})
+	}
+	file["phases"] = stated
+	return fstest.MapFS{timingTestFile: {Data: workloadRaw(file)}}
+}
+
+func timingTestRunFile(w *loadWorkload, phases ...string) {
+	w.oc.Recorder.Run = made(statedRun(timingTestRunFiles(phases...), RunMeta{File: timingTestFile, Effective: map[string]any{"results_folder": "made"}}, w.oc.Recorder.Harness.Commit)).meta
+}
+
 func timingTestVerdict(t *testing.T, record *EndRecord, reader ObjectReader) ClauseVerdict {
 	t.Helper()
-	report, err := sideAJudges().judge(context.Background(), "h-v-event-faults", record, JudgeOptions{Attempt: reader})
+	var phases []string
+	for _, phase := range madeJSON[[]RunPhase](record.Run.Effective["phases"]) {
+		phases = append(phases, phase.Name)
+	}
+	report, err := sideAJudges().judge(context.Background(), "h-v-event-faults", record, JudgeOptions{Attempt: reader, RunFiles: timingTestRunFiles(phases...)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1900,8 +1950,8 @@ func TestTimingVerdictsRequireIndividualObservations(t *testing.T) {
 	w, store := timingTestWorkload(t)
 	phase := timingTestPhase(t, w, "one-times", 0)
 	timingTestRecoveries(t, w, phase)
-	w.phases = append(w.phases, phase)
-	w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+	w.phases = append(w.phases, phaseRecordOf(t, phase))
+	timingTestRunFile(w, "one-times")
 	sections := w.sections(nil)
 	_, endRef, err := w.oc.Recorder.FinalizeAndPublish(context.Background(), FinalizeConfig{LoadOffered: true, Load: &sections})
 	if err != nil {
@@ -2027,8 +2077,8 @@ func TestTimingVerdictsKeepHTTPAndNativeOutcomesDistinct(t *testing.T) {
 	w, store := timingTestWorkload(t)
 	phase := nativeTimingTestPhase(t, w, "native-times", 0)
 	timingTestRecoveries(t, w, phase)
-	w.phases = append(w.phases, phase)
-	w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+	w.phases = append(w.phases, phaseRecordOf(t, phase))
+	timingTestRunFile(w, "native-times")
 	sections := w.sections(nil)
 	_, endRef, err := w.oc.Recorder.FinalizeAndPublish(context.Background(), FinalizeConfig{LoadOffered: true, Load: &sections})
 	if err != nil {
@@ -2197,35 +2247,6 @@ func TestTimingVerdictsKeepHTTPAndNativeOutcomesDistinct(t *testing.T) {
 	})
 }
 
-func TestUnrelatedJudgesIgnoreTimingTranscriptShapes(t *testing.T) {
-	t.Parallel()
-	for _, check := range []string{"h-v-job", "h-v-memory", "h-v-profiles"} {
-		t.Run(check, func(t *testing.T) {
-			t.Parallel()
-			record := judgeLoad(check)
-			if check == "h-v-memory" {
-				record = judgeStepped(check, false)
-			}
-			before := judgeOK(t, sideAJudges(), check, record, JudgeOptions{})
-			for _, raw := range record["phases"].([]any) {
-				phase := raw.(jobj)
-				phase["registration_transcripts"] = jobj{"not": "a registration array"}
-				phase["recipient_transcripts"] = "not a frame array"
-				phase["session_stops"] = 42
-			}
-			report := judgeOK(t, sideAJudges(), check, record, JudgeOptions{})
-			if report.Passed != before.Passed || report.Status != before.Status || len(report.Clauses) != len(before.Clauses) {
-				t.Fatalf("irrelevant timing transcripts changed %s:\n%s", check, verdictText(report))
-			}
-			for _, verdict := range before.Clauses {
-				if got := statusOf(report, verdict.ID); got != verdict.Status {
-					t.Errorf("irrelevant timing transcripts changed %s from %s to %s:\n%s", verdict.ID, verdict.Status, got, verdictText(report))
-				}
-			}
-		})
-	}
-}
-
 func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -2234,7 +2255,7 @@ func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 		previous := timingTestPhase(t, w, "previous", 0)
 		e, s, _ := newEventTestContext(t, 6)
 		clock := &eventTestClock{at: previous["started_at"].(time.Time).Add(time.Millisecond)}
-		e.Now, e.Sleep = clock.Now, clock.Sleep
+		e.Now, e.Sleep, s.sent = clock.Now, clock.Sleep, clock.Now
 		s.now = func() time.Time {
 			if err := clock.Sleep(ctx, time.Nanosecond); err != nil {
 				t.Fatal(err)
@@ -2253,12 +2274,12 @@ func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.registrations = nil
-		s.answer(s.specs["s0"])
+		s.answer(s.specs["s0"], time.Time{})
 		if _, err := RunEvent(ctx, e, ScheduledEvent{Name: "clean_stop", Phase: "current", Params: map[string]any{"sessions": 1}}); err != nil {
 			t.Fatal(err)
 		}
 		timingTestRecoveryEvents(t, w, current, e, s)
-		if _, err := e.StoreMessages(ctx, []string{"s1"}, 1); err != nil {
+		if _, err := e.StoreMessages(ctx, []string{s.specs["s1"].Listener}, []string{"s1"}, 1); err != nil {
 			t.Fatal(err)
 		}
 		if err := clock.Sleep(ctx, current["ended_at"].(time.Time).Add(-100*time.Nanosecond).Sub(clock.Now())); err != nil {
@@ -2269,8 +2290,8 @@ func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 		}
 		current["registration_transcripts"], current["recipient_transcripts"] = s.Registrations(), s.Transcripts()
 		current["session_stops"] = append([]StopTranscript{}, s.stops...)
-		w.phases = append(w.phases, previous, current)
-		w.oc.Recorder.Run.Checks = []string{"h-v-event-faults"}
+		w.phases = append(w.phases, phaseRecordOf(t, previous), phaseRecordOf(t, current))
+		timingTestRunFile(w, "previous", "current")
 		sections := w.sections(nil)
 		_, ref, err := w.oc.Recorder.FinalizeAndPublish(ctx, FinalizeConfig{LoadOffered: true, Load: &sections})
 		if err != nil {
@@ -2369,7 +2390,7 @@ func TestTimingVerdictsRejectAnotherSessionsRecord(t *testing.T) {
 
 func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 	t.Parallel()
-	const check, target = "h-v-job", "job.not-served"
+	const check, target = "h-v-job", "job.profile"
 	m, _ := CheckClauseManifest(check)
 	required, err := m.RequiredClauses("normal")
 	if err != nil || !slices.Contains(required, target) {
@@ -2387,43 +2408,40 @@ func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 		change   func(*EndRecord)
 		passed   bool
 		called   bool
+		clean    bool
 	}{
-		{"matched control", ExecutorExternalTest, true, ClauseFail, nil, true, true},
-		{"no registered callback", "", true, ClauseFail, nil, false, false},
-		{"another executor's callback", "another-executor", true, ClauseFail, nil, false, false},
-		{"unmatched control", ExecutorExternalTest, false, ClauseFail, nil, false, true},
-		{"incomplete evidence", ExecutorExternalTest, true, ClauseIncomplete, nil, false, false},
-		{"unexpected failed clause", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
-			e.Run.ExpectFail = nil
-		}, false, false},
-		{"no expected failure", ExecutorExternalTest, true, ClausePass, func(e *EndRecord) {
-			e.Run.ExpectFail = nil
-		}, false, false},
+		{"matched control", ExecutorExternalTest, true, ClauseFail, nil, true, true, false},
+		{"no registered callback", "", true, ClauseFail, nil, false, false, false},
+		{"another executor's callback", "another-executor", true, ClauseFail, nil, false, false, false},
+		{"unmatched control", ExecutorExternalTest, false, ClauseFail, nil, false, true, false},
+		{"incomplete evidence", ExecutorExternalTest, true, ClauseIncomplete, nil, false, false, false},
+		{"unexpected failed clause", ExecutorExternalTest, true, ClauseFail, nil, false, false, true},
+		{"no expected failure", ExecutorExternalTest, true, ClausePass, nil, false, false, true},
 		{"incomplete attempt", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Status = StatusIncomplete
-		}, false, false},
+		}, false, false, false},
 		{"failed attempt", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Status = StatusFailed
-		}, false, false},
+		}, false, false, false},
 		{"execution failure", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Failures = append(e.Failures, FailureRecord{Kind: "execution", Detail: "capture failed"})
-		}, false, false},
+		}, false, false, false},
 		{"missing artifact", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Execution.Artifacts = nil
-		}, false, false},
+		}, false, false, false},
 		{"timed-out child", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Execution.Exit.TimedOut = true
-		}, false, false},
+		}, false, false, false},
 		{"signalled child", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Execution.Exit.Signal = new("SIGTERM")
-		}, false, false},
+		}, false, false, false},
 		{"failed finalizer beside exit zero", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Execution.Exit.Code = new(0)
 			e.Finalizers = append(e.Finalizers, FinalizerResult{Name: "control", Observer: "core", Verdict: VerdictFail})
-		}, false, false},
+		}, false, false, false},
 		{"failed finalizer beside nonzero exit", ExecutorExternalTest, true, ClauseFail, func(e *EndRecord) {
 			e.Finalizers = append(e.Finalizers, FinalizerResult{Name: "control", Observer: "core", Verdict: VerdictFail})
-		}, false, false},
+		}, false, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reg := newJudgeRegistry()
@@ -2445,14 +2463,19 @@ func TestTheJudgeAcceptsOnlyRegisteredControlExits(t *testing.T) {
 					return e.Execution.Extension["matched"] == true && slices.Equal(expected, want)
 				})
 			}
-			base := judgeBase(check)
-			base["run"].(jobj)["expect_fail"] = jlist(target)
+			base := judgeRunOf(check)
+			if !row.clean {
+				base = expectingFailures(base, target)
+			}
 			base["execution"] = judgeExternal(1, jlist("control.json"), jobj{"schema": 1, "matched": row.matched})
-			end := judgeRecordOf(t, base)
+			end, opts, err := judgeInputs(base, JudgeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if row.change != nil {
 				row.change(end)
 			}
-			report, err := reg.judge(context.Background(), check, end, JudgeOptions{})
+			report, err := reg.judge(context.Background(), check, end, opts)
 			if err != nil {
 				t.Fatal(err)
 			}

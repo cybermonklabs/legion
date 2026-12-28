@@ -43,6 +43,7 @@ func newProfileSlackRuntimeRig(t *testing.T) *profileSlackRuntimeRig {
 	t.Helper()
 	rig := &profileSlackRuntimeRig{profileWebhookRig: newProfileWebhookRig(t)}
 	rig.work, rig.store = timingTestWorkload(t)
+	rig.work.oc.Run = &EffectiveRun{}
 	rig.work.webhookSecret, rig.work.legacy = "profile-secret", rig.js
 	var err error
 	rig.work.js, err = jetstream.New(rig.bus.Connection())
@@ -84,7 +85,7 @@ func newProfileSlackRuntimeRig(t *testing.T) *profileSlackRuntimeRig {
 func profileSlackSchedule(t *testing.T) Schedule {
 	t.Helper()
 	profile := resolveTestProfile(t, committedTestProfiles(t), "1", map[string]float64{"webhook_deliveries_per_s": 2})
-	full, err := BuildSchedule(profile, 841, 20*time.Minute)
+	full, err := buildRampedSchedule(profile, 841, 0, 20*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,12 +101,15 @@ func profileSlackSchedule(t *testing.T) Schedule {
 }
 
 func (r *profileSlackRuntimeRig) run(ctx context.Context, schedule Schedule) error {
-	events := &EventContext{}
+	return r.runBeside(ctx, &EventContext{}, schedule, nil)
+}
+
+func (r *profileSlackRuntimeRig) runBeside(ctx context.Context, events *EventContext, schedule Schedule, kept *ScheduleKept) error {
 	actions := loadActions(events, schedule, ScheduleRunOptions{Webhook: func(ctx context.Context, hook ProfileWebhook) error {
 		return r.work.webhook(ctx, r.client, hook)
 	}})
 	slices.SortStableFunc(actions, func(a, b loadAction) int { return cmp.Compare(a.at, b.at) })
-	return events.runLanes(ctx, schedule.Duration, actions, nil, ScheduleRunOptions{})
+	return events.runLanes(ctx, schedule.Duration, actions, nil, ScheduleRunOptions{Kept: kept})
 }
 
 func TestProfileWebhookRuntimeSlackScheduleRetainsOriginalBodies(t *testing.T) {
@@ -301,6 +305,53 @@ func TestProfileWebhookRuntimeSlackRefusesInvalidOriginals(t *testing.T) {
 			var attempt profileWebhookAttempt
 			if last.Kind != "profile_webhook_attempt" || json.Unmarshal(last.Value, &attempt) != nil || attempt.Original != 1 || attempt.Error == "" || attempt.SentAt != nil {
 				t.Fatalf("refused retry lost its original link or failure evidence: %s", last.Value)
+			}
+		})
+	}
+}
+
+// A retry whose original the system refused is never sent, and the run goes on: the retry keeps the
+// original's status, and an event that explains the original explains it, though the retry is due
+// after that event's window has closed. The control is the same pair with no event.
+func TestProfileWebhookRuntimeSlackRetryOfARefusedOriginalKeepsItsRefusal(t *testing.T) {
+	for _, explained := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explained %t", explained), func(t *testing.T) {
+			rig := newProfileSlackRuntimeRig(t)
+			original, retry := profileSlackPair()
+			retry.At = 300 * time.Millisecond
+			events, over := &EventContext{}, func(time.Time) {}
+			if explained {
+				now := time.Now()
+				over = events.load.outages.open("kill_nats_server", 0, now, now.Add(time.Hour), serviceAway, nil)
+			}
+			rig.slack = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				over(time.Now())
+				http.Error(w, "not stored", http.StatusServiceUnavailable)
+			})
+			schedule := Schedule{Seed: 1, Duration: time.Second, Webhooks: []ProfileWebhook{original, retry}, resolved: &resolvedSchedule{}}
+			var kept ScheduleKept
+			if err := rig.runBeside(rig.ctx, events, schedule, &kept); err != nil {
+				t.Fatalf("the run ended with %v, want it to go on past both refusals", err)
+			}
+			const axis = "webhook_deliveries_per_s/slack/event_callback"
+			load := stepLoad(kept, 0, schedule.Duration, nil, nil)
+			if got := load.Refused[axis]; load.Steady[axis] != (LoadCounts{Planned: 2, Sent: 1}) || got.Explained["503"]+got.Unexplained["503"] != 2 {
+				t.Errorf("the step records %+v and %+v refused, want 2 planned, the original alone sent, none accepted and both refused", load.Steady[axis], got)
+			}
+			if len(rig.requests) != 1 {
+				t.Errorf("the intake took %d requests, want the original alone", len(rig.requests))
+			}
+			refused, _ := events.load.outages.kept()
+			if len(refused) != 2 {
+				t.Fatalf("the load errors are %s, want the original's and the retry's", workloadRaw(refused))
+			}
+			for i, failed := range refused {
+				if failed.Action != actionWebhook || failed.Status != "503" || (failed.Event != nil) != explained || (failed.Cause != nil) != (i == 1) {
+					t.Errorf("load error %d is %s, want a webhook's 503, explained %t, with a cause for the retry alone", i, workloadRaw(failed), explained)
+				}
+			}
+			if cause := refused[1].Cause; cause != nil && (cause.Action != actionWebhook || cause.StartedAt.Before(refused[0].StartedAt) || cause.EndedAt.After(refused[0].EndedAt)) {
+				t.Errorf("the retry's cause is %s, want the original's call, %s", workloadRaw(cause), workloadRaw(refused[0]))
 			}
 		})
 	}

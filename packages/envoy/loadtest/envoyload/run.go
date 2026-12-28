@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -120,36 +121,37 @@ type NATSSizedFrom struct {
 	CgroupPeakBytes uint64 `yaml:"cgroup_peak_bytes"`
 }
 
-// RunBuild is one entry of builds ("Builds").
+// RunBuild is one entry of builds ("Builds"). An entry with a Drive is started by that drive alone,
+// and the run's own programs run the entry of their name without one.
 type RunBuild struct {
-	Program         string            `yaml:"program"`
-	Commit          string            `yaml:"commit"`
-	Digest          string            `yaml:"digest"`
-	Baseline        bool              `yaml:"baseline,omitempty"`
-	Settings        map[string]string `yaml:"settings"`
-	Tags            []string          `yaml:"tags"`
-	LDFlags         []string          `yaml:"ldflags"`
-	Flags           map[string]string `yaml:"flags"`
-	Controls        []string          `yaml:"controls"`
-	BeforeCounters  bool              `yaml:"before_counters"`
-	RelayLogSetting string            `yaml:"relay_log_setting"`
+	Program        string            `yaml:"program"`
+	Drive          string            `yaml:"drive,omitempty"`
+	Commit         string            `yaml:"commit"`
+	Digest         string            `yaml:"digest"`
+	Baseline       bool              `yaml:"baseline,omitempty"`
+	Settings       map[string]string `yaml:"settings"`
+	Tags           []string          `yaml:"tags"`
+	LDFlags        []string          `yaml:"ldflags"`
+	Flags          map[string]string `yaml:"flags"`
+	Controls       []string          `yaml:"controls"`
+	BeforeCounters bool              `yaml:"before_counters"`
 }
 
 // Spec is the build as BuildProgram takes it. `commit: baseline` is a Baseline spec whose Commit
 // is empty until the render resolves it.
 func (b RunBuild) Spec() BuildSpec {
 	s := BuildSpec{
-		Program:         b.Program,
-		Commit:          b.Commit,
-		Digest:          b.Digest,
-		Baseline:        b.Baseline,
-		Tags:            slices.Clone(b.Tags),
-		LDFlags:         slices.Clone(b.LDFlags),
-		Flags:           maps.Clone(b.Flags),
-		Controls:        slices.Clone(b.Controls),
-		Settings:        maps.Clone(b.Settings),
-		BeforeCounters:  b.BeforeCounters,
-		RelayLogSetting: b.RelayLogSetting,
+		Program:        b.Program,
+		Drive:          b.Drive,
+		Commit:         b.Commit,
+		Digest:         b.Digest,
+		Baseline:       b.Baseline,
+		Tags:           slices.Clone(b.Tags),
+		LDFlags:        slices.Clone(b.LDFlags),
+		Flags:          maps.Clone(b.Flags),
+		Controls:       slices.Clone(b.Controls),
+		Settings:       maps.Clone(b.Settings),
+		BeforeCounters: b.BeforeCounters,
 	}
 	if b.Commit == BaselineCommit {
 		s.Commit, s.Baseline = "", true
@@ -399,12 +401,14 @@ type Observer interface {
 // ObserverContext is what an observer is given: the run, the attempt's recorder, the attempt's
 // working directory and, for a run of executor load, its driver, which is nil for every other
 // executor. The driver is made with the context, before the builds, and the load workload made
-// from the context runs its hooks (loadWorkload.driver).
+// from the context runs its hooks (loadWorkload.driver). FinalizationBound is the bound of the
+// attempt's end, which counts from the workload cut; DefaultFinalizationBound where 0.
 type ObserverContext struct {
-	Run      *EffectiveRun
-	Recorder *AttemptRecorder
-	WorkDir  string
-	Driver   *LoadDriver
+	Run               *EffectiveRun
+	Recorder          *AttemptRecorder
+	WorkDir           string
+	Driver            *LoadDriver
+	FinalizationBound time.Duration
 }
 
 var observerRegistry = struct {
@@ -562,12 +566,14 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 	for i, id := range run.Checks {
 		if id == "" || slices.Contains(run.Checks[:i], id) {
 			c.add("checks[%d] %q is empty or named twice", i, id)
+		} else if _, ok := CheckClauseManifest(id); !ok {
+			c.add("checks[%d] %q is no check of the clause manifest", i, id)
 		}
 	}
 	switch run.Variant {
 	case VariantNormal:
 	case VariantPreCounterBaseline:
-		if !slices.ContainsFunc(run.Builds, func(b RunBuild) bool { return b.BeforeCounters }) {
+		if !slices.ContainsFunc(run.Builds, func(b RunBuild) bool { return b.Drive == "" && b.BeforeCounters }) {
 			c.add("variant pre_counter_baseline needs a build with before_counters: true")
 		}
 	default:
@@ -706,28 +712,58 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 		if err := check.Validate(); err != nil {
 			c.add("builds[%d]: %w", i, err)
 		}
-		for name := range b.Settings {
-			if !envNamePattern.MatchString(name) {
-				c.add("builds[%d] (%s): setting %q is not an environment name", i, b.Program, name)
-			}
-		}
+		settings := c.buildSettings(i, b)
 		if b.Program == programProbe {
-			c.probeBuildSettings(i, b.Settings)
+			c.probeBuildSettings(i, settings)
 		}
-		if _, named := b.Settings[listenerObservationAddrSetting]; named && b.Program == programListener {
-			c.add("builds[%d] (listener): setting %s names a resource of the run, which the driver sets", i, listenerObservationAddrSetting)
-		}
+		c.buildFlags(i, b)
 		for _, p := range b.Controls {
 			if !controlPath(p) {
 				c.add("builds[%d] (%s): control %q is not a patch under controls/", i, b.Program, p)
 			}
 		}
-		if slices.ContainsFunc(builds[:i], func(o RunBuild) bool { return o.Program == b.Program }) {
-			c.add("builds[%d]: program %s has a build already", i, b.Program)
+		if slices.ContainsFunc(builds[:i], func(o RunBuild) bool { return o.Program == b.Program && o.Drive == b.Drive }) {
+			c.add("builds[%d]: program %s has a build already", i, buildName(b.Program, b.Drive))
 		}
 		specs = append(specs, spec)
 	}
 	return specs
+}
+
+func (c *runCheck) buildSettings(i int, b RunBuild) map[string]string {
+	owned := driverOwnedSettings()
+	kept := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(b.Settings)) {
+		switch value := b.Settings[name]; {
+		case !envNamePattern.MatchString(name):
+			c.add("builds[%d] (%s): setting %q is not an environment name", i, b.Program, name)
+		case b.Program != programProbe && slices.Contains(owned, name):
+			c.add("builds[%d] (%s): setting %s names a resource of the run, which the driver sets", i, b.Program, name)
+		case carriesCredential(name, value):
+			c.add("builds[%d] (%s): setting %s carries a credential, which the Job's text and the stored record would hold", i, b.Program, name)
+		default:
+			kept[name] = value
+		}
+	}
+	return kept
+}
+
+func (c *runCheck) buildFlags(i int, b RunBuild) {
+	for _, name := range slices.Sorted(maps.Keys(b.Flags)) {
+		if carriesCredential(name, b.Flags[name]) {
+			c.add("builds[%d] (%s): flag %s carries a credential, which the Job's text and the stored record would hold", i, b.Program, name)
+		}
+	}
+}
+
+var credentialNamePattern = regexp.MustCompile(`(?i)(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|KEY|SEED|PEM|CREDENTIALS?|COOKIE|JWT)(?:_B64)?$`)
+
+func carriesCredential(name, value string) bool {
+	if value == "" {
+		return false
+	}
+	_, credentials := removeCredentials([]byte(name + "=" + value))
+	return credentials > 0 || credentialNamePattern.MatchString(name)
 }
 
 func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
@@ -747,9 +783,18 @@ func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
 }
 
 func (c *runCheck) expectations(rf *RunFile) {
+	var required []string
+	for _, check := range rf.Checks {
+		if m, ok := CheckClauseManifest(check); ok {
+			ids, _ := m.RequiredClauses(rf.Variant)
+			required = append(required, ids...)
+		}
+	}
 	for i, id := range rf.ExpectFail {
 		if id == "" || slices.Contains(rf.ExpectFail[:i], id) {
 			c.add("expect_fail[%d] %q is empty or named twice", i, id)
+		} else if !slices.Contains(required, id) {
+			c.add("expect_fail[%d] %q is no clause that variant %s requires of the run's checks (%s)", i, id, rf.Variant, strings.Join(rf.Checks, ", "))
 		}
 	}
 	if rf.MustPass && len(rf.ExpectFail) > 0 {
@@ -819,10 +864,10 @@ func (c *runCheck) extras(rf *RunFile) {
 		c.add("audit.pending_limits needs msgs and bytes above 0")
 	}
 	for _, name := range slices.Sorted(maps.Keys(rf.Knobs)) {
-		if check, ok := sideAKnobs[name]; ok {
-			if err := check(rf.Knobs[name]); err != nil {
-				c.add("knobs.%s: %w", name, err)
-			}
+		if check, ok := sideAKnobs[name]; !ok {
+			c.add("knobs.%s is no knob: nothing reads it (the knobs are %s)", name, strings.Join(slices.Sorted(maps.Keys(sideAKnobs)), ", "))
+		} else if err := check(rf.Knobs[name]); err != nil {
+			c.add("knobs.%s: %w", name, err)
 		}
 		if strings.HasPrefix(name, "audit_") && rf.Audit == nil {
 			c.add("knobs.%s needs the audit run: a run with audit", name)
@@ -856,6 +901,11 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 	if len(rf.Phases) > 0 {
 		c.add("phases need executor load; executor %s runs its external_test", rf.Executor)
 	}
+	for i, b := range rf.Builds {
+		if b.Drive != "" {
+			c.add("builds[%d]: a build for drive %s needs executor load, whose phases name the drive", i, b.Drive)
+		}
+	}
 	et := rf.ExternalTest
 	if et == nil {
 		c.add("external_test is required for an executor other than load")
@@ -865,6 +915,14 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 	if err != nil {
 		c.join(err)
 		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(et.Env)) {
+		switch {
+		case name == externalTestDSN:
+			c.add("external_test.env %s names a resource of the run, which the driver sets", name)
+		case carriesCredential(name, et.Env[name]):
+			c.add("external_test.env %s carries a credential, which the Job's text and the stored record would hold", name)
+		}
 	}
 	commit := et.SourceCommit
 	if commit == "head" {
@@ -901,7 +959,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(idx.programs)) {
-		if !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Program == name }) {
+		if !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Program == name && b.Drive == "" }) {
 			c.add("program %s has no build: the build of the same name runs it", name)
 		}
 	}
@@ -913,6 +971,17 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
+	for i, b := range rf.Builds {
+		switch {
+		case b.Drive == "":
+		case !slices.Contains(driveStarts[b.Drive], b.Program):
+			c.add("builds[%d]: drive %s starts no %s of its own", i, b.Drive, b.Program)
+		case !slices.ContainsFunc(eff.Phases, func(p EffectivePhase) bool {
+			return slices.ContainsFunc(p.Events, func(e ScheduledEvent) bool { return e.Name == b.Drive })
+		}):
+			c.add("builds[%d]: no phase names drive %s, which alone starts this build", i, b.Drive)
+		}
+	}
 	for _, build := range rf.Builds {
 		if slices.Contains(build.Tags, dropBuildTag) && (build.Program != programListener || len(eff.Phases) != 1 ||
 			eff.Phases[0].Fault == nil || eff.Phases[0].Fault.Name != "drop_after_storage") {
@@ -942,7 +1011,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 			c.add("dispatch: off is refused: phase %s has a question-map rate of %g/s, which Dispatch serves", p.Name, p.QuestionMapPerS)
 		}
 	}
-	built := slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Program == programDispatch })
+	built := slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Program == programDispatch && b.Drive == "" })
 	switch {
 	case eff.Dispatch && (!built || !idx.programs[programDispatch]):
 		c.add("dispatch: on runs Dispatch, which builds and programs must both list as program dispatch")
@@ -1259,7 +1328,7 @@ func (c *runCheck) fault(rf *RunFile, kinds map[string]string, phase, where stri
 		c.add("%s: fault %q has no maker", where, f.Fault)
 	}
 	if f.Fault == "count_at_send" && !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool {
-		return b.Program == programListener && slices.Contains(b.Tags, faultBuildTag)
+		return b.Program == programListener && b.Drive == "" && slices.Contains(b.Tags, faultBuildTag)
 	}) {
 		c.add("%s: count_at_send needs a listener build with tags: [%s]", where, faultBuildTag)
 	}
@@ -1350,26 +1419,12 @@ type R3Answers struct {
 	Webhook    AnswerSummary `json:"webhook"`
 }
 
-// R3Phase is a phase's offered load, counts, answer times, key-value write rates and stream
-// bytes, under the names of results-v1.schema.json's phase.
-type R3Phase struct {
-	Name                    string                   `json:"name"`
-	Offered                 *OfferedMeasures         `json:"offered"`
-	Counts                  *StorageToReceiptSummary `json:"counts"`
-	Answers                 *R3Answers               `json:"answers"`
-	Step                    *int                     `json:"step,omitempty"`
-	StartedAt               *time.Time               `json:"started_at,omitempty"`
-	RampEndAt               *time.Time               `json:"ramp_end_at,omitempty"`
-	EndedAt                 *time.Time               `json:"ended_at,omitempty"`
-	RequestAnswers          *ObservationParts        `json:"request_answers,omitempty"`
-	KVWritesPerS            map[string]float64       `json:"kv_writes_per_s"`
-	StreamBytesRead         *uint64                  `json:"stream_bytes_read"`
-	StreamBytesPerDelivered *float64                 `json:"stream_bytes_per_delivered"`
-}
-
 // R3ReconnectAll is a reconnect_all event's time until each session was current again.
 type R3ReconnectAll struct {
 	Sessions           int               `json:"sessions"`
+	ReconnectAt        *time.Time        `json:"reconnect_at"`
+	MostInFlight       int               `json:"most_registrations_in_flight"`
+	RegisteredAgain    LatencySummary    `json:"registered_again"`
 	CurrentAgain       LatencySummary    `json:"current_again"`
 	NotCurrent         int               `json:"not_current"`
 	TimingObservations *ObservationParts `json:"timing_observations,omitempty"`
@@ -1382,6 +1437,7 @@ type R3ReplicaKill struct {
 	InstanceID              string            `json:"instance_id"`
 	KilledAt                *time.Time        `json:"killed_at"`
 	MovedSessions           int               `json:"moved_sessions"`
+	MostInFlight            int               `json:"most_registrations_in_flight"`
 	MessagesAfterMove       int               `json:"messages_after_move"`
 	NextDelivery            LatencySummary    `json:"next_delivery"`
 	NoDelivery              int               `json:"no_delivery"`
@@ -1389,17 +1445,21 @@ type R3ReplicaKill struct {
 	TimingObservedThroughAt *time.Time        `json:"timing_observed_through_at,omitempty"`
 }
 
-// R3ServerKill is a kill_nats_server event's time until the stream accepted a publish again.
+// R3ServerKill is a kill_nats_server event's times from the kill until the stream accepted a publish
+// and until the killed server served again.
 type R3ServerKill struct {
 	Server               string     `json:"server"`
 	KilledAt             *time.Time `json:"killed_at"`
 	RestartedAt          *time.Time `json:"restarted_at"`
 	StreamAcceptsAgainMS *float64   `json:"stream_accepts_again_ms"`
+	ServerServesAgainMS  *float64   `json:"server_serves_again_ms"`
 }
 
-// R3RevokeCredential is a revoke_credential event's revoked sessions.
+// R3RevokeCredential is a revoke_credential event's revoked sessions, and how many sessions it left
+// out of its choice since no listener need relay their messages yet.
 type R3RevokeCredential struct {
-	Sessions []R3RevokedSession `json:"sessions"`
+	Sessions        []R3RevokedSession `json:"sessions"`
+	SessionsLeftOut int                `json:"sessions_left_out"`
 }
 
 // R3RevokedSession is one revoked session's last message on each path after its revocation.
@@ -1418,25 +1478,49 @@ type R3LastMessages struct {
 
 // R3ConsumerReads is the reads of the JetStream consumers, every interval_s. MaxGapS is the
 // longest time between the starts of two consecutive reads on one step's cadence, over its
-// schedule's span; 0 where no step made two.
+// schedule's span; 0 where no step made two. Streams is what the reads that were not missed read of
+// each stream, by its name.
 type R3ConsumerReads struct {
-	IntervalS float64    `json:"interval_s"`
-	Reads     int        `json:"reads"`
-	Missed    int        `json:"missed"`
-	FirstAt   *time.Time `json:"first_at"`
-	LastAt    *time.Time `json:"last_at"`
-	MaxGapS   *float64   `json:"max_gap_s"`
+	IntervalS float64                  `json:"interval_s"`
+	Reads     int                      `json:"reads"`
+	Missed    int                      `json:"missed"`
+	FirstAt   *time.Time               `json:"first_at"`
+	LastAt    *time.Time               `json:"last_at"`
+	MaxGapS   *float64                 `json:"max_gap_s"`
+	Streams   map[string]R3StreamReads `json:"streams"`
+}
+
+func (r *R3ConsumerReads) count(at time.Time, named map[string]int) {
+	for stream, consumers := range named {
+		reads := r.Streams[stream]
+		reads.Reads++
+		if reads.FirstAt == nil {
+			reads.FirstAt = &at
+		}
+		reads.MostConsumers = max(reads.MostConsumers, consumers)
+		r.Streams[stream] = reads
+	}
+}
+
+// R3StreamReads is what the complete consumer reads named of one stream's consumers: how many of
+// them read the stream, when the first of those ended, and the most consumers one of them named.
+type R3StreamReads struct {
+	Reads         int        `json:"reads"`
+	FirstAt       *time.Time `json:"first_at"`
+	MostConsumers int        `json:"most_consumers"`
 }
 
 // R3Process is one process's peak and end memory and CPU (results-v1.schema.json,
-// process_resources). Container is a NATS server's container, nil for every other process and for
-// an in-process server.
+// process_resources). TreeProcesses is the most processes one sample held of a process that is
+// measured as its whole process tree, 0 for every process measured alone. Container is a NATS
+// server's container, nil for every other process and for an in-process server.
 type R3Process struct {
-	Name         string         `json:"name"`
-	Kind         string         `json:"kind"`
-	InstanceID   *string        `json:"instance_id"`
-	MemorySource string         `json:"memory_source"`
-	Container    *NATSContainer `json:"container,omitempty"`
+	Name          string         `json:"name"`
+	Kind          string         `json:"kind"`
+	InstanceID    *string        `json:"instance_id"`
+	MemorySource  string         `json:"memory_source"`
+	TreeProcesses int            `json:"tree_processes,omitempty"`
+	Container     *NATSContainer `json:"container,omitempty"`
 	ProcessResourceSummary
 }
 
@@ -1486,7 +1570,7 @@ func (c NATSContainer) state() string {
 // and revoked-last-message times; the consumer reads; and each process's peak and end memory and
 // CPU. Each JSON name is the one results-v1.schema.json gives the same value.
 type R3Summary struct {
-	Phases                []R3Phase            `json:"phases"`
+	Phases                []PhaseMeasures      `json:"phases"`
 	ReconnectAll          []R3ReconnectAll     `json:"reconnect_all"`
 	KillDeliveringReplica []R3ReplicaKill      `json:"kill_delivering_replica"`
 	KillNATSServer        []R3ServerKill       `json:"kill_nats_server"`
@@ -1533,69 +1617,6 @@ func SummarizeR3(rec EndRecord) (R3Summary, error) {
 	return s, nil
 }
 
-// Missing names absent R3 aggregate values and references to individual observation parts.
-// It checks presence only; the timing verdict reads the parts and checks their observations.
-func (s R3Summary) Missing() []string {
-	var missing []string
-	need := func(ok bool, format string, args ...any) {
-		if !ok {
-			missing = append(missing, fmt.Sprintf(format, args...))
-		}
-	}
-	need(len(s.Phases) > 0, "phases")
-	for _, p := range s.Phases {
-		at := "phases[" + p.Name + "]"
-		need(p.Offered != nil, "%s.offered", at)
-		need(p.Counts != nil && p.Counts.StorageToReceipt.sampled(), "%s.counts.storage_to_receipt", at)
-		if p.Answers == nil {
-			need(false, "%s.answers", at)
-		} else {
-			need(p.Answers.SendDirect.sampled(), "%s.answers.send_direct", at)
-			need(p.Answers.SendRole.sampled(), "%s.answers.send_role", at)
-			need(p.Answers.Publish.sampled(), "%s.answers.publish", at)
-			need(p.Answers.Webhook.sampled(), "%s.answers.webhook", at)
-		}
-		need(p.RequestAnswers != nil && p.RequestAnswers.Count > 0 && len(p.RequestAnswers.Parts) > 0, "%s.request_answers", at)
-		need(len(p.KVWritesPerS) > 0, "%s.kv_writes_per_s", at)
-		need(p.StreamBytesRead != nil, "%s.stream_bytes_read", at)
-		need(p.StreamBytesPerDelivered != nil, "%s.stream_bytes_per_delivered", at)
-	}
-	need(len(s.ReconnectAll) > 0, "events.reconnect_all")
-	for i, e := range s.ReconnectAll {
-		need(e.CurrentAgain.sampled(), "events.reconnect_all[%d].current_again", i)
-		need(e.TimingObservations != nil && e.TimingObservations.Count == e.Sessions && len(e.TimingObservations.Parts) > 0,
-			"events.reconnect_all[%d].timing_observations", i)
-	}
-	need(len(s.KillDeliveringReplica) > 0, "events.kill_delivering_replica")
-	for i, e := range s.KillDeliveringReplica {
-		need(e.KilledAt != nil, "events.kill_delivering_replica[%d].killed_at", i)
-		need(e.NextDelivery.sampled(), "events.kill_delivering_replica[%d].next_delivery", i)
-		need(e.TimingObservations != nil && e.TimingObservations.Count == e.MovedSessions && len(e.TimingObservations.Parts) > 0,
-			"events.kill_delivering_replica[%d].timing_observations", i)
-	}
-	need(len(s.KillNATSServer) > 0, "events.kill_nats_server")
-	for i, e := range s.KillNATSServer {
-		need(e.KilledAt != nil && e.RestartedAt != nil, "events.kill_nats_server[%d].killed_at and restarted_at", i)
-		need(e.StreamAcceptsAgainMS != nil, "events.kill_nats_server[%d].stream_accepts_again_ms", i)
-	}
-	need(len(s.RevokeCredential) > 0, "events.revoke_credential")
-	for i, e := range s.RevokeCredential {
-		need(len(e.Sessions) > 0, "events.revoke_credential[%d].sessions", i)
-		for _, r := range e.Sessions {
-			m := r.LastMessageByPath
-			need(m.Direct != nil && m.Role != nil && m.Topic != nil, "events.revoke_credential[%d] %s: last_message_by_path", i, r.SessionID)
-		}
-	}
-	need(s.ConsumerReads != nil && s.ConsumerReads.Reads > 0, "consumer_reads")
-	need(len(s.Processes) > 0, "processes")
-	for _, p := range s.Processes {
-		r := p.ProcessResourceSummary
-		need(r.PeakMemoryBytes != nil && r.EndMemoryBytes != nil, "processes[%s]: peak and end memory", p.Name)
-		need(r.PeakCPUCores != nil && r.EndCPUCores != nil, "processes[%s]: peak and end CPU", p.Name)
-	}
-	return missing
-}
-
 type runAttempt struct {
 	eff         *EffectiveRun
 	rec         *AttemptRecorder
@@ -1613,12 +1634,15 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	if a.eff.ExternalTest != nil {
 		a.rec.Execution.ExternalTest = new(a.eff.ExternalTest.clone())
 	}
-	if _, err := a.rec.WriteStarted(ctx); err != nil {
+	if err := a.upload(ctx, func(ctx context.Context) error {
+		_, err := a.rec.WriteStarted(ctx)
+		return err
+	}); err != nil {
 		return EndRecord{}, err
 	}
 	work, cancel := context.WithDeadline(ctx, a.rec.DeadlineAt.Add(-DeadlineReserve))
 	defer cancel()
-	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir}
+	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir, FinalizationBound: a.bound}
 	if a.eff.Executor == ExecutorLoad {
 		oc.Driver = newLoadDriver(a.eff)
 	}
@@ -1628,7 +1652,11 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	builds, err := a.buildAll(work)
 	failures := buildFailures(builds)
 	if err == nil && len(failures) > 0 && !reserveCut(ctx, work) {
-		rec, _, err := a.rec.WriteFailedBuild(ctx, builds, nil)
+		var rec EndRecord
+		err := a.upload(ctx, func(ctx context.Context) (err error) {
+			rec, _, err = a.rec.WriteFailedBuild(ctx, builds, nil)
+			return err
+		})
 		return rec, err
 	}
 	a.rec.RecordBuilds(builds)
@@ -1673,6 +1701,12 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	return end, err
 }
 
+func (a *runAttempt) upload(ctx context.Context, write func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(a.bound, DefaultFinalizationBound))
+	defer cancel()
+	return write(ctx)
+}
+
 func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	dir := filepath.Join(a.workDir, "builds")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -1681,16 +1715,16 @@ func (a *runAttempt) buildAll(ctx context.Context) ([]BuildResult, error) {
 	results := make([]BuildResult, 0, len(a.eff.Builds))
 	for _, spec := range a.eff.Builds {
 		if spec.Baseline && spec.Commit == "" {
-			return nil, fmt.Errorf("build %s: commit baseline is resolved by the render before submission, and this run file still names it", spec.Program)
+			return nil, fmt.Errorf("build %s: commit baseline is resolved by the render before submission, and this run file still names it", buildName(spec.Program, spec.Drive))
 		}
-		if err := notStarted(ctx, "build "+spec.Program); err != nil {
+		if err := notStarted(ctx, "build "+buildName(spec.Program, spec.Drive)); err != nil {
 			return results, err
 		}
 		spec.Controls = slices.Clone(spec.Controls)
 		for i, c := range spec.Controls {
 			spec.Controls[i] = filepath.Join(a.controlsDir, c)
 		}
-		r, err := BuildProgram(ctx, spec, filepath.Join(dir, spec.Program), a.fetch, a.build)
+		r, err := BuildProgram(ctx, spec, filepath.Join(dir, spec.binaryFile()), a.fetch, a.build)
 		if err != nil {
 			return nil, err
 		}
@@ -1703,7 +1737,7 @@ func buildFailures(builds []BuildResult) []FailureRecord {
 	var failures []FailureRecord
 	for _, b := range builds {
 		if b.Error != nil {
-			failures = append(failures, FailureRecord{Kind: "build", Detail: b.Program + ": " + *b.Error})
+			failures = append(failures, FailureRecord{Kind: "build", Detail: buildName(b.Program, b.Drive) + ": " + *b.Error})
 		}
 	}
 	return failures
@@ -1737,9 +1771,10 @@ func (a *runAttempt) fail(ctx context.Context, cut bool, kind string, cause erro
 
 const runUsage = `usage: loadgen envoy-run -run <run file> [-dry-run] [-bucket <bucket>] [-results-folder <folder>]
   [-run-id <id>] [-pod-uid <uid>] [-pod-name <name>] [-job-name <name>] [-job-uid <uid>]
-  [-harness-commit <commit>] [-observers <a,b>] [-work-dir <dir>]
+  [-harness-commit <commit>] [-observers <a,b>] [-store-class <class>] [-work-dir <dir>]
 Each flag but -run, -dry-run and -work-dir defaults to the variable the Job sets: BUCKET,
-RESULTS_FOLDER, RUN_ID, POD_UID, POD_NAME, JOB_NAME, JOB_UID, HARNESS_COMMIT and OBSERVERS.
+RESULTS_FOLDER, RUN_ID, POD_UID, POD_NAME, JOB_NAME, JOB_UID, HARNESS_COMMIT, OBSERVERS and
+NATS_STORE_CLASS.
 The record names the run file $RUN_FILE, or -run where that is unset. The driver runs from the
 harness checkout's packages/envoy.`
 
@@ -1755,6 +1790,7 @@ type runOptions struct {
 	HarnessCommit string
 	Observers     string
 	WorkDir       string
+	StoreClass    string
 	DryRun        bool
 }
 
@@ -1781,6 +1817,7 @@ func RunCommand(args []string) error {
 		{&o.JobUID, "job-uid", "JOB_UID", "the run's Job UID"},
 		{&o.HarnessCommit, "harness-commit", "HARNESS_COMMIT", "the commit of the harness's own programs"},
 		{&o.Observers, "observers", "OBSERVERS", "a comma-separated list that overrides the run file's observers"},
+		{&o.StoreClass, "store-class", "NATS_STORE_CLASS", "the storage class of the NATS servers' store volumes, which the record keeps"},
 	} {
 		fs.StringVar(f.value, f.name, os.Getenv(f.env), f.description+" ($"+f.env+")")
 	}
@@ -1854,6 +1891,7 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 	for _, r := range []struct{ flag, value string }{
 		{"-bucket", o.Bucket}, {"-results-folder", o.ResultsFolder}, {"-run-id", o.RunID}, {"-pod-uid", o.PodUID},
 		{"-pod-name", o.PodName}, {"-job-name", o.JobName}, {"-job-uid", o.JobUID}, {"-harness-commit", o.HarnessCommit},
+		{"-store-class", o.StoreClass},
 	} {
 		if r.value == "" {
 			errs = append(errs, fmt.Errorf("%s is required", r.flag))
@@ -1879,9 +1917,9 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		return nil, err
 	}
 	startedAt := time.Now().UTC()
-	podStart, err := containerStartedAt()
+	containerStart, err := containerStartedAt()
 	if err != nil {
-		return nil, fmt.Errorf("the pod's start, which its deadline counts from: %w", err)
+		return nil, fmt.Errorf("the container's start, which the attempt's deadline counts from: %w", err)
 	}
 	harness, err := harnessMeta(ctx, harnessDir, o.HarnessCommit, eff.Run.Harness.Controls)
 	if err != nil {
@@ -1892,7 +1930,7 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		RunID:      o.RunID,
 		PodUID:     o.PodUID,
 		StartedAt:  startedAt,
-		DeadlineAt: podStart.Add(time.Duration(deadline) * time.Second),
+		DeadlineAt: containerStart.Add(time.Duration(deadline)*time.Second - PodStartMargin),
 		Job:        JobRecord{Namespace: "builds", Name: o.JobName, UID: o.JobUID, PodName: o.PodName},
 		Run:        meta,
 		Harness:    harness,
@@ -1905,7 +1943,9 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		bound:       bound,
 		fetch:       CraneExport{}.Fetch,
 		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds"), ServedSeries: eff.watched()}.Build,
-		workload:    buildLoadWorkload,
+		workload: func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error) {
+			return buildLoadWorkload(WithWorkloadRuntimeOptions(ctx, WorkloadRuntimeOptions{NATSStoreClass: o.StoreClass}), oc)
+		},
 	}
 	a.external = func(ctx context.Context, builds []BuildResult) (ExternalTestConfig, error) {
 		dir, err := sourceDir(ctx, harnessDir, o.HarnessCommit, eff.ExternalTest.SourceCommit, o.WorkDir)

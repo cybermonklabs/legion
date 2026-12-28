@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -125,55 +124,6 @@ func profileStateBody(stateID, run string, seq int64, at time.Time) any {
 			"changes": []any{map[string]any{"field": "slot", "old": before, "new": seq}},
 		}},
 	}
-}
-
-func validateProfileState(body map[string]any) error {
-	positive := func(value any) int64 {
-		switch number := value.(type) {
-		case int64:
-			if number > 0 {
-				return number
-			}
-		case float64:
-			if number > 0 && number < math.MaxInt64 && number == math.Trunc(number) {
-				return int64(number)
-			}
-		}
-		return 0
-	}
-	seq := positive(body["seq"])
-	stateID, _ := body["stateId"].(string)
-	run, _ := body["run"].(string)
-	stamp, _ := body["at"].(string)
-	at, err := time.Parse(time.RFC3339Nano, stamp)
-	if body["project"] != profileStateProject || stateID == "" || run == "" || seq == 0 ||
-		positive(body["firstSeq"]) != seq || err != nil || at.IsZero() {
-		return errors.New("profile state: invalid project, identity, sequence or timestamp")
-	}
-	if _, present := body["more"]; present {
-		return errors.New("profile state: a complete single-event message omits more")
-	}
-	events, ok := body["events"].([]any)
-	if !ok || len(events) != 1 {
-		return errors.New("profile state: expected one slot event")
-	}
-	event, ok := events[0].(map[string]any)
-	if !ok || positive(event["seq"]) != seq || event["kind"] != "change" || event["issue"] != profileStateIssue {
-		return errors.New("profile state: event does not match its sequence and issue")
-	}
-	changes, ok := event["changes"].([]any)
-	if !ok || len(changes) != 1 {
-		return errors.New("profile state: expected one slot change")
-	}
-	change, ok := changes[0].(map[string]any)
-	if !ok || change["field"] != "slot" || positive(change["new"]) != seq {
-		return errors.New("profile state: slot does not match its committed sequence")
-	}
-	old, present := change["old"]
-	if !present || seq == 1 && old != nil || seq > 1 && positive(old) != seq-1 {
-		return errors.New("profile state: slot predecessor is not the previous commit")
-	}
-	return nil
 }
 
 func (s *profileStateSource) Commit(seq int64, at time.Time) (listenerwire.Envelope, error) {

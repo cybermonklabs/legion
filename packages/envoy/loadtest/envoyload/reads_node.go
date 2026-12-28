@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"os"
@@ -137,8 +138,8 @@ type ProcStatus struct {
 	NonvoluntaryCtxtSwitches uint64 `json:"nonvoluntary_ctxt_switches"`
 }
 
-// ProcStat is the part of /proc/<pid>/stat a read keeps. UTime and STime are in clock ticks,
-// RSSPages in pages.
+// ProcStat is the part of /proc/<pid>/stat a read keeps. UTime and STime are in clock ticks, and so
+// are CUTime and CSTime, those of the children the process has reaped; RSSPages is in pages.
 type ProcStat struct {
 	Pid        int    `json:"pid"`
 	Comm       string `json:"comm"`
@@ -148,6 +149,8 @@ type ProcStat struct {
 	MajFlt     uint64 `json:"majflt"`
 	UTime      uint64 `json:"utime"`
 	STime      uint64 `json:"stime"`
+	CUTime     uint64 `json:"cutime"`
+	CSTime     uint64 `json:"cstime"`
 	NumThreads int    `json:"num_threads"`
 	StartTime  uint64 `json:"starttime"`
 	VSize      uint64 `json:"vsize"`
@@ -488,7 +491,7 @@ func ParseProcStat(data []byte) (ProcStat, error) {
 	}
 	p.PPid = int(u(4))
 	p.MinFlt, p.MajFlt = u(10), u(12)
-	p.UTime, p.STime = u(14), u(15)
+	p.UTime, p.STime, p.CUTime, p.CSTime = u(14), u(15), u(16), u(17)
 	p.NumThreads = int(u(20))
 	p.StartTime, p.VSize, p.RSSPages = u(22), u(23), u(24)
 	if err != nil {
@@ -611,4 +614,128 @@ func environValue(environ []byte, name string) string {
 		}
 	}
 	return ""
+}
+
+type processTree struct {
+	pid   int
+	start uint64
+}
+
+type processTreeSample struct {
+	processes     int
+	memory, ticks uint64
+}
+
+const processTreeReads = 10
+
+func newProcessTree(proc fs.FS, pid int) (processTree, error) {
+	root, err := readProcStat(proc, pid)
+	return processTree{pid: pid, start: root.StartTime}, err
+}
+
+func (p processTree) sample(proc fs.FS) (processTreeSample, error) {
+	for range processTreeReads {
+		before, err := p.root(proc)
+		if err != nil {
+			return processTreeSample{}, err
+		}
+		sample, err := p.read(proc, before)
+		if err != nil {
+			return processTreeSample{}, err
+		}
+		after, err := p.root(proc)
+		if err != nil {
+			return processTreeSample{}, err
+		}
+		if after.CUTime+after.CSTime == before.CUTime+before.CSTime {
+			return sample, nil
+		}
+	}
+	return processTreeSample{}, fmt.Errorf("process tree of PID %d: a child of it ended during each of %d reads", p.pid, processTreeReads)
+}
+
+func (p processTree) root(proc fs.FS) (ProcStat, error) {
+	root, err := readProcStat(proc, p.pid)
+	if err == nil && root.StartTime != p.start {
+		err = fmt.Errorf("another process has the PID: it started at tick %d, not %d", root.StartTime, p.start)
+	}
+	if err != nil {
+		return ProcStat{}, fmt.Errorf("process tree of PID %d: %w", p.pid, err)
+	}
+	return root, nil
+}
+
+func (p processTree) read(proc fs.FS, root ProcStat) (processTreeSample, error) {
+	entries, err := fs.ReadDir(proc, ".")
+	if err != nil {
+		return processTreeSample{}, fmt.Errorf("process tree of PID %d: %w", p.pid, err)
+	}
+	children := map[int][]ProcStat{}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := readProcStat(proc, pid)
+		if processGone(err) {
+			continue
+		}
+		if err != nil {
+			return processTreeSample{}, fmt.Errorf("process tree of PID %d: %w", p.pid, err)
+		}
+		children[stat.PPid] = append(children[stat.PPid], stat)
+	}
+	var sample processTreeSample
+	tree := []ProcStat{root}
+	for ; sample.processes < len(tree); sample.processes++ {
+		member := tree[sample.processes]
+		tree = append(tree, children[member.Pid]...)
+		memory, err := readProportionalMemory(proc, member.Pid)
+		if err != nil && (member.Pid == p.pid || !processGone(err)) {
+			return processTreeSample{}, fmt.Errorf("process tree of PID %d: %w", p.pid, err)
+		}
+		sample.memory += memory
+		sample.ticks += member.UTime + member.STime + member.CUTime + member.CSTime
+	}
+	return sample, nil
+}
+
+func processGone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+}
+
+func readProcStat(proc fs.FS, pid int) (ProcStat, error) {
+	raw, err := fs.ReadFile(proc, fmt.Sprintf("%d/stat", pid))
+	if err != nil {
+		return ProcStat{}, err
+	}
+	stat, err := ParseProcStat(raw)
+	if err == nil && stat.Pid != pid {
+		err = fmt.Errorf("the stat of PID %d names PID %d: %w", pid, stat.Pid, syscall.ESRCH)
+	}
+	return stat, err
+}
+
+func readProportionalMemory(proc fs.FS, pid int) (uint64, error) {
+	raw, err := fs.ReadFile(proc, fmt.Sprintf("%d/smaps", pid))
+	if err != nil {
+		return 0, err
+	}
+	var kb uint64
+	mapped := false
+	for line := range bytes.Lines(raw) {
+		value, ok := bytes.CutPrefix(line, []byte("Pss:"))
+		if !ok {
+			continue
+		}
+		share, err := strconv.ParseUint(string(bytes.TrimSpace(bytes.TrimSuffix(bytes.TrimSpace(value), []byte("kB")))), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("the smaps of PID %d: %w", pid, err)
+		}
+		kb, mapped = kb+share, true
+	}
+	if !mapped {
+		return 0, fmt.Errorf("the smaps of PID %d hold no mapping: %w", pid, syscall.ESRCH)
+	}
+	return kb * 1024, nil
 }

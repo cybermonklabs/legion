@@ -30,7 +30,7 @@ type profileSlackOriginal struct {
 	stored               StoredMessage
 	remaining, attempted int
 	complete             bool
-	failure              error
+	refused              *dependentError
 }
 
 type profileWebhookAttempt struct {
@@ -55,7 +55,7 @@ type profileWebhookAttempt struct {
 }
 
 func (w *loadWorkload) profileSlackWebhook(ctx context.Context, client *listenerclient.Client, hook ProfileWebhook) (err error) {
-	recipe := hook.recipe
+	recipe, began := hook.recipe, time.Now()
 	attempt := profileWebhookAttempt{Serial: recipe.serial, Original: recipe.retryOf}
 	if due, ok := ctx.Value(scheduledAtKey{}).(time.Time); ok {
 		attempt.ScheduledAt = &due
@@ -93,8 +93,8 @@ func (w *loadWorkload) profileSlackWebhook(ctx context.Context, client *listener
 		if !original.complete {
 			return fmt.Errorf("profile webhook: retry %d original %d has not completed", recipe.serial, recipe.retryOf)
 		}
-		if original.failure != nil {
-			return fmt.Errorf("profile webhook: retry %d original %d failed: %v", recipe.serial, recipe.retryOf, original.failure)
+		if original.refused != nil {
+			return original.refused
 		}
 		if recipe.notifying || recipe.retries != 0 || original.hook.Route != hook.Route || original.hook.Event != hook.Event ||
 			original.hook.recipe.target != recipe.target || original.hook.recipe.action != recipe.action || original.hook.At >= hook.At {
@@ -129,8 +129,12 @@ func (w *loadWorkload) profileSlackWebhook(ctx context.Context, client *listener
 			}
 			defer func() {
 				w.profileWebhooks.mu.Lock()
-				original.complete, original.failure = true, err
-				w.profileWebhooks.mu.Unlock()
+				defer w.profileWebhooks.mu.Unlock()
+				original.complete = true
+				if err != nil {
+					original.refused = &dependentError{cause: refusedCause(ctx, actionWebhook, began, err),
+						error: fmt.Errorf("profile webhook: the retries of original %d were not sent, since it was refused: %w", recipe.serial, err)}
+				}
 			}()
 		}
 	}

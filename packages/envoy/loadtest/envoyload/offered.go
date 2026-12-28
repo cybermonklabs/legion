@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// StoredMessage is one message the stream stored, as the harness's ordered consumer read it.
+// StoredMessage is one message the stream stored, as the harness's ordered consumer read it. Bytes is
+// the size a server counts for a delivery of it: its headers and its body.
 type StoredMessage struct {
 	StreamSeq     uint64
 	Subject       string
@@ -33,14 +36,18 @@ type StoredMessage struct {
 	EventID       string
 	RecipientKind string
 
-	// Role names the recoverable role of a frame that could not decode as an envelope.
+	// Role names the role of a role message on a session's agent subject.
 	Role string
+
+	// Control says that the harness sent the message for control (harnessdrop.ControlMarker), so
+	// the drop fault counts no delivery of it.
+	Control bool `json:",omitempty"`
 
 	RoleForwards *RoleFrameForward `json:",omitempty"`
 }
 
-// RoleFrameForward links a recoverable raw role frame to one observed session forward.
-// Previous links earlier forwards of the same original frame.
+// RoleFrameForward links a role message to one observed forward of its kept copy, to the session
+// that held the role by then. Previous links the message's earlier forwards.
 type RoleFrameForward struct {
 	SessionID string
 	StreamSeq uint64
@@ -57,8 +64,8 @@ type roleCopyIdentity struct {
 type OfferedTracker struct {
 	mu            sync.Mutex
 	stored        []StoredMessage
-	roleFrames    map[uint64]int
-	roleCopies    map[roleCopyIdentity]int
+	roleFrames    map[uint64][]int
+	roleCopies    map[roleCopyIdentity][]int
 	lastSeq       uint64
 	advanced      chan struct{}
 	unreadable    int
@@ -93,8 +100,8 @@ func NewOfferedTracker() *OfferedTracker {
 	return &OfferedTracker{
 		advanced:   make(chan struct{}),
 		eligible:   make(map[uint64]map[string]int),
-		roleFrames: make(map[uint64]int),
-		roleCopies: make(map[roleCopyIdentity]int),
+		roleFrames: make(map[uint64][]int),
+		roleCopies: make(map[roleCopyIdentity][]int),
 	}
 }
 
@@ -117,6 +124,20 @@ func (t *OfferedTracker) ObserveStream(ctx context.Context, js jetstream.JetStre
 	return nil
 }
 
+func storedSize(m jetstream.Msg) int {
+	size := len(m.Data())
+	if len(m.Headers()) == 0 {
+		return size
+	}
+	size += len("NATS/1.0\r\n") + len("\r\n")
+	for key, values := range m.Headers() {
+		for _, value := range values {
+			size += len(key) + len(": ") + len(value) + len("\r\n")
+		}
+	}
+	return size
+}
+
 func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 	meta, err := m.Metadata()
 	if err != nil {
@@ -125,7 +146,8 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 		t.mu.Unlock()
 		return
 	}
-	stored := StoredMessage{StreamSeq: meta.Sequence.Stream, Subject: m.Subject(), StoredAt: meta.Timestamp, Bytes: len(m.Data())}
+	stored := StoredMessage{StreamSeq: meta.Sequence.Stream, Subject: m.Subject(), StoredAt: meta.Timestamp, Bytes: storedSize(m),
+		Control: harnessdrop.Control(m.Data())}
 	var env listenerwire.Envelope
 	if json.Unmarshal(m.Data(), &env) == nil {
 		stored.EventID = env.EventID
@@ -134,7 +156,7 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 			stored.SenderSession = env.Sender.SessionID
 		}
 		if env.Role != "" || strings.HasPrefix(env.Topic, contracts.RoleTopicPrefix) {
-			stored.RecipientKind = RecipientRole
+			stored.Role, stored.RecipientKind = roleFromTopicOrMark(env.Topic, env.Role), RecipientRole
 		}
 		if t.onEnvelope != nil {
 			t.onEnvelope(stored.Subject, m.Data(), env)
@@ -204,24 +226,24 @@ func (t *OfferedTracker) recordStored(m StoredMessage, env *listenerwire.Envelop
 		return false
 	}
 	if role, _, kept := bus.ParseKeptRoleSubject(m.Subject); kept {
-		original, known := t.roleFrames[takenRoleFrameSequence(msgID, role)]
-		if known && env != nil && t.stored[original].Role == role && env.DedupeKey != "" {
-			t.roleCopies[roleCopyIdentity{role, env.DedupeKey}] = original
+		owed, known := t.roleFrames[takenRoleFrameSequence(msgID, role)]
+		if known && env != nil && t.stored[owed[0]].Role == role && env.DedupeKey != "" {
+			t.roleCopies[roleCopyIdentity{role, env.DedupeKey}] = owed
 		}
 	} else if session, direct := agentSubjectSession(m.Subject); direct && m.RecipientKind == RecipientRole {
-		if m.Role != "" {
-			t.roleFrames[m.StreamSeq] = len(t.stored)
-		} else if env != nil {
-			key, forward := strings.CutPrefix(env.DedupeKey, contracts.RoleForwardDedupePrefix)
-			role := roleFromTopicOrMark(env.Topic, env.Role)
-			original, known := t.roleCopies[roleCopyIdentity{role, key}]
-			if forward && known {
-				t.stored[original].RoleForwards = &RoleFrameForward{
-					SessionID: session, StreamSeq: m.StreamSeq, Previous: t.stored[original].RoleForwards,
-				}
-				t.roleFrames[m.StreamSeq] = original
+		if m.Role == "" && env != nil {
+			m.Role = roleFromTopicOrMark(env.Topic, env.Role)
+		}
+		var owed []int
+		if env != nil {
+			if key, forward := strings.CutPrefix(env.DedupeKey, contracts.RoleForwardDedupePrefix); forward {
+				owed = t.roleCopies[roleCopyIdentity{m.Role, key}]
 			}
 		}
+		for _, i := range owed {
+			t.stored[i].RoleForwards = &RoleFrameForward{SessionID: session, StreamSeq: m.StreamSeq, Previous: t.stored[i].RoleForwards}
+		}
+		t.roleFrames[m.StreamSeq] = append(slices.Clone(owed), len(t.stored))
 	}
 	t.stored = append(t.stored, m)
 	t.lastSeq = m.StreamSeq
@@ -265,6 +287,22 @@ func (t *OfferedTracker) LastObservedSeq() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.lastSeq
+}
+
+func (t *OfferedTracker) path(seq uint64) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	i, found := sort.Find(len(t.stored), func(i int) int { return cmp.Compare(seq, t.stored[i].StreamSeq) })
+	if !found {
+		return ""
+	}
+	if t.stored[i].RecipientKind == RecipientRole {
+		return pathRole
+	}
+	if _, direct := agentSubjectSession(t.stored[i].Subject); direct {
+		return pathDirect
+	}
+	return pathTopic
 }
 
 // UnreadableMessages counts the ordered consumer's messages that carried no JetStream metadata, so

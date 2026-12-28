@@ -103,6 +103,22 @@ func (r *Relay) Accepted() int {
 	return r.accepted
 }
 
+// Connection is one connection the relay relays: Client is the client's address, and Upstream is the
+// relay's own address on its connection to the server, the one the server's connection listing gives
+// that client.
+type Connection struct{ Client, Upstream net.Addr }
+
+// Connections lists every connection the relay has relayed, in the order it accepted them.
+func (r *Relay) Connections() []Connection {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	connections := make([]Connection, len(r.conns))
+	for i, c := range r.conns {
+		connections[i] = Connection{Client: c.client.RemoteAddr(), Upstream: c.server.LocalAddr()}
+	}
+	return connections
+}
+
 // Stall stops the relay reading what the clients of every connection it relays now send, and drops
 // what the server sends them from now on.
 func (r *Relay) Stall() { r.stall(true) }
@@ -169,10 +185,18 @@ func (r *Relay) AwaitParked(ctx context.Context) error {
 // sockets' kernel receive queues hold now, which the relay has acknowledged and not read (peeked,
 // so the relay still reads it after Move); a connection whose reader has ended has no queue the
 // relay reads. A client's byte in neither is in its own kernel's send queue, or still in its process.
-func (r *Relay) ReadByRelay() ([]byte, error) {
+func (r *Relay) ReadByRelay() ([]byte, error) { return r.readBy(r.stalledConns()) }
+
+// ReadFromClient is ReadByRelay of the one stalled connection whose client has that address, such as
+// 127.0.0.1:43210, and nothing where the relay stalled none.
+func (r *Relay) ReadFromClient(client string) ([]byte, error) {
+	return r.readBy(slices.DeleteFunc(r.stalledConns(), func(c *conn) bool { return c.client.RemoteAddr().String() != client }))
+}
+
+func (r *Relay) readBy(conns []*conn) ([]byte, error) {
 	var read bytes.Buffer
 	var peek []byte
-	for _, c := range r.stalledConns() {
+	for _, c := range conns {
 		r.mu.Lock()
 		read.Write(c.readSince.Bytes())
 		ended := c.readerEnded

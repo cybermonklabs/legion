@@ -2,19 +2,19 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
-
-// FaultRecord uses the event envelope, with fault-specific comparison fields.
-type FaultRecord = EventRecord
 
 // FaultComparisonSide is one of a store fault's three observations: where it came from, what it
 // held and when it was read.
@@ -28,26 +28,61 @@ type FaultComparisonSide struct {
 // its own source with its own read time: the sender's status as the sender read its own calls, the
 // recipients' effects from the transcripts at the comparison cut, and the committed effects from a
 // read of the stream after the settle. Effects are stable message ids, not metric totals; a
-// duplicate stays in the list.
+// duplicate stays in the list. Sends sets each send beside its own message. Misreceived names each
+// receipt whose frame carried another event than the stored message of its stream sequence, or
+// reached another session than the one that message was owed to.
 type StoreFaultObservations struct {
 	SenderStatus       string
 	SenderAt           time.Time
+	Sends              []FaultSendEffect
+	Unsent             []string
 	RecipientEffects   []string
 	RecipientAt        time.Time
+	Misreceived        []FaultReceipt
 	CommittedEffects   []string
 	CommittedAt        time.Time
+	AnswerWhole        bool
 	FormerHolder       string
 	CurrentHolder      string
 	FormerHolderPaused bool
 	UnreadBefore       int
 	RemovalObserved    bool
-	GapObserved        bool
+	Gap                *GapTold
 }
 
+// FaultSendEffect is one send of a store fault beside its own message: the send's number, its
+// outcome as its sender read it, the event ids under which the stream holds its message, and whether
+// the two agree. An accepted send has its message once, a refused one has none, and one with no
+// answer has at most one.
+type FaultSendEffect struct {
+	N         int      `json:"n"`
+	Outcome   string   `json:"outcome"`
+	Committed []string `json:"committed"`
+	Agrees    bool     `json:"agrees"`
+}
+
+// GapTold is how the target of an expired stream was told that messages stored for it are gone: by
+// the answer to a registration that named the resume point it held before them, or by its first
+// frame after the stream's MaxAge was lowered. AfterMS is the time since then.
+type GapTold struct {
+	By        string    `json:"by"`
+	At        time.Time `json:"at"`
+	AfterMS   float64   `json:"after_ms"`
+	ResumeSeq uint64    `json:"resume_seq"`
+}
+
+const (
+	gapByRegistration = "registration"
+	gapByFrame        = "frame"
+	gapToldBound      = 150 * time.Second
+)
+
 // ListenerMetricsRead is one listener replica's raw /metrics answer: the replica, when the read
-// ended, the body as the listener answered it, and the stored object that keeps the body.
+// was asked for and when it ended, the body as the listener answered it, and the stored object that
+// keeps the body.
 type ListenerMetricsRead struct {
 	InstanceID string    `json:"instance_id"`
+	AskedAt    time.Time `json:"asked_at"`
 	At         time.Time `json:"at"`
 	Body       []byte    `json:"-"`
 	Object     ObjectRef `json:"object"`
@@ -90,7 +125,8 @@ type StoreFaultStep struct {
 // messages carries, when its first step began, the stream's last sequence before its first send,
 // each send as its sender read it, each of its messages as the stream stored it, and the reads of
 // the fault that made them (the role claim before and after, the recorded claim, the former
-// holder's unread messages, the listener's answer the sender lost, the stream's expiry).
+// holder's unread messages, the listener's answer the sender lost, the resume point that the
+// target held before the stream's expiry, and that expiry).
 type StoreFaultAct struct {
 	Marker           string               `json:"marker"`
 	ActedAt          time.Time            `json:"acted_at"`
@@ -108,13 +144,23 @@ type StoreFaultAct struct {
 	PolicyBefore     *AnswerPolicy        `json:"-"`
 	PolicyRestoredAt *time.Time           `json:"policy_restored_at,omitempty"`
 	ListenerStatus   *HopAnswer           `json:"listener_status,omitempty"`
+	Resume           *FaultResume         `json:"resume,omitempty"`
 	Expiry           *StreamExpiryRead    `json:"expiry,omitempty"`
 }
 
-// FaultSend is one send of a store fault as its sender read the call: the sender, the session or
-// topic it sent to, the outcome (accepted for a 2xx answer, refused for an answer outside 2xx with
-// its status, unknown for a call that got no HTTP answer), the error, and when the call returned.
+// FaultResume is the resume point that a session holds: the stream's identity and the sequence that
+// it has written through.
+type FaultResume struct {
+	StreamID string `json:"stream_id"`
+	Seq      uint64 `json:"seq"`
+}
+
+// FaultSend is one send of a store fault as its sender read the call: its number, which its text
+// carries after the fault's marker, the sender, the session or topic it sent to, the outcome
+// (accepted for a 2xx answer, refused for an answer outside 2xx with its status, unknown for a call
+// that got no HTTP answer), the error, and when the call returned.
 type FaultSend struct {
+	N       int       `json:"n"`
 	Session string    `json:"session"`
 	To      string    `json:"to"`
 	Outcome string    `json:"outcome"`
@@ -124,8 +170,10 @@ type FaultSend struct {
 }
 
 // FaultMessage is one of a store fault's messages as the stream stored it, its marker found in its
-// body: its stream sequence, subject, event id, sender session and stored time.
+// body: the number of the send whose text it carries, nil where it carries none, its stream
+// sequence, subject, event id, sender session and stored time.
 type FaultMessage struct {
+	Send          *int      `json:"send"`
 	StreamSeq     uint64    `json:"stream_seq"`
 	Subject       string    `json:"subject"`
 	EventID       string    `json:"event_id"`
@@ -190,8 +238,8 @@ func (r *StreamExpiryRead) removalObserved() bool {
 }
 
 // StoreFaultCommitted is a store fault's committed-effect read after the settle: the read of each
-// of its stored messages by stream sequence, each copy of its messages on the role's kept lane
-// after the act's fence, the expiry fault's read of the stream's MaxAge, and when the read ended.
+// of its stored messages by stream sequence, each copy of its messages stored after the act, on the
+// role's kept lane or for either holder, the expiry fault's read of the stream's MaxAge, and when the read ended.
 type StoreFaultCommitted struct {
 	Messages []FaultCommittedRead `json:"messages"`
 	Copies   []FaultMessage       `json:"copies"`
@@ -225,10 +273,15 @@ func (c StoreFaultCommitted) effects() []string {
 			effects = append(effects, m.EventID)
 		}
 	}
-	for _, m := range c.Copies {
-		effects = append(effects, m.EventID)
-	}
 	return effects
+}
+
+func (c StoreFaultCommitted) found(stored []FaultMessage) []FaultMessage {
+	held := map[uint64]bool{}
+	for _, m := range c.Messages {
+		held[m.StreamSeq] = m.Found
+	}
+	return slices.Concat(slices.DeleteFunc(slices.Clone(stored), func(m FaultMessage) bool { return !held[m.StreamSeq] }), c.Copies)
 }
 
 func sendOutcome(err error) (outcome string, status int) {
@@ -242,8 +295,19 @@ func sendOutcome(err error) (outcome string, status int) {
 	return "unknown", 0
 }
 
-func faultSend(session, to string, err error, at time.Time) FaultSend {
-	s := FaultSend{Session: session, To: to, At: at}
+func faultText(marker string, n int) string { return fmt.Sprintf("%s %d", marker, n) }
+
+func faultTextNumber(data []byte, marker string) *int {
+	_, rest, _ := bytes.Cut(data, []byte(marker+" "))
+	n, err := strconv.Atoi(string(rest[:len(rest)-len(bytes.TrimLeft(rest, "0123456789"))]))
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+func faultSend(n int, session, to string, err error, at time.Time) FaultSend {
+	s := FaultSend{N: n, Session: session, To: to, At: at}
 	s.Outcome, s.Status = sendOutcome(err)
 	if err != nil {
 		s.Error = err.Error()
@@ -269,10 +333,10 @@ func senderStatus(sends []FaultSend) (string, time.Time) {
 var plantedFaults = []namedWaits{
 	{"drop_after_storage", []EventWait{FixedWait(faultFinalizeBound)}},
 	{"count_at_send", []EventWait{FixedWait(faultMetricsBound)}},
-	{"lost_publish_answer", []EventWait{SettleWait, FixedWait(answerHopCloseGrace), FixedWait(faultFinalizeBound)}},
+	{"lost_publish_answer", []EventWait{SettleWait, FixedWait(answerHopCloseGrace), FixedWait(faultForwardWait), FixedWait(faultFinalizeBound)}},
 	{"paused_former_holder", []EventWait{FixedWait(faultFinalizeBound), SettleWait}},
 	{"role_transfer_unread_mail", []EventWait{FixedWait(faultFinalizeBound)}},
-	{"expired_or_restored_stream", []EventWait{FixedWait(faultFinalizeBound), SettleWait}},
+	{"expired_or_restored_stream", []EventWait{FixedWait(faultForwardWait), FixedWait(faultFinalizeBound), SettleWait}},
 }
 
 var storeFaults = plantedFaults[2:]
@@ -306,7 +370,7 @@ type faultCut struct {
 	Eligible          []LostDelivery
 	StreamID          string
 	DropEvidenceErr   error
-	Absent            map[string]bool
+	Away              map[string]time.Time
 	MeasuredFrom      time.Time
 	WorkloadStoppedAt time.Time
 	SettledAt         time.Time
@@ -488,8 +552,14 @@ func (f *dropFault) disarm() error {
 
 type countAtSendFault struct {
 	faultBase
-	before []ListenerMetricsRead
+	start []ListenerMetricsRead
 }
+
+const (
+	metricsBefore = "before"
+	metricsStart  = "start"
+	metricsAfter  = "after"
+)
 
 func (f *countAtSendFault) arm(ctx context.Context) error {
 	share, err := eventNumber(f.rec.Params, "absent_share", 0.1)
@@ -511,22 +581,34 @@ func (f *countAtSendFault) arm(ctx context.Context) error {
 	if err != nil {
 		return f.fail(err)
 	}
-	absent, err := runMaker(ctx, f.e, ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": share}})
-	f.e.evidence(&f.rec, "absent_recipients", absent.Fields)
+	absent, held, err := f.e.takeShare(ctx, &f.rec, share, func(policy *AnswerPolicy) { policy.Absent = true })
+	f.e.evidence(&f.rec, "absent_recipients", map[string]any{"share": share, "sessions": len(absent)})
 	if err != nil {
 		return f.fail(err)
 	}
+	held.release()
 	f.armed, f.bounds.ArmedAt = true, faultTime(f.e.now())
-	before, err := faults.ReadListenerMetrics(ctx, "before")
-	f.keepReads("metrics_before", before)
-	if err != nil {
-		return f.fail(err)
+	_, err = f.read(ctx, metricsBefore)
+	return err
+}
+
+func (f *countAtSendFault) read(ctx context.Context, when string) ([]ListenerMetricsRead, error) {
+	reads, err := f.e.Faults.ReadListenerMetrics(ctx, when)
+	f.keepReads("metrics_"+when, reads)
+	if err == nil && len(reads) == 0 {
+		err = fmt.Errorf("count_at_send: no listener's /metrics was read (%s)", when)
 	}
-	if len(before) == 0 {
-		return f.fail(errors.New("count_at_send: no listener's /metrics was read before the window"))
-	}
-	f.before = before
-	return nil
+	return reads, f.fail(err)
+}
+
+func (f *countAtSendFault) acts(start time.Duration) []ScheduleAct {
+	return []ScheduleAct{{At: start, Run: func(ctx context.Context) error {
+		reads, err := f.read(ctx, metricsStart)
+		if err == nil {
+			f.start = reads
+		}
+		return err
+	}}}
 }
 
 func (f *countAtSendFault) keepReads(kind string, reads []ListenerMetricsRead) {
@@ -539,10 +621,56 @@ func (f *countAtSendFault) keepReads(kind string, reads []ListenerMetricsRead) {
 }
 
 type countAtSendListener struct {
-	InstanceID  string                 `json:"instance_id"`
-	BeforeAt    time.Time              `json:"before_at"`
-	AfterAt     time.Time              `json:"after_at"`
-	Observation CountAtSendObservation `json:"observation"`
+	InstanceID    string                 `json:"instance_id"`
+	BeforeAskedAt time.Time              `json:"before_asked_at"`
+	BeforeAt      time.Time              `json:"before_at"`
+	AfterAt       time.Time              `json:"after_at"`
+	Observation   CountAtSendObservation `json:"observation"`
+}
+
+func observeCountWindow(start, after []ListenerMetricsRead, frames []FrameTranscript) ([]countAtSendListener, error) {
+	byInstance := make(map[string]ListenerMetricsRead, len(after))
+	for _, read := range after {
+		byInstance[read.InstanceID] = read
+	}
+	observations := []countAtSendListener{}
+	var errs []error
+	for _, b := range start {
+		a, ok := byInstance[b.InstanceID]
+		if !ok {
+			errs = append(errs, fmt.Errorf("count_at_send: listener %s has no /metrics read after the window", b.InstanceID))
+			continue
+		}
+		delete(byInstance, b.InstanceID)
+		var between []FrameTranscript
+		for _, frame := range frames {
+			if frame.ListenerInstance == b.InstanceID && !frame.AnsweredAt.Before(b.AskedAt) && !frame.AnsweredAt.After(a.At) {
+				between = append(between, frame)
+			}
+		}
+		o, err := ObserveCountAtSend(b.Body, a.Body, between)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("listener %s: %w", b.InstanceID, err))
+			continue
+		}
+		observations = append(observations, countAtSendListener{InstanceID: b.InstanceID, BeforeAskedAt: b.AskedAt, BeforeAt: b.At, AfterAt: a.At, Observation: o})
+	}
+	for _, instance := range slices.Sorted(maps.Keys(byInstance)) {
+		errs = append(errs, fmt.Errorf("count_at_send: listener %s has no /metrics read at the window's start", instance))
+	}
+	return observations, errors.Join(errs...)
+}
+
+func sumCountWindow(observations []countAtSendListener) CountAtSendObservation {
+	var sum CountAtSendObservation
+	for _, listener := range observations {
+		o := listener.Observation
+		sum.BeforeDelivered, sum.AfterDelivered = sum.BeforeDelivered+o.BeforeDelivered, sum.AfterDelivered+o.AfterDelivered
+		sum.DeliveredDelta, sum.DistinctReceipts = sum.DeliveredDelta+o.DeliveredDelta, sum.DistinctReceipts+o.DistinctReceipts
+	}
+	sum.Excess = sum.DeliveredDelta - sum.DistinctReceipts
+	sum.PositiveExcess = sum.Excess > 0
+	return sum
 }
 
 func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
@@ -553,55 +681,24 @@ func (f *countAtSendFault) finalize(_ context.Context, cut faultCut) error {
 	if len(cut.AfterMetrics) > 0 || cut.AfterMetricsErr != nil {
 		f.keepReads("metrics_after", cut.AfterMetrics)
 	}
-	f.e.evidence(&f.rec, "absent_sessions", slices.Sorted(maps.Keys(cut.Absent)))
-	if f.before == nil {
-		return f.incomplete(errors.New("count_at_send has no /metrics reads before its window"))
+	f.e.evidence(&f.rec, "absent_sessions", slices.Sorted(maps.Keys(cut.Away)))
+	if f.start == nil {
+		return f.incomplete(errors.New("count_at_send has no /metrics reads at the start of its measured window"))
 	}
 	if cut.AfterMetricsErr != nil {
 		return f.fail(fmt.Errorf("count_at_send: the /metrics reads after the window: %w", cut.AfterMetricsErr))
 	}
-	after := make(map[string]ListenerMetricsRead, len(cut.AfterMetrics))
-	for _, read := range cut.AfterMetrics {
-		after[read.InstanceID] = read
-	}
-	observations := []countAtSendListener{}
-	var errs []error
-	var before, afterCount, delta, receipts int64
-	var frames []FrameTranscript
-	for _, b := range f.before {
-		a, ok := after[b.InstanceID]
-		if !ok {
-			errs = append(errs, fmt.Errorf("count_at_send: listener %s has no /metrics read after the window", b.InstanceID))
-			continue
-		}
-		delete(after, b.InstanceID)
-		frames = frames[:0]
-		for _, frame := range cut.Frames {
-			if frame.ListenerInstance == b.InstanceID && !frame.AnsweredAt.Before(b.At) && !frame.AnsweredAt.After(a.At) {
-				frames = append(frames, frame)
-			}
-		}
-		o, err := ObserveCountAtSend(b.Body, a.Body, frames)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("listener %s: %w", b.InstanceID, err))
-			continue
-		}
-		observations = append(observations, countAtSendListener{InstanceID: b.InstanceID, BeforeAt: b.At, AfterAt: a.At, Observation: o})
-		before, afterCount, delta, receipts = before+o.BeforeDelivered, afterCount+o.AfterDelivered, delta+o.DeliveredDelta, receipts+o.DistinctReceipts
-	}
-	for _, instance := range slices.Sorted(maps.Keys(after)) {
-		errs = append(errs, fmt.Errorf("count_at_send: listener %s has no /metrics read before the window", instance))
-	}
+	observations, err := observeCountWindow(f.start, cut.AfterMetrics, cut.Frames)
 	f.e.evidence(&f.rec, "count_at_send_observations", observations)
-	if len(errs) > 0 {
-		return f.fail(errors.Join(errs...))
+	if err != nil {
+		return f.fail(err)
 	}
-	excess := delta - receipts
-	f.rec.Fields["distinct_receipts"], f.rec.Fields["excess"] = receipts, excess
-	f.rec.Fields["delivered_counter"] = map[string]int64{"before": before, "after": afterCount, "delta": delta}
-	f.rec.Fields["fault_seen"] = excess > 0
-	if excess <= 0 {
-		return f.fail(errors.New("count_at_send was not observed as an excess over distinct receipts"))
+	window := sumCountWindow(observations)
+	f.rec.Fields["distinct_receipts"], f.rec.Fields["excess"] = window.DistinctReceipts, window.Excess
+	f.rec.Fields["delivered_counter"] = map[string]int64{"before": window.BeforeDelivered, "after": window.AfterDelivered, "delta": window.DeliveredDelta}
+	f.rec.Fields["fault_seen"] = window.PositiveExcess
+	if !window.PositiveExcess {
+		return f.fail(errors.New("count_at_send was not observed in the measured window as an excess over distinct receipts"))
 	}
 	return nil
 }
@@ -678,27 +775,25 @@ func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 	if f.ran < len(f.injector.Steps) {
 		return f.incomplete(fmt.Errorf("%s ran %d of its %d steps", name, f.ran, len(f.injector.Steps)))
 	}
-	var o StoreFaultObservations
-	defer func() { f.e.evidence(&f.rec, "fault_observations", o) }()
 	if len(f.act.Sends) == 0 {
 		return f.fail(fmt.Errorf("%s has no sender status: the act made no send", name))
 	}
-	o.SenderStatus, o.SenderAt = senderStatus(f.act.Sends)
-	f.rec.Fields["sender_status"] = FaultComparisonSide{Source: "the sender's own call outcomes", Value: o.SenderStatus, At: faultTime(o.SenderAt)}
-	f.recordOwnReads(&o)
 	committed, committedErr := f.injector.Committed(ctx, f.act)
 	f.e.evidence(&f.rec, "committed_read", committed)
+	receipts := faultReceipts(cut.Frames, slices.Concat(f.act.Stored, committed.Copies), f.act.Target)
+	o, handovers := observeStoreFault(name, f.act, committed, receipts, cut.Frames, cut.Registrations)
+	o.RecipientAt = cut.ComparisonCutAt
+	defer func() { f.e.evidence(&f.rec, "fault_observations", o) }()
+	f.rec.Fields["sender_status"] = FaultComparisonSide{Source: "the sender's own call outcomes", Value: o.SenderStatus, At: faultTime(o.SenderAt)}
+	f.recordOwnReads(o)
 	if cut.ComparisonCutAt.IsZero() {
 		return f.fail(fmt.Errorf("%s has no transcript snapshot: the comparison cut has no time", name))
 	}
-	receipts := faultReceipts(cut.Frames, slices.Concat(f.act.Stored, committed.Copies))
 	f.e.evidence(&f.rec, "fault_receipts", receipts)
-	o.RecipientEffects, o.RecipientAt = receiptEffects(receipts), cut.ComparisonCutAt
 	f.rec.Fields["recipient_transcript"] = FaultComparisonSide{Source: "the recipients' transcripts at the comparison cut", Value: nonNilSlice(o.RecipientEffects), At: faultTime(o.RecipientAt)}
+	f.rec.Fields["misreceived"] = nonNilSlice(o.Misreceived)
 	if name == "expired_or_restored_stream" {
-		notices := gapNoticesSince(cut, f.act.Target, f.act.ActedAt)
-		o.GapObserved = notices > 0
-		f.rec.Fields["gap_notices"], f.rec.Fields["gap_observed"] = notices, o.GapObserved
+		f.rec.Fields["gap_notices"] = gapNoticesSince(cut.Registrations, cut.Frames, f.act.Target, f.act.ActedAt)
 	}
 	if committedErr != nil {
 		return f.fail(fmt.Errorf("%s: the committed read: %w", name, committedErr))
@@ -706,27 +801,39 @@ func (f *storeFault) finalize(ctx context.Context, cut faultCut) error {
 	if committed.At.IsZero() {
 		return f.fail(fmt.Errorf("%s: the committed read has no read time", name))
 	}
-	o.CommittedEffects, o.CommittedAt = committed.effects(), committed.At
-	f.rec.Fields["committed_effect"] = FaultComparisonSide{Source: "the stream's stored messages read after the settle", Value: o.CommittedEffects, At: faultTime(o.CommittedAt)}
+	if handovers != nil {
+		f.rec.Fields["handovers"] = handovers
+	}
+	f.rec.Fields["sends"] = o.Sends
+	f.rec.Fields["committed_effect"] = FaultComparisonSide{Source: "the stream's stored messages read after the settle", Value: nonNilSlice(o.CommittedEffects), At: faultTime(o.CommittedAt)}
 	if name == "expired_or_restored_stream" {
 		if committed.MaxAge == nil {
 			return f.fail(fmt.Errorf("%s: the committed read has no read of the stream's MaxAge", name))
 		}
 		f.rec.Fields["max_age_restored"] = *committed.MaxAge
 	}
-	agree, seen := compareStoreFault(name, o)
-	f.rec.Fields["agree"], f.rec.Fields["detected"], f.rec.Fields["fault_seen"] = agree, seen, seen
-	if !seen {
-		return f.fail(fmt.Errorf("%s was not observed", name))
+	agree, missing := compareStoreFault(name, o)
+	f.rec.Fields["agree"], f.rec.Fields["detected"], f.rec.Fields["fault_seen"] = agree, missing == "", missing == ""
+	if missing != "" {
+		return f.fail(fmt.Errorf("%s was not observed: %s", name, missing))
 	}
 	return nil
 }
 
-func (f *storeFault) recordOwnReads(o *StoreFaultObservations) {
-	act := f.act
-	switch f.rec.Name {
+func observeStoreFault(name string, act StoreFaultAct, committed StoreFaultCommitted, receipts []FaultReceipt, frames []FrameTranscript, registrations []RegistrationTranscript) (o StoreFaultObservations, handovers []FaultHandover) {
+	o.SenderStatus, o.SenderAt = senderStatus(act.Sends)
+	o.RecipientEffects = receiptEffects(receipts)
+	for _, receipt := range receipts {
+		if receipt.EventID != receipt.StoredEventID || receipt.Session != receipt.OwedTo {
+			o.Misreceived = append(o.Misreceived, receipt)
+		}
+	}
+	found := committed.found(act.Stored)
+	o.CommittedEffects, o.CommittedAt = committed.effects(), committed.At
+	o.Sends, o.Unsent = sendEffects(act.Sends, found)
+	switch name {
 	case "lost_publish_answer":
-		f.rec.Fields["listener_status"] = act.ListenerStatus
+		o.AnswerWhole = act.ListenerStatus.wholeAnswerOf(publishRoute)
 	case "paused_former_holder", "role_transfer_unread_mail":
 		if act.HoldersBefore != nil {
 			o.FormerHolder = act.HoldersBefore.Holder
@@ -734,21 +841,97 @@ func (f *storeFault) recordOwnReads(o *StoreFaultObservations) {
 		if act.HoldersAfter != nil {
 			o.CurrentHolder = act.HoldersAfter.Holder
 		}
-		f.rec.Fields["former_holder"], f.rec.Fields["current_holder"], f.rec.Fields["claim"] = o.FormerHolder, o.CurrentHolder, act.Claim
-		if f.rec.Name == "paused_former_holder" {
-			o.FormerHolderPaused = act.Claim != nil && act.Claim.FormerHolderDisconnected
-			f.rec.Fields["former_holder_paused"] = o.FormerHolderPaused
-			f.rec.Fields["pause"] = "a communication pause, not an OS process suspension: the former holder's connection closed and its registrations and frame reads stopped, without deregistering, then it resumed with its session epoch, client instance, roles and resume point"
-		} else {
-			if act.Unread != nil {
-				o.UnreadBefore = act.Unread.Unread
-			}
-			f.rec.Fields["unread_before"] = o.UnreadBefore
+		o.FormerHolderPaused = act.Claim != nil && act.Claim.FormerHolderDisconnected
+		if act.Unread != nil {
+			o.UnreadBefore = act.Unread.Unread
+		}
+		handovers, o.CommittedEffects = faultHandovers(found, receipts)
+		for _, message := range handovers {
+			o.CommittedEffects = append(o.CommittedEffects, message.EventID)
 		}
 	case "expired_or_restored_stream":
 		o.RemovalObserved = act.Expiry.removalObserved()
-		f.rec.Fields["removal_observed"] = o.RemovalObserved
+		o.Gap = gapTold(act, frames, registrations)
 	}
+	return o, handovers
+}
+
+func sendEffects(sends []FaultSend, committed []FaultMessage) (effects []FaultSendEffect, unsent []string) {
+	byNumber := map[int][]string{}
+	for _, message := range committed {
+		if message.Send == nil || !slices.ContainsFunc(sends, func(send FaultSend) bool { return send.N == *message.Send }) {
+			unsent = append(unsent, message.EventID)
+			continue
+		}
+		if ids := byNumber[*message.Send]; !slices.Contains(ids, message.EventID) {
+			byNumber[*message.Send] = append(ids, message.EventID)
+		}
+	}
+	effects = []FaultSendEffect{}
+	for _, send := range sends {
+		effect := FaultSendEffect{N: send.N, Outcome: send.Outcome, Committed: nonNilSlice(byNumber[send.N])}
+		switch send.Outcome {
+		case "accepted":
+			effect.Agrees = len(effect.Committed) == 1
+		case "refused":
+			effect.Agrees = len(effect.Committed) == 0
+		case "unknown":
+			effect.Agrees = len(effect.Committed) <= 1
+		}
+		effects = append(effects, effect)
+	}
+	return effects, unsent
+}
+
+func gapTold(act StoreFaultAct, frames []FrameTranscript, registrations []RegistrationTranscript) *GapTold {
+	if act.Resume == nil || act.Expiry == nil {
+		return nil
+	}
+	since := act.Expiry.LoweredAt
+	var told *GapTold
+	tell := func(by string, at time.Time) {
+		if told == nil || at.Before(told.At) {
+			told = &GapTold{By: by, At: at, AfterMS: float64(at.Sub(since)) / float64(time.Millisecond), ResumeSeq: act.Resume.Seq}
+		}
+	}
+	for _, answer := range registrations {
+		if answer.SessionID == act.Target && answer.GapAnswer && answer.Status/100 == 2 && !answer.At.Before(since) && answer.ResumePresent &&
+			answer.ResumeSeq == act.Resume.Seq && answer.ResumeStreamID == act.Resume.StreamID {
+			tell(gapByRegistration, answer.At)
+		}
+	}
+	var first *FrameTranscript
+	for i, frame := range frames {
+		if frame.SessionID == act.Target && !frame.ReceivedAt.Before(since) && (first == nil || frame.ReceivedAt.Before(first.ReceivedAt)) {
+			first = &frames[i]
+		}
+	}
+	if first != nil && first.GapHeader {
+		tell(gapByFrame, first.ReceivedAt)
+	}
+	return told
+}
+
+func (f *storeFault) recordOwnReads(o StoreFaultObservations) {
+	act := f.act
+	switch f.rec.Name {
+	case "lost_publish_answer":
+		f.rec.Fields["listener_status"] = act.ListenerStatus
+	case "paused_former_holder", "role_transfer_unread_mail":
+		f.rec.Fields["former_holder"], f.rec.Fields["current_holder"], f.rec.Fields["claim"] = o.FormerHolder, o.CurrentHolder, act.Claim
+		if f.rec.Name == "paused_former_holder" {
+			f.rec.Fields["former_holder_paused"] = o.FormerHolderPaused
+			f.rec.Fields["pause"] = "a communication pause, not an OS process suspension: the former holder's connection closed and its registrations and frame reads stopped, without deregistering, then it resumed with its session epoch, client instance, roles and resume point"
+		} else {
+			f.rec.Fields["unread_before"] = o.UnreadBefore
+		}
+	case "expired_or_restored_stream":
+		f.rec.Fields["removal_observed"], f.rec.Fields["gap_told"], f.rec.Fields["gap_observed"] = o.RemovalObserved, o.Gap, o.Gap.inTime()
+	}
+}
+
+func (g *GapTold) inTime() bool {
+	return g != nil && g.AfterMS <= float64(gapToldBound)/float64(time.Millisecond)
 }
 
 func (f *storeFault) disarm() error {
@@ -763,34 +946,94 @@ func (f *storeFault) disarm() error {
 }
 
 // FaultReceipt is one distinct receipt of a store fault's message: the session, the message's
-// stream sequence and event id, how many frames of it the session took, and when the first came.
+// stream sequence, the event id that the frame itself carried, how many such frames the session
+// took, and when the first came. StoredEventID is the event id of the message that the stream holds
+// at that sequence, and OwedTo the session it was stored for: its agent subject's, or the fault's
+// target for a topic.
 type FaultReceipt struct {
-	Session   string    `json:"session"`
-	StreamSeq uint64    `json:"stream_seq"`
-	EventID   string    `json:"event_id"`
-	Frames    int       `json:"frames"`
-	FirstAt   time.Time `json:"first_at"`
+	Session       string    `json:"session"`
+	StreamSeq     uint64    `json:"stream_seq"`
+	EventID       string    `json:"event_id"`
+	StoredEventID string    `json:"stored_event_id"`
+	OwedTo        string    `json:"owed_to"`
+	Frames        int       `json:"frames"`
+	FirstAt       time.Time `json:"first_at"`
 }
 
-func faultReceipts(frames []FrameTranscript, messages []FaultMessage) []FaultReceipt {
+// FaultHandover is one of a role fault's messages and what became of it once its role moved: the
+// stream sequences of its first store, of its copy on the role's kept lane and of the forward that
+// handed that copy to the next holder, each nil for none, and who received the message first, by
+// the first store or by the forward, nil where no transcript holds it.
+type FaultHandover struct {
+	EventID    string     `json:"event_id"`
+	StreamSeq  uint64     `json:"stream_seq"`
+	KeptCopy   *uint64    `json:"kept_copy_seq"`
+	Forward    *uint64    `json:"forward_seq"`
+	ReceivedBy *string    `json:"received_by"`
+	ReceivedAt *time.Time `json:"received_at"`
+}
+
+func faultHandovers(stored []FaultMessage, receipts []FaultReceipt) (handovers []FaultHandover, repeated []string) {
+	stored = slices.SortedFunc(slices.Values(stored), func(a, b FaultMessage) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
+	handovers = []FaultHandover{}
+	index := map[string]int{}
+	for _, m := range stored {
+		_, _, kept := bus.ParseKeptRoleSubject(m.Subject)
+		i, known := index[m.EventID]
+		if !known {
+			i = len(handovers)
+			index[m.EventID] = i
+			handovers = append(handovers, FaultHandover{EventID: m.EventID, StreamSeq: m.StreamSeq})
+		}
+		switch message := &handovers[i]; {
+		case kept:
+			message.KeptCopy = new(m.StreamSeq)
+		case known && message.KeptCopy != nil:
+			message.Forward = new(m.StreamSeq)
+		case known:
+			repeated = append(repeated, m.EventID)
+		}
+	}
+	for _, receipt := range receipts {
+		i, known := index[receipt.EventID]
+		if !known {
+			continue
+		}
+		if message := &handovers[i]; message.ReceivedAt == nil || receipt.FirstAt.Before(*message.ReceivedAt) {
+			message.ReceivedBy, message.ReceivedAt = new(receipt.Session), new(receipt.FirstAt)
+		}
+	}
+	return handovers, repeated
+}
+
+func faultReceipts(frames []FrameTranscript, messages []FaultMessage, target string) []FaultReceipt {
+	type receipt struct {
+		faultDeliveryKey
+		eventID string
+	}
 	bySeq := make(map[uint64]FaultMessage, len(messages))
 	for _, m := range messages {
 		bySeq[m.StreamSeq] = m
 	}
 	receipts := []FaultReceipt{}
-	index := map[faultDeliveryKey]int{}
+	index := map[receipt]int{}
 	for _, frame := range frames {
 		message, ok := bySeq[frame.StreamSeq]
 		if !ok || frame.StreamSeq == 0 {
 			continue
 		}
-		key := faultDeliveryKey{frame.SessionID, frame.StreamSeq}
+		key := receipt{faultDeliveryKey{frame.SessionID, frame.StreamSeq}, frame.EventID}
 		if i, seen := index[key]; seen {
 			receipts[i].Frames++
 			continue
 		}
 		index[key] = len(receipts)
-		receipts = append(receipts, FaultReceipt{Session: frame.SessionID, StreamSeq: frame.StreamSeq, EventID: message.EventID, Frames: 1, FirstAt: frame.ReceivedAt})
+		owedTo, direct := agentSubjectSession(message.Subject)
+		if !direct {
+			owedTo = target
+		}
+		receipts = append(receipts, FaultReceipt{Session: frame.SessionID, StreamSeq: frame.StreamSeq, EventID: frame.EventID,
+			StoredEventID: message.EventID, OwedTo: owedTo, Frames: 1, FirstAt: frame.ReceivedAt})
 	}
 	return receipts
 }
@@ -803,47 +1046,38 @@ func receiptEffects(receipts []FaultReceipt) []string {
 	return effects
 }
 
-func gapNoticesSince(cut faultCut, session string, since time.Time) int {
-	var registrations []RegistrationTranscript
-	for _, r := range cut.Registrations {
-		if r.SessionID == session && !r.At.Before(since) {
-			registrations = append(registrations, r)
-		}
-	}
-	var frames []FrameTranscript
-	for _, frame := range cut.Frames {
-		if frame.SessionID == session && !frame.ReceivedAt.Before(since) {
-			frames = append(frames, frame)
-		}
-	}
-	return countGapNotices(registrations, frames)
+func gapNoticesSince(registrations []RegistrationTranscript, frames []FrameTranscript, session string, since time.Time) int {
+	return countGapNotices(
+		slices.DeleteFunc(slices.Clone(registrations), func(r RegistrationTranscript) bool { return r.SessionID != session || r.At.Before(since) }),
+		slices.DeleteFunc(slices.Clone(frames), func(f FrameTranscript) bool { return f.SessionID != session || f.ReceivedAt.Before(since) }))
 }
 
-func compareStoreFault(name string, o StoreFaultObservations) (agree, seen bool) {
-	received, committed := slices.Clone(o.RecipientEffects), slices.Clone(o.CommittedEffects)
-	slices.Sort(received)
-	slices.Sort(committed)
-	agree = slices.Equal(received, committed) && len(slices.Compact(slices.Clone(received))) == len(received) && len(slices.Compact(slices.Clone(committed))) == len(committed)
-	switch o.SenderStatus {
-	case "accepted":
-		agree = agree && len(committed) > 0
-	case "refused":
-		agree = agree && len(committed) == 0
-	case "unknown":
-	default:
-		agree = false
+func compareStoreFault(name string, o StoreFaultObservations) (agree bool, missing string) {
+	received, committed := slices.Sorted(slices.Values(o.RecipientEffects)), slices.Sorted(slices.Values(o.CommittedEffects))
+	agree = slices.Equal(received, committed) && len(slices.Compact(slices.Clone(committed))) == len(committed) &&
+		len(o.Misreceived) == 0 && len(o.Unsent) == 0 && !slices.ContainsFunc(o.Sends, func(send FaultSendEffect) bool { return !send.Agrees })
+	moved := o.FormerHolder != "" && o.CurrentHolder != "" && o.FormerHolder != o.CurrentHolder
+	switch {
+	case name == "lost_publish_answer" && o.SenderStatus != "unknown":
+		missing = fmt.Sprintf("its sender read %q, not an unknown outcome", o.SenderStatus)
+	case name == "lost_publish_answer" && !o.AnswerWhole:
+		missing = "the hop had no whole answer to " + publishRoute + " before it cut the sender"
+	case name == "paused_former_holder" && !o.FormerHolderPaused:
+		missing = "the former holder was not paused when the role was claimed"
+	case name == "role_transfer_unread_mail" && o.UnreadBefore == 0:
+		missing = "the former holder had no unread message before the claim"
+	case (name == "paused_former_holder" || name == "role_transfer_unread_mail") && !moved:
+		missing = fmt.Sprintf("the role was held by %q before the claim and by %q after it", o.FormerHolder, o.CurrentHolder)
+	case name == "expired_or_restored_stream" && !o.RemovalObserved:
+		missing = "the stream did not remove each of its messages"
+	case name == "expired_or_restored_stream" && o.Gap == nil:
+		missing = "the target was told no gap for the resume point it held before the removed messages"
+	case name == "expired_or_restored_stream" && !o.Gap.inTime():
+		missing = fmt.Sprintf("the target was told the gap %s after the removal, later than %s", time.Duration(o.Gap.AfterMS*float64(time.Millisecond)).Round(time.Millisecond), gapToldBound)
+	case name != "expired_or_restored_stream" && len(committed) == 0:
+		missing = "the stream holds none of its messages"
 	}
-	switch name {
-	case "lost_publish_answer":
-		seen = o.SenderStatus == "unknown" && len(committed) > 0
-	case "paused_former_holder":
-		seen = o.FormerHolderPaused && o.FormerHolder != "" && o.CurrentHolder != "" && o.FormerHolder != o.CurrentHolder && len(committed) > 0
-	case "role_transfer_unread_mail":
-		seen = o.UnreadBefore > 0 && o.FormerHolder != "" && o.CurrentHolder != "" && o.FormerHolder != o.CurrentHolder && len(committed) > 0
-	case "expired_or_restored_stream":
-		seen = o.RemovalObserved && o.GapObserved
-	}
-	return agree, seen
+	return agree, missing
 }
 
 type faultDeliveryKey struct {

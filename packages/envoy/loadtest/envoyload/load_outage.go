@@ -28,6 +28,8 @@ const (
 	loadOtherError  = "error"
 )
 
+const programNATS = "nats"
+
 func loadErrorStatus(err error) string {
 	var refusal *listenerclient.Refusal
 	var api *jetstream.APIError
@@ -57,6 +59,50 @@ func loadErrorStatus(err error) string {
 	return loadOtherError
 }
 
+type calledKey struct{}
+
+type calledProgram struct {
+	mu       sync.Mutex
+	program  string
+	listener string
+}
+
+func recordingCalls(ctx context.Context) context.Context {
+	return context.WithValue(ctx, calledKey{}, &calledProgram{program: programNATS})
+}
+
+func calls(ctx context.Context, program, instance string) {
+	called, _ := ctx.Value(calledKey{}).(*calledProgram)
+	if called == nil {
+		return
+	}
+	called.mu.Lock()
+	defer called.mu.Unlock()
+	called.program, called.listener = program, ""
+	if program == programListener {
+		called.listener = instance
+	}
+}
+
+func lastCalled(ctx context.Context) (program string, listener *string) {
+	called, _ := ctx.Value(calledKey{}).(*calledProgram)
+	if called == nil {
+		return "", nil
+	}
+	called.mu.Lock()
+	defer called.mu.Unlock()
+	if called.listener != "" {
+		listener = new(called.listener)
+	}
+	return called.program, listener
+}
+
+func atListeners(instances ...string) func(LoadError) bool {
+	return func(failed LoadError) bool {
+		return serviceAway(failed) && failed.Listener != nil && slices.Contains(instances, *failed.Listener)
+	}
+}
+
 func serviceAway(failed LoadError) bool {
 	return slices.Contains([]string{loadTimeout, loadRefused, loadReset, loadNoResponder, loadLeaderMoved,
 		strconv.Itoa(http.StatusServiceUnavailable), strconv.Itoa(http.StatusGatewayTimeout)}, failed.Status)
@@ -69,14 +115,15 @@ func systemRefused(failed LoadError) bool {
 
 func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
 	return func(failed LoadError) bool {
-		return failed.refused() && (failed.Action == actionRegistration || failed.Action == actionChurn) &&
-			failed.SessionID != nil && sessions[*failed.SessionID]
+		return failed.refused() && (failed.registers() || failed.Action == actionChurn) && failed.SessionID != nil && sessions[*failed.SessionID]
 	}
 }
 
 func authReloading(failed LoadError) bool {
+	unavailable := failed.Status == strconv.Itoa(http.StatusServiceUnavailable)
 	return failed.Status == loadNoResponder || strings.Contains(failed.Error, nats.ErrNoResponders.Error()) ||
-		failed.Action == actionRegistration && failed.Status == strconv.Itoa(http.StatusServiceUnavailable) && strings.Contains(failed.Error, `"reason":"consumer_error"`)
+		failed.registers() && unavailable && strings.Contains(failed.Error, `"reason":"consumer_error"`) ||
+		failed.Action == actionWebhook && unavailable
 }
 
 func roleLaneRevoked(failed LoadError) bool {
@@ -85,18 +132,47 @@ func roleLaneRevoked(failed LoadError) bool {
 
 // A LoadError is one call of a load action that failed while the step went on. Event is the event
 // that explains it, which had taken a service away or had held a keep claim's session until the
-// claim's deadline had passed; nil where none does and the system refused the call. A publish among
-// them may still have been stored: what the stream holds decides a loss, never this. SessionID is
-// the session a registration, a churn or a keep claim acts on.
+// claim's deadline had passed; nil where none does and the system refused the call. HandOver says
+// that the call failed at the program that takes over the work of the one the event took away. A
+// publish among them may still have been stored: what the stream holds decides a loss, never this.
+// SessionID is the session a registration, a churn, a keep claim or a keep-alive acts on. Program is
+// the program that the action called last, a listener, Dispatch or NATS itself, and Listener the
+// generation of the listener, nil for another program. Cause is the refused action this one
+// depended on, so that it was never made and Program and Listener are the cause's; nil for one that
+// was made.
 type LoadError struct {
-	Event       *string   `json:"event"`
-	Action      string    `json:"action"`
-	SessionID   *string   `json:"session_id"`
-	Status      string    `json:"status"`
-	Error       string    `json:"error"`
-	ScheduledAt time.Time `json:"scheduled_at"`
-	StartedAt   time.Time `json:"started_at"`
-	EndedAt     time.Time `json:"ended_at"`
+	Event       *string    `json:"event"`
+	HandOver    bool       `json:"hand_over"`
+	Action      string     `json:"action"`
+	SessionID   *string    `json:"session_id"`
+	Program     string     `json:"program"`
+	Listener    *string    `json:"listener"`
+	Status      string     `json:"status"`
+	Error       string     `json:"error"`
+	Cause       *LoadCause `json:"cause"`
+	ScheduledAt time.Time  `json:"scheduled_at"`
+	StartedAt   time.Time  `json:"started_at"`
+	EndedAt     time.Time  `json:"ended_at"`
+}
+
+// LoadCause is the refused action that a LoadError's action depended on: its kind, and when its
+// call began and was answered. An event that explains the cause explains what depended on it.
+type LoadCause struct {
+	Action    string    `json:"action"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+}
+
+type dependentError struct {
+	error
+	cause LoadError
+}
+
+func (e *dependentError) Unwrap() error { return e.error }
+
+func refusedCause(ctx context.Context, action string, began time.Time, err error) LoadError {
+	program, listener := lastCalled(ctx)
+	return LoadError{Action: action, Program: program, Listener: listener, Status: loadErrorStatus(err), Error: err.Error(), StartedAt: began.UTC(), EndedAt: time.Now().UTC()}
 }
 
 func (failed LoadError) refused() bool {
@@ -104,10 +180,15 @@ func (failed LoadError) refused() bool {
 	return err == nil && status/100 != 2
 }
 
+func (failed LoadError) registers() bool {
+	return failed.Action == actionRegistration || failed.Action == actionKeepAlive
+}
+
 type outage struct {
 	event    string
 	record   int
 	explains func(LoadError) bool
+	takeOver func(LoadError) bool
 	opened   time.Time
 	closed   time.Time
 }
@@ -125,15 +206,23 @@ type outages struct {
 	windows []*outage
 	holds   []sessionHold
 	errors  []LoadError
-	counts  map[int]map[string]map[string]int
+	counts  map[int]*explainedErrors
 }
 
-func (o *outages) open(event string, record int, now, until time.Time, explains func(LoadError) bool) func(time.Time) {
+type explainedErrors struct {
+	away     map[string]map[string]int
+	handOver map[string]map[string]int
+}
+
+func (o *outages) open(event string, record int, now, until time.Time, explains, takeOver func(LoadError) bool) func(time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	window := &outage{event: event, record: record, explains: explains, opened: now, closed: until}
+	window := &outage{event: event, record: record, explains: explains, takeOver: takeOver, opened: now, closed: until}
 	o.windows = append(o.windows, window)
-	o.countsOf(record)
+	counts := o.countsOf(record)
+	if takeOver != nil && counts.handOver == nil {
+		counts.handOver = map[string]map[string]int{}
+	}
 	return func(at time.Time) {
 		o.mu.Lock()
 		defer o.mu.Unlock()
@@ -151,56 +240,72 @@ func (o *outages) holding(event string, record int) func(session string, heldAt,
 	}
 }
 
-func (o *outages) countsOf(record int) map[string]map[string]int {
+func (o *outages) countsOf(record int) *explainedErrors {
 	if o.counts == nil {
-		o.counts = map[int]map[string]map[string]int{}
+		o.counts = map[int]*explainedErrors{}
 	}
 	if o.counts[record] == nil {
-		o.counts[record] = map[string]map[string]int{}
+		o.counts[record] = &explainedErrors{away: map[string]map[string]int{}}
 	}
 	return o.counts[record]
 }
 
-func (o *outages) explanation(failed LoadError, err error) (event string, record int, explained bool) {
+func (o *outages) explanation(failed LoadError, err error) (event string, record int, handOver, explained bool) {
 	for _, window := range o.windows {
-		if !failed.StartedAt.After(window.closed) && !failed.EndedAt.Before(window.opened) && window.explains(failed) {
-			return window.event, window.record, true
+		if failed.StartedAt.After(window.closed) || failed.EndedAt.Before(window.opened) {
+			continue
+		}
+		if window.explains(failed) {
+			return window.event, window.record, false, true
+		}
+		if window.takeOver != nil && window.takeOver(failed) {
+			return window.event, window.record, true, true
 		}
 	}
 	var missed *deadlineError
 	if failed.Action != actionKeepClaim || failed.Status != loadTimeout || failed.SessionID == nil || !errors.As(err, &missed) {
-		return "", 0, false
+		return "", 0, false, false
 	}
 	for _, hold := range o.holds {
 		if hold.session == *failed.SessionID && !hold.heldAt.After(missed.deadline) && !hold.releasedAt.Before(missed.deadline) {
-			return hold.event, hold.record, true
+			return hold.event, hold.record, false, true
 		}
 	}
-	return "", 0, false
+	return "", 0, false, false
 }
 
-func (o *outages) keep(failed LoadError, err error, lapsed bool) (LoadError, bool) {
+func (o *outages) keep(failed LoadError, err error, goesOn bool) (LoadError, bool) {
 	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
+	judged := failed
+	dependent, depends := errors.AsType[*dependentError](err)
+	if depends {
+		judged = dependent.cause
+		failed.Program, failed.Listener = judged.Program, judged.Listener
+		failed.Cause = &LoadCause{Action: judged.Action, StartedAt: judged.StartedAt, EndedAt: judged.EndedAt}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if event, record, explained := o.explanation(failed, err); explained {
-		failed.Event = &event
+	if event, record, handOver, explained := o.explanation(judged, err); explained {
+		failed.Event, failed.HandOver = &event, handOver
 		o.errors = append(o.errors, failed)
-		counts := o.countsOf(record)
+		counts := o.countsOf(record).away
+		if handOver {
+			counts = o.countsOf(record).handOver
+		}
 		if counts[failed.Action] == nil {
 			counts[failed.Action] = map[string]int{}
 		}
 		counts[failed.Action][failed.Status]++
 		return failed, true
 	}
-	if !systemRefused(failed) && !lapsed {
+	if !systemRefused(failed) && !goesOn && !depends {
 		return failed, false
 	}
 	o.errors = append(o.errors, failed)
 	return failed, true
 }
 
-func (o *outages) kept() ([]LoadError, map[int]map[string]map[string]int) {
+func (o *outages) kept() ([]LoadError, map[int]*explainedErrors) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.errors), o.counts

@@ -1,6 +1,8 @@
-# One low load step exercises the receive hold and marker-ordered drain.
-# The tally must include the held advisories before it closes.
+# One low load step holds nats-1's last 1,600 advisories, at least 3% of the run's, until 30 seconds
+# after its system-account answer. The tally must include them before its marker closes it, and
+# audit.hold-last passes only where the record shows that hold.
 checks: [h-v-api-audit]
+variant: hold_last_advisories
 driver: listener
 executor: load
 seed: 20261201

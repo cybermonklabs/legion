@@ -165,6 +165,7 @@ go_library(
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/ghrename",
+        "//packages/envoy/internal/harnessdrop",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionagents",
@@ -308,6 +309,15 @@ go_binary(
         "//packages/envoy/loadtest:__pkg__",
     ],
     x_defs = {key: value for key, value in _IDENTITY_ARMED_DEFS},
+)
+
+# keep
+go_binary(
+    name = "listener_test_quick_health",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+    x_defs = {"main.selfHealthIntervalBuild": "250ms"},
 )
 
 # keep
@@ -510,6 +520,16 @@ go_binary(
     gotags = ["envoy_observation_test"],
     race = "off",
     visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "listener_test_harness_drop",
+    embed = [":listener_lib"],
+    gotags = ["envoyharnessdrop"],
+    race = "off",
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
+    x_defs = {"main.harnessDropEveryBuild": "1"},
 )
 
 # keep
@@ -1235,6 +1255,7 @@ go_test(
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/harnessdrop",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
@@ -1311,6 +1332,24 @@ go_test_part(
     deadline = 60,
     env = {},
     gotags = ["envoyharnessdrop"],
+    services = [],
+    tags = [],
+)
+
+# keep
+go_test_part(
+    name = "listener_harness_fault_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheCountAtSendFaultIsBuiltOnlyUnderItsTag"]),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    gotags = ["envoyharnessfault"],
     services = [],
     tags = [],
 )

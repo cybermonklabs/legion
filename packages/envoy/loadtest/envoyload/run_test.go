@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +99,7 @@ const (
 	runTestObserver    = "test_counters"
 	runTestPreparation = "test_preparation"
 	runTestRule        = "test-run-rule"
-	runTestRuleCheck   = "test-run-rule-check"
+	runTestRuleCheck   = "h-v-api-accounting"
 	runTestRuleKnob    = "test_run_rule_marker"
 )
 
@@ -110,6 +111,7 @@ var runTestRuleJudged struct {
 func init() {
 	RegisterObserverImpl(testCountersObserver{})
 	RegisterObserverImpl(testPreparationObserver{})
+	sideAKnobs[runTestRuleKnob] = func(any) error { return nil }
 	RegisterRunRule(runTestRule, func(rf *RunFile) bool {
 		return slices.Contains(rf.Checks, runTestRuleCheck)
 	}, func(rf *RunFile) error {
@@ -368,6 +370,31 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			{"a kill of the observer server", "the observer_server, is refused", func(rf *RunFile) {
 				rf.Phases[0].Events = append(rf.Phases[0].Events, PhaseEvent{Event: "kill_nats_server", At: "15m", Params: map[string]any{"server": "nats-0", "down_for": "30s"}})
 			}},
+			{"a kill of a server the cluster lacks", `server "nats-9" is not a server of the cluster`, func(rf *RunFile) {
+				rf.Phases[0].Events = append(rf.Phases[0].Events, PhaseEvent{Event: "kill_nats_server", At: "15m", Params: map[string]any{"server": "nats-9", "down_for": "30s"}})
+			}},
+			{"a kill that names no time down", "down_for <nil> is not a positive duration", func(rf *RunFile) {
+				rf.Phases[0].Events = append(rf.Phases[0].Events, PhaseEvent{Event: "kill_nats_server", At: "15m", Params: map[string]any{"server": "nats-1"}})
+			}},
+			{"requests to the account with no JetStream outside its audit run", "nojs_requests needs audit.nojs: true", func(rf *RunFile) {
+				rf.Phases[0].Events = append(rf.Phases[0].Events, PhaseEvent{Event: "nojs_requests", At: "15m", Params: map[string]any{"share": 0.1}})
+			}},
+			{"no requests to the account with no JetStream", "nojs_requests needs a share above 0", func(rf *RunFile) {
+				rf.Audit = &RunAudit{NoJS: true}
+				rf.Phases[0].Events = append(rf.Phases[0].Events, PhaseEvent{Event: "nojs_requests", At: "15m", Params: map[string]any{"share": 0}})
+			}},
+			{"an edge listener's share of the sessions", "names the edge listener", func(rf *RunFile) {
+				rf.Programs[1].Edge = true
+			}},
+			{"two phases of one name", "phases[1] (one-times): a phase needs a name of its own", func(rf *RunFile) {
+				rf.Phases = append(rf.Phases, rf.Phases[0])
+			}},
+			{"an audit knob without the audit", "knobs.audit_pending_limit needs the audit run", func(rf *RunFile) {
+				rf.Knobs = map[string]any{"audit_pending_limit": 5}
+			}},
+			{"a replay with no corpus", "replay_rate_per_s needs a rate above 0 and the run's corpus", func(rf *RunFile) {
+				rf.Phases[0].ReplayRatePerS = new(30.0)
+			}},
 			{"an unknown fault", `fault "no_such_fault" has no maker`, func(rf *RunFile) {
 				rf.Phases[0].Fault = &PhaseFault{Fault: "no_such_fault", Params: map[string]any{}}
 			}},
@@ -400,6 +427,15 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 			}},
 			{"must_pass beside expect_fail", "must_pass is refused beside a non-empty expect_fail", func(rf *RunFile) {
 				rf.MustPass, rf.ExpectFail = true, []string{"job.cluster"}
+			}},
+			{"an expected failure of a check the run does not serve", `expect_fail[1] "memory.points"`, func(rf *RunFile) {
+				rf.ExpectFail = []string{"job.cluster", "memory.points"}
+			}},
+			{"an expected failure of a side B clause that side A's check does not hold", `expect_fail[0] "events.receipts"`, func(rf *RunFile) {
+				rf.Checks, rf.ExpectFail = []string{"h-v-event-faults"}, []string{"events.receipts"}
+			}},
+			{"an expected failure of a clause its variant does not require", `expect_fail[0] "job.invalid-build"`, func(rf *RunFile) {
+				rf.ExpectFail = []string{"job.invalid-build"}
 			}},
 		}
 		for _, row := range rows {
@@ -771,7 +807,7 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 
 	unknown := runTestFile(t, runTestLoadRun)
 	unknown.Variant = "no_such_variant"
-	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, pre_counter_baseline or a variant of the clause manifest (gauge_binding_expiry, gauge_two_process, invalid_build, repair_window, unrelayed_plant)`) {
+	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, pre_counter_baseline or a variant of the clause manifest (gauge_binding_expiry, gauge_two_process, hold_each_advisory, hold_last_advisories, invalid_build, repair_window, unrelayed_plant)`) {
 		t.Errorf("an unknown variant: %v, want a refusal naming every variant", err)
 	}
 }
@@ -1051,6 +1087,69 @@ func jsonFieldNames(typ reflect.Type) []string {
 	return names
 }
 
+func (s R3Summary) Missing() []string {
+	var missing []string
+	need := func(ok bool, format string, args ...any) {
+		if !ok {
+			missing = append(missing, fmt.Sprintf(format, args...))
+		}
+	}
+	need(len(s.Phases) > 0, "phases")
+	for _, p := range s.Phases {
+		at := "phases[" + p.Name + "]"
+		need(p.Offered != nil, "%s.offered", at)
+		need(p.Counts != nil && p.Counts.StorageToReceipt.sampled(), "%s.counts.storage_to_receipt", at)
+		if p.Answers == nil {
+			need(false, "%s.answers", at)
+		} else {
+			need(p.Answers.SendDirect.sampled(), "%s.answers.send_direct", at)
+			need(p.Answers.SendRole.sampled(), "%s.answers.send_role", at)
+			need(p.Answers.Publish.sampled(), "%s.answers.publish", at)
+			need(p.Answers.Webhook.sampled(), "%s.answers.webhook", at)
+		}
+		need(p.RequestAnswers != nil && p.RequestAnswers.Count > 0 && len(p.RequestAnswers.Parts) > 0, "%s.request_answers", at)
+		need(len(p.KVWritesPerS) > 0, "%s.kv_writes_per_s", at)
+		need(p.StreamBytesRead != nil, "%s.stream_bytes_read", at)
+		need(p.StreamBytesPerDelivered != nil, "%s.stream_bytes_per_delivered", at)
+		need(len(p.StreamReads) > 0, "%s.stream_reads", at)
+	}
+	need(len(s.ReconnectAll) > 0, "events.reconnect_all")
+	for i, e := range s.ReconnectAll {
+		need(e.CurrentAgain.sampled(), "events.reconnect_all[%d].current_again", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.Sessions && len(e.TimingObservations.Parts) > 0,
+			"events.reconnect_all[%d].timing_observations", i)
+	}
+	need(len(s.KillDeliveringReplica) > 0, "events.kill_delivering_replica")
+	for i, e := range s.KillDeliveringReplica {
+		need(e.KilledAt != nil, "events.kill_delivering_replica[%d].killed_at", i)
+		need(e.NextDelivery.sampled(), "events.kill_delivering_replica[%d].next_delivery", i)
+		need(e.TimingObservations != nil && e.TimingObservations.Count == e.MovedSessions && len(e.TimingObservations.Parts) > 0,
+			"events.kill_delivering_replica[%d].timing_observations", i)
+	}
+	need(len(s.KillNATSServer) > 0, "events.kill_nats_server")
+	for i, e := range s.KillNATSServer {
+		need(e.KilledAt != nil && e.RestartedAt != nil, "events.kill_nats_server[%d].killed_at and restarted_at", i)
+		need(e.StreamAcceptsAgainMS != nil, "events.kill_nats_server[%d].stream_accepts_again_ms", i)
+		need(e.ServerServesAgainMS != nil, "events.kill_nats_server[%d].server_serves_again_ms", i)
+	}
+	need(len(s.RevokeCredential) > 0, "events.revoke_credential")
+	for i, e := range s.RevokeCredential {
+		need(len(e.Sessions) > 0, "events.revoke_credential[%d].sessions", i)
+		for _, r := range e.Sessions {
+			m := r.LastMessageByPath
+			need(m.Direct != nil && m.Role != nil && m.Topic != nil, "events.revoke_credential[%d] %s: last_message_by_path", i, r.SessionID)
+		}
+	}
+	need(s.ConsumerReads != nil && s.ConsumerReads.Reads > 0, "consumer_reads")
+	need(len(s.Processes) > 0, "processes")
+	for _, p := range s.Processes {
+		r := p.ProcessResourceSummary
+		need(r.PeakMemoryBytes != nil && r.EndMemoryBytes != nil, "processes[%s]: peak and end memory", p.Name)
+		need(r.PeakCPUCores != nil && r.EndCPUCores != nil, "processes[%s]: peak and end CPU", p.Name)
+	}
+	return missing
+}
+
 func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -1066,7 +1165,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 	memory, endMemory := uint64(512<<20), uint64(480<<20)
 	instance := "machine-0-a"
 	want := R3Summary{
-		Phases: []R3Phase{{
+		Phases: []PhaseMeasures{{
 			Name: "one-times",
 			Offered: &OfferedMeasures{
 				LiveSessions: 400, SessionStartsAndEndsPerMin: OfferedTurnover{Starts: 12, Ends: 12},
@@ -1082,14 +1181,15 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 			KVWritesPerS:            map[string]float64{"envoy_census": 4.5},
 			StreamBytesRead:         &streamBytes,
 			StreamBytesPerDelivered: num(2004.2),
+			StreamReads:             map[string]StreamReads{StreamReadSession: {Consumers: 400, Deliveries: 4790, Bytes: streamBytes}},
 			RequestAnswers:          &ObservationParts{Parts: []string{"events-0.jsonl"}, Count: 2040},
 		}},
-		ReconnectAll: []R3ReconnectAll{{Sessions: 400, CurrentAgain: latency(400, 900, 2400, 3100), NotCurrent: 0,
+		ReconnectAll: []R3ReconnectAll{{Sessions: 400, ReconnectAt: at(10 * time.Minute), MostInFlight: 380, RegisteredAgain: latency(400, 700, 2100, 2800), CurrentAgain: latency(400, 900, 2400, 3100), NotCurrent: 0,
 			TimingObservations: &ObservationParts{Parts: []string{"events-1.jsonl"}, Count: 400}}},
 		KillDeliveringReplica: []R3ReplicaKill{{MachineID: "machine-1", InstanceID: "machine-1-a", KilledAt: at(20 * time.Minute),
-			MovedSessions: 200, MessagesAfterMove: 200, NextDelivery: latency(200, 1100, 2900, 3300), NoDelivery: 0,
+			MovedSessions: 200, MostInFlight: 190, MessagesAfterMove: 200, NextDelivery: latency(200, 1100, 2900, 3300), NoDelivery: 0,
 			TimingObservations: &ObservationParts{Parts: []string{"events-2.jsonl"}, Count: 200}}},
-		KillNATSServer: []R3ServerKill{{Server: "nats-2", KilledAt: at(25 * time.Minute), RestartedAt: at(25*time.Minute + 30*time.Second), StreamAcceptsAgainMS: num(1800)}},
+		KillNATSServer: []R3ServerKill{{Server: "nats-2", KilledAt: at(25 * time.Minute), RestartedAt: at(25*time.Minute + 30*time.Second), StreamAcceptsAgainMS: num(1800), ServerServesAgainMS: num(31500)}},
 		RevokeCredential: []R3RevokeCredential{{Sessions: []R3RevokedSession{{
 			SessionID: "session-7", RevokedAt: *at(28 * time.Minute),
 			LastMessageByPath: R3LastMessages{Direct: at(28*time.Minute - time.Second), Role: at(28*time.Minute - 2*time.Second), Topic: at(28*time.Minute - 3*time.Second)},
@@ -1111,7 +1211,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		path  []string
 		whole bool
 	}{
-		{R3Phase{}, []string{"$defs", "phase"}, false},
+		{PhaseRecord{}, []string{"$defs", "phase"}, true},
 		{OfferedMeasures{}, []string{"$defs", "offered"}, true},
 		{StorageToReceiptSummary{}, []string{"$defs", "counts"}, true},
 		{LatencySummary{}, []string{"$defs", "latency_summary"}, true},
@@ -1124,6 +1224,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		{R3RevokedSession{}, []string{"$defs", "revoke_credential_event", "properties", "sessions", "items"}, true},
 		{R3LastMessages{}, []string{"$defs", "revoke_credential_event", "properties", "sessions", "items", "properties", "last_message_by_path"}, true},
 		{R3ConsumerReads{}, []string{"$defs", "consumer_reads"}, true},
+		{R3StreamReads{}, []string{"$defs", "consumer_reads", "properties", "streams", "additionalProperties"}, true},
 		{R3Process{}, []string{"$defs", "process_resources"}, true},
 		{NATSContainer{}, []string{"$defs", "nats_container"}, true},
 		{StopTranscript{}, []string{"$defs", "session_stop"}, true},
@@ -1175,6 +1276,7 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		mutate func(*R3Summary)
 	}{
 		{"events.kill_nats_server[0].stream_accepts_again_ms", func(s *R3Summary) { s.KillNATSServer[0].StreamAcceptsAgainMS = nil }},
+		{"events.kill_nats_server[0].server_serves_again_ms", func(s *R3Summary) { s.KillNATSServer[0].ServerServesAgainMS = nil }},
 		{"phases[one-times].answers.webhook", func(s *R3Summary) { s.Phases[0].Answers.Webhook = AnswerSummary{} }},
 		{"phases[one-times].counts.storage_to_receipt", func(s *R3Summary) { s.Phases[0].Counts = nil }},
 		{"phases[one-times].stream_bytes_per_delivered", func(s *R3Summary) { s.Phases[0].StreamBytesPerDelivered = nil }},
@@ -1839,13 +1941,11 @@ func TestALoadRunsDeadlineHoldsEachStepsStartsAndSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var allowance, phases time.Duration
+	var allowance time.Duration
 	for _, starts := range []float64{2169, 2169, 4338, 0, 19521} {
 		allowance += time.Duration(math.Ceil(starts/listenerStartsPerSecond)) * time.Second
 	}
-	for _, p := range eff.Phases {
-		phases += p.Length
-	}
+	const phases = 3*(time.Minute+5*time.Minute) + 5*time.Minute + 5*time.Minute
 	if want := DefaultLoadBuildAllowance + 5*(loadDrainBound+eff.Settle) + phases + allowance; eff.Duration != want {
 		t.Errorf("the run's duration is %s, want %s: its build allowance, five steps' drains and settles, phases and %s of session starts", eff.Duration, want, allowance)
 	}
@@ -1885,7 +1985,15 @@ func TestALoadRunsDeadlineHoldsAMoveEventsWaitsRunToTheirBounds(t *testing.T) {
 	now := e.Now
 	s.now = func() time.Time { return now().Add(lag) }
 	e.Sessions = lateEventSessions{s, now}
-	e.StoreMessages = func(_ context.Context, ids []string, count int) ([]MovedMessage, error) {
+	registered := now().Add(lag)
+	e.StoreMessages = func(_ context.Context, via, ids []string, count int) ([]MovedMessage, error) {
+		s.awaitMoved(ids, via)
+		testwait.Until(t, "the moved sessions' registrations to fall due", func() (time.Time, bool) {
+			at := now()
+			return at, !at.Before(registered)
+		})
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		stored := make([]MovedMessage, count)
 		for i := range count {
 			id := ids[i%len(ids)]
@@ -1929,3 +2037,89 @@ type waitingStarter struct {
 }
 
 func (s waitingStarter) clockWait() time.Duration { return s.wait }
+
+// A run file never points a program at another database, another NATS or another secret than the
+// run's own, and never turns the relay log off: the render refuses each setting the driver decides,
+// for a listener and for Dispatch alike, and names it.
+func TestTheRenderRefusesEachSettingTheDriverOwns(t *testing.T) {
+	t.Parallel()
+	for build, program := range map[int]string{0: programListener, 1: programDispatch} {
+		for _, name := range []string{
+			"DATABASE_URL", "NATS_URLS", "ENVOY_NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY",
+			"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET", "ENVOY_MACHINE_ID", "DISPATCH_IDENTITY",
+			"ENVOY_AGENT_SECRETS_URL", "ENVOY_URL", "HOME", DefaultRelayLogSetting,
+		} {
+			rf := runTestFile(t, jobTestLoadRun)
+			rf.Builds[build].Settings = map[string]string{name: "1", "ENVOY_EXAMPLE": "on"}
+			want := fmt.Sprintf("builds[%d] (%s): setting %s names a resource of the run, which the driver sets", build, program, name)
+			if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the render of %s's setting %s: %v, want %q", program, name, err, want)
+			} else if strings.Contains(err.Error(), "ENVOY_EXAMPLE") {
+				t.Errorf("the render of %s's setting %s refuses a setting the driver leaves to the run file: %v", program, name, err)
+			}
+		}
+	}
+	external := runTestFile(t, jobTestExternalRun)
+	external.ExternalTest.Env["LEGION_TEST_PG_DSN"] = "postgres://database.example/shared"
+	if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, external))); err == nil || !strings.Contains(err.Error(), "external_test.env LEGION_TEST_PG_DSN names a resource of the run, which the driver sets") {
+		t.Errorf("the render of an external test that names another database: %v, want a refusal naming LEGION_TEST_PG_DSN", err)
+	}
+	if _, err := RenderJobManifest(jobTestOptions(strings.Replace(jobTestLoadRun, "  - program: dispatch\n", "    relay_log_setting: OTHER\n  - program: dispatch\n", 1))); err == nil || !strings.Contains(err.Error(), "relay_log_setting") {
+		t.Errorf("the render of a relay_log_setting: %v, want a refusal naming it", err)
+	}
+}
+
+// The pod's deadline counts from the pod's start, which the driver cannot read, so an attempt's
+// deadline leaves PodStartMargin for the time its container took to start.
+func TestAnAttemptsDeadlineLeavesTheTimeItsContainerTookToStart(t *testing.T) {
+	const pod = 2 * time.Hour
+	t.Setenv("POD_DEADLINE_SECONDS", strconv.Itoa(int(pod.Seconds())))
+	started, err := containerStartedAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := runOptions{Bucket: "example-bucket", ResultsFolder: "folder", RunID: "run", PodUID: "pod", PodName: "pod-name",
+		JobName: "job", JobUID: "job-uid", HarnessCommit: testHarnessCommit, WorkDir: t.TempDir(), StoreClass: "example-storage"}
+	a, err := newDriverAttempt(t.Context(), o, &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore}}, RunMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := started.Add(pod - PodStartMargin); !a.rec.DeadlineAt.Equal(want) {
+		t.Errorf("a container started at %v has the attempt deadline %v, want %v: %s before the pod's limit counted from it", started, a.rec.DeadlineAt, want, PodStartMargin)
+	}
+	work, err := a.workload(t.Context(), &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := work.(*loadWorkload).opts.NATSStoreClass; got != "example-storage" {
+		t.Errorf("the workload records the store volumes' class as %q, want the render's", got)
+	}
+	o.StoreClass = ""
+	if _, err := newDriverAttempt(t.Context(), o, a.eff, RunMeta{}); err == nil || !strings.Contains(err.Error(), "-store-class is required") {
+		t.Errorf("an attempt that knows no store class: %v, want a refusal naming -store-class", err)
+	}
+}
+
+// No upload of an attempt waits on storage without a limit: started.json, which an attempt past its
+// work deadline writes too, and the failed.json of a build that failed each have the finalization's
+// bound of their own.
+func TestAnAttemptsFirstAndFailedUploadsHaveADeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newPreparationRun(t, "upload-deadlines", time.Now().Add(DeadlineReserve+time.Hour), "", nil)
+		r.attempt.fetch = func(context.Context, string, string, string) error { return errors.New("no such image") }
+		deadlines := map[string]time.Time{}
+		r.rec.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+			deadlines[object], _ = ctx.Deadline()
+			return r.store.InsertOnce(ctx, object, contentType, data)
+		})
+		if end, err := r.attempt.run(context.Background()); err != nil || end.Status != StatusFailed {
+			t.Fatalf("status %s (%v), want failed", end.Status, err)
+		}
+		for _, object := range []string{startedObject, failedObject} {
+			if want := time.Now().Add(DefaultFinalizationBound); !deadlines[object].Equal(want) {
+				t.Errorf("%s's upload has the deadline %v, want %v", object, deadlines[object], want)
+			}
+		}
+	})
+}

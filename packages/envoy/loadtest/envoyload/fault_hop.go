@@ -41,6 +41,12 @@ type HopAnswer struct {
 	CutAt       time.Time  `json:"cut_at"`
 }
 
+const publishRoute = "/v1/messages/publish"
+
+func (a *HopAnswer) wholeAnswerOf(route string) bool {
+	return a != nil && a.Path == route && a.Status != 0 && a.AnsweredAt != nil && a.Error == "" && !a.CutAt.Before(*a.AnsweredAt)
+}
+
 var hopByHopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
 const answerHopCloseGrace = time.Second

@@ -415,6 +415,11 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 				}
 			}
 			_, err = planCommittedRun(data)
+			opts := jobTestOptions(string(data))
+			opts.BaselineResolver = func(string) (string, error) { return strings.Repeat("b", 40), nil }
+			if _, renderErr := RenderJobManifest(opts); (renderErr == nil) != (err == nil) {
+				t.Errorf("the render answers %v for a run the plan answers %v", renderErr, err)
+			}
 			switch {
 			case file == unknownEventControl && len(unknown) == 0:
 				t.Error("the control names no event the catalogues lack")

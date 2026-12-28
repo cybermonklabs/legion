@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -53,24 +54,37 @@ func TestProfileStateSourceCommitsWholeSnapshotsWithTheirEnvelope(t *testing.T) 
 	if err := second.Validate(); err != nil {
 		t.Fatalf("state envelope is inadmissible: %v", err)
 	}
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(second.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if err := validateProfileState(payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := payload["more"]; exists {
-		t.Fatal("complete state message carries more")
-	}
 	current := read()
 	currentDaemon := current["daemon"].(map[string]any)
 	issue := current["issues"].(map[string]any)["PROFILE1-1"].(map[string]any)
 	slot, _ := issue["slot"].(map[string]any)
 	if currentDaemon["stateSeq"] != float64(2) || slot["index"] != float64(2) ||
-		payload["stateId"] != daemon["stateId"] || payload["run"] != daemon["stateRun"] ||
 		currentDaemon["stateId"] != daemon["stateId"] || bootstrap.EventID == second.EventID {
-		t.Fatalf("snapshot/envelope diverged: initial=%v current=%v payload=%v", initial, current, payload)
+		t.Fatalf("snapshot/envelope diverged: initial=%v current=%v", initial, current)
+	}
+	for _, sent := range []struct {
+		payload  string
+		at       time.Time
+		seq, old any
+	}{
+		{bootstrap.Payload, at, float64(1), nil},
+		{second.Payload, at.Add(time.Microsecond), float64(2), float64(1)},
+	} {
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(sent.payload), &payload); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"project": "PROFILE1", "stateId": daemon["stateId"], "run": daemon["stateRun"],
+			"firstSeq": sent.seq, "seq": sent.seq, "at": sent.at.Format(time.RFC3339Nano),
+			"events": []any{map[string]any{
+				"seq": sent.seq, "kind": "change", "issue": "PROFILE1-1",
+				"changes": []any{map[string]any{"field": "slot", "old": sent.old, "new": sent.seq}},
+			}},
+		}
+		if !reflect.DeepEqual(payload, want) {
+			t.Errorf("the state message is %v, want %v", payload, want)
+		}
 	}
 	for _, sequence := range []int64{2, 4, 0} {
 		if _, err := source.Commit(sequence, at.Add(2*time.Microsecond)); err == nil {
@@ -138,39 +152,6 @@ type profileStateHeldWriter struct {
 func (w *profileStateHeldWriter) Write(body []byte) (int, error) {
 	w.once.Do(func() { close(w.captured); <-w.release })
 	return w.ResponseRecorder.Write(body)
-}
-
-func TestProfileStatePayloadRejectsIncompleteOrForeignChanges(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, change := range []func(map[string]any){
-		func(body map[string]any) { body["more"] = false },
-		func(body map[string]any) { body["project"] = "PROFILE2" },
-		func(body map[string]any) { body["firstSeq"] = float64(1) },
-		func(body map[string]any) { body["events"].([]any)[0].(map[string]any)["issue"] = "PROFILE2-1" },
-		func(body map[string]any) {
-			body["events"].([]any)[0].(map[string]any)["changes"].([]any)[0].(map[string]any)["new"] = float64(3)
-		},
-		func(body map[string]any) {
-			body["events"].([]any)[0].(map[string]any)["changes"].([]any)[0].(map[string]any)["field"] = "generation"
-		},
-	} {
-		raw, err := json.Marshal(profileStateBody("state-id", "run-id", 2, at))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body map[string]any
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatal(err)
-		}
-		if err := validateProfileState(body); err != nil {
-			t.Fatal(err)
-		}
-		change(body)
-		if err := validateProfileState(body); err == nil {
-			t.Fatalf("invalid state payload accepted: %v", body)
-		}
-	}
 }
 
 const legionSchemaAt9c715778 = `

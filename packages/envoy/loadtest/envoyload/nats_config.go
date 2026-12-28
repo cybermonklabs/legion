@@ -31,57 +31,17 @@ const (
 var (
 	bareVariable = regexp.MustCompile(`(?m)^([ \t]*"[^"\n]+"[ \t]*:[ \t]*)\$([A-Za-z_][A-Za-z0-9_]*)([ \t]*,?[ \t]*)$`)
 	includeLine  = regexp.MustCompile(`(?m)"\$include": ("(?:[^"\\]|\\.)*"),?$`)
+	chartHeader  = regexp.MustCompile(`(?m)^# nats\.conf\.tmpl: .* chart nats/nats (\S+)\n# \(archive sha256 ([0-9a-f]{64})\),$`)
 )
 
-// AccountInventory is one account of a rendered nats.conf.
-type AccountInventory struct {
-	Name                string
-	JetStream           bool
-	SystemAccount       bool
-	ExportsAuditToAudit bool
-	ImportsAuditFrom    []string
+type chartArchive struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
 }
 
-// ParseRenderedAccounts reads a rendered nats.conf, the chart's render or a server's config, with
-// nats-server's own config parser, and returns each of its accounts, sorted by name, and its
-// system_account. A value that is a bare variable, as the chart's `"server_name": $SERVER_NAME`,
-// reads as that variable's text, so the parse does not depend on the environment. An import of
-// the advisory stream under a prefix other than the exporting account's name is an error: the
-// subscription in AUDIT could not tell that account's advisories from another's.
-func ParseRenderedAccounts(text string) ([]AccountInventory, string, error) {
-	cfg, err := parseNATSConf(text)
-	if err != nil {
-		return nil, "", err
-	}
-	system := ""
-	if v, ok := cfg["system_account"]; ok {
-		if system, ok = v.(string); !ok {
-			return nil, "", fmt.Errorf("system_account is a %T, not an account name", v)
-		}
-	}
-	accounts, err := accountBlocks(cfg)
-	if err != nil {
-		return nil, "", err
-	}
-	if _, ok := accounts[system]; system != "" && !ok {
-		return nil, "", fmt.Errorf("system_account %s is no account of the config", system)
-	}
-	inventory := make([]AccountInventory, 0, len(accounts))
-	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		account := accounts[name]
-		entry := AccountInventory{Name: name, SystemAccount: name == system}
-		if entry.JetStream, err = accountJetStream(account["jetstream"]); err != nil {
-			return nil, "", fmt.Errorf("account %s: %w", name, err)
-		}
-		if entry.ExportsAuditToAudit, err = exportsAdvisoriesToAudit(account["exports"]); err != nil {
-			return nil, "", fmt.Errorf("account %s: %w", name, err)
-		}
-		if entry.ImportsAuditFrom, err = advisoryImports(account["imports"]); err != nil {
-			return nil, "", fmt.Errorf("account %s: %w", name, err)
-		}
-		inventory = append(inventory, entry)
-	}
-	return inventory, system, nil
+func renderedChart() chartArchive {
+	header := chartHeader.FindStringSubmatch(natsConfTemplate)
+	return chartArchive{Path: "infra/internal/natschart/nats-" + header[1] + ".tgz", SHA256: header[2]}
 }
 
 // ServerConfigOptions is what one server of the harness's NATS cluster changes in the chart's
@@ -299,95 +259,6 @@ func accountBlocks(cfg map[string]any) (map[string]map[string]any, error) {
 			return nil, fmt.Errorf("account %s is a %T, not a block", name, v)
 		}
 		blocks[name] = block
-	}
-	return blocks, nil
-}
-
-func accountJetStream(v any) (bool, error) {
-	switch v := v.(type) {
-	case nil:
-		return false, nil
-	case bool:
-		return v, nil
-	case map[string]any:
-		return true, nil
-	case string:
-		switch strings.ToLower(v) {
-		case "enabled", "enable":
-			return true, nil
-		case "disabled", "disable":
-			return false, nil
-		}
-	}
-	return false, fmt.Errorf("jetstream is %v, not a block, a bool, enabled or disabled", v)
-}
-
-func exportsAdvisoriesToAudit(v any) (bool, error) {
-	exports, err := blockList(v, "exports")
-	if err != nil {
-		return false, err
-	}
-	for i, export := range exports {
-		if export["stream"] != advisorySubject {
-			continue
-		}
-		accounts, ok := export["accounts"].([]any)
-		if _, set := export["accounts"]; set && !ok {
-			return false, fmt.Errorf("exports[%d]: accounts is a %T, not a list", i, export["accounts"])
-		}
-		if slices.Contains(accounts, any(auditAccount)) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func advisoryImports(v any) ([]string, error) {
-	imports, err := blockList(v, "imports")
-	if err != nil {
-		return nil, err
-	}
-	var from []string
-	for i, imp := range imports {
-		raw, ok := imp["stream"]
-		if !ok {
-			continue
-		}
-		stream, ok := raw.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("imports[%d]: stream is a %T, not a block", i, raw)
-		}
-		if stream["subject"] != advisorySubject {
-			continue
-		}
-		account, _ := stream["account"].(string)
-		if account == "" {
-			return nil, fmt.Errorf("imports[%d] imports %s from no account", i, advisorySubject)
-		}
-		if prefix, _ := imp["prefix"].(string); prefix != account {
-			return nil, fmt.Errorf("imports[%d] imports %s from %s under prefix %q, not %q", i, advisorySubject, account, prefix, account)
-		}
-		from = append(from, account)
-	}
-	slices.Sort(from)
-	return from, nil
-}
-
-func blockList(v any, what string) ([]map[string]any, error) {
-	if v == nil {
-		return nil, nil
-	}
-	items, ok := v.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s is a %T, not a list", what, v)
-	}
-	blocks := make([]map[string]any, 0, len(items))
-	for i, item := range items {
-		block, ok := item.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("%s[%d] is a %T, not a block", what, i, item)
-		}
-		blocks = append(blocks, block)
 	}
 	return blocks, nil
 }

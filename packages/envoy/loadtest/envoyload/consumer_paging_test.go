@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -400,6 +402,161 @@ func TestConsumerPagingStopsWhenAPageMakesNoProgress(t *testing.T) {
 	})
 }
 
+func streamConsumers(stream string, names ...string) []*jetstream.ConsumerInfo {
+	infos := make([]*jetstream.ConsumerInfo, 0, len(names))
+	for _, name := range names {
+		infos = append(infos, &jetstream.ConsumerInfo{Stream: stream, Name: name, Config: jetstream.ConsumerConfig{Durable: name}, NumPending: 7})
+	}
+	return infos
+}
+
+func streamConsumersReply(total, offset int, infos []*jetstream.ConsumerInfo, missing ...string) []byte {
+	return workloadRaw(map[string]any{"type": "io.nats.jetstream.api.v1.consumer_list_response", "total": total,
+		"offset": offset, "limit": 256, "consumers": infos, "missing": missing})
+}
+
+// A sample reads the consumers of every stream that the server names at that sample. Each stream but
+// the notification stream has its first page requested as soon as the names answer, and that page's
+// total asks for the rest, so a stream with more consumers than a page holds is read whole. Each
+// answer is stored as it came, one consumer name on two streams is two consumers, and no consumer of
+// another stream counts as a reader of the notifications.
+func TestASampleReadsTheConsumersOfEveryStream(t *testing.T) {
+	t.Parallel()
+	const sessions, roles = "KV_envoy_sessions", "KV_envoy_roles"
+	synctest.Test(t, func(t *testing.T) {
+		watchers := loadNames(0, 257)
+		names := streamNamesAnswer(bus.Stream, roles, sessions)
+		names.delay = 100 * time.Millisecond
+		pages := map[string][]byte{
+			bus.Stream + " 0":    streamConsumersReply(1, 0, streamConsumers(bus.Stream, "listener-machine-0")),
+			roles + " 0":         streamConsumersReply(0, 0, nil),
+			sessions + " 0":      streamConsumersReply(257, 0, streamConsumers(sessions, watchers[:255]...), watchers[255]),
+			sessions + " 256":    streamConsumersReply(257, 256, streamConsumers(sessions, "listener-machine-0")),
+			sessions + " direct": workloadRaw(streamConsumers(sessions, watchers[255])[0]),
+		}
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.NAMES":                               {names},
+			"STREAM.INFO":                                {{total: 1}},
+			"CONSUMER.LIST offset 0":                     {{raw: pages[bus.Stream+" 0"]}},
+			roles + " CONSUMER.LIST offset 0":            {{raw: pages[roles+" 0"]}},
+			sessions + " CONSUMER.LIST offset 0":         {{raw: pages[sessions+" 0"]}},
+			sessions + " CONSUMER.LIST offset 256":       {{raw: pages[sessions+" 256"]}},
+			sessions + " CONSUMER.INFO " + watchers[255]: {{raw: pages[sessions+" direct"]}},
+		}}
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if err != nil || time.Since(start) != names.delay {
+			t.Fatalf("sample = %v after %v, want every stream read %v in", err, time.Since(start), names.delay)
+		}
+		for _, sent := range server.sent() {
+			want := start
+			if sent.name != "STREAM.NAMES" && sent.name != "STREAM.INFO" && sent.name != "CONSUMER.LIST offset 0" {
+				want = start.Add(names.delay)
+			}
+			if !sent.began.Equal(want) || !sent.locked {
+				t.Errorf("%s was sent at %v, locked %t; want %v under authReloadMu", sent.name, sent.began, sent.locked, want)
+			}
+		}
+		if sent := server.sent(); len(sent) != len(server.script) {
+			t.Errorf("the sample sent %+v, want each request of the script once", sent)
+		}
+		record := sampledRecords(t, store, 1)[0]
+		held := map[string][]string{}
+		for _, info := range record.Values {
+			held[info.Stream] = append(held[info.Stream], info.Name)
+		}
+		slices.Sort(held[sessions])
+		wantSessions := append(slices.Clone(watchers[:256]), "listener-machine-0")
+		slices.Sort(wantSessions)
+		if len(held) != 2 || !slices.Equal(held[bus.Stream], []string{"listener-machine-0"}) || !slices.Equal(held[sessions], wantSessions) {
+			t.Errorf("the sample names %d consumers of %s, %d of %s and streams %d; want 1, 257 and no other", len(held[bus.Stream]), bus.Stream, len(held[sessions]), sessions, len(held))
+		}
+		if len(record.names) != 1 || record.names[0].Stream != "" || record.names[0].AnsweredAt == nil {
+			t.Fatalf("stream names requests = %+v, want the one, answered", record.names)
+		}
+		requireStoredReply(t, store, record.names[0].SendRecords[0].Raw, "", names.raw)
+		var kept []string
+		for _, page := range record.Pages {
+			key := fmt.Sprintf("%s %d", page.Stream, page.Offset)
+			kept = append(kept, key)
+			requireConsumerPage(t, store, page, pages[key])
+		}
+		if want := []string{bus.Stream + " 0", roles + " 0", sessions + " 0", sessions + " 256"}; !slices.Equal(kept, want) {
+			t.Errorf("the sample keeps the pages %v, want %v", kept, want)
+		}
+		if len(record.DirectReads) != 1 || record.DirectReads[0].Stream != sessions || record.DirectReads[0].Name != watchers[255] {
+			t.Fatalf("direct reads = %+v, want the missing consumer of %s", record.DirectReads, sessions)
+		}
+		requireStoredReply(t, store, record.DirectReads[0].Raw, "", pages[sessions+" direct"])
+		at := record.At
+		want := workloadRaw(map[string]R3StreamReads{bus.Stream: {1, &at, 1}, roles: {1, &at, 0}, sessions: {1, &at, 257}})
+		if got := workloadRaw(w.consumerReads.Streams); !bytes.Equal(got, want) {
+			t.Errorf("consumer_reads.streams = %s, want %s", got, want)
+		}
+		if reads := w.streamReads.summarize(nil, nil); reads[StreamReadListener].Consumers != 1 || reads[StreamReadService].Consumers != 0 || reads[StreamReadSession].Consumers != 0 {
+			t.Errorf("stream_reads counts %+v, want the notification stream's one listener durable alone", reads)
+		}
+		if lifetimes := w.ledger.ServiceConsumerInventory(start, start.Add(time.Hour)); len(lifetimes) != 1 {
+			t.Errorf("the recipient ledger holds the consumers %+v, want the notification stream's one alone", lifetimes)
+		}
+		if err := resultsSchema(t, "#/$defs/consumer_sample").Validate(sampledLine(t, store, 0)); err != nil {
+			t.Fatalf("the sample violates its schema: %v", err)
+		}
+	})
+}
+
+// Another stream's page keeps the sample's bound: one that never answers makes the sample a miss at
+// ten seconds, with the notification stream's consumers kept, and the error names the stream.
+func TestASampleMissesWhereAnotherStreamsPageDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.NAMES":           {streamNamesAnswer(bus.Stream, "KV_envoy_roles")},
+			"STREAM.INFO":            {{total: 1}},
+			"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 1}},
+		}}
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if !isSampleMissed(err) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "KV_envoy_roles") || time.Since(start) != bus.RequestTimeout {
+			t.Fatalf("sample = %v after %v, want a miss at the bound that names KV_envoy_roles", err, time.Since(start))
+		}
+		record := sampledRecords(t, store, 1)[0]
+		if !slices.Equal(sampledNames(record), []string{"load-a"}) || w.consumerReads.Missed != 1 || len(w.consumerReads.Streams) != 0 {
+			t.Fatalf("sample = %+v, reads %+v; want load-a kept in one missed read that counts for no stream", record, w.consumerReads)
+		}
+	})
+}
+
+// A stream that an earlier sample read, or that the harness made, and that the server names no more
+// fails the step: the sampler's error names it and is no missed sample.
+func TestAStreamTheServerNamesNoMoreFailsTheStep(t *testing.T) {
+	t.Parallel()
+	const roles, sessions = "KV_envoy_roles", "KV_envoy_sessions"
+	synctest.Test(t, func(t *testing.T) {
+		page := []sampledReply{{names: []string{"load-a"}, total: 1}, {names: []string{"load-a"}, total: 1}, {names: []string{"load-a"}, total: 1}}
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.NAMES":                       {streamNamesAnswer(bus.Stream, roles, sessions), streamNamesAnswer(bus.Stream, roles), streamNamesAnswer(bus.Stream, sessions)},
+			"STREAM.INFO":                        {{total: 1}, {total: 1}, {total: 1}},
+			"CONSUMER.LIST offset 0":             page,
+			roles + " CONSUMER.LIST offset 0":    {{}, {}},
+			sessions + " CONSUMER.LIST offset 0": {{}, {}},
+		}}
+		w, _ := consumerSampler(t, server)
+		defer w.conn.Close()
+		if _, err := w.sampleConsumers(t.Context(), time.Time{}); err != nil {
+			t.Fatalf("first sample = %v, want each stream read", err)
+		}
+		for _, gone := range []string{sessions, roles} {
+			_, err := w.sampleConsumers(t.Context(), time.Time{})
+			if err == nil || isSampleMissed(err) || !strings.Contains(err.Error(), gone) {
+				t.Fatalf("sample = %v, missed %t; want an error that ends the step and names %s", err, isSampleMissed(err), gone)
+			}
+		}
+	})
+}
+
 func TestConsumerPagingRetainsAnInvalidAcceptedReply(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -419,7 +576,7 @@ func TestConsumerPagingRetainsAnInvalidAcceptedReply(t *testing.T) {
 	})
 }
 
-// Each answered send, STREAM.INFO's, the page's and the direct read's, is stored after the timed
+// Each answered send, STREAM.NAMES', STREAM.INFO's, the page's and the direct read's, is stored after the timed
 // sample, outside its duration and under the caller's context, and the record validates against
 // the schema. They are stored beside each other: the next sample waits for the last of them, and a
 // sample of a large run holds too many to store in turn within its interval.
@@ -440,7 +597,7 @@ func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 				mu.Lock()
 				requireReloadLockFree(t, w)
 				server.mu.Lock()
-				if len(server.made) != 3 {
+				if len(server.made) != 4 {
 					t.Errorf("raw storage began after sends %+v, want every NATS read finished first", server.made)
 				}
 				server.mu.Unlock()
@@ -455,7 +612,7 @@ func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 		})
 		start, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if err != nil || writes != 3 || time.Since(start) != 11*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
+		if err != nil || writes != 4 || time.Since(start) != 11*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
 			t.Fatalf("sample = %v, writes %d, elapsed %v, record %+v; want raw uploads outside the successful zero-duration sample", err, writes, time.Since(start), record)
 		}
 		if !slices.Equal(sampledNames(record), []string{"a", "b"}) || len(record.Pages) != 1 || record.Pages[0].Raw == nil || len(record.DirectReads) != 1 || record.DirectReads[0].Raw == nil {
@@ -495,8 +652,8 @@ func TestConsumerPagingPreservesMetadataWhenRawStorageFails(t *testing.T) {
 		})
 		_, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if !errors.Is(err, failed) || writes.Load() != 2 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
-			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want the failed uploads of STREAM.INFO's and the page's answers without losing the timed read", err, writes.Load(), record, w.consumerReads)
+		if !errors.Is(err, failed) || writes.Load() != 3 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
+			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want the failed uploads of STREAM.NAMES', STREAM.INFO's and the page's answers without losing the timed read", err, writes.Load(), record, w.consumerReads)
 		}
 		if page := record.Pages[0]; page.Raw != nil || page.Error != failed.Error() || page.Total != 1 || page.Offset != 0 || page.Limit != 256 || page.ConsumerInfos != 1 {
 			t.Fatalf("page evidence = %+v, want retained metadata and the explicit missing-raw error", page)
@@ -547,6 +704,7 @@ type windowAnswer struct {
 	delay     time.Duration
 	consumers []windowConsumer
 	count     int
+	buckets   map[string][]windowConsumer
 }
 
 type windowRead struct {
@@ -713,9 +871,19 @@ func windowPage(server string, answer windowAnswer) []byte {
 	if count == 0 {
 		count = len(answer.consumers)
 	}
+	streams := []any{map[string]any{"name": bus.Stream, "state": map[string]any{"messages": 9, "consumer_count": count}, "consumer_detail": entries}}
+	for _, bucket := range slices.Sorted(maps.Keys(answer.buckets)) {
+		watchers := []any{}
+		for _, c := range answer.buckets[bucket] {
+			entry := windowEntry(server, c)
+			entry["stream_name"] = bucket
+			entry["cluster"].(map[string]any)["replicas"] = []any{}
+			watchers = append(watchers, entry)
+		}
+		streams = append(streams, map[string]any{"name": bucket, "state": map[string]any{"messages": 9, "consumer_count": len(watchers)}, "consumer_detail": watchers})
+	}
 	return workloadRaw(map[string]any{"server_id": "ID-" + server, "now": time.Now().UTC(), "total": 1, "account_details": []any{
-		map[string]any{"name": "ENVOY", "id": "ENVOY", "stream_detail": []any{map[string]any{"name": bus.Stream,
-			"state": map[string]any{"messages": 9, "consumer_count": count}, "consumer_detail": entries}}}}})
+		map[string]any{"name": "ENVOY", "id": "ENVOY", "stream_detail": streams}}})
 }
 
 func windowSampler(t *testing.T, server *sampledConsumerServer, monitors *windowMonitors) (*loadWorkload, memoryStore) {
@@ -1146,6 +1314,114 @@ func TestASurvivorServesOneSamplerJszReadAtATime(t *testing.T) {
 		}
 		if w.consumerReads.Reads != 3 || w.consumerReads.Missed != 2 {
 			t.Fatalf("consumer reads = %+v, want three reads, two missed", w.consumerReads)
+		}
+	})
+}
+
+func watcherPage(bucket string, watchers ...windowConsumer) []byte {
+	infos := []*jetstream.ConsumerInfo{}
+	for _, c := range watchers {
+		infos = append(infos, &jetstream.ConsumerInfo{Stream: bucket, Name: c.name, Cluster: &jetstream.ClusterInfo{Name: "envoy-load", Leader: c.leader}})
+	}
+	return streamConsumersReply(len(infos), 0, infos)
+}
+
+// In a kill window a sample names the consumers of every stream the survivors hold, a bucket's
+// watchers among them, each of which one server alone keeps. A watcher whose only copy is on the
+// killed server is on no survivor, so no answer can name it: the window records it from the last API
+// sample before the kill, and stays open until that server serves again, however soon each consumer
+// the answers name has a live leader. The next sample reads the API of every stream again.
+func TestAKillWindowCoversTheConsumersOfEveryStream(t *testing.T) {
+	t.Parallel()
+	const bucket = "KV_envoy_sessions"
+	synctest.Test(t, func(t *testing.T) {
+		streams := streamNamesAnswer(bus.Stream, bucket)
+		info, page := sampledReply{total: 3}, sampledReply{names: []string{"load-a", "load-b", "load-c"}, total: 3}
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.NAMES":           {streams, streams},
+			"STREAM.INFO":            {info, info},
+			"CONSUMER.LIST offset 0": {page, page},
+			bucket + " CONSUMER.LIST offset 0": {
+				{raw: watcherPage(bucket, windowConsumer{"watch-0", "nats-0"}, windowConsumer{"watch-1", "nats-1"}, windowConsumer{"watch-2", "nats-2"})},
+				{raw: watcherPage(bucket, windowConsumer{"watch-0", "nats-0"}, windowConsumer{"watch-1", "nats-1"})},
+			},
+		}}
+		answer := func(watchers ...windowConsumer) []windowAnswer {
+			return slices.Repeat([]windowAnswer{{delay: time.Second, consumers: windowLed, buckets: map[string][]windowConsumer{bucket: watchers}}}, 3)
+		}
+		monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": answer(windowConsumer{"watch-0", "nats-0"}), "nats-1": answer(windowConsumer{"watch-1", "nats-1"})},
+			varz: map[string][]time.Duration{"nats-2": {0}}}
+		w, store := windowSampler(t, server, monitors)
+		defer w.conn.Close()
+		w.opts.HTTP = &http.Client{Transport: workloadTestAnswer{}}
+		sample := func() {
+			t.Helper()
+			if _, err := w.sampleConsumers(t.Context(), time.Time{}); err != nil {
+				t.Fatalf("sample = %v, want a complete sample", err)
+			}
+		}
+		sample()
+		plantKill(t, w)
+		sample()
+		release := make(chan struct{})
+		close(release)
+		if _, err := plantRestart(t, w, release); err != nil {
+			t.Fatalf("restart nats-2: %v", err)
+		}
+		sample()
+		if err := (workloadNodes{w}).WaitServer(t.Context(), "nats-2"); err != nil {
+			t.Fatalf("wait for nats-2: %v", err)
+		}
+		served := time.Now()
+		sample()
+		sample()
+		records := sampledRecords(t, store, 5)
+		for i, record := range records[1:4] {
+			byStream := map[string][]string{}
+			for _, info := range record.Values {
+				byStream[info.Stream] = append(byStream[info.Stream], info.Name)
+			}
+			if record.Source != "jsz" || !slices.Equal(byStream[bus.Stream], []string{"load-a", "load-b", "load-c"}) || !slices.Equal(byStream[bucket], []string{"watch-0", "watch-1"}) {
+				t.Fatalf("window sample %d reads %s and names %v; want the three consumers and the survivors' two watchers from /jsz", i, record.Source, byStream)
+			}
+			window := record.KillWindow
+			if want := []soleCopy{{Stream: bucket, Name: "watch-2", Server: "nats-2"}}; window == nil || !slices.Equal(window.SoleCopies, want) || (window.EndedAt != nil) != (i == 2) {
+				t.Fatalf("window sample %d has the window %+v; want watch-2 alone on nats-2, and the window ended only once nats-2 serves again", i, window)
+			}
+		}
+		if restarted := records[3].KillWindow.Restarted; len(restarted) != 1 || restarted[0].ServesAt == nil || !restarted[0].ServesAt.Equal(served) {
+			t.Errorf("the window's restarts are %+v, want nats-2 serving again at %v", restarted, served)
+		}
+		if last := records[4]; last.Source != "api" || len(last.Pages) != 2 || last.Pages[1].Stream != bucket {
+			t.Errorf("the sample after the window = %+v, want the API's pages of both streams", last)
+		}
+		if reads := w.consumerReads.Streams; reads[bus.Stream].Reads != 5 || reads[bucket].Reads != 5 || reads[bucket].MostConsumers != 3 {
+			t.Errorf("consumer_reads.streams = %s, want each stream in each of the five samples", workloadRaw(reads))
+		}
+		requireWindowLinesHoldTheirSchema(t, store, 5)
+	})
+}
+
+// A stream that no survivor's /jsz holds fails the step in a kill window as it does outside one.
+func TestAKillWindowSampleNamesAStreamNoSurvivorHolds(t *testing.T) {
+	t.Parallel()
+	const bucket = "KV_envoy_sessions"
+	synctest.Test(t, func(t *testing.T) {
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.NAMES":                     {streamNamesAnswer(bus.Stream, bucket)},
+			"STREAM.INFO":                      {{total: 1}},
+			"CONSUMER.LIST offset 0":           {{names: []string{"load-a"}, total: 1}},
+			bucket + " CONSUMER.LIST offset 0": {{}},
+		}}
+		monitors := &windowMonitors{script: map[string][]windowAnswer{"nats-0": {{consumers: windowLed}}, "nats-1": {{consumers: windowLed}}}}
+		w, _ := windowSampler(t, server, monitors)
+		defer w.conn.Close()
+		if _, err := w.sampleConsumers(t.Context(), time.Time{}); err != nil {
+			t.Fatalf("sample before the kill = %v, want a complete one", err)
+		}
+		plantKill(t, w)
+		if _, err := w.sampleConsumers(t.Context(), time.Time{}); err == nil || isSampleMissed(err) || !strings.Contains(err.Error(), bucket) {
+			t.Fatalf("sample = %v, missed %t; want an error that ends the step and names %s", err, isSampleMissed(err), bucket)
 		}
 	})
 }

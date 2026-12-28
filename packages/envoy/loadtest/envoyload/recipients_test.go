@@ -122,11 +122,20 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
 		},
 		{
-			name:         "a role message on the subject of the session that held the role before",
-			sessions:     []SessionRecord{live("ses_plain")},
-			roles:        []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_plain"}, {Role: "reviewer", HolderSessionID: "ses_holder"}},
-			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_plain"), RecipientKind: RecipientRole},
-			wantExcluded: map[string]string{"role/ses_plain": exclusionNotRoleHolder},
+			name:           "a role message is owed to the session that held the role when it was stored",
+			sessions:       []SessionRecord{live("ses_plain")},
+			roles:          []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_plain"}, {Role: "reviewer", HolderSessionID: "ses_holder", Since: storedAt.Add(time.Second)}},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_plain"), RecipientKind: RecipientRole, Role: "reviewer"},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/ses_plain"},
+		},
+		{
+			name:           "a role frame on another session's subject is owed to the holder of when it was stored",
+			sessions:       []SessionRecord{live("ses_first"), live("ses_next"), live("ses_other")},
+			roles:          []RoleRecord{{Role: "reviewer", HolderSessionID: "ses_first"}, {Role: "reviewer", HolderSessionID: "ses_next", Since: storedAt.Add(time.Second)}},
+			msg:            StoredMessage{Subject: contracts.LegacyAgentSubject("ses_other"), RecipientKind: RecipientRole, Role: "reviewer"},
+			want:           map[string]int{RecipientRole: 1},
+			wantRecipients: []string{"role/ses_first"},
 		},
 		{
 			name:           "a readable role frame on another role holder's subject is owed to its own holder",
@@ -272,5 +281,78 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 				t.Errorf("Exclusions = %+v, want %v", got.Exclusions, wantExcluded)
 			}
 		})
+	}
+}
+
+func TestAMessageIsOwedToWhoFollowedItWhenItWasStored(t *testing.T) {
+	t.Parallel()
+	const id, former, next, both = "ses_moves", "notifications.team.former", "notifications.team.next", "notifications.team.both"
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	ledger := NewRecipientLedger()
+	ledger.PutSession(SessionRecord{SessionID: id, Topics: []string{former, both}, State: SessionLive, ValidRow: true, AskedAt: at(100), Since: at(110)})
+	ledger.PutSession(SessionRecord{SessionID: id, Topics: []string{both, next}, State: SessionLive, ValidRow: true, AskedAt: at(200), Since: at(210)})
+	ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true, AskedAt: at(300), Since: at(310)})
+	const none, owed, unsure = "none", "owed", "unsure"
+	for _, row := range []struct {
+		subject string
+		at      int
+		want    string
+	}{
+		{former, 99, none}, {former, 105, unsure}, {former, 150, owed}, {former, 199, owed}, {former, 205, unsure}, {former, 250, none},
+		{next, 150, none}, {next, 205, unsure}, {next, 250, owed}, {next, 305, unsure}, {next, 350, none},
+		{both, 150, owed}, {both, 205, owed}, {both, 250, owed}, {both, 350, none},
+		{contracts.LegacyAgentSubject(id), 99, none}, {contracts.LegacyAgentSubject(id), 105, unsure}, {contracts.LegacyAgentSubject(id), 350, owed},
+	} {
+		msg := StoredMessage{StreamSeq: 7, Subject: row.subject, StoredAt: at(row.at)}
+		result, got := ledger.EligibleRecipients(msg), none
+		switch {
+		case len(result.Recipients) == 1 && result.Recipients[0].Unsure:
+			got = unsure
+		case len(result.Recipients) == 1:
+			got = owed
+		}
+		if got != row.want || result.ByKind[RecipientSession] != len(result.Recipients) {
+			t.Errorf("%s stored at %d ms is %s (%+v), want %s", row.subject, row.at, got, result.Recipients, row.want)
+		}
+		frame := []FrameTranscript{{SessionID: id, StreamSeq: 7, ReceivedAt: at(row.at + 1)}}
+		received := (DeliveryAccounting{}).CountStorageToReceipt([]StoredMessage{msg}, ledger, frame)
+		missed := (DeliveryAccounting{}).CountStorageToReceipt([]StoredMessage{msg}, ledger, nil)
+		want := map[string][2]StorageToReceiptSummary{
+			none:   {{Stored: 1}, {Stored: 1}},
+			owed:   {{Stored: 1, Eligible: 1, Delivered: 1}, {Stored: 1, Eligible: 1, Lost: 1}},
+			unsure: {{Stored: 1, Eligible: 1, Delivered: 1}, {Stored: 1, Eligible: 1, Undecided: 1}},
+		}[row.want]
+		received.StorageToReceipt, missed.StorageToReceipt = LatencySummary{}, LatencySummary{}
+		if received != want[0] || missed != want[1] {
+			t.Errorf("%s stored at %d ms counts %+v received and %+v missed, want %+v", row.subject, row.at, received, missed, want)
+		}
+	}
+}
+
+func TestAFormerRoleHolderIsOwedOnlyWhatCameAfterItsClaim(t *testing.T) {
+	t.Parallel()
+	const role = "reviewer"
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	ledger := NewRecipientLedger()
+	for _, id := range []string{"ses_first", "ses_next"} {
+		ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true})
+	}
+	ledger.PutRole(RoleRecord{Role: role, HolderSessionID: "ses_first", KeptCopy: true})
+	ledger.PutRole(RoleRecord{Role: role, HolderSessionID: "ses_next", AskedAt: at(200), Since: at(210), KeptCopy: true})
+	for _, row := range []struct {
+		subject string
+		at      int
+		want    string
+	}{
+		{"ses_next", 150, "ses_first"}, {"ses_next", 205, "ses_next"}, {"ses_next", 250, "ses_next"},
+		{"ses_first", 150, "ses_first"}, {"ses_first", 250, "ses_first"},
+	} {
+		msg := StoredMessage{Subject: contracts.LegacyAgentSubject(row.subject), RecipientKind: RecipientRole, Role: role, StoredAt: at(row.at)}
+		got := ledger.EligibleRecipients(msg).Recipients
+		if len(got) != 1 || got[0].ID != row.want {
+			t.Errorf("a role message on %s's subject stored at %d ms is owed to %+v, want %s", row.subject, row.at, got, row.want)
+		}
 	}
 }

@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,39 +79,86 @@ func (s *handbackServer) taken() []byte {
 const handbackFirst = "CONNECT {}\r\nPING\r\n"
 
 type handbackClient struct {
-	t        *testing.T
-	server   *handbackServer
-	handBack []byte
-	proxy    HandbackProxy
-	conn     *net.TCPConn
+	t      *testing.T
+	server *handbackServer
+	acks   []byte
+	naks   []byte
+	proxy  HandbackProxy
+	conn   *net.TCPConn
+	writes chan []byte
+	wrote  int
+	calls  []string
 }
 
-func (c *handbackClient) hold(_ context.Context, proxy HandbackProxy) error {
+func newHandbackClient(t *testing.T) *handbackClient {
+	t.Helper()
+	return &handbackClient{t: t, server: startHandbackServer(t), acks: handbackPUB(16 << 10), naks: handbackNAKLines(4), writes: make(chan []byte, 2)}
+}
+
+func (c *handbackClient) hold(_ context.Context, proxy HandbackProxy) (string, error) {
 	through, err := url.Parse(proxy.URL())
 	if err != nil {
-		return err
+		return "", err
 	}
 	dialed, err := net.Dial("tcp", through.Host)
 	if err != nil {
-		return err
+		return "", err
 	}
 	c.conn = dialed.(*net.TCPConn)
-	c.t.Cleanup(func() { _ = dialed.Close() })
+	c.t.Cleanup(func() {
+		_ = dialed.Close()
+		close(c.writes)
+	})
 	if _, err := c.conn.Write([]byte(handbackFirst)); err != nil {
-		return err
+		return "", err
 	}
 	testwait.Until(c.t, "the server to read the client's first operations", func() ([]byte, bool) {
 		read := c.server.taken()
 		return read, len(read) >= len(handbackFirst)
 	})
+	go func() {
+		for data := range c.writes {
+			_, _ = c.conn.Write(data)
+		}
+	}()
 	c.proxy = proxy
-	return nil
+	return c.conn.LocalAddr().String(), nil
 }
 
-func (c *handbackClient) handBackWrite(context.Context) error {
-	conn, handBack := c.conn, c.handBack
-	go func() { _, _ = conn.Write(handBack) }()
-	return nil
+func (c *handbackClient) write(step string, data []byte) {
+	c.calls = append(c.calls, step)
+	c.wrote += len(data)
+	c.writes <- data
+}
+
+func (c *handbackClient) hooks(takenOver func() error) HandbackDriveHooks {
+	return HandbackDriveHooks{
+		NATSURL: "nats://" + c.server.addr,
+		Hold:    c.hold,
+		Acknowledge: func(context.Context) error {
+			c.write("acknowledge", c.acks)
+			return nil
+		},
+		HandBack: func(context.Context) (uint64, error) {
+			c.write("hand back", c.naks)
+			return uint64(len(c.naks)), nil
+		},
+		Lose: func(context.Context) error {
+			c.calls = append(c.calls, "lose")
+			return nil
+		},
+		TakeOver: func(context.Context) error {
+			c.calls = append(c.calls, "take over")
+			return errors.Join(takenOver(), c.conn.Close())
+		},
+		Reads: func(context.Context) (HandbackReads, error) {
+			return HandbackReads{HandedBack: []string{"evt-1"}, Deliveries: []DriveMessage{{EventID: "evt-1", Receiver: "standby"}}}, nil
+		},
+		Close: func(context.Context) error {
+			c.calls = append(c.calls, "close")
+			return nil
+		},
+	}
 }
 
 func (c *handbackClient) socketLine(queued uint64) ([]byte, error) {
@@ -129,6 +177,14 @@ func handbackPUB(size int) []byte {
 	payload := bytes.Repeat([]byte("0123456789abcdef"), size/16)
 	pub := append(fmt.Appendf(nil, "PUB handback.ack %d\r\n", len(payload)), payload...)
 	return append(pub, "\r\n"...)
+}
+
+func handbackNAKLines(n int) []byte {
+	var naks []byte
+	for i := range n {
+		naks = fmt.Appendf(naks, "PUB $JS.ACK.%s.%s.1.%d.%d.1798000000000000000.0 4\r\n-NAK\r\n", bus.Stream, bus.DispatchJobDurable, 100+i, 40+i)
+	}
+	return naks
 }
 
 func procNetTCPText(entries ...ProcNetTCPEntry) []byte {
@@ -199,15 +255,20 @@ func kernelReportsSendQueues(t *testing.T) bool {
 	if err != nil {
 		return false
 	}
-	queued, found, err := ReadClientSendQueueBytes(data, conn.LocalAddr().String())
-	return err == nil && found && queued > 0
+	entries, err := ParseProcNetTCP(data)
+	return err == nil && slices.ContainsFunc(entries, func(e ProcNetTCPEntry) bool {
+		return e.Local.String() == conn.LocalAddr().String() && e.Remote.String() == conn.RemoteAddr().String() && e.TxQueue > 0
+	})
 }
 
 // The drive reads the hand-back's bytes in the client's own kernel send queue: the tx_queue of the
-// client's socket in /proc/net/tcp, which ReadClientSendQueueBytes reads as the spike's capture of
-// the driver container's file holds it. Behind the stalling proxy (internal/stallrelay) the bytes
+// client's socket in /proc/net/tcp. Both ends of the connection name that socket, since one local
+// port serves a connection to each of several servers: each row's file lists another connection of
+// the client's port first, with nothing queued. Behind the stalling proxy (internal/stallrelay) the bytes
 // stay there and the drive is made; behind the reading proxy, h-v-drive-events' second control,
-// they leave the client, the record says so, and the drive fails.
+// they leave the client, the record says so, and the drive fails. Either proxy hands NATS nothing of
+// the hand-back until the take-over, and all of it once it moves, so a client that closed its socket
+// normally still hands its messages back late.
 //
 // On a kernel that writes each socket's send queue in /proc/net/tcp (Linux) each row reads the live
 // file. gVisor writes 0 for every socket's queues, so there each row reads the client's socket line
@@ -215,44 +276,6 @@ func kernelReportsSendQueues(t *testing.T) bool {
 // client's byte the relay did not take is in its own kernel's send queue, or still in its process.
 func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 	t.Parallel()
-	captured, err := os.ReadFile("testdata/captured/node/proc-net-tcp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, err := ParseProcNetTCP(captured)
-	if err != nil {
-		t.Fatalf("parse the spike's /proc/net/tcp: %v", err)
-	}
-	established := 0
-	for _, entry := range entries {
-		if entry.State != TCPEstablished {
-			continue
-		}
-		established++
-		want := entries[slices.IndexFunc(entries, func(e ProcNetTCPEntry) bool { return e.Local == entry.Local && e.State == TCPEstablished })]
-		got, found, err := ReadClientSendQueueBytes(captured, entry.Local.String())
-		if err != nil || !found || got != want.TxQueue {
-			t.Errorf("the captured socket %s: read %d bytes (found %t, %v), want its tx_queue %d", entry.Local, got, found, err, want.TxQueue)
-		}
-	}
-	if established == 0 {
-		t.Fatal("the spike's capture holds no established socket")
-	}
-	client := netip.MustParseAddrPort("127.0.0.1:52336")
-	queued := procNetTCPText(
-		ProcNetTCPEntry{Local: client, Remote: netip.MustParseAddrPort("127.0.0.1:16221"), State: TCPTimeWait, TxQueue: 7},
-		ProcNetTCPEntry{Local: client, Remote: netip.MustParseAddrPort("127.0.0.1:16222"), State: TCPEstablished, TxQueue: 0xA000, Inode: 9},
-	)
-	if got, found, err := ReadClientSendQueueBytes(queued, client.String()); err != nil || !found || got != 0xA000 {
-		t.Errorf("a socket with a queued hand-back: read %d bytes (found %t, %v), want the established socket's 40960", got, found, err)
-	}
-	if _, found, err := ReadClientSendQueueBytes(captured, "127.0.0.1:1"); found || err != nil {
-		t.Errorf("an address no captured socket has was found (%t, %v)", found, err)
-	}
-	if _, _, err := ReadClientSendQueueBytes(captured, "no address"); err == nil {
-		t.Error("an address that does not parse was read")
-	}
-
 	if _, err := os.Stat("/proc/net/tcp"); err != nil {
 		t.Skipf("no /proc/net/tcp to read a live client's send queue from: %v", err)
 	}
@@ -269,102 +292,83 @@ func TestTheHeldHandBackStaysInTheClientsSendQueue(t *testing.T) {
 	} {
 		t.Run(row.proxy, func(t *testing.T) {
 			t.Parallel()
-			server := startHandbackServer(t)
-			client := &handbackClient{t: t, server: server, handBack: handbackPUB(64 << 10)}
-			var taken []byte
-			tookOver := false
+			client := newHandbackClient(t)
+			written := slices.Concat(client.acks, client.naks)
+			var taken, reached []byte
 			hooks := &DriveHooks{
 				Build: "test-build",
 				Knobs: map[string]any{"handback_proxy": row.proxy},
 				ProcNetTCP: func(context.Context) ([]byte, error) {
+					other := procNetTCPText(ProcNetTCPEntry{Local: netip.MustParseAddrPort(client.conn.LocalAddr().String()), Remote: netip.MustParseAddrPort("127.0.0.1:1"), State: TCPEstablished})
 					live, err := os.ReadFile("/proc/net/tcp")
 					if err != nil || reports {
-						return live, err
+						return append(other, live...), err
 					}
-					read, err := client.proxy.ReadByProxy()
+					read, err := client.proxy.ReadByProxy(client.conn.LocalAddr().String())
 					if err != nil {
 						return nil, err
 					}
-					return client.socketLine(uint64(len(client.handBack) - len(read)))
+					line, err := client.socketLine(uint64(client.wrote - len(read)))
+					return append(other, line...), err
 				},
-				Handback: HandbackDriveHooks{
-					NATSURL:  "nats://" + server.addr,
-					Hold:     client.hold,
-					HandBack: client.handBackWrite,
-					TakeOver: func(context.Context) error {
-						tookOver = true
-						if row.proxy == "reading" {
-							testwait.Until(t, "the reading proxy to take the whole hand-back", func() (int, bool) {
-								read, _ := client.proxy.ReadByProxy()
-								return len(read), len(read) == len(client.handBack)
-							})
-						}
-						var err error
-						taken, err = client.proxy.ReadByProxy()
-						return err
-					},
-					Reads: func(context.Context) (HandbackReads, error) {
-						return HandbackReads{Deliveries: []DriveMessage{{EventID: "evt-1", Receiver: "standby"}}}, nil
-					},
-				},
+				Handback: client.hooks(func() (err error) {
+					reached = client.server.taken()
+					taken, err = client.proxy.ReadByProxy(client.conn.LocalAddr().String())
+					return err
+				}),
 			}
 			maker, ok := LookupEventMaker("takeover_stalled_handback")
 			if !ok {
 				t.Fatal("takeover_stalled_handback has no maker")
 			}
 			record, err := maker(WithDriveHooks(context.Background(), hooks), &EventContext{SettleBound: 30 * time.Second}, ScheduledEvent{Name: "takeover_stalled_handback"})
-			if !tookOver {
-				t.Fatalf("the drive forced no take-over: %v", err)
+			if err != nil || record.Outcome != "made" {
+				t.Fatalf("behind the %s proxy the drive was not made: %s %v", row.proxy, record.Outcome, err)
 			}
-			if got := server.taken(); string(got) != handbackFirst {
-				t.Fatalf("the server read %d bytes past the client's first operations, want none of the hand-back", len(got)-len(handbackFirst))
+			if want := []string{"acknowledge", "hand back", "lose", "take over", "close"}; !slices.Equal(client.calls, want) {
+				t.Errorf("the drive's steps ran as %q, want %q", client.calls, want)
+			}
+			if string(reached) != handbackFirst {
+				t.Fatalf("the server had read %d bytes past the client's first operations at the take-over, want none of the hand-back", len(reached)-len(handbackFirst))
+			}
+			if got := client.server.taken(); !bytes.Equal(got, append([]byte(handbackFirst), written...)) {
+				t.Errorf("the server read %d bytes once the proxy moved, want the client's %d", len(got), len(handbackFirst)+len(written))
 			}
 			if record.Fields["handback_proxy"] != row.proxy {
 				t.Errorf("the record names proxy %v, want %s", record.Fields["handback_proxy"], row.proxy)
 			}
-			queue, _ := record.Fields["client_send_queue"].(uint64)
 			held, _ := record.Fields["bytes_held_in_client_send_queue"].(bool)
-			if err != nil || record.Outcome != "made" {
-				t.Fatalf("behind the %s proxy the drive was not made: %s %v", row.proxy, record.Outcome, err)
+			sockets, _ := record.Fields["client_send_queue"].([]HandbackSocket)
+			if len(sockets) != 3 || sockets[0].Moment != handbackAcknowledged || sockets[1].Moment != handbackHandedBack || sockets[2].Moment != handbackTakenOver {
+				t.Fatalf("the record's reads of the client's socket are %+v, want one before the hand-back, one after it and one after the take-over", sockets)
 			}
 			if row.held {
-				if !held || queue == 0 {
-					t.Fatalf("behind the stalling proxy the record holds %d bytes in the client's send queue (held %t), want the hand-back's", queue, held)
+				if !held || sockets[1].TxQueue < uint64(len(client.naks)) {
+					t.Fatalf("behind the stalling proxy the client's send queue holds %d bytes after the hand-back (held %t), want all %d of its naks", sockets[1].TxQueue, held, len(client.naks))
 				}
-				if len(taken) >= len(client.handBack) || !bytes.Equal(taken, client.handBack[:len(taken)]) {
-					t.Fatalf("the stalling proxy read or holds %d bytes of the %d-byte hand-back, want only a start of it", len(taken), len(client.handBack))
+				if len(taken) >= len(client.acks) || !bytes.Equal(taken, written[:len(taken)]) {
+					t.Fatalf("the stalling proxy read or holds %d bytes of the client's %d, want only a start of what goes before its naks", len(taken), len(written))
 				}
 			} else {
-				if held || queue != 0 {
-					t.Fatalf("behind the reading proxy the record holds %d bytes in the client's send queue (held %t), want the bytes gone from it", queue, held)
+				if held || sockets[1].TxQueue != 0 {
+					t.Fatalf("behind the reading proxy the record holds %d bytes in the client's send queue (held %t), want the bytes gone from it", sockets[1].TxQueue, held)
 				}
-				if !bytes.Equal(taken, client.handBack) {
-					t.Fatalf("the reading proxy holds %d bytes, want the whole %d-byte hand-back", len(taken), len(client.handBack))
-				}
-			}
-			samples := 0
-			for _, read := range record.Fields["reads"].([]DriveRead) {
-				if read.Name == "client_send_queue" {
-					samples++
+				if !bytes.Equal(taken, written) {
+					t.Fatalf("the reading proxy holds %d bytes, want the client's whole %d", len(taken), len(written))
 				}
 			}
-			if samples != handbackQueueReads+1 {
-				t.Errorf("the record holds %d reads of the client's send queue, want %d", samples, handbackQueueReads+1)
-			}
-			if _, ok := record.Fields["deliveries"]; !ok {
-				t.Error("the record holds no deliveries")
-			}
-			if _, ok := record.Fields["naks"]; !ok {
-				t.Error("the record holds no naks")
+			for _, name := range []string{"handed_back", "durable_created", "deliveries", "naks", "severed_lines"} {
+				if _, ok := record.Fields[name]; !ok {
+					t.Errorf("the record holds no %s", name)
+				}
 			}
 		})
 	}
 }
 
 // The reading proxy stalls no connection whose client's side ended before the stall, as no byte of
-// that client can come after it: AwaitParked returns once the live client's bytes after the stall
-// are read, rather than wait its whole bound on the ended connection, and Clients names the live
-// client alone.
+// that client can come after it. It hands the server nothing of a stalled one until it moves, and
+// then all it held.
 func TestTheReadingProxyStallsNoConnectionThatEndedBeforeTheStall(t *testing.T) {
 	t.Parallel()
 	server := startHandbackServer(t)
@@ -397,7 +401,7 @@ func TestTheReadingProxyStallsNoConnectionThatEndedBeforeTheStall(t *testing.T) 
 		defer proxy.mu.Unlock()
 		for _, c := range proxy.conns {
 			if c.client.RemoteAddr().String() == ended.LocalAddr().String() {
-				return c.ended, c.ended
+				return c.clientEnded, c.clientEnded
 			}
 		}
 		return false, false
@@ -408,11 +412,23 @@ func TestTheReadingProxyStallsNoConnectionThatEndedBeforeTheStall(t *testing.T) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := proxy.AwaitParked(ctx); err != nil {
-		t.Fatalf("AwaitParked did not return once the live client's bytes were read: %v", err)
+	if err := proxy.AwaitEnded(ctx, ended.LocalAddr().String()); err == nil || ctx.Err() != nil {
+		t.Fatalf("the proxy stalled the connection that had ended: %v", err)
 	}
-	if got, want := proxy.Clients(), []string{live.LocalAddr().String()}; !slices.Equal(got, want) {
-		t.Fatalf("the stalled clients are %q, want the live client %q alone", got, want)
+	held := testwait.Until(t, "the proxy to read what the stalled client sent", func() (string, bool) {
+		held, _ := proxy.ReadByProxy(live.LocalAddr().String())
+		return string(held), len(held) > 0
+	})
+	if got := server.taken(); held != "PING\r\n" || len(got) != 0 {
+		t.Fatalf("the proxy holds %q and the server read %q, want the client's bytes held and none forwarded", held, got)
+	}
+	proxy.Move()
+	_ = live.Close()
+	if err := proxy.AwaitEnded(ctx, live.LocalAddr().String()); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.taken(); string(got) != "PING\r\n" {
+		t.Fatalf("the server read %q once the proxy moved, want what the client sent", got)
 	}
 }
 
@@ -437,6 +453,17 @@ func webhookLines(lines ...string) []byte {
 	return b.Bytes()
 }
 
+func natsRefusal(standard *log.Logger, text string) {
+	standard.Printf("ERROR %s name=envoy-role-lane error=%q", asyncErrorLine, text)
+}
+
+func laneLines(write func(l *slog.Logger, refusal func(text string))) []byte {
+	var b bytes.Buffer
+	standard := log.New(&b, "", log.LstdFlags)
+	write(slog.New(slog.NewJSONHandler(&b, nil)), func(text string) { natsRefusal(standard, text) })
+	return b.Bytes()
+}
+
 func refusedPublishLines(times ...string) []byte {
 	var b bytes.Buffer
 	for _, at := range times {
@@ -446,7 +473,7 @@ func refusedPublishLines(times ...string) []byte {
 }
 
 // Each drive's parser finds its pass read in lines written in the programs' own formats and in the
-// lines of a real run (testdata/captured/drive-logs/<drive>.txt), and does not find it in its control's
+// lines of a real program (testdata/captured/drive-logs/<drive>.txt), and does not find it in its control's
 // lines.
 func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 	t.Parallel()
@@ -507,17 +534,35 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 			log: listenerLines(func(l *slog.Logger) {
 				l.Info(takeoverCopyLine, slog.String("role", "reviewer"), slog.String("previous_session_id", "ses-a"), slog.Int("copied", 0))
 			})},
-		{name: "the lane refused at each probe, then recovered", drive: "role_lane_refused_revoked", shown: true, lines: map[string]int{"self_health_probe": 2, "rebind": 1},
-			log: listenerLines(func(l *slog.Logger) {
-				l.Warn(probeFailedLine, slog.Int("consecutive", 1), slog.Int("threshold", 3), inactive)
-				l.Warn(probeFailedLine, slog.Int("consecutive", 2), slog.Int("threshold", 3), inactive)
+		{name: "the lane revoked and back, then refused at each probe and back", drive: "role_lane_refused_revoked", shown: true,
+			lines: map[string]int{"lane_revoked": 2, "lane_refused": 2, "self_health_probe": 3, "rebind": 2},
+			log: laneLines(func(l *slog.Logger, refusal func(string)) {
+				refusal(laneRevokedText)
+				l.Warn(probeFailedLine, slog.Int("consecutive", 1), inactive)
+				l.Info(recoveredLine, slog.Int("prior_consecutive_failures", 1))
+				refusal(`nats: permissions violation: Permissions Violation for Subscription to "notifications.role.>" (sid "3")`)
+				for i := range 2 {
+					refusal(laneRefusedText)
+					l.Warn(probeFailedLine, slog.Int("consecutive", i+1), inactive)
+				}
 				l.Info(recoveredLine, slog.Int("prior_consecutive_failures", 2))
 			})},
-		{name: "one probe failure of the lane, and a recovery before it", drive: "role_lane_refused_revoked", lines: map[string]int{"self_health_probe": 1},
-			log: listenerLines(func(l *slog.Logger) {
+		{name: "one loss of the lane, refused at each probe, then back", drive: "role_lane_refused_revoked",
+			lines: map[string]int{"lane_revoked": 1, "lane_refused": 2, "self_health_probe": 2, "rebind": 1},
+			log: laneLines(func(l *slog.Logger, refusal func(string)) {
+				refusal(laneRevokedText)
+				for i := range 2 {
+					refusal(laneRefusedText)
+					l.Warn(probeFailedLine, slog.Int("consecutive", i+1), inactive)
+				}
+				l.Info(recoveredLine, slog.Int("prior_consecutive_failures", 2))
+			})},
+		{name: "a lane that no probe names, as before the probe read it", drive: "role_lane_refused_revoked", lines: map[string]int{"lane_revoked": 1},
+			log: laneLines(func(l *slog.Logger, refusal func(string)) {
+				refusal(laneRevokedText)
+				refusal(`nats: permissions violation: Permissions Violation for Subscription to "notifications.other" (sid "4")`)
 				l.Warn(probeFailedLine, slog.Int("consecutive", 1), slog.String("error", "durable unavailable"))
 				l.Info(recoveredLine, slog.Int("prior_consecutive_failures", 1))
-				l.Warn(probeFailedLine, slog.Int("consecutive", 1), inactive)
 			})},
 		{name: "a replay and an exception in process", drive: "webhook_replay_in_process", shown: true, lines: map[string]int{"in_process_lines": 2},
 			log: bytes.Join([][]byte{
@@ -598,7 +643,7 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 		}
 		data, err := os.ReadFile(filepath.Join("testdata", "captured", "drive-logs", drive+".txt"))
 		if err != nil {
-			t.Errorf("%s: no captured lines of a real run: %v", drive, err)
+			t.Errorf("%s: no captured lines of a real program: %v", drive, err)
 			continue
 		}
 		m, err := ParseDriveLog(drive, data)
@@ -670,6 +715,7 @@ func driveCatalogueReads(t *testing.T) map[string][]string {
 
 const (
 	driveTestBuild        = "0123456789abcdef0123456789abcdef01234567"
+	driveTestOwnBuild     = "3ee4325799214f7590082f5772083c07ec901565"
 	driveTestRole         = "acme.reviewer"
 	driveTestOtherSubject = "notifications.agent.ses-other"
 )
@@ -685,7 +731,14 @@ type driveTestPrograms struct {
 	left      []string
 	onPass    func(pass int) int
 	calls     []string
+	handback  *handbackClient
+	takes     int
 }
+
+const (
+	laneRevokedText = `nats: permissions violation: Permissions Violation for Subscription to "notifications.role.>" using queue "envoy-roles" (sid "1")`
+	laneRefusedText = `nats: permissions violation: Permissions Violation for Subscription to "notifications.role.>" using queue "envoy-roles"`
+)
 
 func (p *driveTestPrograms) reaped(collected int) {
 	p.listener.Info("reaper cycle", slog.Int("reaped", 0), slog.Int("stopped", 0), slog.Int("chunks_collected", collected), slog.Int64("elapsed_ms", 1))
@@ -729,11 +782,12 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 	p.dispatch.Warn(heldMentionLine, "owner", "ACME-0", "held_for", 2*time.Minute)
 	refusedPublish(40, driveTestOtherSubject)
 
-	server := startHandbackServer(t)
-	client := &handbackClient{t: t, server: server, handBack: handbackPUB(4 << 10)}
+	client := newHandbackClient(t)
+	p.handback = client
 	revision := uint64(7)
 	hooks := &DriveHooks{
-		Build: driveTestBuild,
+		Build:     driveTestBuild,
+		OwnBuilds: map[string]string{"takeover_stalled_handback": driveTestOwnBuild},
 		Logs: func(_ context.Context, program string) ([]ProgramLog, error) {
 			instances := map[string][]string{"listener": {"m0", "m1"}, "dispatch": {"dispatch"}}[program]
 			var logs []ProgramLog
@@ -742,7 +796,7 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 			}
 			return logs, nil
 		},
-		ProcNetTCP: func(context.Context) ([]byte, error) { return client.socketLine(4096) },
+		ProcNetTCP: func(context.Context) ([]byte, error) { return client.socketLine(uint64(client.wrote)) },
 		Publish: func(_ context.Context, subject, mark string, data []byte) (uint64, error) {
 			if !bytes.Contains(data, []byte(mark)) {
 				return 0, fmt.Errorf("the frame on %s holds no mark %q", subject, mark)
@@ -819,51 +873,39 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 				StoredMention: []DriveMessage{{EventID: "evt-2", Receiver: "ses-a", Path: "mention_send"}},
 			}, nil
 		},
-		RoleHolderKill: func(context.Context) (RoleHolderKillReads, error) {
+		RoleHolderKill: func(context.Context) (RoleHolderKillReads, PhaseEndRead[[]DriveMessage], error) {
 			takeover(p.listener, "acme.other", 1)
 			takeover(p.second, driveTestRole, 2)
-			return RoleHolderKillReads{Role: driveTestRole, FormerHolder: "ses-holder", Owed: []string{"evt-1", "evt-2"},
-				Received: []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}}}, nil
+			return RoleHolderKillReads{Role: driveTestRole, FormerHolder: "ses-holder", NextHolder: "ses-next", Owed: []string{"evt-1", "evt-2"}},
+				func(context.Context, []FrameTranscript) ([]DriveMessage, error) {
+					return []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}}, nil
+				}, nil
 		},
-		Handback: HandbackDriveHooks{
-			NATSURL:  "nats://" + server.addr,
-			Hold:     client.hold,
-			HandBack: client.handBackWrite,
-			TakeOver: func(context.Context) error {
-				p.calls = append(p.calls, "take-over")
-				return nil
-			},
-			Reads: func(context.Context) (HandbackReads, error) {
-				return HandbackReads{Deliveries: []DriveMessage{{EventID: "evt-1", Receiver: "standby"}}}, nil
-			},
-		},
+		Handback: client.hooks(func() error { return nil }),
 		RoleLane: RoleLaneDriveHooks{
-			Refuse: func(context.Context) error {
+			Take: func(context.Context) error {
+				natsRefusal(p.webhook, laneRevokedText)
 				p.listener.Warn(probeFailedLine, slog.Int("consecutive", 1), slog.Int("threshold", 3), inactive)
-				p.listener.Warn(probeFailedLine, slog.Int("consecutive", 2), slog.Int("threshold", 3), inactive)
-				return nil
-			},
-			Revoke: func(context.Context) error {
-				p.listener.Warn(probeFailedLine, slog.Int("consecutive", 3), slog.Int("threshold", 3), inactive)
+				if p.takes++; p.takes == 2 {
+					natsRefusal(p.webhook, laneRefusedText)
+					p.listener.Warn(probeFailedLine, slog.Int("consecutive", 2), slog.Int("threshold", 3), inactive)
+				}
 				return nil
 			},
 			Restore: func(context.Context) error {
-				p.listener.Info(recoveredLine, slog.Int("prior_consecutive_failures", 3))
+				p.listener.Info(recoveredLine, slog.Int("prior_consecutive_failures", p.takes))
 				p.second.Info(recoveredLine, slog.Int("prior_consecutive_failures", 1))
 				return nil
 			},
 		},
-		TwoFailedRequests: func(context.Context) ([]DriveAnswer, error) {
-			return []DriveAnswer{
-				{Request: "key_read", Subject: "$JS.API.DIRECT.GET.KV_envoy_interests", Error: "nats: permissions violation for publish to \"$JS.API.DIRECT.GET.KV_envoy_interests\""},
-				{Request: "consumer_create", Subject: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", Unanswered: true},
-			}, nil
+		TwoFailedRequests: func(context.Context) (FailedRequestReads, error) {
+			return FailedRequestReads{Requests: failedTestRequests(), Tries: 1}, nil
 		},
-		ResendInProcess: func(context.Context) ([]DriveAnswer, error) {
-			return []DriveAnswer{
+		ResendInProcess: func(context.Context) (ResendReads, error) {
+			return ResendReads{Answers: []DriveAnswer{
 				{Request: "team_publish", Status: 200}, {Request: "captured_publish", Status: 200},
 				{Request: "team_publish_resend", Status: 200}, {Request: "captured_publish_resend", Status: 503, Code: "maybe_stored", RetryAfter: "1"},
-			}, nil
+			}, InProcess: []InProcessPublish{{Request: "team_publish"}, {Request: "captured_publish"}}}, nil
 		},
 		WebhookReplayInProcess: func(context.Context) (InProcessReads, error) {
 			p.webhook.Print("github publish failed: nats: timeout delivery=\"load-7\" event=\"push\"")
@@ -874,9 +916,12 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 				Own:     func(l DriveLogLine) bool { return !strings.Contains(l.Msg, `delivery="load-7"`) },
 			}, nil
 		},
-		RoleCopies: func(_ context.Context, role DriveRole, mark string) (RoleCopies, error) {
+		RoleCopies: func(_ context.Context, role DriveRole, mark string, original uint64) (PhaseEndRead[RoleCopies], error) {
 			p.calls = append(p.calls, "copies "+role.Holder+" "+mark)
-			return RoleCopies{KeptLane: []DriveMessage{{EventID: mark, Receiver: role.Holder, Path: "kept_lane"}}}, nil
+			return func(context.Context, []FrameTranscript) (RoleCopies, error) {
+				return RoleCopies{Stored: RoleFrameStores{Original: original, Kept: []uint64{original + 1}},
+					Holder: []DriveMessage{{EventID: mark, Receiver: role.Holder, Path: "kept_lane", StreamSeq: original + 1}}}, nil
+			}, nil
 		},
 	}
 	return p, hooks
@@ -904,8 +949,14 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 			if err != nil || record.Outcome != "made" || record.EndedAt == nil {
 				t.Fatalf("the drive was %s (%v): %+v", record.Outcome, err, record.Fields)
 			}
-			if record.Fields["build"] != driveTestBuild {
-				t.Errorf("the record's build is %v, want %s", record.Fields["build"], driveTestBuild)
+			if record.complete != nil {
+				if err := record.complete(context.Background(), &record, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := cmp.Or(hooks.OwnBuilds[drive], driveTestBuild)
+			if record.Fields["build"] != want {
+				t.Errorf("the record's build is %v, want %s", record.Fields["build"], want)
 			}
 			recorded, _ := record.Fields["reads"].([]DriveRead)
 			for _, name := range reads {
@@ -966,21 +1017,62 @@ func TestAllTenDriveMakersRunAndRecordTheirFields(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		proxy  string
-		queued uint64
-	}{{"stalling", 0}, {"reading", 4096}} {
-		t.Run(fmt.Sprintf("a %s proxy with %d bytes queued", row.proxy, row.queued), func(t *testing.T) {
+		name, proxy, want string
+		queued            uint64
+		late              time.Duration
+		steps             []string
+	}{
+		{"a stalling proxy whose client's queue is empty", "stalling", "send queue", 0, 0, []string{"acknowledge", "hand back", "close"}},
+		{"a reading proxy whose client's queue stays full", "reading", "send queue", 4096, 0, []string{"acknowledge", "hand back", "close"}},
+		{"a hold lost past the window", "stalling", "the event was not made", 1 << 20, 2 * time.Second, []string{"acknowledge", "hand back", "lose", "close"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			p, hooks := newDriveTestHooks(t)
 			hooks.Knobs = map[string]any{"handback_proxy": row.proxy}
-			reports := hooks.ProcNetTCP
-			hooks.ProcNetTCP = func(ctx context.Context) ([]byte, error) {
-				table, err := reports(ctx)
-				return bytes.ReplaceAll(table, []byte(" 00001000:"), fmt.Appendf(nil, " %08X:", row.queued)), err
+			hooks.ProcNetTCP = func(context.Context) ([]byte, error) {
+				queued := row.queued
+				if slices.Contains(p.handback.calls, "hand back") {
+					queued *= 2
+				}
+				return p.handback.socketLine(queued)
 			}
-			record, err := RunEvent(WithDriveHooks(context.Background(), hooks), p.eventContext(), ScheduledEvent{Name: "takeover_stalled_handback"})
-			if err == nil || !strings.Contains(err.Error(), "send queue") || record.Outcome != "failed" {
-				t.Fatalf("the drive was %s (%v), want it failed: its proxy did not do what it is for", record.Outcome, err)
+			e := p.eventContext()
+			lose := hooks.Handback.Lose
+			hooks.Handback.Lose = func(ctx context.Context) error { return errors.Join(lose(ctx), e.Sleep(ctx, row.late)) }
+			record, err := RunEvent(WithDriveHooks(context.Background(), hooks), e, ScheduledEvent{Name: "takeover_stalled_handback"})
+			if err == nil || !strings.Contains(err.Error(), row.want) || record.Outcome != "failed" {
+				t.Fatalf("the drive was %s (%v), want it failed naming %q", record.Outcome, err, row.want)
+			}
+			if !slices.Equal(p.handback.calls, row.steps) {
+				t.Errorf("the drive's steps ran as %q, want %q", p.handback.calls, row.steps)
+			}
+		})
+	}
+}
+
+// A drive that waits for a line of its program's log is made only once the log shows the line: a wait
+// that ends without it fails the drive, whichever of its waits it is, and no wait is passed over.
+func TestADriveIsNotMadeWhereAWaitEndsWithoutItsLine(t *testing.T) {
+	t.Parallel()
+	for drive := range driveLogRules {
+		t.Run(drive, func(t *testing.T) {
+			t.Parallel()
+			p, hooks := newDriveTestHooks(t)
+			logs, silent := hooks.Logs, map[string][]ProgramLog{}
+			hooks.Logs = func(ctx context.Context, program string) ([]ProgramLog, error) {
+				if silent[program] == nil {
+					read, err := logs(ctx, program)
+					if err != nil {
+						return nil, err
+					}
+					silent[program] = read
+				}
+				return silent[program], nil
+			}
+			record, err := RunEvent(WithDriveHooks(context.Background(), hooks), p.eventContext(), ScheduledEvent{Name: drive, Phase: "drives"})
+			if !errors.Is(err, errDriveLineMissing) || record.Outcome != "failed" {
+				t.Fatalf("the drive was %s (%v) beside a program that logged nothing, want it failed for the line it waited for", record.Outcome, err)
 			}
 		})
 	}
@@ -1098,29 +1190,42 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 			t.Errorf("the drive read refused publishes %+v, want only the held event's", lines)
 		}
 	case "role_holder_kill":
-		if reads := record.Fields["deliveries_to_next_holder"].(RoleHolderKillReads); len(reads.Owed) != 2 || len(reads.Received) != 2 {
+		if reads := record.Fields["deliveries_to_next_holder"].(RoleHolderKillReads); len(reads.Owed) != 2 || len(reads.Received) != 2 || reads.NextHolder != "ses-next" {
 			t.Errorf("deliveries_to_next_holder is %+v", reads)
 		}
 		if lines := logged("takeover_copy"); len(lines) != 1 || lines[0].Attrs["copied"] != "2" || lines[0].Log != "m1" {
 			t.Errorf("the drive read take-over lines %+v, want only the drive's, of the second listener", lines)
 		}
 	case "takeover_stalled_handback":
-		if record.Fields["handback_proxy"] != "stalling" || record.Fields["client_send_queue"] != uint64(4096) || record.Fields["bytes_held_in_client_send_queue"] != true {
+		sockets, _ := record.Fields["client_send_queue"].([]HandbackSocket)
+		if record.Fields["handback_proxy"] != "stalling" || len(sockets) != 3 || sockets[1].TxQueue != uint64(p.handback.wrote) || record.Fields["bytes_held_in_client_send_queue"] != true {
 			t.Errorf("the hand-back's record is %+v", record.Fields)
 		}
-		if !slices.Contains(p.calls, "take-over") {
-			t.Errorf("the drive forced no take-over: %q", p.calls)
+		if want := []string{"acknowledge", "hand back", "lose", "take over", "close"}; !slices.Equal(p.handback.calls, want) {
+			t.Errorf("the drive's steps ran as %q, want %q", p.handback.calls, want)
 		}
 	case "role_lane_refused_revoked":
-		if probes := record.Fields["self_health_probe"].([]DriveLogLine); len(probes) != 3 {
-			t.Errorf("the drive read %d probe failures, want the drive's 3", len(probes))
+		for read, want := range map[string]int{"lane_revoked": 2, "lane_refused": 1, "self_health_probe": 3, "rebind": 2} {
+			lines := record.Fields[read].([]DriveLogLine)
+			if len(lines) != want {
+				t.Errorf("%s holds %d lines, want the drive's %d", read, len(lines), want)
+			}
+			for _, line := range lines {
+				if line.Msg == asyncErrorLine && (line.Level != "ERROR" || line.Attrs["name"] != "envoy-role-lane") {
+					t.Errorf("%s holds the line %+v, want the lane connection's ERROR", read, line)
+				}
+			}
 		}
-		if rebind := record.Fields["rebind"].([]DriveLogLine); len(rebind) != 1 {
-			t.Errorf("the drive read %d recoveries, want 1", len(rebind))
+		var changes []string
+		for _, change := range record.Fields["grant_changes"].([]RoleLaneChange) {
+			changes = append(changes, change.Change)
+		}
+		if !slices.Equal(changes, []string{"revoke", "restore", "refuse", "restore"}) {
+			t.Errorf("the drive changed the grant by %q", changes)
 		}
 	case "two_failed_requests":
-		if answers := record.Fields["answers"].([]DriveAnswer); len(answers) != 2 {
-			t.Errorf("the drive read %d answers, want 2", len(answers))
+		if requests := record.Fields["requests"].([]FailedRequest); len(requests) != 2 || record.Evidence[0].Detail != `{"discarded":[],"tries":1}` {
+			t.Errorf("the drive recorded %+v made as %+v, want 2 requests of one try", requests, record.Evidence)
 		}
 	case "resend_in_process":
 		if answers := record.Fields["answers"].([]DriveAnswer); len(answers) != 4 {
@@ -1141,7 +1246,7 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		if frame["topic"] != contracts.RoleTopicPrefix+driveTestRole || !isNumber {
 			t.Errorf("the frame is %v, want the role's topic and an event id written as a number", frame)
 		}
-		if !slices.Contains(p.calls, "copies ses-holder envoyload-drive-"+eventID.String()) || !strings.Contains(string(p.published[driveTestOtherSubject]), `"source_event_id":"envoyload-drive-`+eventID.String()+`"`) {
+		if !slices.Contains(p.calls, "copies ses-holder envoyload-control-drive-"+eventID.String()) || !strings.Contains(string(p.published[driveTestOtherSubject]), `"source_event_id":"envoyload-control-drive-`+eventID.String()+`"`) {
 			t.Errorf("the drive read the copies of no frame it published: %q", p.calls)
 		}
 		if session := record.Fields["session_copies"].([]DriveMessage); session == nil || len(session) != 0 {
@@ -1149,6 +1254,9 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		}
 		if kept := record.Fields["kept_lane_copy"].([]DriveMessage); len(kept) != 1 {
 			t.Errorf("kept_lane_copy is %+v", kept)
+		}
+		if stored := record.Fields["stored_frames"].(RoleFrameStores); stored.Original != 7 || !slices.Equal(stored.Kept, []uint64{8}) || stored.Forwarded == nil {
+			t.Errorf("stored_frames is %+v, want the frame published at 7 and its copy at 8", stored)
 		}
 		if lines := logged("kept_lane_copy_line"); len(lines) != 1 || lines[0].Log != "m1" {
 			t.Errorf("the drive read relay lines %+v, want the second listener's line of the drive's frame", lines)

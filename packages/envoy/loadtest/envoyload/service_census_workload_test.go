@@ -59,6 +59,12 @@ func TestConsumerSamplerCountsOnlyObservedReadingServices(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "envoy_sessions"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.AddConsumer("KV_envoy_sessions", &nats.ConsumerConfig{Durable: "service-bucket", AckPolicy: nats.AckExplicitPolicy}, nats.Context(ctx)); err != nil {
+				t.Fatal(err)
+			}
 			sub, err := js.PullSubscribe("notifications.github.>", "service-reading", nats.Bind(bus.Stream, "service-reading"))
 			if err != nil {
 				t.Fatal(err)
@@ -107,6 +113,12 @@ func TestConsumerSamplerCountsOnlyObservedReadingServices(t *testing.T) {
 			from := stored.Time.Add(-time.Second)
 			if _, err := work.sampleConsumers(ctx, time.Time{}); err != nil {
 				t.Fatal(err)
+			}
+			if reads := work.consumerReads.Streams; reads[bus.Stream].MostConsumers != 3 || reads["KV_envoy_sessions"].MostConsumers != 1 {
+				t.Fatalf("consumer_reads.streams = %s, want the notification stream's three consumers and the bucket's one", workloadRaw(reads))
+			}
+			if reads := work.streamReads.summarize(nil, nil); reads[StreamReadService].Consumers != 3 || reads[StreamReadSession].Consumers+reads[StreamReadListener].Consumers+reads[StreamReadStandIn].Consumers != 0 {
+				t.Fatalf("stream_reads counts %+v, want the notification stream's three services alone", reads)
 			}
 			message := StoredMessage{StreamSeq: ack.Sequence, Subject: subject, StoredAt: stored.Time}
 			until := time.Now().UTC()

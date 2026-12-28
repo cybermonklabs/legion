@@ -1,7 +1,8 @@
 # h-v-production, the tester's after the merge: rendered with -harness-commit set to the merge
 # commit on main, so `commit: head` builds the listener and Dispatch of that merge commit, for 10
 # minutes after a 1-minute ramp at the one-times profile. Its control is the same run rendered with
-# -harness-commit set to the merge commit's first parent. README "The checks of side A".
+# -harness-commit set to the pull request's last head, which holds this harness and is not the merge.
+# README "The checks of side A".
 checks: [h-v-production]
 driver: listener
 executor: load

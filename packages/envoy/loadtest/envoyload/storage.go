@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,7 +27,10 @@ const (
 	DefaultStorageUploadBaseURL = "https://storage.googleapis.com/upload/storage/v1"
 )
 
-const maxErrorMessage = 512
+const (
+	maxErrorMessage = 512
+	maxErrorAnswer  = 1 << 20
+)
 
 // ErrPreconditionFailed is the 412 answer: an insert found the object already written.
 var ErrPreconditionFailed = errors.New("storage: precondition failed")
@@ -261,18 +265,27 @@ func (c *StorageClient) GetMeta(ctx context.Context, bucket, object string, gene
 }
 
 // GetBytes reads an object's resource as GetMeta does, then its bytes at the resource's
-// generation, and checks them against the resource's size and MD5.
+// generation, never more than the resource's size, and checks them against that size and its MD5.
 func (c *StorageClient) GetBytes(ctx context.Context, bucket, object string, generation int64) ([]byte, StorageObject, error) {
+	return c.GetBytesUpTo(ctx, bucket, object, generation, math.MaxInt64-1)
+}
+
+// GetBytesUpTo is GetBytes for an object of at most limit bytes: it refuses a larger one by its
+// resource, before it reads a byte of it.
+func (c *StorageClient) GetBytesUpTo(ctx context.Context, bucket, object string, generation int64, limit uint64) ([]byte, StorageObject, error) {
 	obj, err := c.GetMeta(ctx, bucket, object, generation)
 	if err != nil {
 		return nil, StorageObject{}, err
+	}
+	if obj.Size > limit {
+		return nil, StorageObject{}, fmt.Errorf("storage read %s/%s: the object has %d bytes, more than the %d it may have", bucket, object, obj.Size, limit)
 	}
 	q, err := generationQuery(obj.Generation)
 	if err != nil {
 		return nil, StorageObject{}, fmt.Errorf("storage read %s/%s: %w", bucket, object, err)
 	}
 	q.Set("alt", "media")
-	data, err := c.do(ctx, http.MethodGet, c.objectURL(bucket, object, q), "", nil)
+	data, err := c.doUpTo(ctx, http.MethodGet, c.objectURL(bucket, object, q), "", nil, int64(obj.Size)+1)
 	if err != nil {
 		return nil, StorageObject{}, fmt.Errorf("storage read %s/%s: %w", bucket, object, err)
 	}
@@ -321,6 +334,10 @@ func (c *StorageClient) objectURL(bucket, object string, q url.Values) string {
 }
 
 func (c *StorageClient) do(ctx context.Context, method, target, contentType string, body io.Reader) ([]byte, error) {
+	return c.doUpTo(ctx, method, target, contentType, body, math.MaxInt64)
+}
+
+func (c *StorageClient) doUpTo(ctx context.Context, method, target, contentType string, body io.Reader, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return nil, err
@@ -340,11 +357,15 @@ func (c *StorageClient) do(ctx context.Context, method, target, contentType stri
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	refused := resp.StatusCode < 200 || resp.StatusCode > 299
+	if refused {
+		limit = maxErrorAnswer
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return nil, fmt.Errorf("reading the answer: %w", err)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if refused {
 		return nil, ParseStorageError(resp.StatusCode, data)
 	}
 	return data, nil

@@ -1,5 +1,0 @@
-kind: Fixed
-body: Split Envoy load-harness tests into smaller groups for two-CPU runners without changing test cases, waits or deadlines.
-time: 2026-12-27T01:03:44Z
-custom:
-  Issue: INFRA-8500

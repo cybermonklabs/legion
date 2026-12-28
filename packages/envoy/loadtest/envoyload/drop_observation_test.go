@@ -57,6 +57,8 @@ func discardTestLine(record StoredDiscard) []byte {
 	return append(data, '\n')
 }
 
+const dropTestSession = "load-session-00000000"
+
 func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -72,7 +74,7 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 			c.Lost = nil
 			c.Counts.Lost = 0
 			c.Counts.Delivered = 100
-			c.Frames = append(c.Frames, FrameTranscript{SessionID: "s0", StreamID: "stream-a", StreamSeq: 2, ReceivedAt: c.SettledAt})
+			c.Frames = append(c.Frames, FrameTranscript{SessionID: dropTestSession, StreamID: "stream-a", StreamSeq: 2, ReceivedAt: c.SettledAt})
 		}, true, 0},
 		{"wrong stream", func(_ *faultCut, logs *[]StoredDiscard) {
 			for i := range *logs {
@@ -100,6 +102,13 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 				(*logs)[i].SessionID = "someone-else"
 			}
 		}, true, 0},
+		{"a dropped control message", func(c *faultCut, _ *[]StoredDiscard) { c.Stored[1].Control = true }, true, 0},
+		{"a dropped delivery to a session outside the schedule", func(c *faultCut, logs *[]StoredDiscard) {
+			c.Lost[0].SessionID, c.Eligible[1].SessionID = "load-event-00000001", "load-event-00000001"
+			for i := range *logs {
+				(*logs)[i].SessionID = "load-event-00000001"
+			}
+		}, true, 0},
 		{"collateral loss stays visible", func(c *faultCut, _ *[]StoredDiscard) {
 			c.Lost = append(c.Lost, c.Eligible[2])
 			c.Frames = slices.DeleteFunc(c.Frames, func(f FrameTranscript) bool { return f.StreamSeq == 3 })
@@ -108,7 +117,7 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 		}, false, 1},
 		{"a holder receipt through a linked role forward is delivered", func(c *faultCut, _ *[]StoredDiscard) {
 			c.Stored[2].Role = "reviewer"
-			c.Stored[2].RoleForwards = &RoleFrameForward{SessionID: "s0", StreamSeq: 101}
+			c.Stored[2].RoleForwards = &RoleFrameForward{SessionID: dropTestSession, StreamSeq: 101}
 			for i := range c.Frames {
 				if c.Frames[i].StreamSeq == 3 {
 					c.Frames[i].StreamSeq = 101
@@ -116,7 +125,7 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 			}
 		}, false, 1},
 		{"late receipt invalidates selected loss", func(c *faultCut, _ *[]StoredDiscard) {
-			c.Frames = append(c.Frames, FrameTranscript{SessionID: "s0", StreamID: "stream-a", StreamSeq: 2, Subject: c.Lost[0].Subject, StoredAt: c.Lost[0].StoredAt, ReceivedAt: c.WorkloadStoppedAt.Add(time.Second)})
+			c.Frames = append(c.Frames, FrameTranscript{SessionID: dropTestSession, StreamID: "stream-a", StreamSeq: 2, Subject: c.Lost[0].Subject, StoredAt: c.Lost[0].StoredAt, ReceivedAt: c.WorkloadStoppedAt.Add(time.Second)})
 		}, true, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -125,7 +134,7 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 			cut := faultCut{StreamID: "stream-a", MeasuredFrom: at, WorkloadStoppedAt: at.Add(10 * time.Second), SettledAt: at.Add(12 * time.Second), ComparisonCutAt: at.Add(13 * time.Second),
 				Counts: StorageToReceiptSummary{Stored: 100, Eligible: 100, Delivered: 99, Lost: 1}}
 			for i := range 100 {
-				d := LostDelivery{SessionID: "s0", StreamSeq: uint64(i + 1), Subject: "notifications.agent.s0", StoredAt: at.Add(time.Duration(i) * time.Millisecond)}
+				d := LostDelivery{SessionID: dropTestSession, StreamSeq: uint64(i + 1), Subject: "notifications.agent." + dropTestSession, StoredAt: at.Add(time.Duration(i) * time.Millisecond)}
 				cut.Eligible = append(cut.Eligible, d)
 				cut.Stored = append(cut.Stored, StoredMessage{StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt})
 				if i == 1 {
@@ -134,7 +143,7 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 					cut.Frames = append(cut.Frames, FrameTranscript{SessionID: d.SessionID, StreamID: "stream-a", StreamSeq: d.StreamSeq, Subject: d.Subject, StoredAt: d.StoredAt, ReceivedAt: at.Add(time.Second)})
 				}
 			}
-			logs := []StoredDiscard{{InstanceID: "r1", At: at.Add(time.Second), MachineID: "m1", ProcessID: "41", SessionID: "s0", StreamID: "stream-a", StreamSeq: 2, Subject: cut.Lost[0].Subject, StoredAt: cut.Lost[0].StoredAt, Delivered: 1, AckSent: true}}
+			logs := []StoredDiscard{{InstanceID: "r1", At: at.Add(time.Second), MachineID: "m1", ProcessID: "41", SessionID: dropTestSession, StreamID: "stream-a", StreamSeq: 2, Subject: cut.Lost[0].Subject, StoredAt: cut.Lost[0].StoredAt, Delivered: 1, AckSent: true}}
 			logs = append(logs, logs[0])
 			logs[1].Delivered = 2
 			if row.change != nil {
@@ -173,13 +182,13 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 		end, settled, cutAt := start.Add(time.Minute), start.Add(2*time.Minute), start.Add(3*time.Minute)
 		cut := faultCut{StreamID: "stream-a", MeasuredFrom: start, WorkloadStoppedAt: end, SettledAt: settled, ComparisonCutAt: cutAt,
 			Counts:   StorageToReceiptSummary{Stored: 2, Eligible: 2, Lost: 2},
-			Stored:   []StoredMessage{{StreamSeq: 2, Subject: "notifications.agent.s0", StoredAt: start}, {StreamSeq: 3, Subject: "notifications.agent.s0", StoredAt: end.Add(-time.Nanosecond)}},
-			Eligible: []LostDelivery{{SessionID: "s0", StreamSeq: 2, Subject: "notifications.agent.s0", StoredAt: start}, {SessionID: "s0", StreamSeq: 3, Subject: "notifications.agent.s0", StoredAt: end.Add(-time.Nanosecond)}}}
+			Stored:   []StoredMessage{{StreamSeq: 2, Subject: "notifications.agent." + dropTestSession, StoredAt: start}, {StreamSeq: 3, Subject: "notifications.agent." + dropTestSession, StoredAt: end.Add(-time.Nanosecond)}},
+			Eligible: []LostDelivery{{SessionID: dropTestSession, StreamSeq: 2, Subject: "notifications.agent." + dropTestSession, StoredAt: start}, {SessionID: dropTestSession, StreamSeq: 3, Subject: "notifications.agent." + dropTestSession, StoredAt: end.Add(-time.Nanosecond)}}}
 		cut.Lost = slices.Clone(cut.Eligible)
 		logs := []StoredDiscard{}
 		for i, storedAt := range []time.Time{start.Add(-time.Nanosecond), start, end.Add(-time.Nanosecond), end} {
-			logs = append(logs, StoredDiscard{InstanceID: "r0", MachineID: "m0", ProcessID: "41", SessionID: "s0", StreamID: "stream-a", StreamSeq: uint64(i + 1),
-				Subject: "notifications.agent.s0", StoredAt: storedAt, At: settled, Delivered: 1, AckSent: true})
+			logs = append(logs, StoredDiscard{InstanceID: "r0", MachineID: "m0", ProcessID: "41", SessionID: dropTestSession, StreamID: "stream-a", StreamSeq: uint64(i + 1),
+				Subject: "notifications.agent." + dropTestSession, StoredAt: storedAt, At: settled, Delivered: 1, AckSent: true})
 		}
 		late := logs[1]
 		late.Delivered, late.At = 2, cutAt.Add(time.Nanosecond)
@@ -206,5 +215,65 @@ func TestDropFaultRefusesMissingEvidenceBeforeArming(t *testing.T) {
 		if f.record().Fields["boundaries"].(faultBoundaries).ArmedAt != nil {
 			t.Fatal("failed build check armed fault")
 		}
+	}
+}
+
+func TestDropReconciliationCountsTheWindowsEligibleDeliveriesByListenerProcess(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 1, 0, 1, 0, 0, time.UTC)
+	cut := faultCut{StreamID: "stream-a", MeasuredFrom: start, WorkloadStoppedAt: start.Add(time.Minute), SettledAt: start.Add(2 * time.Minute), ComparisonCutAt: start.Add(3 * time.Minute)}
+	var logs []StoredDiscard
+	seq := uint64(0)
+	discard := func(instance, process, session string, at time.Time) StoredDiscard {
+		return StoredDiscard{InstanceID: instance, MachineID: "m-" + instance, ProcessID: process, SessionID: session, StreamID: "stream-a", StreamSeq: seq,
+			Subject: "notifications.agent." + session, StoredAt: at, At: at.Add(time.Millisecond), Delivered: 1, AckSent: true}
+	}
+	store := func(instance, session string, control, drop bool) {
+		seq++
+		d := LostDelivery{SessionID: session, StreamSeq: seq, Subject: "notifications.agent." + session, StoredAt: start.Add(time.Duration(seq) * time.Millisecond)}
+		cut.Stored = append(cut.Stored, StoredMessage{StreamSeq: seq, Subject: d.Subject, StoredAt: d.StoredAt, Control: control})
+		cut.Eligible = append(cut.Eligible, d)
+		if drop {
+			cut.Lost = append(cut.Lost, d)
+			first := discard(instance, "process-"+instance, session, d.StoredAt)
+			again := first
+			again.Delivered = 2
+			logs = append(logs, first, again)
+			return
+		}
+		cut.Frames = append(cut.Frames, FrameTranscript{SessionID: session, ListenerInstance: instance, StreamID: "stream-a", StreamSeq: seq, ReceivedAt: d.StoredAt.Add(time.Millisecond)})
+	}
+	for i := range 200 {
+		store("listener-0", "load-session-00000000", false, i == 40 || i == 140)
+	}
+	for i := range 100 {
+		store("listener-1", "load-session-00000001", false, i == 70)
+	}
+	for range 3 {
+		store("listener-2", "load-session-00000002", false, false)
+	}
+	for range 20 {
+		store("listener-0", "load-session-00000000", true, false)
+	}
+	for range 5 {
+		store("listener-1", "load-event-00000001", false, false)
+	}
+	cut.Counts = StorageToReceiptSummary{Stored: 328, Eligible: 328, Delivered: 325, Lost: 3}
+	for _, before := range []struct{ instance, session string }{{"listener-0", "load-session-00000000"}, {"listener-0", "load-session-00000003"}, {"listener-2", "load-session-00000002"}} {
+		seq++
+		logs = append(logs, discard(before.instance, "process-"+before.instance, before.session, start.Add(-time.Millisecond)))
+	}
+
+	r, err := reconcileStoredDiscards(cut, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []DropProcess{
+		{InstanceID: "listener-0", ProcessID: "process-listener-0", Eligible: 200, Dropped: 2, OutsideWindow: 2},
+		{InstanceID: "listener-1", ProcessID: "process-listener-1", Eligible: 100, Dropped: 1},
+		{InstanceID: "listener-2", ProcessID: "process-listener-2", Eligible: 3, OutsideWindow: 1},
+	}
+	if r.Eligible != 303 || r.Dropped != 3 || r.ProcessesDropped != 2 || !slices.Equal(r.Processes, want) {
+		t.Fatalf("the window has %d eligible deliveries and %d drops, by process %+v; want 303 and 3, by process %+v", r.Eligible, r.Dropped, r.Processes, want)
 	}
 }

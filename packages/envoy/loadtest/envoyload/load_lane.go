@@ -28,13 +28,16 @@ type loadTiming struct {
 }
 
 type loadOutcome struct {
-	whole *loadRefusal
-	parts []partRefusal
+	whole     *loadRefusal
+	parts     []partRefusal
+	unsent    bool
+	notServed bool
 }
 
 type loadRefusal struct {
 	status    string
 	explained bool
+	expected  bool
 }
 
 type partRefusal struct {

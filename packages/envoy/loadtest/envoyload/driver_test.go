@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -197,7 +199,7 @@ func driverTestProgram(t *testing.T, end EndRecord, program string) (map[string]
 	return programs[i], true
 }
 
-// The driver runs each observer's hooks once at each of its five moments, at each phase's start
+// The driver runs each observer's hooks once at each of its moments, at each phase's start
 // once for each phase, in the run's observer order and then each observer's registration order,
 // on the run's real path: the servers serve before any program starts; every first generation
 // answers after each listener's start and the route probe and before the rule evaluator reads
@@ -963,7 +965,7 @@ func TestTheDriverViewReadsTheGenerationsTheProbeAndTheirScrapes(t *testing.T) {
 // reader case: a run of h-v-traffic gets them, and they act on the run there: the profile has
 // run once the producers stopped, a listener's next generation is the run file's, a registration
 // and a role claim reach the listener generation they name, a role delivery through a listener
-// stores a marked message that the role's holder reads from that listener's own connection, and
+// stores a marked message that the role's holder reads while it is that listener's session, and
 // the recreation of a machine's binding durable makes it again with its configuration. A role
 // nobody holds and a machine with no binding durable are refused. A run of h-v-job, whose manifest
 // names none, gets none (TestDriverHooksRunOnceAtEachMomentInTheRunsOrder).
@@ -1006,11 +1008,6 @@ func TestTheReaderCasesDriverIsGivenOnlyForAReaderCaseCheck(t *testing.T) {
 	run.effective.Run.Checks = []string{"h-v-traffic"}
 	run.effective.Run.Programs[0].Generations = append(run.effective.Run.Programs[0].Generations,
 		RunGeneration{InstanceID: "listener-0b", Address: "127.0.0.1:1", InboxPrefix: "_INBOX.listener-0b", NATSUser: "listener-listener-0b"})
-	run.rig.replyInboxes = map[string]string{}
-	for _, program := range run.effective.Run.Programs {
-		generation := program.Generations[0]
-		run.rig.replyInboxes[generation.Address] = generation.InboxPrefix
-	}
 	end := run.run(ctx, t, "driver-reader-cases")
 	if end.Status != StatusComplete || len(end.Failures) != 0 {
 		t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
@@ -1043,6 +1040,9 @@ func TestTheReaderCasesDriverIsGivenOnlyForAReaderCaseCheck(t *testing.T) {
 		}
 		if strings.Contains(string(message.Data), "deliver_role "+scheduleRoleID(0)) {
 			marked++
+			if !harnessdrop.Control(message.Data) {
+				t.Errorf("the role delivery's message %s is no control message", message.Data)
+			}
 			if subject != "notifications.agent."+roleHolder || message.Time.After(deliveredAt) {
 				t.Errorf("the role delivery's message is on %s, stored at %v, want the holder %s's subject before DeliverRole returned at %v", subject, message.Time, roleHolder, deliveredAt)
 			}
@@ -1543,7 +1543,8 @@ func TestAConsumerReadsDurationLeavesOutAWaitForTheRecord(t *testing.T) {
 
 // A run with an observer writes each consumers line byte for byte as a run of core alone does, the
 // text of a refusal with characters JSON escapes among it, and keeps that line's value as its last
-// consumer read (DriverView.Record and Settle).
+// consumer read (DriverView.Record and Settle). The read's answers are stored side by side, so the
+// generation the store gives each object follows no order and is left out.
 func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) {
 	t.Parallel()
 	refusal := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream <system> & its peers are unavailable"}
@@ -1551,7 +1552,7 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 		synctest.Test(t, func(t *testing.T) {
 			server := &sampledConsumerServer{script: map[string][]sampledReply{
 				"STREAM.INFO":            {{}},
-				"CONSUMER.LIST offset 0": {{names: []string{"incomplete"}, total: 1, refusal: refusal}},
+				"CONSUMER.LIST offset 0": {{delay: 100 * time.Millisecond, names: []string{"incomplete"}, total: 1, refusal: refusal}},
 			}}
 			w, store := consumerSampler(t, server)
 			defer w.conn.Close()
@@ -1569,12 +1570,13 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 		})
 		return part, last
 	}
+	generation := regexp.MustCompile(`"object_generation":"[0-9]+"`)
 	alone, none := sample(false)
 	observed, last := sample(true)
 	if none != nil || !bytes.Contains(alone, []byte(`JetStream \u003csystem\u003e \u0026 its peers`)) {
 		t.Fatalf("a run of core alone kept the last consumer read %s and wrote\n%s\nwant none kept and the refusal's text escaped", none, alone)
 	}
-	if !bytes.Equal(observed, alone) {
+	if !bytes.Equal(generation.ReplaceAll(observed, nil), generation.ReplaceAll(alone, nil)) {
 		t.Errorf("a run with an observer wrote\n%s\nwant the line of a run of core alone\n%s", observed, alone)
 	}
 	var line struct {
@@ -1877,7 +1879,7 @@ func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T
 		want := []OfferedLabel{
 			{"envoy_messages_received_total", "source", []string{"agent"}},
 			{"envoy_messages_received_total", "topic_prefix", []string{"notifications.agent", "notifications.dispatch", "notifications.github"}},
-			{"envoy_listener_requests_total", "path", []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/messages/send", "/v1/roles/set"}},
+			{"envoy_listener_requests_total", "path", []string{"/v1/interests/", "/v1/interests/subscribe", "/v1/messages/publish", "/v1/messages/send", "/v1/roles/set"}},
 			{"envoy_webhook_body_refused_total", "path", []string{"/webhook/github", "/webhook/slack"}},
 			{"envoy_listener_start_time_seconds", "machine", []string{"machine-0", "machine-1"}},
 		}
@@ -1897,17 +1899,27 @@ func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T
 
 // A record read after the workload cut, from a finalizer with the view a hook kept, still holds the
 // frames, registrations, sessions and arrivals the run's sessions held when the run abandoned them.
+// The cut comes before the sessions end: the driver's lock, held until the run abandons them, keeps
+// a cut taken after their end behind that moment.
 func TestARecordReadAfterTheCutKeepsTheAbandonedSessionsRecords(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var view *DriverView
 	var before, after DriverRecord
-	var cut time.Time
+	var cut, abandoned time.Time
 	tc := &driverTestCase{
 		prepare: func(oc *ObserverContext) error {
 			oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
 				view, before = v, v.Record()
+				sessions := v.w.currentSessions().ListenerSessions
+				sessions.mu.Lock()
+				go func() {
+					defer sessions.mu.Unlock()
+					for v.w.currentSessions() != nil && workloadSleep(ctx, time.Millisecond) == nil {
+					}
+					abandoned = time.Now()
+				}()
 				return nil
 			})
 			return nil
@@ -1919,6 +1931,9 @@ func TestARecordReadAfterTheCutKeepsTheAbandonedSessionsRecords(t *testing.T) {
 	}
 	run := driverTestRun(ctx, t, "driver-after-cut", []string{ObserverCore, driverTestObserver}, tc, nil)
 	driverTestComplete(t, run.run(ctx, t, "driver-after-cut"))
+	if !cut.Before(abandoned) {
+		t.Errorf("the workload cut is %v, not before the run ended its sessions at %v", cut, abandoned)
+	}
 	if len(before.Frames) == 0 || len(before.Registrations) == 0 || len(before.Arrivals) == 0 || len(before.LiveSessions) != 3 {
 		t.Fatalf("before the end stop the record holds %d frames, %d registrations, %d arrivals and %d sessions, want some of each and the 3 sessions",
 			len(before.Frames), len(before.Registrations), len(before.Arrivals), len(before.LiveSessions))
@@ -2047,6 +2062,7 @@ func (s driverTestPublisherJetStream) Publish(ctx context.Context, subject strin
 
 func driverTestUseRealListeners(t *testing.T, run *workloadTestRun, binary string) {
 	t.Helper()
+	run.bound = 30 * time.Second
 	schedule := run.options.Schedule
 	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
 		s, err := schedule(profile, seed, duration)
@@ -2320,7 +2336,7 @@ credentials=${url%@*}
 address=${url##*@}
 exec 3<>"/dev/tcp/${address%:*}/${address##*:}" || exit 1
 read -r _ <&3
-printf 'CONNECT {"verbose":false,"pedantic":false,"user":"%s","pass":"%s","name":"envoy-listener %s"}\r\nPING\r\n' "${credentials%%:*}" "${credentials#*:}" "$ENVOY_INSTANCE_ID" >&3
+printf 'CONNECT {"verbose":false,"pedantic":false,"user":"%s","pass":"%s","name":"dialer of %s"}\r\nPING\r\n' "${credentials%%:*}" "${credentials#*:}" "$ENVOY_INSTANCE_ID" >&3
 while read -r line <&3; do
 	case $line in
 	PONG*) printf 'nats=connected\n'; break ;;
@@ -2488,6 +2504,9 @@ func TestAListenerNATSInterpositionCarriesEachGenerationsConnection(t *testing.T
 			row, ok := driverTestRow(t, end, id)
 			if want := "nats://" + call.forwarder.listener.Addr().String(); !ok || row["interposed_nats_url"] != want {
 				t.Errorf("the program map's row of %s is %v (%t), want interposed_nats_url %s", id, row, ok, want)
+			}
+			if names := row["connection_names"]; !reflect.DeepEqual(names, []any{"dialer of " + id}) {
+				t.Errorf("the program map names %s's connections %v, want the name nats-0 saw, dialer of %s", id, names, id)
 			}
 		}
 		requireStoredRecordSchema(t, run.store, resultsObject)

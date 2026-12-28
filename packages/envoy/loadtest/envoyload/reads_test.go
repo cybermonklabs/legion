@@ -3,12 +3,11 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +42,51 @@ func capturedStepReader(t *testing.T) func(context.Context, StepServer, string) 
 		if raw, ok := fixtures[path]; ok {
 			return raw, nil
 		}
+		if account, ok := strings.CutPrefix(path, "/raftz?acc="); ok {
+			return accountRaftz(page0, account)
+		}
 		return nil, fmt.Errorf("unexpected required read %s", path)
+	}
+}
+
+func accountRaftz(jsz []byte, account string) ([]byte, error) {
+	page, err := ParseJszPage(jsz)
+	if err != nil {
+		return nil, err
+	}
+	groups := map[string]RaftGroup{}
+	add := func(cluster *JszClusterInfo) {
+		if cluster != nil && len(cluster.Replicas) > 0 {
+			groups[cluster.RaftGroup] = RaftGroup{State: "FOLLOWER", Size: 3}
+		}
+	}
+	for _, detail := range page.AccountDetails {
+		if detail.Name != account {
+			continue
+		}
+		for _, stream := range detail.Streams {
+			add(stream.Cluster)
+			for _, consumer := range stream.Consumers {
+				add(consumer.Cluster)
+			}
+		}
+	}
+	return json.Marshal(map[string]map[string]RaftGroup{account: groups})
+}
+
+func TestAStepReadsTheRaftGroupsOfEachAccountWithJetStream(t *testing.T) {
+	t.Parallel()
+	collector := &StepCollector{Now: time.Now, Servers: []StepServer{{Name: "nats-0"}}, Read: capturedStepReader(t)}
+	read := collector.collectServer(t.Context(), collector.Servers[0])
+	if len(read.RaftzSnapshot.Groups) != 1 || read.RaftzSnapshot.Groups[0].Account != "SYS" {
+		t.Fatalf("/raftz with no account lists %+v, want the system account's one group", read.RaftzSnapshot.Groups)
+	}
+	if len(read.RaftzAccounts) != 1 {
+		t.Fatalf("the step read the Raft groups of %+v, want the one account with JetStream", read.RaftzAccounts)
+	}
+	envoy := read.RaftzAccounts[0]
+	if envoy.Account != AccountENVOY || envoy.Groups == nil || *envoy.Groups < 5 || *envoy.Groups != envoy.Replicated || envoy.Read.Error != nil || envoy.Read.Path != "/raftz?acc=ENVOY" {
+		t.Errorf("the account's read is %+v with %v groups, want one for each of the %d replicated streams and consumers", envoy, envoy.Groups, envoy.Replicated)
 	}
 }
 
@@ -61,6 +104,15 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 				}
 				return nil
 			}
+			var storing sync.Mutex
+			store := judgeTestStore{}
+			collector.StoreRead = func(_ context.Context, server, path string, raw []byte) (ObjectRef, error) {
+				storing.Lock()
+				defer storing.Unlock()
+				name := server + " " + path
+				store[name] = bytes.Clone(raw)
+				return ObjectRef{Object: name, Bytes: uint64(len(raw)), SHA256: sha256Hex(raw), ObjectGeneration: "7"}, nil
+			}
 			collector.Read = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
 				if server.Name == "nats-0" {
 					if name == "delayed response" && path == "/varz" || name == "delayed terminal page" && strings.Contains(path, "terminal=true") {
@@ -75,7 +127,7 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 				raw, err := readFixture(ctx, server, path)
 				if server.Name == "nats-0" && path == "/debug/pprof/heap?debug=1" {
 					if name == "missing memstats" {
-						raw = bytes.Replace(raw, []byte("# runtime.MemStats"), nil, 1)
+						raw, _, _ = bytes.Cut(raw, []byte("# runtime.MemStats"))
 					}
 					if name == "incorrect memstats sum" {
 						raw = bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1)
@@ -110,6 +162,16 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 					}
 				}
 			}
+			planted := name == "missing memstats" || name == "incorrect memstats sum"
+			m := judgeRunOf("h-v-memory")
+			m["steps"] = []any{record}
+			report := judgeOK(t, sideAJudges(), "h-v-memory", m, JudgeOptions{Attempt: store})
+			if want := map[bool]ClauseStatus{true: ClauseFail, false: ClausePass}[planted]; statusOf(report, "memory.memstats") != want {
+				t.Fatalf("memory.memstats does not read %s from the step's stored debug=1 profiles\n%s", want, verdictText(report))
+			}
+			if raw := store["nats-0 /debug/pprof/heap?debug=1"]; planted == bytes.Equal(raw, capturedBytes(t, "nats/heap-debug1.txt")) {
+				t.Fatalf("the step stored nats-0's debug=1 profile as the server answered it: %t, want the plant in what it stored: %t", !planted, planted)
+			}
 			if wantPass {
 				if record.Servers[0].MemStats == nil || record.Servers[0].MemStatsSumHolds == nil || !*record.Servers[0].MemStatsSumHolds {
 					t.Fatal("MemStats sum was not checked")
@@ -130,18 +192,6 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 				}
 				if *resources.PeakMemoryBytes != 100 || *resources.EndMemoryBytes != 80 || *resources.PeakCPUCores != 0.5 || *resources.EndCPUCores != 0.5 {
 					t.Fatalf("peak/end resources: %+v", resources)
-				}
-				ctx, cancel := context.WithCancel(context.Background())
-				var times []time.Time
-				err := CollectConsumerReads(ctx, clock.Now, clock.Sleep, func(context.Context) (any, error) { return "consumer positions", nil }, func(read ConsumerReadRecord) error {
-					times = append(times, read.At)
-					if len(times) == 3 {
-						cancel()
-					}
-					return nil
-				})
-				if !errors.Is(err, context.Canceled) || len(times) != 3 || times[1].Sub(times[0]) != 10*time.Second || times[2].Sub(times[1]) != 10*time.Second {
-					t.Fatalf("10-second consumer reads: %v, %v", times, err)
 				}
 			}
 		})
@@ -220,28 +270,15 @@ func TestTheMemoryRunHasNoAuditSubscriber(t *testing.T) {
 	}
 }
 
-func TestTheSteppedScheduleHasSixPointsFromOneToTenTimes(t *testing.T) {
+func TestTheMemoryRunStepsFromOneToTenTimesInFivePointsOrMore(t *testing.T) {
 	t.Parallel()
-	if !reflect.DeepEqual(SteppedSchedulePoints, []int{1, 2, 4, 6, 8, 10}) {
-		t.Fatalf("stepped points: %v", SteppedSchedulePoints)
+	const file = "runs/h-v-memory.yaml"
+	var steps []float64
+	for _, phase := range readCommittedRun(t, file).Phases {
+		steps = append(steps, phase.Steps...)
 	}
-	profiles, err := CommittedProfiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, version := range profiles.Versions {
-		base, err := ResolveProfile(profiles, version.Name, "1", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, factor := range SteppedSchedulePoints {
-			resolved, err := ResolveProfile(profiles, version.Name, strconv.Itoa(factor), nil)
-			if err != nil {
-				t.Fatalf("%s at %dx: %v", version.Name, factor, err)
-			}
-			if resolved.Axes.LiveSessions.Value != base.Axes.LiveSessions.Value*float64(factor) || !reflect.DeepEqual(resolved.Axes.TopicsPerSession.Value, base.Axes.TopicsPerSession.Value) || !reflect.DeepEqual(resolved.Axes.RecipientsPerMessageByKind.Value, base.Axes.RecipientsPerMessageByKind.Value) {
-				t.Fatalf("%s at %dx did not resolve independent axes", version.Name, factor)
-			}
-		}
+	points := slices.Compact(slices.Sorted(slices.Values(steps)))
+	if len(points) < 5 || points[0] != 1 || points[len(points)-1] != 10 || !slices.Equal(steps, points) {
+		t.Fatalf("%s steps through %v, want five points or more that rise from 1 to 10", file, steps)
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The accounts of the harness's cluster (H3a): nats/nats.conf.tmpl holds ENVOY, AUDIT and SYS,
+// The accounts of the harness's cluster: nats/nats.conf.tmpl holds ENVOY, AUDIT and SYS,
 // and RenderServerConfig adds NOJS on IncludeNOJS.
 const (
 	AccountENVOY = "ENVOY"
@@ -506,6 +506,13 @@ func InterestPutSubjects() []string {
 	return []string{authKVKeys + bus.InterestBucket + ".>"}
 }
 
+// SessionLeaderReadSubjects are the listener's reads of a session's key from the leader of the
+// session bucket's stream (bus.SessionBucket): a stored-message get, which a session's delete makes.
+// A direct get of the same key is on another subject, which a deny of these leaves granted.
+func SessionLeaderReadSubjects() []string {
+	return []string{authJSAPI + "STREAM.MSG.GET." + authKVStream + bus.SessionBucket}
+}
+
 // RefuseKnownSessionRead is spec with the user named name refused the known-session read
 // (KnownSessionReadSubjects); the user must hold each of those subjects.
 func RefuseKnownSessionRead(spec AuthClusterSpec, name string) (AuthClusterSpec, error) {
@@ -529,6 +536,12 @@ func RefuseSessionConsumerCreate(spec AuthClusterSpec, name string) (AuthCluster
 // (InterestPutSubjects); the user must hold that subject.
 func RefuseInterestPut(spec AuthClusterSpec, name string) (AuthClusterSpec, error) {
 	return refuseGranted(spec, name, "the interest store's put", InterestPutSubjects())
+}
+
+// RefuseSessionLeaderRead is spec with the user named name refused the reads of the session bucket
+// from its stream's leader (SessionLeaderReadSubjects); the user must hold that subject.
+func RefuseSessionLeaderRead(spec AuthClusterSpec, name string) (AuthClusterSpec, error) {
+	return refuseGranted(spec, name, "the session bucket's read from its leader", SessionLeaderReadSubjects())
 }
 
 func refuseGranted(spec AuthClusterSpec, name, what string, subjects []string) (AuthClusterSpec, error) {

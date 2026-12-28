@@ -322,18 +322,18 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			}
 		case "slack":
 			timestamp, signature := request.headers.Get("X-Slack-Request-Timestamp"), request.headers.Get("X-Slack-Signature")
-			atSend := false
+			signed := false
 			for _, record := range result.Deliveries {
 				if record.Route != "/webhook/slack" {
 					continue
 				}
-				if ts, sig := SignSlackDelivery(slackSecret, record.SentAt, body); ts == timestamp && sig == signature {
-					atSend = true
+				if ts, sig := SignSlackDelivery(slackSecret, record.SignedAt, body); ts == timestamp && sig == signature {
+					signed = true
 					break
 				}
 			}
-			if !atSend {
-				t.Errorf("delivery %d: Slack timestamp %q and signature %q are not the run's secret's at a send time", line.Delivery, timestamp, signature)
+			if !signed {
+				t.Errorf("delivery %d: Slack timestamp %q and signature %q are not the run's secret's at a signing time", line.Delivery, timestamp, signature)
 			}
 		}
 	}

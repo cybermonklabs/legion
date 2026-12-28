@@ -19,6 +19,7 @@ GROUPS = [
         "TestAuditIncludesRequestsMadeDuringCommonShutdown",
         "TestCountAtSendIsPlantedOnTheNormalRunPath",
         "TestHarnessControlsApplyBeforeTheHarnessBuild",
+        "TestOneCommitBuildsTheSameBinaryInAnyDirectory",
         "TestProfileWebhookRuntimeSlackScheduleRetainsOriginalBodies",
         "TestSessionPluginsFollowEachScheduleSessionThroughCarryAndChurn",
         "TestTheDriverViewReadsTheGenerationsTheProbeAndTheirScrapes",
@@ -68,6 +69,7 @@ GROUPS = [
     ],
     [
         "TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes",
+        "TestEachAxisScalesAloneAndLeavesTheOthers",
     ],
     [
         "TestADroppedSessionIsNoRecipientOfTheNextStep",
@@ -97,8 +99,11 @@ GROUPS = [
         "TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep",
     ],
     [
+        "TestTheEventsShowTheirEffectsOnRealListeners",
+    ],
+    [
         "TestEveryCommittedRunHasAFeasibleSchedule",
-        "TestSchedulePlanAndRuntimeAgreeOnFeasibleWindows",
+        "TestTheShortestAcceptedWindowStoresItsWholeBurst",
     ],
     [
         "TestTenTimesAndStressScalesHaveFeasibleSchedules",
@@ -113,6 +118,8 @@ GROUPS = [
         "TestTopicsBuildSchedulePreservesOfferedComponents",
     ],
     [
+        "TestARunRecordsEveryProcessAndTheConsumersOfEveryStream",
+        "TestARunRatesABucketMadeDuringItsStep",
         "TestAStepsKeyValueWriteRateCoversItsScheduleAlone",
         "TestAnEventPartsWriteOnceBegunOutlivesItsCaller",
         "TestGCSAttemptStoreRecoversStoredWrites",
@@ -123,6 +130,27 @@ GROUPS = [
     [
         "TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt",
         "TestPauseConsumerWaitsUntilTheConsumerLeaderAppliesThePause",
+        "TestTheStopOfTheListenersIsInsideTheEndsBound",
+    ],
+    [
+        "TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild",
+    ],
+    [
+        "TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect",
+    ],
+    [
+        "TestTheInProcessDrivesNeedAPublishInProcess",
+    ],
+    [
+        "TestTheRoleDrivesReadEveryCopyOfTheirPhase",
+    ],
+    [
+        "TestEveryMessageTheHarnessSendsForControlCarriesTheMarker",
+        "TestTheHarnessAndTheDropFaultsListenersCountTheSameDeliveries",
+    ],
+    [
+        "TestRampedSchedulePreservesTheSteadyWindow",
+        "TestRampedScheduleRaisesEveryActionRateLinearly",
     ],
 ]
 
@@ -132,7 +160,6 @@ POSTGRES_GROUPS = [
     ],
     [
         "TestCausalProfileTransitionAllowsAnOwnedRoleDrop",
-        "TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut",
     ],
     [
         "TestCausalProfileTransitionRejectsARealSupersededRelease",
@@ -145,5 +172,23 @@ POSTGRES_GROUPS = [
     [
         "TestCaptureTheBrokersIntrospectionAnswers",
         "TestProfileStateAdmissionReadsOneWitnessOnTheBaselineAndHeadSchemas",
+    ],
+    [
+        "TestTheHandbackDriveRunsOnRealDispatchProcesses",
+    ],
+    [
+        "TestTheListenerAndDispatchConnectUnderTheNamesTheTallyExpects",
+    ],
+    [
+        "TestTheHeldMentionArrivesByDispatchsOwnSend",
+    ],
+    [
+        "TestTheHeldMentionIsMadeByTheProgramsTheRunGivesTheDrive",
+    ],
+    [
+        "TestAHeldMentionThatDispatchCannotSendIsNotMade",
+    ],
+    [
+        "TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut",
     ],
 ]

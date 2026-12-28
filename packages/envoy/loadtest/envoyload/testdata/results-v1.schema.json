@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:envoyload:results-v1",
   "title": "The end record of one attempt of an Envoy harness run: results.json, or failed.json",
-  "$comment": "loadtest/envoyload/README.md, \"Results\", gives each field's meaning, the durable layout and the attempt states. The driver writes exactly one end record per attempt, once, after every finalizer (status complete, cut_short or incomplete in results.json; status failed in failed.json). $defs.started is the form of started.json and $defs.event_part_line the form of each line of events-<n>.jsonl. A reader ignores a field it does not know: a later version adds fields and keeps these. The object comparison is side B's extension, which side B's own schema validates; this schema requires only its version number, so a record of side A alone is valid here.",
+  "$comment": "loadtest/envoyload/README.md, \"Results\", gives each field's meaning, the durable layout and the attempt states. The driver writes exactly one end record per attempt, once, after every finalizer (status complete, cut_short or incomplete in results.json; status failed in failed.json). $defs.started is the form of started.json, $defs.pod_started and $defs.pod_failed the forms of pod-started.json and pod-failed.json, which the driver container's script writes, and $defs.event_part_line the form of each line of events-<n>.jsonl. A reader ignores a field it does not know: a later version adds fields and keeps these. The object comparison is side B's extension, which side B's own schema validates; this schema requires only its version number, so a record of side A alone is valid here.",
   "type": "object",
   "required": [
     "schema",
@@ -292,7 +292,7 @@
       ]
     },
     "session_timing": {
-      "$comment": "One acted-on session, including a missing observation as null observed_at/ms rather than zero or omission. A known origin_at remains present; it is null if the kill itself did not occur. current_again uses the reconnect event's started_at and its first successful registration at the assigned listener within the settle bound. next_delivery uses the actual killed_at and the session's FIRST frame received at or after it, through step end, not the storage time or only the post-move stored subset. listener_instance is a harness assignment, never a process inferred from a reply inbox.",
+      "$comment": "One acted-on session, including a missing observation as null observed_at/ms rather than zero or omission. A known origin_at remains present; it is null if the kill itself did not occur. current_again runs from the event's reconnect_at to when the session was current: its first accepted registration at the assigned listener, registered_at, or the receipt of the last message stored for it before that moment, whichever came later. registered_at is null for next_delivery. next_delivery uses the actual killed_at and the session's FIRST frame received at or after it, through step end, not the storage time or only the post-move stored subset. listener_instance is a harness assignment, never a process inferred from a reply inbox.",
       "type": "object",
       "required": [
         "session_id",
@@ -301,6 +301,7 @@
         "phase",
         "step",
         "origin_at",
+        "registered_at",
         "observed_at",
         "observed_through_at",
         "ms",
@@ -314,6 +315,7 @@
         "phase": { "type": ["string", "null"] },
         "step": { "type": ["integer", "null"], "minimum": 0 },
         "origin_at": { "$ref": "#/$defs/nullable_time" },
+        "registered_at": { "$ref": "#/$defs/nullable_time" },
         "observed_at": { "$ref": "#/$defs/nullable_time" },
         "observed_through_at": { "$ref": "#/$defs/time" },
         "ms": { "$ref": "#/$defs/nullable_number" },
@@ -322,7 +324,7 @@
       }
     },
     "webhook_delivery": {
-      "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure. It is always an HTTP delivery: it names no native transport, subject or stream_seq.",
+      "$comment": "A corpus replay's existing delivery observation. Additional request_id, phase, step, window, started_at, answered_at and request_kind identify its phase timing sample; these are optional for old captured lines. It is not also written as request_answer. A null status is a transport failure, an answer that broke off before its end among them, and error names it. scheduled_at is when the replay's schedule had the delivery due, and started_at the time just before its request. It is always an HTTP delivery: it names no native transport, subject or stream_seq.",
       "type": "object",
       "required": [
         "index",
@@ -343,6 +345,8 @@
         "answer_ms": { "type": "number", "minimum": 0 },
         "outcome": { "enum": ["accepted", "refused", "transport_error"] },
         "foreign_secret": { "type": "boolean" },
+        "error": { "type": "string", "minLength": 1 },
+        "scheduled_at": { "$ref": "#/$defs/time" },
         "request_id": { "type": "integer", "minimum": 1 },
         "phase": { "type": ["string", "null"] },
         "step": { "type": ["integer", "null"], "minimum": 0 },
@@ -356,7 +360,7 @@
       }
     },
     "consumer_page": {
-      "$comment": "One accepted CONSUMER.LIST reply, stored byte-for-byte after the timed read. Missing/offline names remain evidence, never healthy consumer infos. raw is null only when storage failed, with error naming that failure.",
+      "$comment": "One accepted CONSUMER.LIST reply of the stream it names, stored byte-for-byte after the timed read. A page of a sample recorded before the samples read every stream names none, and is the notification stream's. Missing/offline names remain evidence, never healthy consumer infos. raw is null only when storage failed, with error naming that failure.",
       "type": "object",
       "required": [
         "request",
@@ -370,6 +374,7 @@
       ],
       "properties": {
         "request": { "type": "string", "minLength": 1 },
+        "stream": { "type": "string", "minLength": 1 },
         "total": { "type": "integer" },
         "offset": { "type": "integer" },
         "limit": { "type": "integer" },
@@ -387,7 +392,7 @@
       ]
     },
     "consumer_sample": {
-      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. A request with no answer is sent again (requests[].send_records), and the first answer of any of its sends is the one used. Earlier accepted replies remain recoverable when a later request fails. In a planted server kill's window (kill_window) a sample is instead the /jsz of each server the kill left running (jsz_reads), complete when the answers together name as many consumers as any answer counts; it holds no API row, and its values hold null num_pending, num_waiting and cluster.leader. source names which read a sample is. Timing, page, direct-read, send, source and /jsz evidence are additive; older samples remain readable.",
+      "$comment": "A complete consumer read is STREAM.NAMES, the notification stream's STREAM.INFO, every CONSUMER.LIST page of each stream the server names and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. A request with no answer is sent again (requests[].send_records), and the first answer of any of its sends is the one used. Earlier accepted replies remain recoverable when a later request fails. In a planted server kill's window (kill_window) a sample is instead the /jsz of each server the kill left running (jsz_reads), complete when the answers hold every stream of the run and together name as many consumers of each as any answer counts; it holds no API row, and its values hold null num_pending, num_waiting and cluster.leader. source names which read a sample is. Timing, page, direct-read, send, source and /jsz evidence are additive; older samples remain readable.",
       "type": "object",
       "required": ["at", "values"],
       "properties": {
@@ -399,11 +404,12 @@
         "requests": {
           "type": "array",
           "items": {
-            "$comment": "One request: a STREAM.INFO or CONSUMER.INFO with no answer is sent again each second, and a CONSUMER.LIST page with no answer once more five seconds after its first send, after the server's four-second gather. answered_at is the first answer of any send, the one the sample uses. send_records holds each send in the order they began, with its answer's time and raw answer stored byte-for-byte after the timed read; it is absent from samples recorded before it.",
+            "$comment": "One request, with the stream it reads, absent for STREAM.NAMES: a STREAM.NAMES, STREAM.INFO or CONSUMER.INFO with no answer is sent again each second, and a CONSUMER.LIST page with no answer once more five seconds after its first send, after the server's four-second gather. answered_at is the first answer of any send, the one the sample uses. send_records holds each send in the order they began, with its answer's time and raw answer stored byte-for-byte after the timed read; it is absent from samples recorded before it.",
             "type": "object",
             "required": ["name", "started_at", "sends", "answered_at"],
             "properties": {
               "name": { "type": "string", "minLength": 1 },
+              "stream": { "type": "string", "minLength": 1 },
               "started_at": { "$ref": "#/$defs/time" },
               "sends": { "type": "integer", "minimum": 1 },
               "answered_at": { "$ref": "#/$defs/nullable_time" },
@@ -446,6 +452,7 @@
             "required": ["request", "name", "gone", "raw"],
             "properties": {
               "request": { "type": "string", "minLength": 1 },
+              "stream": { "type": "string", "minLength": 1 },
               "name": { "type": "string", "minLength": 1 },
               "gone": { "type": "boolean" },
               "raw": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
@@ -491,7 +498,7 @@
           }
         },
         "kill_window": {
-          "$comment": "From when the harness asked the node for the kill until the first complete sample whose answers name, for every consumer, one leader on a live server: one the kill left running, or a killed server in restarted with an answered_at. ended_at is when that sample's last answer came, null in the samples before it. restarted holds each killed server whose restart by the harness has completed, and when it first answered a read of its own since (restart_reads), null until then; it is absent before any restart completed and from samples recorded before it.",
+          "$comment": "From when the harness asked the node for the kill until the first complete sample whose answers name, for every consumer, one leader on a live server: one the kill left running, or a killed server in restarted with an answered_at. ended_at is when that sample's last answer came, null in the samples before it. restarted holds each killed server whose restart by the harness has completed, and when it first answered a read of its own since (restart_reads), null until then; it is absent before any restart completed and from samples recorded before it. sole_copies holds each consumer whose only copy was on a killed server at the last API sample before the kill, which no other server's answer names: it has no live leader until that server serves again (serves_at, its first 200 at /healthz after the restart, null until then).",
           "type": "object",
           "required": ["killed", "started_at", "ended_at"],
           "properties": {
@@ -510,7 +517,20 @@
                 "properties": {
                   "server": { "type": "string", "minLength": 1 },
                   "restarted_at": { "$ref": "#/$defs/time" },
-                  "answered_at": { "$ref": "#/$defs/nullable_time" }
+                  "answered_at": { "$ref": "#/$defs/nullable_time" },
+                  "serves_at": { "$ref": "#/$defs/nullable_time" }
+                }
+              }
+            },
+            "sole_copies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["stream", "name", "server"],
+                "properties": {
+                  "stream": { "type": "string", "minLength": 1 },
+                  "name": { "type": "string", "minLength": 1 },
+                  "server": { "type": "string", "minLength": 1 }
                 }
               }
             }
@@ -617,9 +637,20 @@
       ]
     },
     "step_load": {
-      "$comment": "How a step's load kept its schedule. steady holds, for each axis of the profile a schedule sends and for each service durable's fetches (fetches/<durable>), what the schedule planned in its steady window, what the harness sent in it and what the system accepted of that, as totals; live_sessions and roles_held are what the step holds. short names the axes sent, or accepted, more than 20% below their plan; a step with one is no load point. refused holds how much of each axis the system refused over the whole schedule, by status, with what an event explains apart; a message of the burst is counted under its family. lag is how late each kind of action began over the whole schedule. Absent from records of a harness that ran its schedule one action at a time.",
+      "$comment": "How a step's load kept its schedule. steady holds, for each axis of the profile a schedule sends and for the fetches of each service durable the harness reads itself (fetches/<durable>), what the schedule planned in its steady window, what the harness sent in it and what the system accepted of that, as totals, with expected_refusals, what it refused as the schedule meant it to; for live_sessions and roles_held, sent is the mean the harness held and accepted the mean the listeners' own rows held. stored_by_family sets, for each family, the messages the stream stored in that window beside the profile's; excused is how many of the profile's a program under test publishes by itself, in a run with a before_counters build. short names the axes sent, or accepted of what was not meant to be refused, more than 20% below their plan, and the families stored below their profile, less excused, by more than 20% and more than one message; a step with one is no load point. refused holds how much of each axis the system refused over the whole schedule, by status, with what an event explains and what the schedule meant to be refused (expected) apart; a message of the burst is counted under its family. refused_actions counts each load_error of the step by its action, those that no axis counts among them (keep_alive, row_read), and each expected refusal. not_served is how much of an axis the whole schedule had for a route the build under test lacks, none of it sent. stored_by_family, refused_actions, not_served, expected_refusals and expected are absent from records of a harness that kept none of them. lag is how late each kind of action began over the whole schedule. Absent from records of a harness that ran its schedule one action at a time.",
       "type": "object",
-      "required": ["load_point", "short", "steady", "refused", "lag", "waited", "not_started"],
+      "required": [
+        "load_point",
+        "short",
+        "steady",
+        "stored_by_family",
+        "refused",
+        "refused_actions",
+        "not_served",
+        "lag",
+        "waited",
+        "not_started"
+      ],
       "additionalProperties": false,
       "properties": {
         "load_point": { "type": "boolean" },
@@ -628,12 +659,26 @@
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "required": ["planned", "sent", "accepted"],
+            "required": ["planned", "sent", "accepted", "expected_refusals"],
             "additionalProperties": false,
             "properties": {
               "planned": { "type": "number", "minimum": 0 },
               "sent": { "type": "number", "minimum": 0 },
-              "accepted": { "type": "number", "minimum": 0 }
+              "accepted": { "type": "number", "minimum": 0 },
+              "expected_refusals": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "stored_by_family": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["profile", "stored", "excused"],
+            "additionalProperties": false,
+            "properties": {
+              "profile": { "type": "number", "minimum": 0 },
+              "stored": { "type": "number", "minimum": 0 },
+              "excused": { "type": "number", "minimum": 0 }
             }
           }
         },
@@ -641,14 +686,29 @@
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "required": ["explained", "unexplained"],
+            "required": ["explained", "unexplained", "expected"],
             "additionalProperties": false,
             "properties": {
               "explained": { "$ref": "#/$defs/rates_by_name" },
-              "unexplained": { "$ref": "#/$defs/rates_by_name" }
+              "unexplained": { "$ref": "#/$defs/rates_by_name" },
+              "expected": { "$ref": "#/$defs/rates_by_name" }
             }
           }
         },
+        "refused_actions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["explained", "unexplained", "expected"],
+            "additionalProperties": false,
+            "properties": {
+              "explained": { "$ref": "#/$defs/rates_by_name" },
+              "unexplained": { "$ref": "#/$defs/rates_by_name" },
+              "expected": { "$ref": "#/$defs/rates_by_name" }
+            }
+          }
+        },
+        "not_served": { "$ref": "#/$defs/rates_by_name" },
         "lag": { "type": "object", "additionalProperties": { "$ref": "#/$defs/latency_summary" } },
         "waited": {
           "type": "object",
@@ -663,14 +723,18 @@
       }
     },
     "load_error": {
-      "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration, churn or kept-role claim, null for any other action.",
+      "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does, and hand_over says that the call failed at the program that takes over the work of the one the event took away. program is the program that the action called last, a listener, dispatch or nats itself, and listener the listener's generation, null for another program. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration, churn, kept-role claim or keep-alive, null for any other action. cause is the refused action this one depended on, so it was never made, and status, program and listener are the cause's; null for an action that was made.",
       "type": "object",
       "required": [
         "event",
+        "hand_over",
         "action",
         "session_id",
+        "program",
+        "listener",
         "status",
         "error",
+        "cause",
         "scheduled_at",
         "started_at",
         "ended_at"
@@ -678,10 +742,23 @@
       "additionalProperties": false,
       "properties": {
         "event": { "type": ["string", "null"], "minLength": 1 },
+        "hand_over": { "type": "boolean" },
         "action": { "type": "string", "minLength": 1 },
         "session_id": { "type": ["string", "null"] },
+        "program": { "type": "string", "minLength": 1 },
+        "listener": { "type": ["string", "null"], "minLength": 1 },
         "status": { "type": "string", "minLength": 1 },
         "error": { "type": "string" },
+        "cause": {
+          "type": ["object", "null"],
+          "required": ["action", "started_at", "ended_at"],
+          "additionalProperties": false,
+          "properties": {
+            "action": { "type": "string", "minLength": 1 },
+            "started_at": { "$ref": "#/$defs/time" },
+            "ended_at": { "$ref": "#/$defs/time" }
+          }
+        },
         "scheduled_at": { "$ref": "#/$defs/time" },
         "started_at": { "$ref": "#/$defs/time" },
         "ended_at": { "$ref": "#/$defs/time" }
@@ -759,6 +836,8 @@
             "invalid_build",
             "pre_counter_baseline",
             "unrelayed_plant",
+            "hold_each_advisory",
+            "hold_last_advisories",
             "repair_window",
             "gauge_two_process",
             "gauge_binding_expiry"
@@ -834,6 +913,11 @@
       ],
       "properties": {
         "program": { "type": "string", "minLength": 1 },
+        "drive": {
+          "$comment": "The one drive event that starts this build. Absent for the build that the run's own programs of the same name run at.",
+          "type": "string",
+          "minLength": 1
+        },
         "requested": {
           "type": "object",
           "required": ["kind", "value"],
@@ -1002,12 +1086,14 @@
           }
         },
         "streams": {
+          "$comment": "What each NATS server's /jsz lists at the end of the last step: one row for each stream on each server, with the page that lists it. replicas counts the servers of the stream's raft group as that answer names them, the answering one included, never the count its configuration asks for. A row that names no server is of no server's /jsz. Empty where no step was read.",
           "type": "array",
           "items": {
             "type": "object",
             "required": ["name", "replicas", "read"],
             "properties": {
               "name": { "type": "string", "minLength": 1 },
+              "server": { "type": "string", "minLength": 1 },
               "replicas": { "type": "integer", "minimum": 1 },
               "read": { "$ref": "#/$defs/read" }
             }
@@ -1046,7 +1132,11 @@
         "inbox_prefix": { "type": "string", "minLength": 1 },
         "nats_user": { "type": "string", "minLength": 1 },
         "account": { "type": "string", "minLength": 1 },
-        "connection_names": { "type": "array", "items": { "type": "string" } },
+        "connection_names": {
+          "$comment": "The names of the NATS user's connections, open or closed, as each server's /connz listed them once the first generations were ready and at the end of the run.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "pid": { "type": ["integer", "null"] },
         "started_at": { "$ref": "#/$defs/time" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
@@ -1056,7 +1146,12 @@
         "sender_id": { "type": "string", "minLength": 1 },
         "role": { "type": "string", "minLength": 1 },
         "control_address": { "type": ["string", "null"], "minLength": 1 },
-        "interposed_nats_url": { "type": "string", "minLength": 1 }
+        "interposed_nats_url": { "type": "string", "minLength": 1 },
+        "drive": {
+          "$comment": "The drive event that started this generation for itself, at its own build where the run gives it one. Its row is not measured, and no process summary counts it.",
+          "type": "string",
+          "minLength": 1
+        }
       },
       "if": { "properties": { "program": { "const": "probe" } }, "required": ["program"] },
       "then": {
@@ -1135,19 +1230,35 @@
       "type": "object",
       "required": [
         "name",
+        "step",
         "profile",
+        "prepared_at",
         "started_at",
         "ramp_end_at",
+        "sessions",
         "ended_at",
+        "replay_rate_per_s",
         "offered",
+        "load",
         "counts",
         "lost_deliveries",
+        "undecided_deliveries",
+        "unowed_receipts",
+        "role_forwards",
+        "unreadable_messages",
         "settled_at",
         "comparison_cut_at",
         "answers",
+        "request_answers",
+        "session_stops",
+        "registration_transcripts",
+        "recipient_transcripts",
+        "service_consumers",
         "kv_writes_per_s",
         "stream_bytes_read",
         "stream_bytes_per_delivered",
+        "stream_reads",
+        "stream_reads_through_at",
         "events",
         "fault"
       ],
@@ -1193,6 +1304,25 @@
           "type": "array",
           "items": { "$ref": "#/$defs/lost_delivery" }
         },
+        "undecided_deliveries": {
+          "$comment": "Each delivery counts.undecided counts: no receipt, and stored within the settle bound before its recipient went absent or was revoked, which received no later message.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/lost_delivery" }
+        },
+        "unowed_receipts": {
+          "$comment": "Each message a session received by the settle that the harness did not owe it: neither an eligible delivery nor a forward of one. One is a fault of the harness's own record of who follows what, or a delivery the system should not have made.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/lost_delivery" }
+        },
+        "role_forwards": {
+          "$comment": "Each role message of the measured window whose kept copy the listener forwarded, the session it was owed to, empty for none, and its forwards in stream order. A receipt of a forward is a receipt of the message, so the counts can be worked out again from the record.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/forwarded_role_message" }
+        },
+        "unreadable_messages": {
+          "$comment": "Stored messages the harness's ordered consumer could not read, so that no count holds them.",
+          "$ref": "#/$defs/count"
+        },
         "settled_at": {
           "$comment": "When the step's drain and settle ended; null where the step ended before them, as at a failure, so its count holds what was owed at comparison_cut_at, not what was lost.",
           "$ref": "#/$defs/nullable_time"
@@ -1203,6 +1333,22 @@
         "kv_writes_per_s": { "$ref": "#/$defs/rates_by_name" },
         "stream_bytes_read": { "$ref": "#/$defs/nullable_count" },
         "stream_bytes_per_delivered": { "$ref": "#/$defs/nullable_number" },
+        "stream_reads": {
+          "$comment": "What each kind of consumer read of the step's measured window. stream_bytes_read is the sum of session, listener and service; stand_in is the harness's own.",
+          "type": "object",
+          "required": ["session", "listener", "service", "stand_in"],
+          "additionalProperties": false,
+          "properties": {
+            "session": { "$ref": "#/$defs/stream_reads" },
+            "listener": { "$ref": "#/$defs/stream_reads" },
+            "service": { "$ref": "#/$defs/stream_reads" },
+            "stand_in": { "$ref": "#/$defs/stream_reads" }
+          }
+        },
+        "stream_reads_through_at": {
+          "$comment": "When the last consumer read these counts rest on was answered.",
+          "$ref": "#/$defs/time"
+        },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
         "registration_transcripts": {
@@ -1274,8 +1420,19 @@
         "excluded": { "$ref": "#/$defs/counts_by_name" }
       }
     },
+    "stream_reads": {
+      "type": "object",
+      "required": ["consumers", "deliveries", "redelivered", "bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "consumers": { "$ref": "#/$defs/count" },
+        "deliveries": { "$ref": "#/$defs/count" },
+        "redelivered": { "$ref": "#/$defs/count" },
+        "bytes": { "$ref": "#/$defs/count" }
+      }
+    },
     "lost_delivery": {
-      "$comment": "One delivery a count found lost: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id.",
+      "$comment": "One delivery with no receipt: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id.",
       "type": "object",
       "required": ["session_id", "stream_seq", "subject", "stored_at"],
       "additionalProperties": false,
@@ -1284,6 +1441,31 @@
         "stream_seq": { "$ref": "#/$defs/count" },
         "subject": { "type": "string", "minLength": 1 },
         "stored_at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "forwarded_role_message": {
+      "type": "object",
+      "required": ["stream_seq", "subject", "stored_at", "session_id", "forwards"],
+      "additionalProperties": false,
+      "properties": {
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "subject": { "type": "string", "minLength": 1 },
+        "stored_at": { "$ref": "#/$defs/time" },
+        "session_id": { "type": "string" },
+        "forwards": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["session_id", "stream_seq", "counted"],
+            "additionalProperties": false,
+            "properties": {
+              "session_id": { "type": "string", "minLength": 1 },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "counted": { "type": "boolean" }
+            }
+          }
+        }
       }
     },
     "connection_gap": {
@@ -1353,13 +1535,14 @@
         "Plugin": { "type": "string" },
         "PluginVersion": { "type": "string" },
         "ClientInstanceID": { "type": "string" },
+        "DeliveryEpoch": { "type": "string" },
         "ResumePresent": { "type": "boolean" },
         "KeepAlive": { "type": "boolean" },
         "KeepAliveLagMS": { "type": "number", "minimum": 0 }
       }
     },
     "frame_transcript": {
-      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings. AnswerWord, AnsweredAt and AnswerErr are the frame's last answer. ReceiptAt is when a settling session answered received, before its done: null for any other frame and where the received could not be sent, and absent from a record written before the field.",
+      "$comment": "FrameTranscript's existing serialized Go member names; timestamps, including an unanswered frame's zero AnsweredAt, remain date-time strings. AnswerWord, AnsweredAt and AnswerErr are the frame's last answer. ReceiptAt is when a settling session answered received, before its done: null for any other frame and where the received could not be sent, and absent from a record written before the field. EventID is the event id of the envelope that the frame itself carried, absent from a record written before the field.",
       "type": "object",
       "required": [
         "SessionID",
@@ -1385,6 +1568,7 @@
         "Subject": { "type": "string" },
         "StreamSeq": { "$ref": "#/$defs/count" },
         "StreamID": { "type": "string" },
+        "EventID": { "type": "string" },
         "Delivered": { "type": "integer" },
         "StoredAt": { "$ref": "#/$defs/time" },
         "ReceivedAt": { "$ref": "#/$defs/time" },
@@ -1404,7 +1588,8 @@
         "client_instance_id",
         "started_at",
         "role_hand_backs",
-        "delete"
+        "delete",
+        "deleted"
       ],
       "additionalProperties": false,
       "properties": {
@@ -1494,6 +1679,7 @@
         "delivered_twice",
         "lost",
         "absent",
+        "undecided",
         "gaps",
         "storage_to_receipt"
       ],
@@ -1504,6 +1690,7 @@
         "delivered_twice": { "$ref": "#/$defs/count" },
         "lost": { "$ref": "#/$defs/count" },
         "absent": { "$ref": "#/$defs/count" },
+        "undecided": { "$ref": "#/$defs/count" },
         "gaps": { "$ref": "#/$defs/count" },
         "storage_to_receipt": { "$ref": "#/$defs/latency_summary" }
       }
@@ -1520,7 +1707,7 @@
       }
     },
     "consumer_reads": {
-      "$comment": "The JetStream consumers with their names, read every interval_s; each read is a consumers line of an event part. max_gap_s is the longest time in seconds between the starts of two consecutive reads on one step's cadence, over its schedule's span, 0 where no step made two.",
+      "$comment": "The JetStream consumers with their names, read every interval_s; each read is a consumers line of an event part. max_gap_s is the longest time in seconds between the starts of two consecutive reads on one step's cadence, over its schedule's span, 0 where no step made two. streams holds, for each stream that a read which was not missed covered, how many such reads covered it, when the first of them ended, and the most consumers one of them named; it is absent from records made before the reads covered every stream.",
       "type": "object",
       "required": ["interval_s", "reads", "missed", "first_at", "last_at", "max_gap_s"],
       "properties": {
@@ -1529,11 +1716,23 @@
         "missed": { "$ref": "#/$defs/count" },
         "first_at": { "$ref": "#/$defs/nullable_time" },
         "last_at": { "$ref": "#/$defs/nullable_time" },
-        "max_gap_s": { "type": "number", "minimum": 0 }
+        "max_gap_s": { "type": "number", "minimum": 0 },
+        "streams": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["reads", "first_at", "most_consumers"],
+            "properties": {
+              "reads": { "type": "integer", "minimum": 1 },
+              "first_at": { "$ref": "#/$defs/time" },
+              "most_consumers": { "$ref": "#/$defs/count" }
+            }
+          }
+        }
       }
     },
     "process_resources": {
-      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup) or the harness. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server.",
+      "$comment": "Peak and end memory and CPU of each process: a program generation, a NATS server (its container's cgroup), the harness, the run's Postgres or its Prometheus. tree_processes is the most processes one sample held of a process that is measured as its whole process tree, as Postgres is: its memory is then the sum of each process's proportional share (memory_source pss), and its CPU that of every process of the tree and of each it has reaped. It is absent for a process measured alone. A value not read is null, never 0. container is a NATS server's alone, absent for an in-process server.",
       "type": "object",
       "required": [
         "name",
@@ -1548,9 +1747,10 @@
       ],
       "properties": {
         "name": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["program", "nats_server", "harness"] },
+        "kind": { "enum": ["program", "nats_server", "harness", "postgres", "prometheus"] },
         "instance_id": { "type": ["string", "null"] },
-        "memory_source": { "enum": ["rss", "cgroup"] },
+        "memory_source": { "enum": ["rss", "cgroup", "pss"] },
+        "tree_processes": { "type": "integer", "minimum": 1 },
         "peak_memory_bytes": { "$ref": "#/$defs/nullable_count" },
         "end_memory_bytes": { "$ref": "#/$defs/nullable_count" },
         "peak_cpu_cores": { "$ref": "#/$defs/nullable_number" },
@@ -1671,10 +1871,17 @@
         "varz",
         "jsz_pages",
         "raftz",
+        "raftz_accounts",
         "memory_current",
         "memory_stat",
         "memory_current_bytes",
         "memory_stat_values",
+        "io_stat",
+        "io_stat_values",
+        "io_pressure",
+        "io_pressure_values",
+        "diskstats",
+        "diskstats_values",
         "memstats",
         "memstats_sum_holds"
       ],
@@ -1685,6 +1892,21 @@
         "varz": { "$ref": "#/$defs/read" },
         "jsz_pages": { "type": "array", "items": { "$ref": "#/$defs/read" } },
         "raftz": { "$ref": "#/$defs/read" },
+        "raftz_accounts": {
+          "$comment": "The Raft groups of each account with JetStream: /raftz without an account lists the system account's alone. groups is null where the read failed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["account", "groups", "replicated", "read"],
+            "additionalProperties": false,
+            "properties": {
+              "account": { "type": "string", "minLength": 1 },
+              "groups": { "$ref": "#/$defs/nullable_count" },
+              "replicated": { "$ref": "#/$defs/count" },
+              "read": { "$ref": "#/$defs/read" }
+            }
+          }
+        },
         "memory_current": { "$ref": "#/$defs/read" },
         "memory_stat": { "$ref": "#/$defs/read" },
         "memory_current_bytes": { "$ref": "#/$defs/nullable_count" },
@@ -1872,6 +2094,11 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/counts_by_name" }
         },
+        "hand_over_errors": {
+          "$comment": "For an event that takes a listener away: the same counts, of the load actions that failed at a listener that took over its sessions. None of them is in load_errors.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/counts_by_name" }
+        },
         "outcome": { "enum": ["made", "refused", "failed", "not_run"] },
         "not_run_route": { "type": ["string", "null"] },
         "error": { "type": ["string", "null"] },
@@ -1887,23 +2114,44 @@
         "answers": { "$ref": "#/$defs/counts_by_name" }
       }
     },
+    "sessions_left_out": {
+      "$comment": "The sessions that read their messages at once and that the event did not choose from, since each had registered fewer than two times after it last stopped.",
+      "type": "integer",
+      "minimum": 0
+    },
     "share_event": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["share", "sessions"],
+      "required": ["share", "sessions", "sessions_left_out"],
       "properties": {
         "share": { "type": "number", "minimum": 0, "maximum": 1 },
         "sessions": { "$ref": "#/$defs/count" },
-        "receipt_interval_s": { "type": "number" }
+        "sessions_left_out": { "$ref": "#/$defs/sessions_left_out" },
+        "receipt_interval_s": { "type": "number" },
+        "receipt_waits": {
+          "$comment": "slow_recipients: how long each message the event stored for a slow session, after that session's first, waited from its arrival to its receipt.",
+          "$ref": "#/$defs/latency_summary"
+        },
+        "not_slowed": {
+          "$comment": "slow_recipients: the chosen sessions that gave a receipt sooner than the interval after their last one, or had no message waiting for it.",
+          "$ref": "#/$defs/count"
+        },
+        "received_anyway": {
+          "$comment": "absent_recipients: the chosen sessions that received the message the event stored for them.",
+          "$ref": "#/$defs/count"
+        }
       }
     },
     "reconnect_all_event": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["sessions", "current_again", "not_current"],
+      "required": ["sessions", "reconnect_at", "most_registrations_in_flight", "registered_again", "current_again", "not_current"],
       "properties": {
         "sessions": { "$ref": "#/$defs/count" },
+        "reconnect_at": { "$ref": "#/$defs/time" },
+        "most_registrations_in_flight": { "$ref": "#/$defs/count" },
         "timing_observations": { "$ref": "#/$defs/observation_parts" },
+        "registered_again": { "$ref": "#/$defs/latency_summary" },
         "current_again": { "$ref": "#/$defs/latency_summary" },
         "not_current": { "$ref": "#/$defs/count" }
       }
@@ -1916,6 +2164,7 @@
         "instance_id",
         "killed_at",
         "moved_sessions",
+        "most_registrations_in_flight",
         "messages_after_move",
         "next_delivery",
         "no_delivery"
@@ -1927,6 +2176,7 @@
         "timing_observations": { "$ref": "#/$defs/observation_parts" },
         "timing_observed_through_at": { "$ref": "#/$defs/time" },
         "moved_sessions": { "$ref": "#/$defs/count" },
+        "most_registrations_in_flight": { "$ref": "#/$defs/count" },
         "messages_after_move": { "$ref": "#/$defs/count" },
         "next_delivery": { "$ref": "#/$defs/latency_summary" },
         "no_delivery": { "$ref": "#/$defs/count" }
@@ -1942,6 +2192,7 @@
         "new_ready_at",
         "sigterm_at",
         "moved_sessions",
+        "most_registrations_in_flight",
         "messages_after_move",
         "unanswered_within_bound"
       ],
@@ -1952,6 +2203,7 @@
         "new_ready_at": { "$ref": "#/$defs/nullable_time" },
         "sigterm_at": { "$ref": "#/$defs/nullable_time" },
         "moved_sessions": { "$ref": "#/$defs/count" },
+        "most_registrations_in_flight": { "$ref": "#/$defs/count" },
         "messages_after_move": { "$ref": "#/$defs/count" },
         "unanswered_within_bound": { "$ref": "#/$defs/count" }
       }
@@ -1959,19 +2211,21 @@
     "kill_nats_server_event": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["server", "killed_at", "restarted_at", "stream_accepts_again_ms"],
+      "required": ["server", "killed_at", "restarted_at", "stream_accepts_again_ms", "server_serves_again_ms"],
       "properties": {
         "server": { "type": "string", "minLength": 1 },
         "killed_at": { "$ref": "#/$defs/nullable_time" },
         "restarted_at": { "$ref": "#/$defs/nullable_time" },
-        "stream_accepts_again_ms": { "$ref": "#/$defs/nullable_number" }
+        "stream_accepts_again_ms": { "$ref": "#/$defs/nullable_number" },
+        "server_serves_again_ms": { "$ref": "#/$defs/nullable_number" }
       }
     },
     "revoke_credential_event": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["sessions"],
+      "required": ["sessions", "sessions_left_out"],
       "properties": {
+        "sessions_left_out": { "$ref": "#/$defs/sessions_left_out" },
         "sessions": {
           "type": "array",
           "items": {
@@ -2000,6 +2254,10 @@
       "required": ["requests", "rate_per_s"],
       "properties": {
         "requests": { "$ref": "#/$defs/count" },
+        "advisories": {
+          "$comment": "The advisories of the event's requests that the audit connections received by its end.",
+          "$ref": "#/$defs/count"
+        },
         "rate_per_s": { "type": "number" }
       }
     },
@@ -2117,8 +2375,12 @@
       "else": { "properties": { "error": { "minLength": 1 } } }
     },
     "drop_reconciliation": {
+      "$comment": "eligible is the measured window's deliveries that the fault counts, every one but those of the harness's control messages. processes holds each listener process that dropped or delivered one, with its own share of eligible, its drops among them, and its drops of deliveries stored outside the window; process_id is empty where the process dropped none. processes_dropped counts the processes with a drop inside the window.",
       "type": "object",
       "required": [
+        "eligible",
+        "processes",
+        "processes_dropped",
         "dropped",
         "discarded_attempts",
         "matched_lost",
@@ -2130,6 +2392,22 @@
         "received_discards"
       ],
       "properties": {
+        "eligible": { "$ref": "#/$defs/count" },
+        "processes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["instance_id", "process_id", "eligible", "dropped", "outside_window"],
+            "properties": {
+              "instance_id": { "type": "string" },
+              "process_id": { "type": "string" },
+              "eligible": { "$ref": "#/$defs/count" },
+              "dropped": { "$ref": "#/$defs/count" },
+              "outside_window": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "processes_dropped": { "$ref": "#/$defs/count" },
         "dropped": { "$ref": "#/$defs/count" },
         "discarded_attempts": { "$ref": "#/$defs/count" },
         "matched_lost": { "$ref": "#/$defs/count" },
@@ -2216,10 +2494,45 @@
           "recipient_transcript",
           "committed_effect",
           "agree",
-          "detected"
+          "detected",
+          "sends",
+          "misreceived"
         ]
       },
       "properties": {
+        "sends": {
+          "$comment": "Each send beside its own message: its number, its outcome as its sender read it, the event ids under which the stream holds its message, and whether the two agree.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["n", "outcome", "committed", "agrees"],
+            "additionalProperties": false,
+            "properties": {
+              "n": { "$ref": "#/$defs/count" },
+              "outcome": { "enum": ["accepted", "refused", "unknown"] },
+              "committed": { "type": "array", "items": { "type": "string" } },
+              "agrees": { "type": "boolean" }
+            }
+          }
+        },
+        "misreceived": {
+          "$comment": "The receipts whose frame carried another event than the stream holds at their sequence, or reached another session than the one the message was owed to.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["session", "stream_seq", "event_id", "stored_event_id", "owed_to", "frames", "first_at"],
+            "additionalProperties": false,
+            "properties": {
+              "session": { "type": "string", "minLength": 1 },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "event_id": { "type": "string" },
+              "stored_event_id": { "type": "string" },
+              "owed_to": { "type": "string" },
+              "frames": { "$ref": "#/$defs/count" },
+              "first_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
         "sender_status": { "$ref": "#/$defs/comparison_side" },
         "recipient_transcript": { "$ref": "#/$defs/comparison_side" },
         "committed_effect": { "$ref": "#/$defs/comparison_side" },
@@ -2228,7 +2541,7 @@
         "boundaries": { "$ref": "#/$defs/fault_boundaries" },
         "fault_seen": { "type": "boolean" },
         "listener_status": {
-          "$comment": "lost_publish_answer: the listener's answer to the send whose answer the sender lost, as the answer hop read it before it cut the sender's connection; null where the hop forwarded nothing.",
+          "$comment": "lost_publish_answer: the listener's answer to the publish whose answer the sender lost, as the answer hop read it before it cut the sender's connection; null where the hop forwarded nothing.",
           "type": ["object", "null"],
           "required": [
             "method",
@@ -2270,6 +2583,23 @@
             "former_holder_disconnected": { "type": "boolean" }
           }
         },
+        "handovers": {
+          "$comment": "A role fault's messages, one entry each: the stream sequences of its first store, of its kept-lane copy and of that copy's forward, and its first receipt, null for none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["event_id", "stream_seq", "kept_copy_seq", "forward_seq", "received_by", "received_at"],
+            "additionalProperties": false,
+            "properties": {
+              "event_id": { "type": "string", "minLength": 1 },
+              "stream_seq": { "$ref": "#/$defs/count" },
+              "kept_copy_seq": { "type": ["integer", "null"], "minimum": 1 },
+              "forward_seq": { "type": ["integer", "null"], "minimum": 1 },
+              "received_by": { "type": ["string", "null"] },
+              "received_at": { "$ref": "#/$defs/nullable_time" }
+            }
+          }
+        },
         "former_holder_paused": { "type": "boolean" },
         "pause": {
           "$comment": "paused_former_holder: what the pause is, a communication pause and not an OS process suspension.",
@@ -2280,7 +2610,22 @@
           "$ref": "#/$defs/count"
         },
         "removal_observed": { "type": "boolean" },
-        "gap_observed": { "type": "boolean" },
+        "gap_told": {
+          "$comment": "expired_or_restored_stream: how the target was first told that messages after the resume point it held before them are gone, by a registration's answer or by its first frame, and how long after the stream's MaxAge was lowered; null where it was told of none.",
+          "type": ["object", "null"],
+          "required": ["by", "at", "after_ms", "resume_seq"],
+          "additionalProperties": false,
+          "properties": {
+            "by": { "enum": ["registration", "frame"] },
+            "at": { "$ref": "#/$defs/time" },
+            "after_ms": { "type": "number", "minimum": 0 },
+            "resume_seq": { "$ref": "#/$defs/count" }
+          }
+        },
+        "gap_observed": {
+          "$comment": "expired_or_restored_stream: whether gap_told came within 150 seconds.",
+          "type": "boolean"
+        },
         "gap_notices": {
           "$comment": "expired_or_restored_stream: the target's gap notices since the act, from its registration answers and frames at the comparison cut.",
           "$ref": "#/$defs/count"
@@ -2337,10 +2682,181 @@
               "at": { "$ref": "#/$defs/time" },
               "value": {},
               "object": { "type": ["string", "null"] }
-            }
+            },
+            "allOf": [
+              {
+                "if": { "properties": { "name": { "const": "answers" } } },
+                "then": {
+                  "properties": {
+                    "value": { "type": "array", "items": { "$ref": "#/$defs/drive_answer" } }
+                  }
+                }
+              },
+              {
+                "if": { "properties": { "name": { "const": "interest_record" } } },
+                "then": { "properties": { "value": { "$ref": "#/$defs/interest_record" } } }
+              }
+            ]
           }
         }
       }
+    },
+    "drive_answer": {
+      "$comment": "One request of a drive and its answer: when it was sent, its HTTP status or its error, the event id it named and whether the stream holds its one copy.",
+      "type": "object",
+      "required": ["request", "at"],
+      "properties": {
+        "request": { "type": "string", "minLength": 1 },
+        "subject": { "type": "string" },
+        "status": { "type": "integer" },
+        "retry_after": { "type": "string" },
+        "event_id": { "type": "string" },
+        "duplicate": { "type": "boolean" },
+        "code": { "type": "string" },
+        "error": { "type": "string" },
+        "unanswered": { "type": "boolean" },
+        "stored": { "type": "boolean" },
+        "sent_at": { "$ref": "#/$defs/time" },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "interest_record": {
+      "$comment": "The stored interest record of interest_registration's session. A record of the most topics that a listener takes has a few chunks, so 1024 bounds a readable one.",
+      "type": "object",
+      "required": [
+        "topics",
+        "topics_bytes",
+        "covering_topic",
+        "covered_topics",
+        "record_bytes",
+        "generation",
+        "chunks"
+      ],
+      "properties": {
+        "topics": { "$ref": "#/$defs/count" },
+        "topics_bytes": { "$ref": "#/$defs/count" },
+        "covering_topic": { "type": "string" },
+        "covered_topics": { "$ref": "#/$defs/count" },
+        "record_bytes": { "$ref": "#/$defs/count" },
+        "generation": { "type": "string" },
+        "chunks": { "type": "integer", "minimum": 0, "maximum": 1024 }
+      }
+    },
+    "handback_drive_record": {
+      "$comment": "takeover_stalled_handback: each read is also a field of its own. A made drive holds them all; a failed one holds those it read before it stopped, and its error says why.",
+      "allOf": [{ "$ref": "#/$defs/drive_record" }],
+      "type": "object",
+      "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
+      "then": {
+        "required": [
+          "handback_proxy",
+          "bytes_held_in_client_send_queue",
+          "client_send_queue",
+          "handed_back",
+          "durable_created",
+          "deliveries",
+          "naks",
+          "severed_lines"
+        ]
+      },
+      "properties": {
+        "handback_proxy": { "enum": ["stalling", "reading"] },
+        "bytes_held_in_client_send_queue": {
+          "$comment": "Whether, before the hold was lost, the client's tx_queue held every byte of its naks and the proxy had read none of them.",
+          "type": "boolean"
+        },
+        "client_send_queue": {
+          "$comment": "The socket of the holder's job intake in /proc/net/tcp: once its acknowledgements filled what the proxy still takes in, once it handed its messages back, and once the standby took over. exists is false when no socket has the address.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["moment", "at", "exists", "tcp_state", "tx_queue"],
+            "properties": {
+              "moment": { "enum": ["acknowledged", "handed_back", "taken_over"] },
+              "at": { "$ref": "#/$defs/time" },
+              "exists": { "type": "boolean" },
+              "tcp_state": { "$ref": "#/$defs/count" },
+              "tx_queue": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "handed_back": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "durable_created": {
+          "$comment": "Each incarnation of the durable, by its deliver subject, with the server's time of its creation.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["consumer", "receiver", "created_at"],
+            "properties": {
+              "consumer": { "type": "string", "minLength": 1 },
+              "receiver": { "enum": ["holder", "standby"] },
+              "created_at": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "deliveries": { "type": "array", "items": { "$ref": "#/$defs/handback_message" } },
+        "naks": { "type": "array", "items": { "$ref": "#/$defs/handback_message" } },
+        "severed_lines": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "handback_message": {
+      "$comment": "One delivery of a message of the drive, by the incarnation (consumer) that made it, or one -NAK of it. count is the server's count of the message's deliveries by that incarnation.",
+      "type": "object",
+      "required": ["event_id", "receiver", "stream_seq", "count", "at"],
+      "properties": {
+        "event_id": { "type": "string", "minLength": 1 },
+        "receiver": { "type": "string" },
+        "consumer": { "type": "string", "minLength": 1 },
+        "stream_seq": { "$ref": "#/$defs/count" },
+        "count": { "$ref": "#/$defs/count" },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    },
+    "failed_requests_drive_record": {
+      "$comment": "two_failed_requests: a made drive holds the unanswered request and the refused one; a failed one holds those of its last try, if it made any, and its error says why they do not count.",
+      "allOf": [{ "$ref": "#/$defs/drive_record" }],
+      "type": "object",
+      "if": { "properties": { "outcome": { "const": "made" } }, "required": ["outcome"] },
+      "then": { "required": ["requests"], "properties": { "requests": { "minItems": 2 } } },
+      "properties": {
+        "requests": { "type": "array", "maxItems": 2, "items": { "$ref": "#/$defs/failed_request" } }
+      }
+    },
+    "failed_request": {
+      "$comment": "One read of a session's key that the drive's own listener made through an HTTP route. seen_at and refused_at are the times of the drive's proxy: when it read the listener's request, and when it read NATS's refusal of it. ended_at is when the listener stopped waiting for the read. status, body and answered_at are the route's HTTP answer. answer_from says where the read's answer is: in that HTTP answer, or in log_line, the listener's own log line, for a route that answers before it reads. names holds the subjects whose refusal the answer names.",
+      "type": "object",
+      "required": [
+        "route",
+        "subject",
+        "connection",
+        "outcome",
+        "seen_at",
+        "refused_at",
+        "ended_at",
+        "status",
+        "body",
+        "answered_at",
+        "answer_from",
+        "log_line",
+        "names"
+      ],
+      "properties": {
+        "route": { "type": "string", "minLength": 1 },
+        "subject": { "type": "string", "minLength": 1 },
+        "connection": { "type": "integer", "minimum": 1 },
+        "outcome": { "enum": ["unanswered", "refused"] },
+        "seen_at": { "$ref": "#/$defs/time" },
+        "refused_at": { "anyOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "status": { "type": "integer", "minimum": 100 },
+        "body": { "type": "string" },
+        "answered_at": { "$ref": "#/$defs/time" },
+        "answer_from": { "enum": ["http", "log"] },
+        "log_line": { "type": ["object", "null"] },
+        "names": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "if": { "properties": { "answer_from": { "const": "log" } } },
+      "then": { "properties": { "log_line": { "type": "object" } } }
     },
     "drives": {
       "$comment": "One field for each drive event of the README's catalogue.",
@@ -2354,13 +2870,16 @@
         "role_holder_kill": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
         "takeover_stalled_handback": {
           "type": "array",
-          "items": { "$ref": "#/$defs/drive_record" }
+          "items": { "$ref": "#/$defs/handback_drive_record" }
         },
         "role_lane_refused_revoked": {
           "type": "array",
           "items": { "$ref": "#/$defs/drive_record" }
         },
-        "two_failed_requests": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
+        "two_failed_requests": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/failed_requests_drive_record" }
+        },
         "resend_in_process": { "type": "array", "items": { "$ref": "#/$defs/drive_record" } },
         "webhook_replay_in_process": {
           "type": "array",
@@ -2422,14 +2941,22 @@
         "prometheus_version",
         "rules_source",
         "rules_rendered",
+        "rules_committed",
         "intervals",
         "rule_overrides",
-        "rules"
+        "rules",
+        "metrics_at_start",
+        "alerts",
+        "targets",
+        "reads",
+        "read_failures",
+        "read_errors"
       ],
       "properties": {
         "prometheus_version": { "type": "string", "minLength": 1 },
         "rules_source": { "type": "string", "minLength": 1 },
         "rules_rendered": { "type": "string", "minLength": 1 },
+        "rules_committed": { "type": "string", "minLength": 1 },
         "intervals": {
           "type": "object",
           "required": [
@@ -2452,10 +2979,24 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["group", "alert", "status", "missing_series", "transitions"],
+            "required": [
+              "group",
+              "alert",
+              "expr",
+              "series",
+              "status",
+              "missing_series",
+              "health",
+              "last_error",
+              "transitions"
+            ],
             "properties": {
               "group": { "type": "string" },
               "alert": { "type": "string", "minLength": 1 },
+              "expr": { "type": "string" },
+              "series": { "type": "array", "items": { "type": "string" } },
+              "health": { "type": "string" },
+              "last_error": { "type": "string" },
               "status": {
                 "$comment": "not_run: every series the rule reads belongs to a program the run file does not start, so no rules file Prometheus loads holds it.",
                 "enum": ["served", "not_served", "not_run"]
@@ -2482,7 +3023,37 @@
               }
             }
           }
-        }
+        },
+        "metrics_at_start": {
+          "$comment": "Each /metrics answer read before Prometheus starts, which says what series each program serves.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "program",
+              "instance_id",
+              "address",
+              "read_at",
+              "status",
+              "sha256",
+              "bytes"
+            ],
+            "properties": {
+              "program": { "type": "string", "minLength": 1 },
+              "instance_id": { "type": "string", "minLength": 1 },
+              "address": { "type": "string" },
+              "read_at": { "$ref": "#/$defs/time" },
+              "status": { "type": "integer" },
+              "sha256": { "type": "string" },
+              "bytes": { "$ref": "#/$defs/count" }
+            }
+          }
+        },
+        "alerts": { "type": "array", "items": { "type": "object" } },
+        "targets": { "type": "array", "items": { "type": "object" } },
+        "reads": { "$ref": "#/$defs/count" },
+        "read_failures": { "$ref": "#/$defs/count" },
+        "read_errors": { "type": "array", "items": { "type": "object" } }
       }
     },
     "varz_point": {
@@ -2500,22 +3071,33 @@
       "required": [
         "by_operation",
         "by_client",
+        "by_program",
         "by_server",
         "by_account",
         "no_client",
         "no_jetstream_accounts",
         "next_pulls",
-        "unknown_clients"
+        "unknown_clients",
+        "unnamed_other_kinds",
+        "unknown_subjects",
+        "observers"
       ],
       "properties": {
         "by_operation": { "$ref": "#/$defs/counts_by_name" },
         "by_client": { "$ref": "#/$defs/counts_by_name" },
+        "by_program": {
+          "$comment": "The calls of each program generation's NATS user, by instance id and then by client name.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/counts_by_name" }
+        },
         "by_server": { "$ref": "#/$defs/counts_by_name" },
         "by_account": { "$ref": "#/$defs/counts_by_name" },
         "no_client": { "$ref": "#/$defs/count" },
         "no_jetstream_accounts": { "$ref": "#/$defs/counts_by_name" },
         "next_pulls": { "$ref": "#/$defs/count" },
         "unknown_clients": { "type": "array", "items": { "type": "string" } },
+        "unnamed_other_kinds": { "$ref": "#/$defs/counts_by_name" },
+        "unknown_subjects": { "$ref": "#/$defs/counts_by_name" },
         "observers": {
           "$comment": "The advisories of each connection the program map files as an observer's, by client name: counted in by_client and the totals, and made by no measured program.",
           "$ref": "#/$defs/counts_by_name"
@@ -2529,9 +3111,12 @@
         "connections",
         "readiness",
         "quiet_point",
+        "stream_consumer_started_at",
         "steps",
         "drain",
         "whole_run",
+        "holds",
+        "failures",
         "subjects"
       ],
       "properties": {
@@ -2547,7 +3132,8 @@
               "subscriptions",
               "pending_limits",
               "dropped",
-              "slow_consumer_events"
+              "slow_consumer_events",
+              "unparsed"
             ],
             "properties": {
               "server": { "type": "string", "minLength": 1 },
@@ -2564,7 +3150,11 @@
                 }
               },
               "dropped": { "$ref": "#/$defs/count" },
-              "slow_consumer_events": { "$ref": "#/$defs/count" }
+              "slow_consumer_events": { "$ref": "#/$defs/count" },
+              "unparsed": {
+                "$comment": "The messages the connection took that do not read, which the tally leaves out.",
+                "$ref": "#/$defs/count"
+              }
             }
           }
         },
@@ -2589,6 +3179,10 @@
             "required": ["server"],
             "properties": { "server": { "type": "string", "minLength": 1 } }
           }
+        },
+        "stream_consumer_started_at": {
+          "$comment": "When the harness started its own consumer of the notification stream, after the quiet point; null where the run ended before it.",
+          "$ref": "#/$defs/nullable_time"
         },
         "steps": {
           "type": "array",
@@ -2673,6 +3267,26 @@
             "difference_ratio": { "$ref": "#/$defs/nullable_number" },
             "within_tolerance": { "type": "boolean" }
           }
+        },
+        "holds": {
+          "$comment": "What the receive path of each server's audit connection held before the tally took it: of the advisories it handed over, how many it held, and the shortest and longest time each was held. A server that held none is absent.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["server", "advisories", "held", "shortest_s", "longest_s"],
+            "properties": {
+              "server": { "type": "string", "minLength": 1 },
+              "advisories": { "$ref": "#/$defs/count" },
+              "held": { "$ref": "#/$defs/count" },
+              "shortest_s": { "type": "number" },
+              "longest_s": { "type": "number" }
+            }
+          }
+        },
+        "failures": {
+          "$comment": "Every reason the run's tally fails beside its steps' own failures: each connection's, the drain's, the marker's and the whole run's.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/failure" }
         },
         "subjects": { "$ref": "#/$defs/object_ref" }
       }
@@ -2827,6 +3441,67 @@
             "controls": { "type": "array", "items": { "$ref": "#/$defs/patch_ref" } }
           }
         }
+      }
+    },
+    "pod_run": {
+      "type": "object",
+      "required": ["file", "file_sha256"],
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "file_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "pod_harness": {
+      "type": "object",
+      "required": ["commit"],
+      "properties": { "commit": { "$ref": "#/$defs/commit" } }
+    },
+    "pod_started": {
+      "$comment": "pod-started.json, which the driver container's script writes once, before it asks for the harness's source.",
+      "type": "object",
+      "required": ["schema", "run_id", "status", "started_at", "attempt", "job", "run", "harness"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "status": { "const": "started" },
+        "started_at": { "$ref": "#/$defs/time" },
+        "attempt": {
+          "type": "object",
+          "required": ["pod_uid"],
+          "additionalProperties": false,
+          "properties": { "pod_uid": { "type": "string", "minLength": 1 } }
+        },
+        "job": { "$ref": "#/$defs/job" },
+        "run": { "$ref": "#/$defs/pod_run" },
+        "harness": { "$ref": "#/$defs/pod_harness" }
+      }
+    },
+    "pod_failed": {
+      "$comment": "pod-failed.json, which the driver container's script writes once, as it exits non-zero: stage is what it was doing, driver once the driver ran, which can have written its own end record.",
+      "type": "object",
+      "required": ["schema", "run_id", "status", "failures", "stage", "exit_code", "attempt", "job", "run", "harness"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": 1 },
+        "run_id": { "type": "string", "minLength": 1 },
+        "status": { "const": "failed" },
+        "failures": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "$ref": "#/$defs/failure" } },
+        "stage": { "enum": ["inputs", "source", "controls", "compile", "driver"] },
+        "exit_code": { "type": "integer", "minimum": 1 },
+        "attempt": {
+          "type": "object",
+          "required": ["pod_uid", "started_at", "ended_at"],
+          "additionalProperties": false,
+          "properties": {
+            "pod_uid": { "type": "string", "minLength": 1 },
+            "started_at": { "$ref": "#/$defs/time" },
+            "ended_at": { "$ref": "#/$defs/time" }
+          }
+        },
+        "job": { "$ref": "#/$defs/job" },
+        "run": { "$ref": "#/$defs/pod_run" },
+        "harness": { "$ref": "#/$defs/pod_harness" }
       }
     }
   }

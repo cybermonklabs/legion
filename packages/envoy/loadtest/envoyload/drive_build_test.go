@@ -1,0 +1,109 @@
+package envoyload
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
+)
+
+const (
+	driveBuildCommit = "3ee4325799214f7590082f5772083c07ec901565"
+	driveBuildEntry  = `  - program: dispatch
+    drive: takeover_stalled_handback
+    commit: ` + driveBuildCommit + `
+    before_counters: true
+programs:`
+	driveBuildEvent = `    events:
+      - event: takeover_stalled_handback
+        at: 5m
+`
+)
+
+func driveBuildRun(t *testing.T) *RunFile {
+	t.Helper()
+	text := strings.Replace(runTestLoadRun, "programs:", driveBuildEntry, 1)
+	return runTestFile(t, strings.Replace(text, "    events:\n", driveBuildEvent, 1))
+}
+
+// A build that names a drive is one more build of its program: the program's own processes keep the
+// entry with no drive, and the drive takes its own. A drive the run gives no build takes the
+// program's.
+func TestADriveTakesTheBuildItsRunGivesIt(t *testing.T) {
+	t.Parallel()
+	eff, err := ValidateRunFile(driveBuildRun(t), nil)
+	if err != nil {
+		t.Fatalf("a run that gives a drive a build of its own is refused: %v", err)
+	}
+	if len(eff.Builds) != 3 {
+		t.Fatalf("the run builds %+v, want its two programs and the drive's own Dispatch", eff.Builds)
+	}
+	for _, row := range []struct{ program, drive, revision, file string }{
+		{programDispatch, "", runTestDigest, "dispatch"},
+		{programDispatch, "takeover_stalled_handback", driveBuildCommit, "dispatch.takeover_stalled_handback"},
+		{programDispatch, "held_first_delivery_mention", runTestDigest, "dispatch"},
+		{programListener, "takeover_stalled_handback", runTestDigest, "listener"},
+	} {
+		build, ok := buildFor(eff.Builds, row.program, row.drive)
+		if !ok || build.revision() != row.revision || build.binaryFile() != row.file {
+			t.Errorf("%s in %q runs %s from %s (found %t), want %s from %s", row.program, row.drive, build.revision(), build.binaryFile(), ok, row.revision, row.file)
+		}
+	}
+	if _, ok := buildFor(eff.Builds, programProbe, "takeover_stalled_handback"); ok {
+		t.Error("a program the run does not build has a build")
+	}
+}
+
+func TestADriveBuildThatNoDriveStartsIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, want string
+		mutate     func(*RunFile)
+	}{
+		{"a second build for the pair", "program dispatch for drive takeover_stalled_handback has a build already", func(rf *RunFile) {
+			rf.Builds = append(rf.Builds, rf.Builds[2])
+		}},
+		{"a drive the catalogue lacks", "drive no_such_drive starts no dispatch of its own", func(rf *RunFile) { rf.Builds[2].Drive = "no_such_drive" }},
+		{"a drive that starts another program", "drive takeover_stalled_handback starts no listener of its own", func(rf *RunFile) { rf.Builds[2].Program = programListener }},
+		{"a drive no phase names", "no phase names drive takeover_stalled_handback", func(rf *RunFile) { rf.Phases[0].Events = rf.Phases[0].Events[1:] }},
+		{"no build of the program itself", "program dispatch has no build", func(rf *RunFile) { rf.Builds = slices.Delete(rf.Builds, 1, 2) }},
+	} {
+		rf := driveBuildRun(t)
+		row.mutate(rf)
+		if _, err := ValidateRunFile(rf, nil); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", row.name, err, row.want)
+		}
+	}
+}
+
+// Both builds of one program stand beside each other, and the record tells them apart.
+func TestADriveBuildIsBuiltBesideTheProgramsOwn(t *testing.T) {
+	t.Parallel()
+	attempt := &runAttempt{
+		eff: &EffectiveRun{Builds: []BuildSpec{
+			{Program: programDispatch, Commit: testHarnessCommit},
+			{Program: programDispatch, Drive: "takeover_stalled_handback", Commit: driveBuildCommit},
+		}},
+		workDir: t.TempDir(),
+		build: func(_ context.Context, spec BuildSpec, out string) error {
+			return testexec.WriteFile(out, []byte(spec.Commit), 0o755)
+		},
+	}
+	results, err := attempt.buildAll(t.Context())
+	if err != nil || len(results) != 2 {
+		t.Fatalf("built %+v (%v), want both", results, err)
+	}
+	for i, spec := range attempt.eff.Builds {
+		built, err := os.ReadFile(filepath.Join(attempt.workDir, "builds", spec.binaryFile()))
+		if err != nil || string(built) != spec.Commit {
+			t.Errorf("the binary of build %d holds %q (%v), want the build of %s", i, built, err, spec.Commit)
+		}
+		if results[i].Drive != spec.Drive || results[i].Commit == nil || *results[i].Commit != spec.Commit || results[i].BinarySHA256 == nil {
+			t.Errorf("the record of build %d is %+v, want drive %q at %s", i, results[i], spec.Drive, spec.Commit)
+		}
+	}
+}

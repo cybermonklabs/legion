@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,11 +18,11 @@ import (
 	"time"
 )
 
-var SteppedSchedulePoints = []int{1, 2, 4, 6, 8, 10}
-
 func prepareDebugHeapBytes(raw []byte) []byte {
 	return raw
 }
+
+const debugHeapPath = "/debug/pprof/heap?debug=1"
 
 type StepServer struct {
 	Name      string
@@ -63,6 +64,16 @@ type AdvisorySubscriberRead struct {
 	Read          TimedRead `json:"read"`
 }
 
+// AccountRaftRead is one account's /raftz read of a step: how many Raft groups the server listed for
+// it, and how many replicated streams and consumers of the account that server's /jsz pages named
+// just before, each of which has a group.
+type AccountRaftRead struct {
+	Account    string    `json:"account"`
+	Groups     *int      `json:"groups"`
+	Replicated int       `json:"replicated"`
+	Read       TimedRead `json:"read"`
+}
+
 type StepServerReads struct {
 	Server              string                   `json:"server"`
 	HeapProfile         TimedRead                `json:"heap_profile"`
@@ -70,6 +81,7 @@ type StepServerReads struct {
 	Varz                TimedRead                `json:"varz"`
 	JSZPages            []TimedRead              `json:"jsz_pages"`
 	Raftz               TimedRead                `json:"raftz"`
+	RaftzAccounts       []AccountRaftRead        `json:"raftz_accounts"`
 	MemoryCurrent       TimedRead                `json:"memory_current"`
 	MemoryStat          TimedRead                `json:"memory_stat"`
 	MemoryCurrentBytes  *uint64                  `json:"memory_current_bytes"`
@@ -178,6 +190,9 @@ func (c *StepCollector) read(ctx context.Context, server StepServer, path string
 	}
 	if err == nil {
 		r.raw, err = c.fetch(ctx, server, path)
+		if err == nil && path == debugHeapPath {
+			r.raw = prepareDebugHeapBytes(r.raw)
+		}
 		if err == nil && len(bytes.TrimSpace(r.raw)) == 0 {
 			err = errors.New("required read is empty")
 		}
@@ -221,8 +236,8 @@ func (c *StepCollector) storeReads(ctx context.Context, servers []StepServerRead
 func (c *StepCollector) collectServer(ctx context.Context, server StepServer) StepServerReads {
 	r := StepServerReads{Server: server.Name, JSZPages: []TimedRead{}}
 	r.HeapProfile = c.read(ctx, server, "/debug/pprof/heap", func(raw []byte) error { _, err := ParseHeapProfile(raw); return err })
-	r.HeapDebug1 = c.read(ctx, server, "/debug/pprof/heap?debug=1", func(raw []byte) error {
-		stats, err := ParseHeapDebug1MemStats(prepareDebugHeapBytes(raw))
+	r.HeapDebug1 = c.read(ctx, server, debugHeapPath, func(raw []byte) error {
+		stats, err := ParseHeapDebug1MemStats(raw)
 		if err != nil {
 			return err
 		}
@@ -273,6 +288,24 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 		}))
 	}
 	r.Raftz = c.read(ctx, server, "/raftz", func(raw []byte) (err error) { r.RaftzSnapshot, err = ParseRaftz(raw); return err })
+	r.RaftzAccounts = []AccountRaftRead{}
+	for _, account := range replicatedAccounts(pages) {
+		account.Read = c.read(ctx, server, "/raftz?acc="+url.QueryEscape(account.Account), func(raw []byte) error {
+			snapshot, err := ParseRaftz(raw)
+			if err != nil {
+				return err
+			}
+			listed := 0
+			for _, group := range snapshot.Groups {
+				if group.Account == account.Account {
+					listed++
+				}
+			}
+			account.Groups = &listed
+			return nil
+		})
+		r.RaftzAccounts = append(r.RaftzAccounts, account)
+	}
 	r.MemoryCurrent = c.read(ctx, server, "memory.current", func(raw []byte) error {
 		value, err := ParseMemoryCurrent(raw)
 		if err == nil {
@@ -338,10 +371,36 @@ func stepReads(server *StepServerReads) []*TimedRead {
 	for i := range server.JSZPages {
 		reads = append(reads, &server.JSZPages[i])
 	}
+	for i := range server.RaftzAccounts {
+		reads = append(reads, &server.RaftzAccounts[i].Read)
+	}
 	for i := range server.AdvisorySubscribers {
 		reads = append(reads, &server.AdvisorySubscribers[i].Read)
 	}
 	return reads
+}
+
+func replicatedAccounts(pages []JszPage) []AccountRaftRead {
+	var accounts []AccountRaftRead
+	replicated := func(cluster *JszClusterInfo) int {
+		if cluster == nil || len(cluster.Replicas) == 0 {
+			return 0
+		}
+		return 1
+	}
+	for _, page := range pages {
+		for _, detail := range page.AccountDetails {
+			account := AccountRaftRead{Account: cmp.Or(detail.Name, detail.ID)}
+			for _, stream := range detail.Streams {
+				account.Replicated += replicated(stream.Cluster)
+				for _, consumer := range stream.Consumers {
+					account.Replicated += replicated(consumer.Cluster)
+				}
+			}
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts
 }
 
 func lateReads(servers []StepServerReads, earliest time.Time) string {
@@ -441,18 +500,24 @@ type ConsumerReadRecord struct {
 	Requests   []ConsumerReadRequest `json:"requests,omitempty"`
 }
 
-// ConsumerReadRequest is one request of a consumer sample, including its unanswered sends.
+// ConsumerReadRequest is one request of a consumer sample, including its unanswered sends. Stream is
+// the stream it reads, empty for the names of them all.
 // AnsweredAt is null when no send answered within the sample's bound; otherwise it is the first
 // answer's, the one the sample uses (send used). SendRecords holds each send in the order they
 // began; object names where each answer is stored.
 type ConsumerReadRequest struct {
 	Name        string             `json:"name"`
+	Stream      string             `json:"stream,omitempty"`
 	StartedAt   time.Time          `json:"started_at"`
 	Sends       int                `json:"sends"`
 	AnsweredAt  *time.Time         `json:"answered_at"`
 	SendRecords []ConsumerReadSend `json:"send_records"`
 	object      string
 	used        int
+}
+
+func (r ConsumerReadRequest) of() string {
+	return strings.TrimSpace(r.Stream + " " + r.Name)
 }
 
 // ConsumerReadSend is one send of a consumer sample's request: when it began, when its answer
@@ -464,30 +529,6 @@ type ConsumerReadSend struct {
 	Raw        *ObjectRef `json:"raw"`
 	Error      string     `json:"error,omitempty"`
 	reply      []byte
-}
-
-func CollectConsumerReads(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Duration) error, read func(context.Context) (any, error), emit func(ConsumerReadRecord) error) error {
-	if now == nil || sleep == nil || read == nil || emit == nil {
-		return errors.New("consumer reads need a clock, reader and writer")
-	}
-	next := now()
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		values, err := read(ctx)
-		r := ConsumerReadRecord{At: now(), Values: values}
-		if err != nil {
-			r.Error = err.Error()
-		}
-		if err := emit(r); err != nil {
-			return err
-		}
-		next = next.Add(10 * time.Second)
-		if err := sleep(ctx, max(0, next.Sub(now()))); err != nil {
-			return err
-		}
-	}
 }
 
 // KVWriteRate rejects counter resets instead of reporting a negative rate.

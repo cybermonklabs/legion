@@ -159,10 +159,29 @@ func TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas(t *testin
 	}
 	defer func() { _ = readers.Close(rig.ctx) }()
 	wake := rig.stored(t, "notifications.legion.wake")
-	for id := range schedule.resolved.serviceFilters {
-		if err := readers.Fetch(rig.ctx, id); err != nil {
-			t.Fatalf("fetch reader %d: %v", id, err)
+	profile := schedule.resolved.profile
+	schedule.Messages = []ProfileMessage{{Family: "legion", Recipients: []ProfileRecipients{{Kind: RecipientServiceDurable,
+		IDs: slices.Sorted(maps.Keys(schedule.resolved.serviceFilters))}}}}
+	schedule.resolved.messages = []resolvedPublication{{path: publicationObserved, cause: publicationCause{kind: causePeriodic}}}
+	var fetches, own []string
+	for _, action := range loadActions(&EventContext{}, schedule, ScheduleRunOptions{Fetch: readers.Fetch, profileReads: readers.reads}) {
+		if !strings.HasPrefix(action.kind, fetchKind("")) {
+			continue
 		}
+		fetches = append(fetches, action.kind)
+		if err := action.run(rig.ctx); err != nil {
+			t.Fatalf("%s: %v", action.kind, err)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(profile.serviceReaders)) {
+		if reader := profile.serviceReaders[id]; reader.replica > 0 || !profile.serviceRoles[reader.role].real {
+			own = append(own, fetchKind(serviceDurableName(id)))
+		} else if err := readers.Fetch(rig.ctx, id); err == nil {
+			t.Errorf("a fetch of %s, which its program reads, ended as if it was made", profile.serviceRoles[reader.role].name)
+		}
+	}
+	if !slices.Equal(fetches, own) || len(own) == len(profile.serviceReaders) {
+		t.Errorf("the load plans the fetches %v, want those of the harness's own readers alone, %v", fetches, own)
 	}
 	if err := readers.Drain(rig.ctx); err != nil {
 		t.Fatal(err)
@@ -252,8 +271,14 @@ func TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase(t *testing.T)
 	if err := first.Drain(rig.ctx); err != nil {
 		t.Fatal(err)
 	}
+	if got := len(rig.work.fetchTimes); got != 6 {
+		t.Errorf("the drain of 257 messages from each of 2 readers has %d fetch times, want one for each of its 6 pull requests", got)
+	}
 	if err := first.Drain(rig.ctx); err != nil {
 		t.Fatalf("second drain: %v", err)
+	}
+	if got := len(rig.work.fetchTimes); got != 6 {
+		t.Errorf("a drain with nothing to pull brought the fetch times to %d, want still 6", got)
 	}
 	var retired []string
 	for _, lifetime := range rig.work.ledger.ServiceConsumerInventory(time.Time{}, time.Now().UTC()) {
@@ -520,6 +545,9 @@ func TestProfileServicesAbsentRealDurablesOnBeforeCountersBuilds(t *testing.T) {
 		}
 		rig.stored(t, "notifications.github.acme.repo.ci.repair")
 		for id := range schedule.resolved.serviceFilters {
+			if !readers.reads(id) {
+				continue
+			}
 			if err := readers.Fetch(rig.ctx, id); err != nil {
 				t.Fatalf("fetch reader %d: %v", id, err)
 			}
@@ -564,6 +592,9 @@ func TestProfileServicesAbsentRealDurablesOnBeforeCountersBuilds(t *testing.T) {
 		}
 		repair := rig.stored(t, "notifications.github.acme.repo.ci.repair")
 		for id := range schedule.resolved.serviceFilters {
+			if !readers.reads(id) {
+				continue
+			}
 			if err := readers.Fetch(rig.ctx, id); err != nil {
 				t.Fatalf("fetch reader %d: %v", id, err)
 			}

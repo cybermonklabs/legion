@@ -3,6 +3,7 @@ package envoyload
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
@@ -354,8 +356,12 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 		t.Errorf("original on another role holder's subject eligible = %+v, want only role/%s", got, holder)
 	}
 	var missing []LostDelivery
-	gotMissing := (DeliveryAccounting{OnLost: func(d LostDelivery) { missing = append(missing, d) }}).
-		CountStorageToReceipt(original, ledger, nil, nil)
+	gotMissing := (DeliveryAccounting{Each: func(outcome DeliveryOutcome, d LostDelivery) {
+		if outcome == DeliveryLost {
+			missing = append(missing, d)
+		}
+	}}).
+		CountStorageToReceipt(original, ledger, nil)
 	wantMissing := []LostDelivery{{SessionID: holder, StreamSeq: 19043, Subject: contracts.LegacyAgentSubject(other), StoredAt: original[0].StoredAt}}
 	if gotMissing.Stored != 1 || gotMissing.Eligible != 1 || gotMissing.Lost != 1 || !slices.Equal(missing, wantMissing) {
 		t.Errorf("original without any copy = %+v, lost = %+v; want its obligation at 19043 lost to %s", gotMissing, missing, holder)
@@ -381,7 +387,7 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 	keptAt := original[0].StoredAt.UnixMilli()
 	since := strconv.FormatInt(keptAt, 10)
 	publish(bus.KeptRoleSubject(role), kept, nats.Header{nats.MsgIdHdr: {copyMsgID}, bus.KeptSinceHeader: {since}}, 19044)
-	if got := (DeliveryAccounting{}).CountStorageToReceipt(tracker.Stored(), ledger, nil, nil); got.Stored != 2 || got.Eligible != 1 || got.Delivered != 0 || got.Lost != 1 {
+	if got := (DeliveryAccounting{}).CountStorageToReceipt(tracker.Stored(), ledger, nil); got.Stored != 2 || got.Eligible != 1 || got.Delivered != 0 || got.Lost != 1 {
 		t.Errorf("kept storage without a holder receipt = %+v, want Stored=2 Eligible=1 Delivered=0 Lost=1", got)
 	}
 	unrelated := kept
@@ -400,7 +406,7 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 		name       string
 		stored     []StoredMessage
 		frames     []FrameTranscript
-		absent     map[string]bool
+		away       map[string]time.Time
 		want       StorageToReceiptSummary
 		wantLost   []uint64
 		latencyMin time.Duration
@@ -436,18 +442,21 @@ func TestObservedUndecodableRoleFrameIsTrackedAsRoleNotSession(t *testing.T) {
 		},
 		{
 			name: "an intentionally absent holder keeps the original obligation", stored: stored[:1],
-			absent: map[string]bool{holder: true},
-			want:   StorageToReceiptSummary{Stored: 1, Eligible: 1, Absent: 1},
+			away: map[string]time.Time{holder: stored[0].StoredAt},
+			want: StorageToReceiptSummary{Stored: 1, Eligible: 1, Absent: 1},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var lost []uint64
-			got := (DeliveryAccounting{OnLost: func(d LostDelivery) {
+			got := (DeliveryAccounting{Away: row.away, Each: func(outcome DeliveryOutcome, d LostDelivery) {
+				if outcome != DeliveryLost {
+					return
+				}
 				if d.SessionID != holder {
 					t.Errorf("lost recipient = %s, want %s", d.SessionID, holder)
 				}
 				lost = append(lost, d.StreamSeq)
-			}}).CountStorageToReceipt(row.stored, ledger, row.frames, row.absent)
+			}}).CountStorageToReceipt(row.stored, ledger, row.frames)
 			latency := got.StorageToReceipt
 			got.StorageToReceipt = LatencySummary{}
 			if got != row.want || !slices.Equal(lost, row.wantLost) {
@@ -487,4 +496,60 @@ func flattenOffered(m OfferedMeasures) map[string]float64 {
 		}
 	}
 	return flat
+}
+
+func TestARoleMessageWhoseRoleMovesIsCountedOnceByWhoReceivesIt(t *testing.T) {
+	t.Parallel()
+	const role, first, next, last, key = "load-role-0", "ses_first", "ses_next", "ses_last", "publish.1"
+	start := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	message := func(dedupe string) listenerwire.Envelope {
+		return listenerwire.Envelope{EventID: "e1", Topic: contracts.RoleTopicPrefix + role, DedupeKey: dedupe, SourceSession: "sender"}
+	}
+	stored := func(seq uint64, subject string) StoredMessage {
+		return StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: at(int(seq)), EventID: "e1", RecipientKind: RecipientRole, SenderSession: "sender"}
+	}
+	type store struct {
+		m      StoredMessage
+		dedupe string
+		msgID  string
+	}
+	copyID := func(dedupe string, frame int) string {
+		return fmt.Sprintf("%s:%s:frame:%d", dedupe, bus.KeptRoleSubject(role), frame)
+	}
+	original := store{stored(10, contracts.LegacyAgentSubject(first)), contracts.RoleForwardDedupePrefix + key, ""}
+	copied := store{stored(11, bus.KeptRoleSubject(role)), "agent.takeover.a", copyID(key, 10)}
+	forward := store{stored(12, contracts.LegacyAgentSubject(next)), contracts.RoleForwardDedupePrefix + "agent.takeover.a", ""}
+	copiedAgain := store{stored(13, bus.KeptRoleSubject(role)), "agent.takeover.b", copyID("agent.takeover.a", 12)}
+	forwardAgain := store{stored(14, contracts.LegacyAgentSubject(last)), contracts.RoleForwardDedupePrefix + "agent.takeover.b", ""}
+	for _, row := range []struct {
+		name   string
+		stores []store
+		frames []FrameTranscript
+		want   StorageToReceiptSummary
+	}{
+		{"the first holder receives it", []store{original}, []FrameTranscript{{SessionID: first, StreamSeq: 10, ReceivedAt: at(11)}}, StorageToReceiptSummary{Eligible: 1, Delivered: 1}},
+		{"no forward follows its kept copy", []store{original, copied}, nil, StorageToReceiptSummary{Eligible: 1, Lost: 1}},
+		{"the next holder receives its forward", []store{original, copied, forward}, []FrameTranscript{{SessionID: next, StreamSeq: 12, ReceivedAt: at(13)}}, StorageToReceiptSummary{Eligible: 2, Delivered: 2}},
+		{"nobody receives its forward", []store{original, copied, forward}, nil, StorageToReceiptSummary{Eligible: 2, Lost: 2}},
+		{"the role moves twice before anybody receives it", []store{original, copied, forward, copiedAgain, forwardAgain}, []FrameTranscript{{SessionID: last, StreamSeq: 14, ReceivedAt: at(15)}}, StorageToReceiptSummary{Eligible: 3, Delivered: 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ledger, tracker := NewRecipientLedger(), NewOfferedTracker()
+			for i, id := range []string{first, next, last} {
+				ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true})
+				ledger.PutRole(RoleRecord{Role: role, HolderSessionID: id, AskedAt: at([]int{0, 11, 13}[i]), Since: at([]int{0, 30, 40}[i]), KeptCopy: true})
+			}
+			for _, s := range row.stores {
+				envelope := message(s.dedupe)
+				tracker.recordStored(s.m, &envelope, s.msgID)
+			}
+			got := (DeliveryAccounting{}).CountStorageToReceipt(tracker.Stored(), ledger, row.frames)
+			got.StorageToReceipt, row.want.Stored = LatencySummary{}, len(row.stores)
+			if got != row.want {
+				t.Errorf("the counts are %+v, want %+v", got, row.want)
+			}
+		})
+	}
 }

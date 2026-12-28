@@ -3,6 +3,7 @@ package envoyload
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -83,10 +85,12 @@ type workloadTestRig struct {
 	countAtSend                bool
 	sessionHosts               map[string]string
 	relayed                    map[string]int64
-	replyInboxes               map[string]string
+	unheard                    map[string][]*nats.Msg
 	roleSets                   []workloadTestRoleSet
 	discard                    func(string, *nats.RawStreamMsg) error
 	rolePublishes              []workloadTestRolePublish
+	lostRows                   func(host, session string) bool
+	refuseRows                 bool
 }
 
 type workloadTestRoleSet struct {
@@ -183,8 +187,15 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.sessionHosts[body.SessionID] = req.Host
 			r.subscribes = append(r.subscribes, workloadTestSubscribe{session: body.SessionID, instance: body.ClientInstanceID, at: time.Now()})
-			taken := len(r.subscribes) - 1
+			taken, unheard := len(r.subscribes)-1, r.unheard[body.SessionID]
+			delete(r.unheard, body.SessionID)
 			r.mu.Unlock()
+			for _, frame := range unheard {
+				if err := r.conn.PublishMsg(frame); err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+			}
 			if _, err := r.kv.Put(body.SessionID, workloadRaw(body)); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -216,6 +227,27 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.unsubscribes = append(r.unsubscribes, workloadTestUnsubscribe{session: body.SessionID, topics: body.Topics, instance: body.ClientInstanceID})
 			r.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(listenerwire.UnsubscribeResponse{Removed: append([]string{}, body.Topics...)})
+		case "/v1/interests/":
+			if r.refuseRows {
+				http.Error(w, `{"error":"the list is being read again"}`, http.StatusServiceUnavailable)
+				return
+			}
+			rows := []listenerwire.InterestRow{}
+			r.mu.Lock()
+			for id, registration := range r.registrations {
+				if r.lostRows != nil && r.lostRows(req.Host, id) {
+					continue
+				}
+				topics := slices.Clone(registration.Topics)
+				for role, holder := range r.roles {
+					if holder == id {
+						topics = append(topics, contracts.RoleTopicPrefix+role)
+					}
+				}
+				rows = append(rows, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: topics}, LastSeen: time.Now().UnixMilli()})
+			}
+			r.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(rows)
 		case "/v1/roles/set":
 			var body listenerwire.RoleSetRequest
 			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -242,7 +274,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				return
 			}
 			subject := "notifications.agent." + body.TargetSession
-			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, r.replyInboxes[req.Host], []string{body.TargetSession}); err != nil {
+			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, []string{body.TargetSession}); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -281,7 +313,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				}
 			}
 			r.mu.Unlock()
-			if err := r.deliver(subject, body.Topic, role, body.SourceSession, body.Message, r.replyInboxes[req.Host], recipients); err != nil {
+			if err := r.deliver(subject, body.Topic, role, body.SourceSession, body.Message, recipients); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -429,9 +461,9 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox string, recipients []string) error {
+func (r *workloadTestRig) deliver(subject, original, role, sender, text string, recipients []string) error {
 	if r.loadBefore && strings.HasPrefix(text, "load event ") {
-		if err := r.deliver(subject, original, role, "", "Load workload", inbox, recipients); err != nil {
+		if err := r.deliver(subject, original, role, "", "Load workload", recipients); err != nil {
 			return err
 		}
 	}
@@ -460,15 +492,20 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox s
 		}
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
-		if inbox != "" {
-			message.Reply = bus.SessionReplySubject(inbox, recipient)
-		}
 		message.Data = workloadRaw(envelope)
 		message.Header.Set(listenerclient.HeaderSubject, original)
 		message.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(ack.Sequence, 10))
 		message.Header.Set(listenerclient.HeaderStreamID, "load-test-stream")
 		message.Header.Set(listenerclient.HeaderStoredAt, stored.Time.Format(time.RFC3339Nano))
 		message.Header.Set(listenerclient.HeaderDelivered, "1")
+		sent := time.Now()
+		if _, err := r.conn.Subscribe(message.Reply, func(answer *nats.Msg) {
+			if answer.Header.Get("Status") == "503" {
+				r.keepUnheard(recipient, message, sent)
+			}
+		}); err != nil {
+			return err
+		}
 		if err := r.conn.PublishMsg(message); err != nil {
 			return err
 		}
@@ -481,6 +518,21 @@ func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox s
 		r.mu.Unlock()
 	}
 	return r.conn.Flush()
+}
+
+func (r *workloadTestRig) keepUnheard(recipient string, frame *nats.Msg, sent time.Time) {
+	r.mu.Lock()
+	registered := slices.ContainsFunc(r.subscribes, func(s workloadTestSubscribe) bool { return s.session == recipient && s.at.After(sent) })
+	if !registered {
+		if r.unheard == nil {
+			r.unheard = map[string][]*nats.Msg{}
+		}
+		r.unheard[recipient] = append(r.unheard[recipient], frame)
+	}
+	r.mu.Unlock()
+	if registered {
+		_ = r.conn.PublishMsg(frame)
+	}
 }
 
 type workloadTestNodes struct {
@@ -497,13 +549,24 @@ func (n *workloadTestNodes) RestartServer(context.Context, string) error {
 	n.started.Store(true)
 	return nil
 }
-func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) error {
+func (n *workloadTestNodes) WaitServer(context.Context, string) error { return nil }
+func (n *workloadTestNodes) ServerID(context.Context, string) (string, error) {
+	switch {
+	case !n.killed.Load():
+		return "first process", nil
+	case !n.started.Load():
+		return "", syscall.ECONNREFUSED
+	}
+	return "second process", nil
+}
+func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) (StreamAcceptance, error) {
 	js, err := n.conn.JetStream()
 	if err != nil {
-		return err
+		return StreamAcceptance{}, err
 	}
+	sent := time.Now()
 	_, err = js.Publish("notifications.load.recovery", []byte(`{}`), nats.Context(ctx))
-	return err
+	return StreamAcceptance{SentAt: sent, AcceptedAt: time.Now()}, err
 }
 
 func workloadTestPorts(t *testing.T) []int {
@@ -642,14 +705,9 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}
 				},
 				ReloadAuth: func(context.Context, AuthClusterSpec) error { return server.Reload() },
-				Schedule: func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-					resolved.construction = nil
-					generated, err := planRampedSchedule(resolved, seed, 0, duration)
-					if err != nil {
-						return Schedule{}, err
-					}
-					if len(generated.Sessions) != 3 || len(generated.Roles) != 1 {
-						return Schedule{}, errors.New("the effective axes did not reach schedule planning")
+				Schedule: func(resolved ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+					if live, held := peakNear(resolved.Axes.LiveSessions.Value), peakNear(resolved.Axes.RolesHeld.Value); live != 3 || held != 1 {
+						return Schedule{}, fmt.Errorf("the schedule is asked for %d sessions and %d roles, want the effective axes' 3 and 1", live, held)
 					}
 					return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second,
 						Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, RegistrationInterval: time.Hour}, {ID: 2, Topics: 1, RegistrationInterval: time.Hour}},
@@ -724,6 +782,27 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			if missing := summary.Missing(); len(missing) != 0 {
 				t.Fatalf("missing R3 fields: %v", missing)
 			}
+			var phases []struct {
+				RampEndAt time.Time `json:"ramp_end_at"`
+				EndedAt   time.Time `json:"ended_at"`
+				Offered   struct {
+					RoleSendsPerS float64 `json:"role_sends_per_s"`
+				} `json:"offered"`
+				RequestAnswers ObservationParts `json:"request_answers"`
+			}
+			if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the record's phases do not read as one: %v (%s)", err, end.LoadSections.Phases)
+			}
+			sends := 0
+			for _, line := range timingTestLines(t, store, phases[0].RequestAnswers.Parts) {
+				var answer workloadAnswer
+				if json.Unmarshal(line.Value, &answer) == nil && answer.Kind == "send_role" && !answer.StartedAt.Before(phases[0].RampEndAt) && answer.StartedAt.Before(phases[0].EndedAt) {
+					sends++
+				}
+			}
+			if got := phases[0].Offered.RoleSendsPerS * phases[0].EndedAt.Sub(phases[0].RampEndAt).Seconds(); sends == 0 || math.Abs(got-float64(sends)) > 1e-6 {
+				t.Errorf("the window's rows hold %d role sends, its schedule's and its events', and %g are counted as offered", sends, got)
+			}
 			if len(end.Finalizers) != 1 || end.Finalizers[0].Verdict != VerdictPass {
 				t.Fatalf("observer finalization: %+v", end.Finalizers)
 			}
@@ -736,6 +815,69 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every event that a real listener serves shows its effect there, and so does a lost publish
+// answer: each record is made, which its maker allows only once it has seen the effect. The slow
+// recipients wait longer than the listener does before it sends a frame again.
+func TestTheEventsShowTheirEffectsOnRealListeners(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Minute)
+	defer cancel()
+	one := map[string]any{"sessions": 1}
+	events := []ScheduledEvent{
+		{Name: "register", Params: map[string]any{"sessions": 5}},
+		{Name: "reconnect", Params: one},
+		{Name: "new_delivery_epoch", Params: one},
+		{Name: "slow_recipients", Params: map[string]any{"share": 0.2}},
+		{Name: "absent_recipients", Params: map[string]any{"share": 0.1}},
+		{Name: "revoke_credential", Params: one},
+		{Name: "rolling_restart", Params: map[string]any{"machine_id": "machine-0", "new_instance_id": "listener-0-b", "messages_after_move": 2}},
+		{Name: "clean_stop", Params: one},
+		{Name: "kill_delivering_replica", Params: map[string]any{"machine_id": "machine-1", "messages_after_move": 2}},
+	}
+	for i := range events {
+		events[i].Phase, events[i].At = "steady", time.Duration(100+50*i)*time.Millisecond
+	}
+	run := newWorkloadTestRun(ctx, t, events)
+	run.effective.Settle, run.options.ReadyTimeout, run.options.SlowInterval = 30*time.Second, time.Minute, 3500*time.Millisecond
+	run.effective.Phases[0].Fault = &ScheduledEvent{Name: "lost_publish_answer", Phase: "steady"}
+	driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+	host, ports, err := testport.LoopbackPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := &run.effective.Run.Programs[0]
+	restarted.Generations = append(restarted.Generations, RunGeneration{InstanceID: "listener-0-b", Address: net.JoinHostPort(host, strconv.Itoa(ports[0])),
+		InboxPrefix: "_INBOX.listener-0-b", NATSUser: "listener-listener-0-b"})
+	end := run.run(ctx, t, "events-on-real-listeners")
+
+	type record struct {
+		Outcome      string          `json:"outcome"`
+		Error        *string         `json:"error"`
+		Sessions     json.RawMessage `json:"sessions"`
+		ReceiptWaits LatencySummary  `json:"receipt_waits"`
+		Agree        bool            `json:"agree"`
+	}
+	var made, faults map[string][]record
+	if err := errors.Join(json.Unmarshal(end.LoadSections.Events, &made), json.Unmarshal(end.LoadSections.Faults, &faults)); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if records := made[event.Name]; len(records) != 1 || records[0].Outcome != "made" {
+			t.Errorf("%s is recorded as %s, want it made once", event.Name, workloadRaw(records))
+		}
+	}
+	if lost := faults["lost_publish_answer"]; len(lost) != 1 || lost[0].Outcome != "made" || !lost[0].Agree {
+		t.Errorf("lost_publish_answer is recorded as %s, want it made with its three sides in agreement", workloadRaw(lost))
+	}
+	if slow := made["slow_recipients"]; len(slow) == 1 && (slow[0].ReceiptWaits.Count != 4 || slow[0].ReceiptWaits.P50MS == nil || *slow[0].ReceiptWaits.P50MS < 3450) {
+		t.Errorf("the slow sessions' messages waited %s, want 4 waits of 3.5 seconds or more", workloadRaw(slow[0].ReceiptWaits))
+	}
+	if end.Status != StatusComplete || len(end.Failures) != 0 || t.Failed() {
+		t.Fatalf("status %s, failures %s%s", end.Status, workloadRaw(end.Failures), storedProgramOutput(run.store, "listener-"))
+	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
 type workloadFaultRecord struct {
@@ -1037,7 +1179,7 @@ func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []stri
 	phase.Fault = &ScheduledEvent{Name: "count_at_send", Phase: phase.Name, Params: map[string]any{"absent_share": 0.5}}
 	phase.Profiles[0].Axes.LiveSessions.Value = 4
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-		s := Schedule{Seed: seed, Duration: time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+		s := Schedule{Seed: seed, Duration: 2 * time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
 		for id := range 4 {
 			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
 		}
@@ -1054,12 +1196,12 @@ func countAtSendRun(ctx context.Context, t *testing.T, runID string, tags []stri
 
 // count_at_send on the normal run path: the step checks the listeners' tagged build and plants the
 // fault through the workload's own fault context, reads each listener's raw /metrics before the
-// clock and again before the comparison cut, and compares each
-// listener's delivered delta with its sessions' distinct receipts. The stored record is made: its
+// clock, at the start of the measured window and before the comparison cut, and compares each
+// listener's delivered delta between the last two with its sessions' distinct receipts. The stored record is made: its
 // excess is the delivered delta less the distinct receipts, above 0; the delta is every frame the
 // stubs relayed, the receipts the window's delivered count and the excess its absent count; and
-// its four snapshots, each listener's read before and after, are objects of the run's store with
-// their digests. results.json keeps the schema.
+// its six snapshots, each listener's three reads, are objects of the run's store with their
+// digests. results.json keeps the schema.
 func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1080,12 +1222,16 @@ func TestCountAtSendIsPlantedOnTheNormalRunPath(t *testing.T) {
 	if counts := phase.Counts; counts.Absent == 0 || record.Excess != int64(counts.Absent) || record.DistinctReceipts != int64(counts.Delivered) {
 		t.Errorf("excess %d and %d distinct receipts, want the window's %d absent and %d delivered deliveries", record.Excess, record.DistinctReceipts, counts.Absent, counts.Delivered)
 	}
-	var before, after []ListenerMetricsRead
+	var before, start, after []ListenerMetricsRead
 	faultEvidenceOf(t, record.Evidence, "metrics_before", &before)
+	faultEvidenceOf(t, record.Evidence, "metrics_start", &start)
 	faultEvidenceOf(t, record.Evidence, "metrics_after", &after)
-	reads := slices.Concat(before, after)
-	if len(record.Snapshots) != 4 || len(reads) != 4 {
-		t.Fatalf("the record holds the snapshots %+v and the reads %+v, want each listener's read before and after the window", record.Snapshots, reads)
+	reads := slices.Concat(before, start, after)
+	if len(record.Snapshots) != 6 || len(reads) != 6 {
+		t.Fatalf("the record holds the snapshots %+v and the reads %+v, want each listener's read before the clock and at both ends of the window", record.Snapshots, reads)
+	}
+	if from := record.Boundaries.MeasuredFrom; from == nil || start[0].AskedAt.Before(*from) {
+		t.Errorf("the window's first read was asked for at %v, before the measured window began at %v", start[0].AskedAt, from)
 	}
 	for i, read := range reads {
 		snapshot := record.Snapshots[i]
@@ -1210,6 +1356,9 @@ type workloadTestRun struct {
 	server     *natsserver.Server
 	meta       *RunMeta
 	deadlineAt time.Time
+	bound      time.Duration
+	listener   listenertest.Build
+	built      func(*loadWorkload)
 }
 
 const workloadTestJetStreamWait = 5 * time.Second
@@ -1223,7 +1372,8 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 		t.Fatal(err)
 	}
 	version := pf.Versions[0].Name
-	axes := map[string]float64{"live_sessions": 3.0 / 2169, "roles_held": 1.0 / 2008}
+	const lessThanOneStore = 1e-6
+	axes := map[string]float64{"live_sessions": 3.0 / 2169, "roles_held": 1.0 / 2008, "stored_per_s_by_family": lessThanOneStore}
 	profile, err := ResolveProfile(pf, version, "1", axes)
 	if err != nil {
 		t.Fatal(err)
@@ -1339,14 +1489,14 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 	if r.meta != nil {
 		rec.Run = *r.meta
 	}
-	if !r.deadlineAt.IsZero() {
-		rec.DeadlineAt = r.deadlineAt
-	}
-	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
+	attempt := &runAttempt{eff: r.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: cmp.Or(r.bound, 3*time.Second),
 		fetch: r.options.Fetch, build: r.options.Build, workload: func(ctx context.Context, oc *ObserverContext) (LoadWorkload, error) {
 			work, err := buildLoadWorkload(ctx, oc)
 			if err == nil {
 				r.work = work.(*loadWorkload)
+				if r.built != nil {
+					r.built(r.work)
+				}
 			}
 			return work, err
 		}}
@@ -1428,12 +1578,19 @@ func TestTheWorkloadSendsNoRequestOnAConnectionAListenerMayBeClosing(t *testing.
 		server := &http.Server{IdleTimeout: 60 * time.Second, Handler: http.NotFoundHandler()}
 		served := make(chan error, 1)
 		go func() { served <- server.Serve(listener) }()
-		transport := pooledTransport()
+		built, err := buildLoadWorkload(t.Context(), &ObserverContext{Run: &EffectiveRun{}, WorkDir: t.TempDir(),
+			Recorder: testRecorder(newMemoryStore(), "load-idle-connection", "pod-1", time.Now().UTC(), ExecutorLoad)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := built.(*loadWorkload)
+		transport := work.opts.HTTP.Transport.(workloadTransport).base.(*http.Transport).Clone()
 		transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
 			client, conn := net.Pipe()
 			listener.conns <- conn
 			return client, nil
 		}
+		work.opts.HTTP.Transport = workloadTransport{base: transport, work: work}
 		for _, send := range []struct {
 			idle   time.Duration
 			reused bool
@@ -1445,7 +1602,7 @@ func TestTheWorkloadSendsNoRequestOnAConnectionAListenerMayBeClosing(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			answer, err := (&http.Client{Transport: transport}).Do(request)
+			answer, err := work.opts.HTTP.Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1476,6 +1633,15 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
 	reads, _, connections := driverTestAudit(run)
+	var jetStream []*natsserver.JSInfo
+	reads.server("nats-0").onVarz = func(*auditFakeServer) {
+		info, err := run.server.Jsz(&natsserver.JSzOptions{})
+		if err != nil {
+			t.Error(err)
+			info = &natsserver.JSInfo{}
+		}
+		jetStream = append(jetStream, info)
+	}
 	end := run.run(ctx, t, "load-audit")
 	if end.Status != StatusComplete || !end.LoadOffered {
 		t.Fatalf("end: status=%s offered=%t failures=%+v", end.Status, end.LoadOffered, end.Failures)
@@ -1490,6 +1656,10 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	start := noteIndex(notes, 0, "program start")
 	if quiet < 0 || start < quiet {
 		t.Fatalf("the quiet point's /varz read does not come before the first program starts: %v", notes)
+	}
+	if first, last := jetStream[0], jetStream[len(jetStream)-1]; first.Streams == 0 || first.Consumers != 0 || last.Consumers == 0 {
+		t.Errorf("nats-0 holds %d streams and %d consumers at the first /varz read and %d consumers at the last, want the harness's streams made and its own consumer started only after the quiet point",
+			first.Streams, first.Consumers, last.Consumers)
 	}
 	last := start
 	for i := start; i >= 0; i = noteIndex(notes, i+1, "program start") {
@@ -1512,6 +1682,9 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	}
 	if len(audit.QuietPoint) != 1 || audit.QuietPoint[0].Server != "nats-0" {
 		t.Errorf("the quiet point is %+v", audit.QuietPoint)
+	}
+	if at := audit.StreamConsumerStartedAt; at == nil || len(audit.QuietPoint) == 1 && at.Before(audit.QuietPoint[0].Now) {
+		t.Errorf("the harness's own consumer started at %v, want after the quiet point %+v", at, audit.QuietPoint)
 	}
 	if len(audit.Steps) != 1 || audit.Steps[0].Phase != "steady" || audit.Steps[0].Index != 0 {
 		t.Errorf("the audit's steps are %+v, want steady/0", audit.Steps)
@@ -2158,9 +2331,12 @@ func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
 		defer cancel()
 		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "two_failed_requests", Phase: "steady", At: 300 * time.Millisecond}})
 		var calls atomic.Int64
-		run.options.DriveHooks = &DriveHooks{Build: "options-build", TwoFailedRequests: func(context.Context) ([]DriveAnswer, error) {
+		run.options.DriveHooks = &DriveHooks{Build: "options-build", TwoFailedRequests: func(ctx context.Context) (FailedRequestReads, error) {
 			calls.Add(1)
-			return []DriveAnswer{{Request: "key_read", Error: "refused"}, {Request: "consumer_create", Unanswered: true}}, nil
+			if deadline, shown := ctx.Deadline(); shown {
+				t.Errorf("the run's own context shows its requests the deadline %s, which nats.go takes for their limit", deadline)
+			}
+			return FailedRequestReads{Requests: failedTestRequests(), Tries: 1}, nil
 		}}
 		record := drive(t, run.run(ctx, t, "load-drive-options"), "two_failed_requests")
 		if record["outcome"] != "made" || record["build"] != "options-build" || calls.Load() != 1 {
@@ -2169,9 +2345,11 @@ func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
 	})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
 		run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "undecodable_role_envelope", Phase: "steady", At: 300 * time.Millisecond}})
+		run.effective.Settle = 10 * time.Second
+		driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
 		record := drive(t, run.run(ctx, t, "load-drive-live"), "undecodable_role_envelope")
 		if record["outcome"] != "made" || record["build"] != testHarnessCommit {
 			t.Fatalf("the drive made %v with build %v, want the listener's commit %s: %+v", record["outcome"], record["build"], testHarnessCommit, record)
@@ -2188,7 +2366,7 @@ func TestLoadWorkloadGivesEachDriveItsHooks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the stream holds no message at the sequence the drive recorded: %v", err)
 		}
-		if stored.Subject != published.Subject || !strings.Contains(string(stored.Data), `"source_event_id":"envoyload-drive-`) {
+		if stored.Subject != published.Subject || !strings.Contains(string(stored.Data), `"source_event_id":"envoyload-control-drive-`) {
 			t.Errorf("the message at the recorded sequence, on %s, is not the drive's frame: %.200s", stored.Subject, stored.Data)
 		}
 	})
@@ -2206,7 +2384,7 @@ func TestAnEventTakesOnlyTheMessagesItMarked(t *testing.T) {
 		stored func(t *testing.T, end EndRecord) []string
 	}{
 		{ScheduledEvent{Name: "kill_delivering_replica", Phase: "steady", At: 300 * time.Millisecond, Params: map[string]any{"machine_id": "machine-0", "messages_after_move": 4}},
-			"post-move delivery", 4, func(t *testing.T, end EndRecord) []string {
+			"kill_delivering_replica", 4, func(t *testing.T, end EndRecord) []string {
 				var events map[string][]EventRecord
 				if err := json.Unmarshal(end.Events, &events); err != nil || len(events["kill_delivering_replica"]) != 1 {
 					t.Fatalf("the events are %s (%v), want one kill", end.Events, err)
@@ -2259,6 +2437,9 @@ func TestAnEventTakesOnlyTheMessagesItMarked(t *testing.T) {
 				var envelope listenerwire.Envelope
 				if json.Unmarshal(message.Data, &envelope) == nil {
 					texts[envelope.EventID] = fmt.Sprint(envelope.Payload)
+				}
+				if marked := strings.Contains(string(message.Data), row.mark); harnessdrop.Control(message.Data) != marked {
+					t.Errorf("the stored message %s is control: %t, want it exactly where the event marked it (%t)", message.Data, !marked, marked)
 				}
 			}
 			for _, id := range ids {
@@ -2314,7 +2495,7 @@ func TestDriveTopicsTakeTheirSizeAndFitAManifest(t *testing.T) {
 
 // The hooks a step builds over the run's own programs, sessions and NATS supply every step each of
 // the ten drives of the catalogue takes, so no drive fails as one the run supplies nothing for
-// (DriveHooks), and the hand-back's proxy relays to one server as the harness's admin user.
+// (DriveHooks), and the hand-back's proxy relays to one server as the drive's own Dispatch.
 func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	t.Parallel()
 	w := &loadWorkload{
@@ -2324,20 +2505,21 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 	}
 	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
-	hooks := w.driveHooks(&EventContext{}, sessions, func(context.Context, string, string) error { return nil })
+	hooks := w.driveHooks(&EventContext{}, sessions)
 	interest, handback, lane := hooks.Interest, hooks.Handback, hooks.RoleLane
 	supplied := map[string]bool{
 		"interest_registration": interest.Register != nil && interest.Claim != nil && interest.ClaimRevision != nil && interest.Heartbeat != nil &&
 			interest.RemoveInterest != nil && interest.Record != nil && interest.Keys != nil && interest.SecondCopy != nil,
 		"held_first_delivery_mention": hooks.HeldMention != nil,
 		"role_holder_kill":            hooks.RoleHolderKill != nil,
-		"takeover_stalled_handback":   handback.NATSURL != "" && handback.Hold != nil && handback.HandBack != nil && handback.TakeOver != nil && handback.Reads != nil,
-		"role_lane_refused_revoked":   lane.Refuse != nil && lane.Revoke != nil && lane.Restore != nil,
-		"two_failed_requests":         hooks.TwoFailedRequests != nil,
-		"resend_in_process":           hooks.ResendInProcess != nil,
-		"webhook_replay_in_process":   hooks.WebhookReplayInProcess != nil,
-		"undecodable_role_envelope":   hooks.Publish != nil && hooks.RoleCopies != nil && hooks.Role != nil,
-		"unreadable_role_frame_kept":  hooks.Publish != nil && hooks.Role != nil,
+		"takeover_stalled_handback": handback.NATSURL != "" && handback.Hold != nil && handback.Acknowledge != nil && handback.HandBack != nil && handback.Lose != nil &&
+			handback.TakeOver != nil && handback.Reads != nil && handback.Close != nil,
+		"role_lane_refused_revoked":  lane.Take != nil && lane.Restore != nil,
+		"two_failed_requests":        hooks.TwoFailedRequests != nil,
+		"resend_in_process":          hooks.ResendInProcess != nil,
+		"webhook_replay_in_process":  hooks.WebhookReplayInProcess != nil,
+		"undecodable_role_envelope":  hooks.Publish != nil && hooks.RoleCopies != nil && hooks.Role != nil,
+		"unreadable_role_frame_kept": hooks.Publish != nil && hooks.Role != nil,
 	}
 	for name := range driveSteps {
 		if !supplied[name] {
@@ -2354,8 +2536,8 @@ func TestLoadWorkloadDriveHooksSupplyEveryDrive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the hand-back's NATS URL does not parse: %v", err)
 	}
-	if through.Scheme != "nats" || through.Host != "127.0.0.1:14220" || through.User.Username() != HarnessAdminUser {
-		t.Errorf("the hand-back's NATS URL reaches %s://%s as %q, want nats://127.0.0.1:14220 as %s", through.Scheme, through.Host, through.User.Username(), HarnessAdminUser)
+	if through.Scheme != "nats" || through.Host != "127.0.0.1:14220" || through.User.Username() != handbackHolder {
+		t.Errorf("the hand-back's NATS URL reaches %s://%s as %q, want nats://127.0.0.1:14220 as %s", through.Scheme, through.Host, through.User.Username(), handbackHolder)
 	}
 }
 
@@ -2448,12 +2630,17 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 		t.Errorf("the listeners took %d webhook deliveries and the replay sent %d: the profile's webhook was not replaced", got, replay.Sent)
 	}
 	published := storedEnd(t, run.store, resultsObject)
-	report, err := JudgeRecord(ctx, "h-v-replay", &published, JudgeOptions{})
+	ran := *run.effective
+	ran.Phases = slices.Clone(ran.Phases)
+	ran.Phases[0].Duration = 2 * time.Second
+	verdicts, err := judgeReplay(ctx, &JudgeInput{Record: &published, Run: &ran, Attempt: run.store})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !report.Passed {
-		t.Errorf("h-v-replay reads %s (%s)\n%s", report.Status, report.Error, verdictText(report))
+	for _, v := range verdicts {
+		if want := map[bool]ClauseStatus{true: ClauseFail, false: ClausePass}[v.ID == "replay.signature"]; v.Status != want {
+			t.Errorf("%s of the run's own record reads %s (%s), want %s", v.ID, v.Status, v.Detail, want)
+		}
 	}
 }
 
@@ -2534,7 +2721,7 @@ func TestAReplayReplacesACausalProfilesWebhooksAndTheirStores(t *testing.T) {
 		t.Error("the replayed corpus stored no GitHub notification")
 	}
 	planned := map[string]float64{}
-	for axis, counts := range rig.work.phases[0]["load"].(StepLoad).Steady {
+	for axis, counts := range rig.work.phases[0].Load.Steady {
 		planned[axis] = counts.Planned
 	}
 	if want := map[string]float64{
@@ -2544,7 +2731,7 @@ func TestAReplayReplacesACausalProfilesWebhooksAndTheirStores(t *testing.T) {
 	}; !maps.Equal(planned, want) {
 		t.Errorf("the step planned %v, want the profile's load without its webhooks and their stores: %v", planned, want)
 	}
-	if counts := rig.work.phases[0]["counts"].(StorageToReceiptSummary); counts.Eligible != 1 || counts.Lost != 0 {
+	if counts := rig.work.phases[0].Counts; counts.Eligible != 1 || counts.Lost != 0 {
 		t.Errorf("the profile's one role message was not delivered beside the replay: %+v", counts)
 	}
 }
@@ -2651,7 +2838,7 @@ func TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault(t *testing.T) {
 			}
 			const webhooks = "webhook_deliveries_per_s/github/push"
 			if len(phases) != 2 || phases[0].Load.LoadPoint || !slices.Equal(phases[0].Load.Short, []string{webhooks}) ||
-				phases[0].Load.Steady[webhooks] != (LoadCounts{2, 2, 0}) || phases[0].Load.Refused[webhooks].Unexplained["503"] != 2 {
+				phases[0].Load.Steady[webhooks] != (LoadCounts{Planned: 2, Sent: 2}) || phases[0].Load.Refused[webhooks].Unexplained["503"] != 2 {
 				t.Fatalf("the first step's load is %+v, want two webhooks sent, none accepted and no load point", phases)
 			}
 			if second := phases[1].Load; !second.LoadPoint || len(second.Refused) != 0 {
@@ -2715,6 +2902,61 @@ func TestASendToASessionTheSystemStoppedRegisteringIsRefusedByTheSystem(t *testi
 	}
 }
 
+// A step's live sessions and held roles are sent as the harness holds them and accepted as a
+// listener's own rows hold them, read from each listener in turn. Listeners that lost their rows
+// hold none of the harness's three sessions or its role, one of two that lost its rows holds them
+// in half of the reads, and one that does not answer for its rows shows none: each of the three
+// steps is no load point. The refused reads are on record, and no event explains them.
+func TestAStepCountsTheSessionsAndRolesThatAListenerHolds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		lost    []int
+		refuses bool
+		share   func(float64) bool
+		point   bool
+	}{
+		{"every row", nil, false, func(share float64) bool { return share == 1 }, true},
+		{"no row", []int{0, 1}, false, func(share float64) bool { return share == 0 }, false},
+		{"no row at one of two listeners", []int{0}, false, func(share float64) bool { return share > 0 && share < 0.8 }, false},
+		{"no answer", nil, true, func(share float64) bool { return share == 0 }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			run.rig.refuseRows = row.refuses
+			run.rig.lostRows = func(host, _ string) bool {
+				return slices.ContainsFunc(row.lost, func(i int) bool { return run.effective.Run.Programs[i].Generations[0].Address == host })
+			}
+			end := run.run(ctx, t, "load-rows-"+strings.ReplaceAll(row.name, " ", "-"))
+			if end.Status != StatusComplete {
+				t.Fatalf("end: status=%s failures=%+v, want a complete run", end.Status, end.Failures)
+			}
+			requireStoredRecordSchema(t, run.store, resultsObject)
+			var phases []struct {
+				Load StepLoad `json:"load"`
+			}
+			if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 1 {
+				t.Fatalf("the run holds %d phases (%v), want 1", len(phases), err)
+			}
+			load := phases[0].Load
+			for axis, held := range map[string]float64{"live_sessions": 3, "roles_held": 1} {
+				if got := load.Steady[axis]; got.Planned != held || got.Sent != held || !row.share(got.Accepted/held) {
+					t.Errorf("the step records %+v for %s with %s, want %g planned and sent", got, axis, row.name, held)
+				}
+			}
+			if load.LoadPoint != row.point || !row.point && !slices.Equal(load.Short, []string{"live_sessions", "roles_held"}) {
+				t.Errorf("with %s the step is a load point: %t, short on %v, want %t", row.name, load.LoadPoint, load.Short, row.point)
+			}
+			if refused := load.RefusedActions[actionRowRead]; (refused.Unexplained["503"] > 0) != row.refuses || len(refused.Explained) != 0 {
+				t.Errorf("the step records %+v of its row reads refused, want some 503: %t", refused, row.refuses)
+			}
+		})
+	}
+}
+
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2747,6 +2989,7 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
 				{At: 100 * time.Millisecond, Name: "slow_recipients", Params: map[string]any{"share": 0.25}},
 			})
+			run.options.SlowInterval = 100 * time.Millisecond
 			phase := &run.effective.Phases[0]
 			profile := phase.Profiles[0]
 			profile.Axes.LiveSessions.Value = 4
@@ -2831,6 +3074,9 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 				for _, id := range ids {
 					session := scheduleSessionID(id)
 					wantFrames[session] = 1
+					if i == 0 && id == 0 {
+						wantFrames[session] += slowMessages
+					}
 					if i == 0 || id == 3 {
 						wantRegistrations[session] = 1
 					}
@@ -3064,7 +3310,7 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 		} else if frame := frames[0]; frame.Subject != tc.want || frame.ReceiptAt == nil || frame.AnswerErr != "" {
 			t.Errorf("%s received %+v after carry, want an acknowledged frame on %s", tc.id, frame, tc.want)
 		}
-		if got := w.ledger.EligibleRecipients(StoredMessage{Subject: tc.want}).Recipients; !slices.Equal(got, []Recipient{{Kind: RecipientSession, ID: tc.id}}) {
+		if got := w.ledger.EligibleRecipients(StoredMessage{Subject: tc.want, StoredAt: time.Now()}).Recipients; !slices.Equal(got, []Recipient{{Kind: RecipientSession, ID: tc.id}}) {
 			t.Errorf("ledger recipients for %s = %+v, want %s alone", tc.want, got, tc.id)
 		}
 	}
@@ -3079,6 +3325,7 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 		"agent", "dispatch", "github", "slack", "legion", "ghostwispr", "whatsapp", "team",
 		"envoy_exceptions", "envoy_kept", "envoy_resume", "envoy_takeover", "envoy_direct_send", "envoy_github_rate", "other",
 	}
+	const ramping = 7
 	var fence uint64
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 		info, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
@@ -3088,17 +3335,57 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 		fence = info.State.LastSeq
 		schedule := Schedule{Seed: seed, Duration: time.Second}
 		for i, family := range families {
-			schedule.Messages = append(schedule.Messages, ProfileMessage{At: time.Duration(i+1) * 20 * time.Millisecond, Family: family})
+			at := time.Duration(i+1) * 20 * time.Millisecond
+			if i >= ramping {
+				at += 500 * time.Millisecond
+			}
+			schedule.Messages = append(schedule.Messages, ProfileMessage{At: at, Family: family})
 		}
 		return resolvePhysicalSchedule(schedule)
 	}
+	run.effective.Phases[0].Ramp = 400 * time.Millisecond
+	run.effective.Run.Phases[0].Axes["stored_per_s_by_family"] = 10
 	end := run.run(ctx, t, "load-subject-families")
 	if end.Status != StatusComplete {
 		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
 	}
+	requireStoredRecordSchema(t, run.store, resultsObject)
+	var steps []StepRecord
+	if err := json.Unmarshal(end.LoadSections.Steps, &steps); err != nil || len(steps) != 1 {
+		t.Fatalf("the record's steps do not read as one: %v (%s)", err, end.LoadSections.Steps)
+	}
+	var phases []struct {
+		RampEndAt      time.Time        `json:"ramp_end_at"`
+		EndedAt        time.Time        `json:"ended_at"`
+		Load           StepLoad         `json:"load"`
+		RequestAnswers ObservationParts `json:"request_answers"`
+	}
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one: %v (%s)", err, end.LoadSections.Phases)
+	}
+	steady := func(at time.Time) bool { return !at.Before(phases[0].RampEndAt) && at.Before(phases[0].EndedAt) }
+	acknowledged := 0
+	for _, line := range timingTestLines(t, run.store, phases[0].RequestAnswers.Parts) {
+		var answer workloadAnswer
+		if json.Unmarshal(line.Value, &answer) == nil && answer.Status == answerPubAck && steady(answer.At) {
+			acknowledged++
+		}
+	}
+	if got := steps[0].PublishAck.Count; got != acknowledged {
+		t.Errorf("the step's publish_ack counts %d publishes, want the %d acknowledged in its steady window", got, acknowledged)
+	}
+	load := phases[0].Load
+	if short := []string{"agent", "dispatch", "envoy_resume", "github", "legion", "other"}; load.LoadPoint || !slices.EqualFunc(load.Short, short, func(axis, family string) bool { return axis == familyAxis(family) }) {
+		t.Errorf("a stream that stored at most one message of each family is short on %v, want each family of which the profile asks for 3 or more, %v", load.Short, short)
+	}
 	stored := run.work.tracker.StoredAfter(fence)
 	if len(stored) != len(families) {
 		t.Fatalf("the ordered observer recorded %d stores, want one for each of %d scheduled families: %+v", len(stored), len(families), stored)
+	}
+	for _, message := range stored {
+		if got := load.StoredByFamily[message.Family].Stored; (got == 1) != steady(message.StoredAt) {
+			t.Errorf("the step records %g messages of %s in its steady window, and the stream stored its one at %s", got, message.Family, message.StoredAt)
+		}
 	}
 	counts := map[string]int{}
 	identities := map[string]bool{}
@@ -3395,6 +3682,121 @@ func TestAStepsKeyValueWriteRateCoversItsScheduleAlone(t *testing.T) {
 	}
 }
 
+// The buckets that a step owes a rate are those its cluster holds: the harness's own and those that the
+// run's builds create, so a run of 9c715778 owes none of envoy_merge_state, which only a later build
+// creates. A bucket made in the step, as a drive's own Dispatch makes one, is rated from no write. Any
+// other bucket of the run that a step's first or last read lacks fails the step by its name.
+func TestAStepOwesARateOfEachBucketItsRunHolds(t *testing.T) {
+	t.Parallel()
+	baseline := append(bus.CopiedBuckets(), bus.DPoPProofBucket, bus.LegionAgentBucket)
+	for _, row := range []struct {
+		file    string
+		buckets []string
+	}{
+		{"runs/h-v-job-9c715778.yaml", baseline},
+		{"runs/h-v-job-head.yaml", append(slices.Clone(baseline), bus.MergeStateBucket)},
+	} {
+		t.Run(row.file, func(t *testing.T) {
+			t.Parallel()
+			w := readKnobWorkload(t, row.file)
+			rig := newProfileServicesRig(t).work
+			w.conn, w.js, w.legacy = rig.conn, rig.js, rig.legacy
+			for _, bucket := range row.buckets {
+				if _, err := w.js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: bucket}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.sampleConsumers(t.Context(), time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			startedAt := time.Now()
+			first, err := w.kvSequences(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rates, err := kvWriteRates(w.knownBuckets(), first, first, startedAt, time.Second)
+			if got := slices.Sorted(maps.Keys(rates)); err != nil || !slices.Equal(got, slices.Sorted(slices.Values(row.buckets))) {
+				t.Fatalf("the step rates %v (%v), want each of %v", got, err, row.buckets)
+			}
+			made, err := w.js.CreateKeyValue(t.Context(), jetstream.KeyValueConfig{Bucket: "made_in_the_step"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := made.Put(t.Context(), "key", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.sampleConsumers(t.Context(), time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+			grown, err := w.kvSequences(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rates, err := kvWriteRates(w.knownBuckets(), first, grown, startedAt, time.Second); err != nil || rates["made_in_the_step"] != 1 {
+				t.Fatalf("a bucket made in the step rates %v (%v), want its one write", rates, err)
+			}
+			if err := w.js.DeleteKeyValue(t.Context(), "made_in_the_step"); err != nil {
+				t.Fatal(err)
+			}
+			w.streams = slices.DeleteFunc(w.streams, func(name string) bool { return name == authKVStream+"made_in_the_step" })
+			gone := row.buckets[len(row.buckets)-1]
+			if err := w.js.DeleteKeyValue(t.Context(), gone); err != nil {
+				t.Fatal(err)
+			}
+			last, err := w.kvSequences(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, reads := range map[string][2]map[string]kvSequence{"first": {last, first}, "last": {first, last}, "first and last": {last, last}} {
+				rates, err := kvWriteRates(w.knownBuckets(), reads[0], reads[1], startedAt, time.Second)
+				if _, rated := rates[gone]; rated || err == nil || !strings.Contains(err.Error(), gone) || !strings.Contains(err.Error(), "missing from the step's "+name+" read") {
+					t.Errorf("%s missing from the %s read: rates %v, error %v; want no rate of it and an error that names it", gone, name, rates, err)
+				}
+			}
+			w.conn.Close()
+			if _, err := w.kvSequences(t.Context()); err == nil {
+				t.Error("a read of the buckets that no server answers is no error")
+			}
+		})
+	}
+}
+
+// A bucket that a program makes during a step, after its first read, counts from its creation: the
+// run is complete, and the step's record holds the bucket's rate beside the others'.
+func TestARunRatesABucketMadeDuringItsStep(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	var made sync.Once
+	read := run.options.ReadStep
+	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		progress := &run.work.progress
+		progress.mu.Lock()
+		stage := progress.value.Stage
+		progress.mu.Unlock()
+		if path == "/varz" && stage == stageSchedule {
+			var err error
+			made.Do(func() { _, err = run.rig.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "late_bucket", Replicas: 1}) })
+			if err != nil {
+				return nil, err
+			}
+		}
+		return read(ctx, server, path)
+	}
+	end := run.run(ctx, t, "load-late-bucket")
+	if end.Status != StatusComplete {
+		t.Fatalf("the run ended %s with %s, want it complete", end.Status, workloadRaw(end.Failures))
+	}
+	var phases []PhaseMeasures
+	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
+		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
+	}
+	if _, rated := phases[0].KVWritesPerS["late_bucket"]; !rated || len(phases[0].KVWritesPerS) != 2+len(bus.CopiedBuckets()) {
+		t.Errorf("the step rates the buckets %v, want late_bucket among them", phases[0].KVWritesPerS)
+	}
+}
+
 // A session carried into a step keeps registering inside the listener's live window with a plugin
 // heartbeat to spare: carried at the one-times interval it keeps 1.5 intervals, and carried into the
 // two-times or the ten-times live_sessions interval, where 1.5 intervals pass that bound, it sends
@@ -3457,6 +3859,7 @@ func TestTheKeepAliveSwitchesToThePluginHeartbeatPastTheLiveWindowLessOneHeartbe
 type keepAliveTestRecord struct {
 	RampEndAt time.Time `json:"ramp_end_at"`
 	EndedAt   time.Time `json:"ended_at"`
+	Load      StepLoad  `json:"load"`
 	Offered   struct {
 		RegistrationsPerS float64  `json:"registrations_per_s"`
 		KeepAlivesPerS    *float64 `json:"keep_alives_per_s"`
@@ -3476,13 +3879,17 @@ func keepAliveTestRun(t *testing.T, name string) (*workloadTestRun, keepAliveTes
 	t.Cleanup(cancel)
 	const id = "load-session-00000000"
 	followed := scheduleTopics(3)
-	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "register", Phase: "steady", At: time.Second, Params: map[string]any{"sessions": 0}}})
-	var delayed atomic.Bool
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{{Name: "register", Phase: "steady", At: time.Second, Params: map[string]any{"sessions": 1}}})
+	var delayed, changed, refused atomic.Bool
 	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
 		if body.SessionID == id && slices.Equal(body.Topics, followed) && delayed.CompareAndSwap(false, true) {
+			defer changed.Store(true)
 			return workloadSleep(req.Context(), time.Second)
 		}
 		return nil
+	}
+	run.rig.refuseRegistration = func(session string) bool {
+		return session == id && changed.Load() && refused.CompareAndSwap(false, true)
 	}
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
 		return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: 1300 * time.Millisecond,
@@ -3566,10 +3973,37 @@ func TestAKeepAliveNamesTheSessionsCurrentTopics(t *testing.T) {
 // The phase's offered load counts the keep-alives answered in its steady window apart from the
 // other registrations: keep_alives_per_s is the keep-alives a second, and registrations_per_s the
 // window's other registrations a second, the schedule's among them, so it still measures the
-// profile's axis while the two together are every registration the listeners took.
+// profile's axis while the two together are every registration the listeners took. The one
+// keep-alive the listener refused is on record with its session, listener and times and fails the
+// check, since no event explains it, and takes nothing from the registrations' axis.
 func TestTheRecordCountsKeepAlivesApartFromTheOtherRegistrations(t *testing.T) {
 	t.Parallel()
-	_, phase := keepAliveTestRun(t, "load-keep-alive-count")
+	run, phase := keepAliveTestRun(t, "load-keep-alive-count")
+	if got := phase.Load.RefusedActions[actionKeepAlive]; got.Unexplained["503"] != 1 || len(got.Explained) != 0 || len(phase.Load.Refused) != 0 {
+		t.Errorf("the step records %+v of its keep-alives refused and %+v of its axes, want the one 503 and no axis", got, phase.Load.Refused)
+	}
+	end := storedEnd(t, run.store, resultsObject)
+	if verdict := refusalsVerdict(readJudgeView(&JudgeInput{Record: &end}), "job.refusals"); verdict.Status != ClauseFail {
+		t.Errorf("job.refusals is %s (%s), want the unexplained keep-alive to fail it", verdict.Status, verdict.Detail)
+	}
+	var refused []LoadError
+	for _, line := range driverTestLines(t, run.store, end) {
+		if line.Kind != "load_error" {
+			continue
+		}
+		if err := eventPartLineSchemaError(resultsSchema(t, "#/$defs/event_part_line"), line); err != nil {
+			t.Errorf("the load error line %s violates its schema: %v", line.Value, err)
+		}
+		var failed LoadError
+		if err := json.Unmarshal(line.Value, &failed); err != nil {
+			t.Fatal(err)
+		}
+		refused = append(refused, failed)
+	}
+	if len(refused) != 1 || refused[0].Action != actionKeepAlive || refused[0].SessionID == nil || *refused[0].SessionID != "load-session-00000000" ||
+		refused[0].Listener == nil || !strings.HasPrefix(*refused[0].Listener, "listener-") || refused[0].StartedAt.Before(refused[0].ScheduledAt) || refused[0].EndedAt.Before(refused[0].StartedAt) {
+		t.Errorf("the load error lines are %s, want the keep-alive's with its session, listener and times", workloadRaw(refused))
+	}
 	seconds := phase.EndedAt.Sub(phase.RampEndAt).Seconds()
 	keepAlives, others := 0, 0
 	for _, r := range phase.Registrations {
@@ -3671,22 +4105,64 @@ func TestARefusedInitialRegistrationStartsNoWindow(t *testing.T) {
 	}
 }
 
+type cueDeadline struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (d cueDeadline) Done() <-chan struct{} { return d.passed }
+
+func (d cueDeadline) Err() error {
+	select {
+	case <-d.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // TestADeadlineCutDuringAStepsStartsNamesTheStep holds one session's registration until the
-// attempt's work deadline passes, so the deadline reserve cuts the run while its step starts its
-// sessions, before the step's clock: the record names the step and how many of its sessions had
-// started, and holds no phase, since nothing of the step was measured.
+// attempt's work deadline passes, which it does once the step's other two sessions have started, so
+// the deadline reserve cuts the run while its step starts its sessions, before the step's clock: the
+// record names the step and how many of its sessions had started, and holds no phase, since nothing
+// of the step was measured.
 func TestADeadlineCutDuringAStepsStartsNamesTheStep(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	run.deadlineAt = time.Now().Add(DeadlineReserve + 6*time.Second)
+	held := make(chan struct{})
+	hold := sync.OnceFunc(func() { close(held) })
 	run.rig.beforeSubscribe = func(req *http.Request, body listenerwire.SubscribeRequest) error {
 		if body.SessionID == "load-session-00000001" {
+			hold()
 			<-req.Context().Done()
 			return req.Context().Err()
 		}
 		return nil
+	}
+	run.built = func(w *loadWorkload) {
+		w.oc.Recorder.DeadlineAt = time.Now().Add(DeadlineReserve)
+		w.withDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+			deadline := cueDeadline{parent, make(chan struct{})}
+			pass := sync.OnceFunc(func() { close(deadline.passed) })
+			go func() {
+				defer pass()
+				select {
+				case <-held:
+				case <-parent.Done():
+				case <-deadline.passed:
+				}
+				started := func(s *workloadSessions) int {
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					return s.step.Started
+				}
+				for s := w.currentSessions(); s != nil && started(s) < 2 && workloadSleep(deadline, time.Millisecond) == nil; {
+				}
+			}()
+			return deadline, pass
+		}
 	}
 	end := run.run(ctx, t, "load-cut-during-starts")
 	named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool {
@@ -3738,7 +4214,7 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 	w.secret, w.apiToken, w.webhookSecret = authTestPassword, "load-api-token", "load-webhook-secret"
 	w.opts.HTTP = http.DefaultClient
 	w.opts.ReadyTimeout = 90 * time.Second
-	binary := listenertest.Binary(t, listenertest.Build{})
+	binary := listenertest.Binary(t, run.listener)
 	w.opts.Command = func(_ context.Context, _ string, _ ...string) *exec.Cmd {
 		command := exec.Command(binary)
 		commands = append(commands, command)
@@ -3751,11 +4227,19 @@ func startWorkloadTestListeners(ctx context.Context, t *testing.T, run *workload
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := w.tracker.ObserveStream(ctx, w.js, bus.Stream); err != nil {
+		t.Fatal(err)
+	}
 	server, _, err := w.startBroker()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = server.Close() })
+	stopIssuer, err := w.startDispatchIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stopIssuer)
 	reports := uint64(0)
 	for _, program := range programs {
 		if !program.Edge {
@@ -3814,22 +4298,16 @@ func TestANormalLoadLeavesNoSessionMessageUnacknowledged(t *testing.T) {
 	w, _ := startWorkloadTestListeners(ctx, t, run, "load-settles", program)
 	client := w.clients[instance]
 
-	profile.construction = nil
-	schedule, err := planRampedSchedule(profile, run.effective.Run.Seed, 0, run.effective.Phases[0].Duration)
-	if err != nil {
-		t.Fatal(err)
+	const sessionCount, messageCount = 4, 64
+	schedule := Schedule{Seed: run.effective.Run.Seed, Duration: run.effective.Phases[0].Duration / 100}
+	interval := registrationInterval(profile.Axes.LiveSessions.Value, profile.Axes.RegistrationsPerS.Value)
+	for id := range sessionCount {
+		schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Topics: 2, RegistrationInterval: interval})
+		schedule.Registrations = append(schedule.Registrations, ProfileRegistration{At: schedule.Duration * time.Duration(2*id+1) / (2 * sessionCount), Session: id, Topics: 2})
 	}
-	schedule.Roles, schedule.RoleSends, schedule.Churn, schedule.Webhooks, schedule.QuestionMaps = nil, nil, nil, nil, nil
-	schedule.Duration /= 100
-	for i := range schedule.Registrations {
-		schedule.Registrations[i].At /= 100
-	}
-	for i := range schedule.Messages {
-		schedule.Messages[i].At /= 100
-	}
-	for i := range schedule.Messages {
-		schedule.Messages[i].Family = "agent"
-		schedule.Messages[i].Recipients = []ProfileRecipients{{Kind: RecipientSession, IDs: []int{i % len(schedule.Sessions)}}}
+	for i := range messageCount {
+		schedule.Messages = append(schedule.Messages, ProfileMessage{At: schedule.Duration * time.Duration(2*i+1) / (2 * messageCount), Family: "agent",
+			Recipients: []ProfileRecipients{{Kind: RecipientSession, IDs: []int{i % sessionCount}}}})
 	}
 	schedule, err = resolvePhysicalSchedule(schedule)
 	if err != nil {
@@ -4001,6 +4479,7 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 				oc: &ObserverContext{Run: run.effective, WorkDir: t.TempDir(),
 					Recorder: startedRecorder(t, run.store, "load-auth-reload", "pod-1", time.Now().UTC(), ExecutorLoad)},
 				opts: run.options, secret: authTestPassword, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
+				consumerReads: R3ConsumerReads{Streams: map[string]R3StreamReads{}},
 			}
 			_, err := w.prepareCluster(ctx)
 			if w.conn != nil {
@@ -4176,22 +4655,22 @@ func (l *workloadReloadLog) Debugf(format string, args ...any) {
 }
 
 // TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence runs a step whose every process sample
-// takes 600 ms of its 1 s sample interval, beside a schedule that registers its session every
-// 100 ms until a second before its end, since a registration still due at the end is never made. The
-// step samples beside its schedule, not in it: each registration reaches the listener
+// beside its schedule takes 600 ms of its 1 s sample interval, and whose schedule registers its
+// session every 100 ms until a second before its end, since a registration still due at the end is
+// never made. The step samples beside its schedule, not in it: each registration reaches the listener
 // at its offset, or once the stub answered the registration before it, rather than after a
 // sample, and the consumers are read at each tick of the interval, so consumer_reads' max_gap_s
-// stays within 10% of it.
+// is shorter than an interval and a sample one after the other.
 func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	const interval, sampling, duration, tolerance = time.Second, 600 * time.Millisecond, 3 * time.Second, 400 * time.Millisecond
+	const interval, sampling, duration, tolerance = time.Second, 600 * time.Millisecond, 1700 * time.Millisecond, 400 * time.Millisecond
 	run.options.SampleInterval = interval
 	read := run.options.ReadStep
 	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
-		if path == "/varz" {
+		if path == "/varz" && run.work.progress.snapshot().Stage == stageSchedule {
 			if err := workloadSleep(ctx, sampling); err != nil {
 				return nil, err
 			}
@@ -4241,8 +4720,8 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	if reads.MaxGapS == nil {
 		t.Fatalf("consumer_reads holds no max_gap_s: %s", end.LoadSections.ConsumerReads)
 	}
-	if reads.IntervalS != interval.Seconds() || *reads.MaxGapS <= 0 || *reads.MaxGapS > 1.1*interval.Seconds() {
-		t.Errorf("the consumers were read every %vs, at most %vs apart; want every %v, within 10%% of it", reads.IntervalS, *reads.MaxGapS, interval)
+	if reads.IntervalS != interval.Seconds() || *reads.MaxGapS <= 0 || *reads.MaxGapS >= (interval+sampling).Seconds() {
+		t.Errorf("the consumers were read every %vs, at most %vs apart; want every %v, less than a sample's %v late", reads.IntervalS, *reads.MaxGapS, interval, sampling)
 	}
 }
 
@@ -4394,22 +4873,29 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 					break
 				}
 			}
-			name, offset, consumer := fields[1], 0, ""
+			name, offset, consumer, stream := fields[1], 0, "", bus.Stream
 			switch name {
 			case "$JS.API.STREAM.INFO." + bus.Stream:
 				name = "STREAM.INFO"
-			case "$JS.API.CONSUMER.LIST." + bus.Stream:
-				var request struct {
-					Offset *int `json:"offset"`
-				}
-				if err := json.Unmarshal(body[:size], &request); err == nil && request.Offset != nil {
-					offset = *request.Offset
-					name = fmt.Sprintf("CONSUMER.LIST offset %d", offset)
-				}
+			case "$JS.API.STREAM.NAMES":
+				name = "STREAM.NAMES"
 			default:
-				if found, ok := strings.CutPrefix(name, "$JS.API.CONSUMER.INFO."+bus.Stream+"."); ok {
-					consumer = found
+				if listed, ok := strings.CutPrefix(name, "$JS.API.CONSUMER.LIST."); ok {
+					stream = listed
+					var request struct {
+						Offset *int `json:"offset"`
+					}
+					if err := json.Unmarshal(body[:size], &request); err == nil && request.Offset != nil {
+						offset = *request.Offset
+						name = fmt.Sprintf("CONSUMER.LIST offset %d", offset)
+					}
+				}
+				if asked, ok := strings.CutPrefix(name, "$JS.API.CONSUMER.INFO."); ok {
+					stream, consumer, _ = strings.Cut(asked, ".")
 					name = "CONSUMER.INFO " + consumer
+				}
+				if stream != bus.Stream {
+					name = stream + " " + name
 				}
 			}
 			s.mu.Lock()
@@ -4420,10 +4906,14 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 			s.counts[name]++
 			s.made = append(s.made, sampledMade{name: name, began: time.Now(), locked: s.locked()})
 			s.mu.Unlock()
-			if n >= len(s.script[name]) {
+			script, scripted := s.script[name]
+			if name == "STREAM.NAMES" && !scripted {
+				script = slices.Repeat([]sampledReply{streamNamesAnswer(bus.Stream)}, n+1)
+			}
+			if n >= len(script) {
 				continue
 			}
-			answer := s.script[name][n]
+			answer := script[n]
 			var response any
 			if consumer != "" {
 				reply := struct {
@@ -4431,7 +4921,7 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 					Error *jetstream.APIError `json:"error,omitempty"`
 				}{Error: answer.refusal}
 				if answer.refusal == nil {
-					reply.ConsumerInfo = &jetstream.ConsumerInfo{Stream: bus.Stream, Name: consumer,
+					reply.ConsumerInfo = &jetstream.ConsumerInfo{Stream: stream, Name: consumer,
 						Config: jetstream.ConsumerConfig{Durable: consumer}, NumPending: 7}
 				}
 				response = reply
@@ -4440,7 +4930,7 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 				if name != "STREAM.INFO" {
 					consumers := make([]*jetstream.ConsumerInfo, 0, len(answer.names))
 					for _, name := range answer.names {
-						consumers = append(consumers, &jetstream.ConsumerInfo{Stream: bus.Stream, Name: name,
+						consumers = append(consumers, &jetstream.ConsumerInfo{Stream: stream, Name: name,
 							Config: jetstream.ConsumerConfig{Durable: name}, NumPending: 7})
 					}
 					fields = map[string]any{"total": answer.total, "offset": offset, "limit": 256, "consumers": consumers}
@@ -4473,7 +4963,18 @@ func (s *sampledConsumerServer) serve(conn net.Conn) {
 	}
 }
 
+func streamNamesAnswer(streams ...string) sampledReply {
+	return sampledReply{raw: workloadRaw(map[string]any{"type": "io.nats.jetstream.api.v1.stream_names_response",
+		"total": len(streams), "offset": 0, "limit": 1024, "streams": streams})}
+}
+
+// sentRequests are the requests made of consumers' streams: every one but STREAM.NAMES, which a
+// server with no script for it answers with the notification stream alone.
 func (s *sampledConsumerServer) sentRequests() []sampledMade {
+	return slices.DeleteFunc(s.sent(), func(made sampledMade) bool { return made.name == "STREAM.NAMES" })
+}
+
+func (s *sampledConsumerServer) sent() []sampledMade {
 	synctest.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -4508,6 +5009,7 @@ func consumerSampler(t *testing.T, server *sampledConsumerServer) (*loadWorkload
 type sampledConsumerRecord struct {
 	consumerSampleRecord
 	Values []*jetstream.ConsumerInfo `json:"values"`
+	names  []ConsumerReadRequest
 }
 
 func sampledRecords(t *testing.T, store memoryStore, want int) []sampledConsumerRecord {
@@ -4525,6 +5027,12 @@ func sampledRecords(t *testing.T, store memoryStore, want int) []sampledConsumer
 		if err := json.Unmarshal(data, &line); err != nil || line.Kind != "consumers" {
 			t.Fatalf("consumer event = %s (%v), want a consumers line", data, err)
 		}
+		line.Value.Requests = slices.DeleteFunc(line.Value.Requests, func(request ConsumerReadRequest) bool {
+			if request.Name == "STREAM.NAMES" {
+				line.Value.names = append(line.Value.names, request)
+			}
+			return request.Name == "STREAM.NAMES"
+		})
 		records = append(records, line.Value)
 	}
 	return records
@@ -4611,7 +5119,7 @@ func TestAConsumerSampleTheServerRefusesIsAMissWithItsEvidenceAndIsNotReadAgain(
 func TestAConsumerSampleNoReadAnswersEndsAtTheRequestTimeoutAsAMiss(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		server := &sampledConsumerServer{}
+		server := &sampledConsumerServer{script: map[string][]sampledReply{"STREAM.NAMES": {}}}
 		w, store := consumerSampler(t, server)
 		defer w.conn.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
@@ -5377,6 +5885,63 @@ func readKnobWorkload(t *testing.T, file string) *loadWorkload {
 		})
 }
 
+func TestTheRecordHoldsTheReplicasThatEachServersJszNames(t *testing.T) {
+	t.Parallel()
+	w := readKnobWorkload(t, "runs/h-v-memory.yaml")
+	captured := w.opts.ReadStep
+	w.opts.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+		raw, err := captured(ctx, server, path)
+		if err != nil || path != jszPagePath(jszPageLimit, 0) {
+			return raw, err
+		}
+		raw = bytes.ReplaceAll(raw, []byte(`"name": "`+server.Name+`"`), []byte(`"name": "nats-0"`))
+		if server.Name != "nats-2" {
+			return raw, nil
+		}
+		var page map[string]any
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, err
+		}
+		stream := page["account_details"].([]any)[0].(map[string]any)["stream_detail"].([]any)[0].(map[string]any)
+		group := stream["cluster"].(map[string]any)
+		group["replicas"] = group["replicas"].([]any)[:1]
+		return workloadRaw(page), nil
+	}
+	if err := w.collectStep(t.Context(), "stepped", 0, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		Name     string    `json:"name"`
+		Server   string    `json:"server"`
+		Replicas int       `json:"replicas"`
+		Read     TimedRead `json:"read"`
+	}
+	var cluster struct {
+		Streams []row `json:"streams"`
+	}
+	if err := json.Unmarshal(w.sections(map[string]any{"streams": []any{}}).Cluster, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]int{}
+	for _, r := range cluster.Streams {
+		held[r.Server+"/"+r.Name] = r.Replicas
+		i := slices.IndexFunc(w.steps[0].Servers, func(s StepServerReads) bool { return s.Server == r.Server })
+		if i < 0 || r.Read.Object == nil || *r.Read.Object != *w.steps[0].Servers[i].JSZPages[0].Object {
+			t.Errorf("%s's row of %s cites %s, not the /jsz page of that server that lists it", r.Server, r.Name, workloadRaw(r.Read))
+		}
+	}
+	want := map[string]int{}
+	for _, server := range []string{"nats-0", "nats-1", "nats-2"} {
+		for _, stream := range []string{"CAPTURE_DIRECT", "ENVOY_NOTIFICATIONS", "CAPTURE_PAGES", "CAPTURE_PUBLISH"} {
+			want[server+"/"+stream] = 3
+		}
+	}
+	want["nats-2/CAPTURE_DIRECT"] = 2
+	if len(cluster.Streams) != len(want) || !maps.Equal(held, want) {
+		t.Errorf("the record's streams hold the replicas %v in %d rows, want %v", held, len(cluster.Streams), want)
+	}
+}
+
 func TestTheRunFilesReadKnobsDelayOneServersStepReads(t *testing.T) {
 	t.Parallel()
 	type interval struct{ start, end time.Duration }
@@ -5401,7 +5966,7 @@ func TestTheRunFilesReadKnobsDelayOneServersStepReads(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				w := readKnobWorkload(t, tc.file)
-				if err := w.collectStep(t.Context(), "stepped", 0, 1); err != nil {
+				if err := w.collectStep(t.Context(), "stepped", 0, 1, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				step := w.steps[0]
@@ -5454,7 +6019,7 @@ func TestTheRunFilesReadKnobsDelayOneServersStepReads(t *testing.T) {
 				ctx, cancel := context.WithTimeoutCause(t.Context(), cut, stopped)
 				defer cancel()
 				began := time.Now()
-				err := w.collectStep(ctx, "stepped", 0, 1)
+				err := w.collectStep(ctx, "stepped", 0, 1, nil, nil)
 				if took := time.Since(began); !errors.Is(err, stopped) || took != cut {
 					t.Fatalf("the step ended after %s with %v, want it to end with the run after %s", took, err, cut)
 				}
@@ -5769,7 +6334,7 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 	w := &loadWorkload{oc: &ObserverContext{Recorder: startedRecorder(t, newMemoryStore(), "planted-kill", "pod-1", time.Now().UTC(), ExecutorLoad)},
 		children: map[string]*ProcessSpool{}, resources: map[string]*R3Process{}, hz: 100}
 	w.opts.Servers = []WorkloadServer{{Name: "nats-0", ControlDir: controlDir}}
-	w.opts.NodeLostAfter = time.Second
+	w.opts.NodeLostAfter = 3 * time.Second
 	sample := func(what, gomemlimit string) {
 		t.Helper()
 		if err := w.sampleProcesses(ctx); err != nil {
@@ -5787,7 +6352,7 @@ func TestAPlantedKillOfANATSServerIsNeitherAnOOMKillNorALostNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if err := workloadSleep(ctx, 600*time.Millisecond); err != nil {
+		if err := workloadSleep(ctx, 1100*time.Millisecond); err != nil {
 			t.Fatal(err)
 		}
 		sample("in the down_for", "")
@@ -5946,7 +6511,16 @@ func timingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[
 		t.Fatal(err)
 	}
 	return map[string]any{"name": name, "step": index, "started_at": started, "ramp_end_at": started,
-		"ended_at": ended, "answers": answers, "request_answers": parts}
+		"ended_at": ended, "stream_reads_through_at": ended, "answers": answers, "request_answers": parts}
+}
+
+func phaseRecordOf(t *testing.T, phase map[string]any) PhaseRecord {
+	t.Helper()
+	var record PhaseRecord
+	if err := json.Unmarshal(workloadRaw(phase), &record); err != nil {
+		t.Fatal(err)
+	}
+	return record
 }
 
 func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int) map[string]any {
@@ -5975,7 +6549,7 @@ func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int
 	if err := w.publishOffered(ctx, "notifications.load.other.refused", payload); !errors.Is(err, refused) {
 		t.Fatalf("the refused publish answered %v", err)
 	}
-	if err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
+	if _, err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.publishFlushed(ctx, timingTestCore{}, "notifications.agent.load-flushed", payload); err != nil {
@@ -5990,7 +6564,7 @@ func nativeTimingTestPhase(t *testing.T, w *loadWorkload, name string, index int
 		t.Fatal(err)
 	}
 	return map[string]any{"name": name, "step": index, "started_at": started, "ramp_end_at": started,
-		"ended_at": ended, "answers": answers, "request_answers": parts}
+		"ended_at": ended, "stream_reads_through_at": ended, "answers": answers, "request_answers": parts}
 }
 
 func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
@@ -6095,11 +6669,14 @@ func TestTheRunRetainsEachRequestAnswerAndItsOwnTime(t *testing.T) {
 			!got["slow"].StartedAt.Before(got["fast"].At) || *got["another-phase"].Phase != "previous" {
 			t.Fatalf("individual identities, boundaries, failures or concurrent answer times were lost: %+v; answers=%+v count=%d/%d", got, answers, len(lines), parts.Count)
 		}
+		if sent := w.tracker.MeasureSteadyWindow(rampEnd, ended).RoleSendsPerS * ended.Sub(rampEnd).Seconds(); math.Abs(sent-1) > 1e-6 {
+			t.Errorf("one role send was answered in the window and %g are counted as offered", sent)
+		}
 		if len(w.answers) != 0 || w.answerFile != nil {
 			t.Fatal("raw observations remain after their parts were written")
 		}
-		w.phases = append(w.phases, map[string]any{"name": scope.phase, "step": scope.step,
-			"started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "answers": answers, "request_answers": parts})
+		w.phases = append(w.phases, PhaseRecord{PhaseMeasures: PhaseMeasures{Name: scope.phase, Step: &scope.step,
+			StartedAt: started, RampEndAt: rampEnd, EndedAt: ended, Answers: &answers, RequestAnswers: &parts}})
 		sections := w.sections(nil)
 		_, ref, err := w.oc.Recorder.FinalizeAndPublish(ctx, FinalizeConfig{Failed: true, LoadOffered: true, Load: &sections,
 			Failures: []FailureRecord{{Kind: "workload", Detail: "the test transport has no HTTP answer"}}})
@@ -6162,7 +6739,7 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 		if err := w.publishOffered(ctx, "notifications.load.other.refused", payload); !errors.Is(err, refused) {
 			t.Fatalf("the refused publish answered %v", err)
 		}
-		if err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
+		if _, err := (workloadNodes{w}).WaitStreamAccepts(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := w.publishFlushed(ctx, timingTestCore{sleep: time.Sleep, publishDelay: time.Millisecond, flushDelay: 10 * time.Millisecond}, "notifications.agent.load-flushed", payload); err != nil {
@@ -6286,7 +6863,7 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 		recovery := native["notifications.load.recovery"]
 		if len(recovery) != 3 || recovery[0].Status != answerPublishError || recovery[0].MS != 2 ||
 			recovery[1].Status != answerPublishError || recovery[1].MS != 3 || recovery[2].Status != answerPubAck || recovery[2].MS != 6 ||
-			recovery[1].StartedAt.Sub(recovery[0].At) != 50*time.Millisecond || recovery[2].StartedAt.Sub(recovery[1].At) != 50*time.Millisecond {
+			recovery[1].StartedAt.Sub(recovery[0].StartedAt) != 50*time.Millisecond || recovery[2].StartedAt.Sub(recovery[1].StartedAt) != 50*time.Millisecond {
 			t.Fatalf("each recovery probe was not its own publish with its own outcome and time: %+v", recovery)
 		}
 		fast, slowest := one("notifications.load.other.fast"), one("notifications.load.drive.slow")
@@ -6315,11 +6892,9 @@ func TestNativePublishesRetainTheirRealOutcomesAndTimes(t *testing.T) {
 			answers.Publish.MaxMS == nil || *answers.Publish.MaxMS != 40 || answers.SendDirect.Count != 0 {
 			t.Fatalf("the publish aggregate does not keep each transport's own outcome: %+v", answers.Publish)
 		}
-		wantAcks := []time.Duration{3 * time.Millisecond, 4 * time.Millisecond, 5 * time.Millisecond}
-		wantAcks = append(wantAcks, make([]time.Duration, answerBatchSize)...)
-		wantAcks = append(wantAcks, 19*time.Millisecond)
-		if !slices.Equal(w.publishAcks, wantAcks) {
-			t.Fatalf("R4's publish_ack population or times changed: %v", w.publishAcks)
+		wantAcks := append([]time.Duration{5 * time.Millisecond}, make([]time.Duration, answerBatchSize)...)
+		if got := w.publishAcks.within(rampEnd, ended); !slices.Equal(got, wantAcks) {
+			t.Fatalf("R4's publish_ack population is not the steady window's acknowledged offers and their times: %v", got)
 		}
 	})
 }
@@ -6397,7 +6972,7 @@ func TestOfferedPublishTimingIncludesEnvelopeEncoding(t *testing.T) {
 		if !sameLatency(answers.Publish.LatencySummary, latencySummary(samples)) || !maps.Equal(answers.Publish.ByStatus, statuses) {
 			t.Fatalf("R3's publish aggregate is not computed from its written encoding-inclusive observations: %+v", answers.Publish)
 		}
-		if !slices.Equal(w.publishAcks, []time.Duration{20 * time.Millisecond}) {
+		if len(w.publishAcks) != 1 || w.publishAcks[0].took != 20*time.Millisecond {
 			t.Fatalf("R4 lost encoding time or counted a refusal or non-offered publish: %v", w.publishAcks)
 		}
 	})
@@ -6459,7 +7034,7 @@ func TestOfferedPublishTimingExcludesCollectorSpill(t *testing.T) {
 		if answer.Subject != nil && *answer.Subject == subject {
 			offeredRows++
 			if !answer.At.Before(releasedAt) || !line.At.Equal(answer.At) || len(w.publishAcks) != 1 ||
-				answer.MS != float64(w.publishAcks[0])/float64(time.Millisecond) ||
+				answer.MS != float64(w.publishAcks[0].took)/float64(time.Millisecond) ||
 				math.Abs(float64(answer.At.Sub(answer.StartedAt))/float64(time.Millisecond)-answer.MS) > 0.001 {
 				t.Fatalf("recording or spilling extended the native row or R4 publish_ack: %s; released at %s, publish_ack %v",
 					line.Value, releasedAt, w.publishAcks)
@@ -6559,7 +7134,7 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 					at = window.ended
 				}
 				deliveries = append(deliveries, ReplayDeliveryRecord{Route: "/webhook/github", Event: "issues",
-					DeliveryID: fmt.Sprintf("delivery-%d", i), SentAt: at, Status: status, LatencyMs: float64(i + 1)})
+					DeliveryID: fmt.Sprintf("delivery-%d", i), ScheduledAt: at.Add(-7 * time.Millisecond), SentAt: at, Status: status, LatencyMs: float64(i + 1)})
 			}
 			if failSecondPart {
 				w.oc.Recorder.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
@@ -6581,10 +7156,13 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var all, steady []float64
+			var all, steady, scheduled []float64
 			statuses := map[string]int{}
 			for _, delivery := range deliveries {
 				all = append(all, delivery.LatencyMs)
+				if due := delivery.ScheduledAt; !due.Before(window.rampEnd) && due.Before(window.ended) {
+					scheduled = append(scheduled, delivery.LatencyMs+7)
+				}
 				at := delivery.SentAt.Add(time.Duration(delivery.LatencyMs * float64(time.Millisecond)))
 				if !at.Before(window.rampEnd) && at.Before(window.ended) {
 					steady = append(steady, delivery.LatencyMs)
@@ -6597,6 +7175,7 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 			}
 			if !sameLatency(w.replay.Answers.LatencySummary, latencySummary(all)) ||
 				!sameLatency(answers.Webhook.LatencySummary, latencySummary(steady)) || !maps.Equal(answers.Webhook.ByStatus, statuses) ||
+				answers.Webhook.FromSchedule == nil || !sameLatency(*answers.Webhook.FromSchedule, latencySummary(scheduled)) ||
 				parts.Count != len(deliveries) {
 				t.Fatalf("all-versus-steady replay timings changed: all=%+v steady=%+v refs=%+v", w.replay.Answers, answers.Webhook, parts)
 			}
@@ -6841,5 +7420,342 @@ func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
 	}
 	if after := registered(); after != before {
 		t.Errorf("the registry holds %d sources after the refused registrations, want %d", after, before)
+	}
+}
+
+func startedProgramEnv(t *testing.T, program RunProgram, build BuildSpec, watched bool) map[string]string {
+	t.Helper()
+	observers := []string{ObserverCore}
+	if watched {
+		observers = append(observers, runTestObserver)
+	}
+	listener := RunProgram{Program: programListener, MachineID: "machine-0", Generations: []RunGeneration{
+		{InstanceID: "listener-0", Address: "127.0.0.1:1", InboxPrefix: "_INBOX.listener-0", NATSUser: "listener-user"}}}
+	eff := &EffectiveRun{Executor: ExecutorLoad, Observers: observers, Dispatch: true, Builds: []BuildSpec{build},
+		Run: RunFile{ObserverServer: "nats-0", Programs: []RunProgram{listener, program}}}
+	rec := startedRecorder(t, newMemoryStore(), "program-env", "pod-1", time.Now().UTC(), ExecutorLoad)
+	var started *exec.Cmd
+	w := newLoadWorkload(&ObserverContext{Run: eff, Recorder: rec, WorkDir: t.TempDir(), Driver: newLoadDriver(eff)}, WorkloadRuntimeOptions{
+		Servers: []WorkloadServer{{Name: "nats-0", ClientPort: 14220}}, HTTP: &http.Client{Timeout: time.Second}, ReadyTimeout: 5 * time.Second,
+		Command: func(context.Context, string, ...string) *exec.Cmd {
+			started = exec.Command("/bin/sh", "-c", "exit 1")
+			return started
+		},
+	})
+	w.secret, w.apiToken, w.webhookSecret = "run-secret", "run-token", "run-webhook-secret"
+	w.brokerURL, w.brokerFile, w.dsn = "http://127.0.0.1:2", "/run/broker-bearer", "postgres://run-database"
+	generation := program.Generations[0]
+	w.auth = AuthClusterSpec{Users: []AuthUserSpec{{Name: generation.NATSUser, MachineID: cmp.Or(program.MachineID, "dispatch")}}}
+	if _, err := w.startProgram(t.Context(), program, generation); err == nil || !strings.Contains(err.Error(), "ended before readiness") {
+		t.Fatalf("the stand-in for %s: %v, want it started and ended", program.Program, err)
+	}
+	env := map[string]string{}
+	for _, entry := range started.Env {
+		name, value, _ := strings.Cut(entry, "=")
+		env[name] = value
+	}
+	return env
+}
+
+// Whatever the driver puts in a program's environment, a run file may not: each setting that a
+// started listener, edge listener or Dispatch gets from the driver is one the run-file check
+// refuses, for either program, and a run that carries one all the same runs with the driver's value.
+// So a value the driver begins to set is refused with no list to add it to.
+func TestEverySettingTheDriverGivesAProgramIsItsOwn(t *testing.T) {
+	t.Parallel()
+	program := func(name, machine string, edge bool) RunProgram {
+		return RunProgram{Program: name, MachineID: machine, Edge: edge, Generations: []RunGeneration{
+			{InstanceID: name + "-a", Address: "127.0.0.1:1", InboxPrefix: "_INBOX." + name, NATSUser: name + "-user"}}}
+	}
+	for _, row := range []struct {
+		name    string
+		program RunProgram
+		build   BuildSpec
+		only    string
+	}{
+		{"a listener's observation build", program(programListener, "machine-1", false), BuildSpec{Program: programListener, Tags: []string{observationBuildTag}}, listenerObservationAddrSetting},
+		{"a listener before the counters", program(programListener, "machine-1", false), BuildSpec{Program: programListener, BeforeCounters: true}, DefaultRelayLogSetting},
+		{"an edge listener", program(programListener, "machine-1", true), BuildSpec{Program: programListener}, "ENVOY_EDGE_PROJECTS"},
+		{"Dispatch", program(programDispatch, "", false), BuildSpec{Program: programDispatch}, "DATABASE_URL"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.build.Settings = map[string]string{"ENVOY_EXAMPLE": "on"}
+			env := startedProgramEnv(t, row.program, row.build, true)
+			if env["ENVOY_EXAMPLE"] != "on" {
+				t.Errorf("the program runs without the build's own setting")
+			}
+			own := map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "127.0.0.1:1"}
+			for name, value := range env {
+				if inherited, ok := os.LookupEnv(name); name == "ENVOY_EXAMPLE" || ok && inherited == value {
+					continue
+				}
+				own[name] = "the run file's"
+			}
+			if own[row.only] == "" {
+				t.Errorf("the driver gave the program %v, want %s among them", slices.Sorted(maps.Keys(own)), row.only)
+			}
+			for name := range own {
+				for build := range 2 {
+					rf := runTestFile(t, runTestLoadRun)
+					rf.Builds[build].Settings = map[string]string{name: own[name]}
+					if _, err := ValidateRunFile(rf, nil); err == nil || !strings.Contains(err.Error(), "setting "+name+" names a resource of the run") {
+						t.Errorf("a run file that sets %s's %s: %v, want a refusal naming it", rf.Builds[build].Program, name, err)
+					}
+				}
+			}
+			row.build.Settings = maps.Clone(own)
+			row.build.Settings["ENVOY_EXAMPLE"] = "on"
+			again := startedProgramEnv(t, row.program, row.build, true)
+			for name := range own {
+				got, set := again[name]
+				want, given := env[name]
+				if strings.HasPrefix(want, "/") {
+					got, want = filepath.Base(got), filepath.Base(want)
+				}
+				if got != want || set != given {
+					t.Errorf("with %s in its settings the program runs with %q (%t), want the driver's %q (%t)", name, got, set, want, given)
+				}
+			}
+		})
+	}
+}
+
+// The bound of the attempt's end holds the stop of the listeners, which runs after the workload
+// cut: two listeners that ignore SIGTERM are killed at the bound, and the end says so.
+func TestTheStopOfTheListenersIsInsideTheEndsBound(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
+		return testexec.WriteFile(out, []byte("#!/bin/sh\ntrap '' TERM\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 15\n"), 0o755)
+	}
+	end := run.run(ctx, t, "stubborn-listeners")
+	f := end.Finalization
+	if took := f.CompletedAt.Sub(*f.WorkloadCutAt); took > 10*time.Second {
+		t.Errorf("the end took %s from the workload cut, want its %gs bound and the kills after it", took, f.BoundS)
+	}
+	if end.Status != StatusIncomplete || !f.TimedOut || !slices.Contains(failureKinds(end.Failures), "finalization_timeout") {
+		t.Errorf("status %s, timed out %t, failures %s; want an incomplete end that timed out", end.Status, f.TimedOut, workloadRaw(end.Failures))
+	}
+	if stored := storedEnd(t, run.store, resultsObject); stored.Status != StatusIncomplete {
+		t.Errorf("the stored end reads %s", stored.Status)
+	}
+}
+
+// Once the workload is cut, no event part waits on storage past the bound of the attempt's end; a
+// part written before the cut has its own bound alone.
+func TestAnEventPartAfterTheCutKeepsTheEndsDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		memory := newMemoryStore()
+		rec := startedRecorder(t, memory, "part-deadline", "pod-1", time.Now().UTC(), ExecutorLoad)
+		var deadline time.Time
+		rec.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+			deadline, _ = ctx.Deadline()
+			return memory.InsertOnce(ctx, object, contentType, data)
+		})
+		w := newLoadWorkload(&ObserverContext{Recorder: rec, FinalizationBound: 20 * time.Second}, WorkloadRuntimeOptions{})
+		write := func() time.Time {
+			t.Helper()
+			if err := w.emit(t.Context(), "progress", map[string]any{}); err != nil {
+				t.Fatal(err)
+			}
+			return deadline
+		}
+		if got, want := write(), time.Now().Add(answerPartBound); !got.Equal(want) {
+			t.Errorf("a part before the cut has the deadline %v, want %v", got, want)
+		}
+		end := w.cutAt(time.Now())
+		if want := time.Now().Add(20 * time.Second); !end.Equal(want) {
+			t.Errorf("the end's deadline is %v, want %v", end, want)
+		}
+		time.Sleep(5 * time.Second)
+		if got := write(); !got.Equal(end) {
+			t.Errorf("a part 5 s after the cut has the deadline %v, want the end's %v", got, end)
+		}
+	})
+}
+
+// A session whose listener relays nothing until its next registration is still owed its message when
+// the load ends. During the settle it registers one plugin heartbeat after its last registration, so
+// its message arrives late and not lost; a session whose message arrives by itself registers no
+// sooner than it did, and a message that does not come even then is lost.
+func TestASettleLetsASessionThatIsOwedAMessageRegisterAsThePluginDoes(t *testing.T) {
+	t.Parallel()
+	const id, topic, settle = "load-session-00000001", "notifications.agent.load-session-00000001", 2 * time.Minute
+	for _, row := range []struct {
+		name       string
+		registered time.Duration
+		arrives    time.Duration
+		served     bool
+		registers  time.Duration
+		ends       time.Duration
+		lost       int
+	}{
+		{name: "the registration brings the message", registered: 30 * time.Second, served: true, registers: 60 * time.Second, ends: 60 * time.Second},
+		{name: "the heartbeat was due before the settle", registered: 100 * time.Second, served: true, registers: settleHeartbeatAfter, ends: settleHeartbeatAfter},
+		{name: "the message comes by itself", registered: 100 * time.Second, arrives: 5 * time.Second, ends: 5 * time.Second},
+		{name: "the message never comes", registered: 30 * time.Second, registers: 60 * time.Second, ends: settle, lost: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				w, _ := timingTestWorkload(t)
+				w.oc.Run = &EffectiveRun{Settle: settle}
+				w.lastEvent, w.ledger = &EventContext{}, NewRecipientLedger()
+				began := time.Now()
+				driver := &ListenerSessions{now: time.Now, sessions: map[string]*listenerSession{}, ledger: &sessionLedger{sessions: map[string]*LedgerSession{}, held: map[string]int{}}}
+				arrive := func() {
+					driver.mu.Lock()
+					defer driver.mu.Unlock()
+					driver.frames = append(driver.frames, FrameTranscript{SessionID: id, StreamSeq: 1, StoredAt: began, ReceivedAt: time.Now()})
+				}
+				answers := answerTransport(func(*http.Request) io.Reader {
+					if row.served {
+						arrive()
+					}
+					return strings.NewReader(`{}`)
+				})
+				sess := &listenerSession{id: id, listener: "machine-0-a", interval: 150 * time.Second, lastRegistered: began.Add(-row.registered), topics: []string{topic},
+					client: &listenerclient.Client{URL: "http://listener.invalid", HTTP: &http.Client{Transport: answers}},
+					done:   make(chan struct{}), wake: make(chan struct{}, 1), turn: make(chan struct{}, 1)}
+				driver.sessions[id] = sess
+				spec := SessionSpec{ID: id, Topics: []string{topic}, RegistrationInterval: 100 * time.Second}
+				sessions := &workloadSessions{ListenerSessions: driver, work: w, specs: map[string]SessionSpec{id: spec}}
+				w.ledger.PutSession(SessionRecord{SessionID: id, Topics: spec.Topics, State: SessionLive, ValidRow: true, AskedAt: began.Add(-time.Hour), Since: began.Add(-time.Hour)})
+				if !w.tracker.RecordStored(StoredMessage{StreamSeq: 1, Subject: topic, StoredAt: began}) {
+					t.Fatal("the tracker took no stored message")
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				go driver.registerEvery(ctx, sess)
+				if row.arrives > 0 {
+					time.AfterFunc(row.arrives, arrive)
+				}
+
+				if err := w.settleDeliveries(t.Context(), sessions, 0); err != nil {
+					t.Fatal(err)
+				}
+				took := time.Since(began)
+				counts := (DeliveryAccounting{}).CountStorageToReceipt(w.tracker.StoredAfter(0), w.ledger, driver.Transcripts())
+				if took < row.ends || took > row.ends+200*time.Millisecond || counts.Lost != row.lost || counts.Delivered != 1-row.lost {
+					t.Errorf("the settle ended after %s with %d delivered and %d lost, want %d lost after %s", took, counts.Delivered, counts.Lost, row.lost, row.ends)
+				}
+				var registered []time.Duration
+				for _, registration := range driver.Registrations() {
+					if !registration.KeepAlive || registration.Status != http.StatusOK {
+						t.Errorf("the session registered as %+v, want an accepted keep-alive", registration)
+					}
+					registered = append(registered, registration.SentAt.Sub(began).Round(time.Second))
+				}
+				if want := slices.DeleteFunc([]time.Duration{row.registers}, func(d time.Duration) bool { return d == 0 }); !slices.Equal(registered, want) {
+					t.Errorf("the session registered %v after the load, want %v", registered, want)
+				}
+				sess.mu.Lock()
+				interval := sess.interval
+				sess.mu.Unlock()
+				if interval != 150*time.Second {
+					t.Errorf("after the settle the session registers every %s, want its own 2m30s", interval)
+				}
+				stop()
+				<-sess.done
+			})
+		})
+	}
+}
+
+type answerTransport func(*http.Request) io.Reader
+
+func (body answerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body(req)), Request: req}, nil
+}
+
+type lateReader func()
+
+func (wait lateReader) Read([]byte) (int, error) {
+	wait()
+	return 0, io.EOF
+}
+
+// The time of an answer runs to its last byte, not to its header.
+func TestAnAnswersTimeRunsToItsLastByte(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		w, store := timingTestWorkload(t)
+		started := time.Now().UTC()
+		scope := answerScope{"answers", 0}
+		client := &http.Client{Transport: workloadTransport{work: w, base: answerTransport(func(*http.Request) io.Reader {
+			return io.MultiReader(strings.NewReader(`{"a":1}`), lateReader(func() { time.Sleep(200 * time.Millisecond) }))
+		})}}
+		req, err := http.NewRequestWithContext(context.WithValue(t.Context(), answerScopeKey{}, scope), http.MethodPost,
+			"http://listener.invalid/v1/messages/send", strings.NewReader(`{"target_session":"s"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		_, parts, err := w.writeAnswers(t.Context(), &answerWindow{scope, started, started, time.Now().UTC().Add(time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := timingTestLines(t, store, parts.Parts)
+		if len(lines) != 1 {
+			t.Fatalf("the phase wrote %d answers, want one", len(lines))
+		}
+		var row struct {
+			MS float64 `json:"answer_ms"`
+		}
+		if err := json.Unmarshal(lines[0].Value, &row); err != nil || row.MS != 200 {
+			t.Errorf("the answer took %g ms (%v), want the 200 until its last byte", row.MS, err)
+		}
+	})
+}
+
+// A send whose connection breaks after its 200 header and half its body has no answer: its row is a
+// transport error, and its caller gets the error.
+func TestARequestWhoseAnswerBreaksOffHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Length", "8")
+		_, _ = io.WriteString(w, `{"a":`)
+		_ = http.NewResponseController(w).Flush()
+		if r.URL.Query().Has("broken") {
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = io.WriteString(w, `1} `)
+	}))
+	defer server.Close()
+	w, _ := timingTestWorkload(t)
+	started := time.Now().UTC()
+	scope := answerScope{"answers", 0}
+	client := &http.Client{Transport: workloadTransport{base: server.Client().Transport, work: w}}
+	for _, query := range []string{"", "?broken"} {
+		req, err := http.NewRequestWithContext(context.WithValue(t.Context(), answerScopeKey{}, scope), http.MethodPost,
+			server.URL+"/v1/messages/send"+query, strings.NewReader(`{"target_session":"s"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Do(req)
+		if broken := query != ""; broken != errors.Is(err, io.ErrUnexpectedEOF) || !broken && err != nil {
+			t.Fatalf("the request %q ended with %v, want the break exactly for the broken one", query, err)
+		}
+		if err == nil {
+			if body, err := io.ReadAll(response.Body); err != nil || string(body) != `{"a":1} ` {
+				t.Errorf("the caller read %q (%v), want the whole answer", body, err)
+			}
+			_ = response.Body.Close()
+		}
+	}
+	answers, _, err := w.writeAnswers(t.Context(), &answerWindow{scope, started, started, time.Now().UTC().Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int{"200": 1, "transport_error": 1}; !maps.Equal(answers.SendDirect.ByStatus, want) {
+		t.Errorf("the phase's answers are %v, want %v", answers.SendDirect.ByStatus, want)
 	}
 }

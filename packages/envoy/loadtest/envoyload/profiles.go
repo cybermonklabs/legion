@@ -50,11 +50,34 @@ type StressRule struct {
 }
 
 type ProfileVersion struct {
-	Name         string               `yaml:"name" json:"name"`
-	Provisional  bool                 `yaml:"provisional" json:"provisional"`
-	BuiltFrom    string               `yaml:"built_from" json:"built_from"`
-	Axes         ProfileAxes          `yaml:"axes" json:"axes"`
-	Construction *ProfileConstruction `yaml:"construction,omitempty" json:"construction,omitempty"`
+	Name            string              `yaml:"name" json:"name"`
+	Provisional     bool                `yaml:"provisional" json:"provisional"`
+	BuiltFrom       string              `yaml:"built_from" json:"built_from"`
+	SevenDayReading *ProfileReading     `yaml:"seven_day_reading,omitempty" json:"seven_day_reading,omitempty"`
+	Axes            ProfileAxes         `yaml:"axes" json:"axes"`
+	Construction    ProfileConstruction `yaml:"construction" json:"construction"`
+}
+
+// ProfileReading is the 7-day reading of production that a version is built from: the times it
+// covers and the document that holds it. A version without one is provisional.
+type ProfileReading struct {
+	From   time.Time `yaml:"from" json:"from"`
+	To     time.Time `yaml:"to" json:"to"`
+	Source string    `yaml:"source" json:"source"`
+}
+
+func (v *ProfileVersion) validateReading() error {
+	reading := v.SevenDayReading
+	if reading == nil {
+		if !v.Provisional {
+			return errors.New("a version with no seven_day_reading must be marked provisional")
+		}
+		return nil
+	}
+	if reading.From.IsZero() || reading.To.Sub(reading.From) < 7*24*time.Hour || strings.TrimSpace(reading.Source) == "" {
+		return errors.New("seven_day_reading requires from, to at least 7 days later, and a source")
+	}
+	return nil
 }
 
 type ProfileConstruction struct {
@@ -77,17 +100,13 @@ type ProfileConstruction struct {
 	RatePhaseSeconds        float64    `yaml:"rate_phase_seconds" json:"rate_phase_seconds"`
 }
 
-func (c *ProfileConstruction) clone() *ProfileConstruction {
-	if c == nil {
-		return nil
-	}
-	copy := *c
-	copy.RoleOutcomes.Value = maps.Clone(c.RoleOutcomes.Value)
-	copy.NotifyingShares.Value = maps.Clone(c.NotifyingShares.Value)
-	copy.NonNotifyingShares.Value = maps.Clone(c.NonNotifyingShares.Value)
-	copy.ListenerReadySeconds = slices.Clone(c.ListenerReadySeconds)
-	copy.ListenerSweepSeconds = slices.Clone(c.ListenerSweepSeconds)
-	return &copy
+func (c ProfileConstruction) clone() ProfileConstruction {
+	c.RoleOutcomes.Value = maps.Clone(c.RoleOutcomes.Value)
+	c.NotifyingShares.Value = maps.Clone(c.NotifyingShares.Value)
+	c.NonNotifyingShares.Value = maps.Clone(c.NonNotifyingShares.Value)
+	c.ListenerReadySeconds = slices.Clone(c.ListenerReadySeconds)
+	c.ListenerSweepSeconds = slices.Clone(c.ListenerSweepSeconds)
+	return c
 }
 
 func (c *ProfileConstruction) validate() error {
@@ -463,17 +482,13 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 	if !positiveProfileNumber(pf.Rules.TenTimes.Multiplier) {
 		return nil, errors.New("profiles: ten_times multiplier must be finite and positive")
 	}
-	kept := make(map[string]bool)
-	for _, axis := range pf.Rules.TenTimes.Keep {
-		if !slices.Contains(profileAxisNames, axis) || kept[axis] {
-			return nil, fmt.Errorf("profiles: unknown or repeated ten_times keep axis %q", axis)
-		}
-		kept[axis] = true
+	if keep := slices.Sorted(slices.Values(pf.Rules.TenTimes.Keep)); !slices.Equal(keep, []string{"recipients_per_message_by_kind", "topics_per_session"}) {
+		return nil, fmt.Errorf("profiles: ten_times keeps %v, want recipients_per_message_by_kind and topics_per_session alone", pf.Rules.TenTimes.Keep)
 	}
 	for _, name := range []string{"fanout", "topics"} {
 		rule, ok := pf.Rules.Stress[name]
-		if !ok || !slices.Contains(profileAxisNames, rule.Axis) || !positiveProfileNumber(rule.Multiplier) {
-			return nil, fmt.Errorf("profiles: stress %s requires a known axis and a finite positive multiplier", name)
+		if !ok || !slices.Contains(profileAxisNames, rule.Axis) || !positiveProfileNumber(rule.Multiplier) || rule.Multiplier <= 1 {
+			return nil, fmt.Errorf("profiles: stress %s requires a known axis and a finite multiplier above 1", name)
 		}
 	}
 	var problems []error
@@ -487,13 +502,14 @@ func LoadProfiles(data []byte) (*ProfilesFile, error) {
 		if strings.TrimSpace(v.BuiltFrom) == "" {
 			problems = append(problems, fmt.Errorf("profiles version %q: built_from is empty", v.Name))
 		}
+		if err := v.validateReading(); err != nil {
+			problems = append(problems, fmt.Errorf("profiles version %q: %w", v.Name, err))
+		}
 		if err := v.Axes.validate(); err != nil {
 			problems = append(problems, fmt.Errorf("profiles version %q: %w", v.Name, err))
 		}
-		if v.Construction != nil {
-			if err := v.Construction.validate(); err != nil {
-				problems = append(problems, fmt.Errorf("profiles version %q construction: %w", v.Name, err))
-			}
+		if err := v.Construction.validate(); err != nil {
+			problems = append(problems, fmt.Errorf("profiles version %q construction: %w", v.Name, err))
 		}
 	}
 	if err := errors.Join(problems...); err != nil {
@@ -510,7 +526,7 @@ type ResolvedProfile struct {
 	Provisional        bool        `json:"provisional"`
 	BuiltFrom          string      `json:"built_from"`
 	Axes               ProfileAxes `json:"axes"`
-	construction       *ProfileConstruction
+	construction       ProfileConstruction
 	constructionAxes   map[string]float64
 	constructionScale  float64
 	constructionStress float64
@@ -547,6 +563,9 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 		if !positiveProfileNumber(axisMultipliers[axis]) {
 			return ResolvedProfile{}, fmt.Errorf("profiles: %s multiplier must be finite and positive", axis)
 		}
+	}
+	if err := checkPeakAxesApart(axisMultipliers); err != nil {
+		return ResolvedProfile{}, err
 	}
 	resolved := ResolvedProfile{Version: version.Name, Scale: scale, Provisional: version.Provisional, BuiltFrom: version.BuiltFrom, Axes: version.Axes,
 		construction: version.Construction.clone(), constructionAxes: maps.Clone(axisMultipliers), constructionScale: multiplier, constructionStress: 1}
@@ -639,8 +658,8 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 }
 
 // Schedule holds generated populations and operations with offsets in [0, Duration).
-// BuildSchedule attaches the private physical construction required for execution and offered-load
-// measurement. A plan without that construction cannot run.
+// buildRampedSchedule attaches the private physical construction required for execution. A schedule
+// without that construction cannot run.
 type Schedule struct {
 	Version       string
 	Scale         string
@@ -709,249 +728,6 @@ func profileRNG(seed int64, stream string) *rand.Rand {
 	return rand.New(rand.NewPCG(uint64(seed), h.Sum64()))
 }
 
-func profileTimes(count int, duration time.Duration, rng *rand.Rand) []time.Duration {
-	times := make([]time.Duration, count)
-	for i := range times {
-		times[i] = time.Duration((float64(i) + rng.Float64()) / float64(count) * float64(duration))
-	}
-	return times
-}
-
-func profileBucketDraws(values, shares []float64, count int, rng *rand.Rand) []int {
-	draws := make([]int, count)
-	phase := rng.Float64()
-	bucket, cumulative := 0, shares[0]
-	for i := range draws {
-		q := (float64(i) + phase) / float64(count)
-		for bucket < len(shares)-1 && q >= cumulative {
-			bucket++
-			cumulative += shares[bucket]
-		}
-		v := values[bucket]
-		draws[i] = int(math.Floor(v))
-		if rng.Float64() < v-math.Floor(v) {
-			draws[i]++
-		}
-	}
-	rng.Shuffle(len(draws), func(i, j int) { draws[i], draws[j] = draws[j], draws[i] })
-	return draws
-}
-
-// BuildSchedule constructs physical publications, follows, filtered readers and API sends while
-// preserving the drawn store and recipient populations. It refuses incompatible populations,
-// insufficient topic budgets, an incomplete burst minute or a peak below the steady mean.
-func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-	return buildRampedSchedule(resolved, seed, 0, duration)
-}
-
-func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
-	schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
-	if err != nil || schedule.resolved != nil {
-		return schedule, err
-	}
-	return buildPhysicalSchedule(schedule, ramp)
-}
-
-func planRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
-	if resolved.construction != nil {
-		return buildPeakPhysicalSchedule(resolved, seed, ramp, steady)
-	}
-	if seed == 0 {
-		return Schedule{}, errors.New("profiles schedule: seed must not be zero")
-	}
-	if steady < time.Minute {
-		return Schedule{}, errors.New("profiles schedule: duration must contain a complete burst minute")
-	}
-	if ramp < 0 || ramp > time.Duration(1<<63-1)-steady {
-		return Schedule{}, errors.New("profiles schedule: ramp must be nonnegative and ramp plus steady must be representable")
-	}
-	a := &resolved.Axes
-	if err := a.validate(); err != nil {
-		return Schedule{}, err
-	}
-	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: ramp + steady}
-	n := int(math.Round(a.LiveSessions.Value))
-	roles := int(math.Round(a.RolesHeld.Value))
-	interval := registrationInterval(float64(n), a.RegistrationsPerS.Value)
-	if n < 1 || roles < 1 || interval < 1 {
-		return Schedule{}, errors.New("profiles schedule: sessions, roles, and registration interval must be representable")
-	}
-	values, shares := topicShares(a.TopicsPerSession.Value)
-	topics := profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
-	s.Sessions = make([]ProfileSession, n)
-	for i := range s.Sessions {
-		s.Sessions[i] = ProfileSession{i, topics[i], interval}
-	}
-	s.Roles = make([]ProfileRole, roles)
-	for i := range s.Roles {
-		s.Roles[i] = ProfileRole{i, i % n}
-	}
-	if ramp > 0 {
-		if err := s.appendProfileWindow(a, values, shares, 0, ramp, true); err != nil {
-			return Schedule{}, err
-		}
-	}
-	if err := s.appendProfileWindow(a, values, shares, ramp, steady, false); err != nil {
-		return Schedule{}, err
-	}
-	return s, nil
-}
-
-func (s *Schedule) appendProfileWindow(a *ProfileAxes, values, shares []float64, offset, span time.Duration, ramp bool) error {
-	duration := span
-	prefix := ""
-	if ramp {
-		duration /= 2
-		prefix = "ramp/"
-	}
-	if duration == 0 {
-		return nil
-	}
-	windowTime := func(at time.Duration) time.Duration {
-		if ramp {
-			at = min(span-1, time.Duration(math.Sqrt(float64(at)/float64(duration))*float64(span)))
-		}
-		return offset + at
-	}
-	rngFor := func(stream string) *rand.Rand { return profileRNG(s.Seed, prefix+stream) }
-	n, roles := len(s.Sessions), len(s.Roles)
-	interval := s.Sessions[0].RegistrationInterval
-	churnRNG := rngFor("churn")
-	for _, at := range profileTimes(int(math.Round(a.SessionStartsAndEndsPerMin.Value*duration.Minutes())), duration, churnRNG) {
-		s.Churn = append(s.Churn, ProfileChurn{windowTime(at), churnRNG.IntN(n)})
-	}
-	registrationStart := len(s.Registrations)
-	registrationRNG := rngFor("registration-times")
-	phase := registrationRNG.Float64()
-	order := registrationRNG.Perm(n)
-	for i, session := range order {
-		start := time.Duration((float64(i) + phase) / float64(n) * float64(interval))
-		for at := start; at < duration; {
-			s.Registrations = append(s.Registrations, ProfileRegistration{At: windowTime(at), Session: session})
-			if duration-at <= interval {
-				break
-			}
-			at += interval
-		}
-	}
-	registrations := s.Registrations[registrationStart:]
-	slices.SortFunc(registrations, func(a, b ProfileRegistration) int { return cmp.Compare(a.At, b.At) })
-	registrationTopics := profileBucketDraws(values, shares, len(registrations), rngFor("registration-topics"))
-	for i := range registrations {
-		registrations[i].Topics = registrationTopics[i]
-	}
-	messageStart := len(s.Messages)
-	messageRNG := rngFor("message-times")
-	var families []string
-	for _, family := range slices.Sorted(maps.Keys(a.StoredPerSByFamily.Value)) {
-		count := int(math.Round(a.StoredPerSByFamily.Value[family] * duration.Seconds()))
-		if ramp {
-			for _, at := range profileTimes(count, duration, messageRNG) {
-				s.Messages = append(s.Messages, ProfileMessage{At: windowTime(at), Family: family})
-			}
-		} else {
-			for range count {
-				families = append(families, family)
-			}
-		}
-	}
-	if ramp {
-		slices.SortFunc(s.Messages[messageStart:], func(a, b ProfileMessage) int { return cmp.Compare(a.At, b.At) })
-	} else {
-		burst := int(math.Round(a.Burst.Value))
-		minuteCount := int((duration-1)/time.Minute) + 1
-		burstMinute := rngFor("burst-minute").IntN(int(duration / time.Minute))
-		remainingDuration := duration - time.Minute
-		if len(families) < burst || (remainingDuration == 0 && len(families) != burst) {
-			return errors.New("profiles schedule: burst minute exceeds the available stored messages")
-		}
-		minuteCounts := make([]int, minuteCount)
-		minuteCounts[burstMinute] = burst
-		var elapsed time.Duration
-		assigned := 0
-		for minute := range minuteCounts {
-			if minute == burstMinute {
-				continue
-			}
-			elapsed += min(time.Minute, duration-time.Duration(minute)*time.Minute)
-			cumulative := int(math.Round(float64(len(families)-burst) * float64(elapsed) / float64(remainingDuration)))
-			minuteCounts[minute] = cumulative - assigned
-			assigned = cumulative
-			if minuteCounts[minute] > burst {
-				return errors.New("profiles schedule: burst is below the busiest minute required by stored_per_s_by_family")
-			}
-		}
-		messageRNG.Shuffle(len(families), func(i, j int) { families[i], families[j] = families[j], families[i] })
-		if len(s.Messages) == 0 {
-			s.Messages = make([]ProfileMessage, 0, len(families))
-		} else {
-			s.Messages = slices.Grow(s.Messages, len(families))
-		}
-		for minute, count := range minuteCounts {
-			start := time.Duration(minute) * time.Minute
-			for _, at := range profileTimes(count, min(time.Minute, duration-start), messageRNG) {
-				s.Messages = append(s.Messages, ProfileMessage{At: windowTime(start + at), Family: families[len(s.Messages)-messageStart]})
-			}
-		}
-	}
-	messages := s.Messages[messageStart:]
-	kinds := slices.Sorted(maps.Keys(a.RecipientsPerMessageByKind.Value))
-	for i := range messages {
-		messages[i].Recipients = make([]ProfileRecipients, len(kinds))
-	}
-	for k, kind := range kinds {
-		values, shares := recipientShares(a.RecipientsPerMessageByKind.Value[kind])
-		universe := 1
-		for _, v := range values {
-			universe = max(universe, int(math.Ceil(v)))
-		}
-		if kind == "session" {
-			universe = n
-		} else if kind == "role" {
-			universe = roles
-		}
-		rng := rngFor("recipients/" + kind)
-		counts := profileBucketDraws(values, shares, len(messages), rng)
-		for i, count := range counts {
-			if count > universe {
-				return fmt.Errorf("profiles schedule: %s recipients %d exceed eligible population %d", kind, count, universe)
-			}
-			ids := make([]int, count)
-			start := rng.IntN(universe)
-			for j := range ids {
-				ids[j] = (start + j) % universe
-			}
-			messages[i].Recipients[k] = ProfileRecipients{kind, ids}
-		}
-	}
-	roleSendRNG := rngFor("role-sends")
-	for _, at := range profileTimes(int(math.Round(a.RoleSendsPerS.Value*duration.Seconds())), duration, roleSendRNG) {
-		s.RoleSends = append(s.RoleSends, ProfileRoleSend{windowTime(at), roleSendRNG.IntN(roles)})
-	}
-	webhookStart := len(s.Webhooks)
-	for _, route := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value)) {
-		for _, event := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value[route])) {
-			rng := rngFor("webhooks/" + route + "/" + event)
-			for _, at := range profileTimes(int(math.Round(a.WebhookDeliveriesPerS.Value[route][event]*duration.Seconds())), duration, rng) {
-				s.Webhooks = append(s.Webhooks, ProfileWebhook{At: windowTime(at), Route: route, Event: event})
-			}
-		}
-	}
-	slices.SortFunc(s.Webhooks[webhookStart:], func(a, b ProfileWebhook) int { return cmp.Compare(a.At, b.At) })
-	questionMaps := profileTimes(int(math.Round(a.QuestionMapPerS.Value*duration.Seconds())), duration, rngFor("question-map"))
-	if ramp || offset != 0 {
-		for i, at := range questionMaps {
-			questionMaps[i] = windowTime(at)
-		}
-	}
-	if len(s.QuestionMaps) == 0 {
-		s.QuestionMaps = questionMaps
-	} else {
-		s.QuestionMaps = append(s.QuestionMaps, questionMaps...)
-	}
-	return nil
-}
-
 type OfferedTurnover struct {
 	Starts float64 `json:"starts"`
 	Ends   float64 `json:"ends"`
@@ -971,100 +747,6 @@ type OfferedMeasures struct {
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
 	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
-}
-
-// MeasureOffered measures the physical construction's stores and recipients, including causal role
-// stores. An unresolved plan is not offered load and measures zero.
-func (s Schedule) MeasureOffered() OfferedMeasures {
-	if s.resolved == nil {
-		return OfferedMeasures{}
-	}
-	return s.physicalOffered()
-}
-
-func (s Schedule) measurePlanned() OfferedMeasures {
-	m := OfferedMeasures{
-		StoredPerSByFamily:         make(map[string]float64),
-		RecipientsPerMessageByKind: make(map[string]float64),
-		WebhookDeliveriesPerS:      make(map[string]map[string]float64),
-	}
-	if s.Duration <= 0 {
-		return m
-	}
-	seconds := s.Duration.Seconds()
-	m.LiveSessions = float64(len(s.Sessions))
-	m.RolesHeld = float64(len(s.Roles))
-	for _, churn := range s.Churn {
-		if churn.At >= 0 && churn.At < s.Duration {
-			m.SessionStartsAndEndsPerMin.Starts++
-			m.SessionStartsAndEndsPerMin.Ends++
-		}
-	}
-	m.SessionStartsAndEndsPerMin.Starts /= s.Duration.Minutes()
-	m.SessionStartsAndEndsPerMin.Ends /= s.Duration.Minutes()
-	for _, registration := range s.Registrations {
-		if registration.At >= 0 && registration.At < s.Duration {
-			m.RegistrationsPerS++
-			m.TopicsPerSession += float64(registration.Topics)
-		}
-	}
-	if m.RegistrationsPerS > 0 {
-		m.TopicsPerSession /= m.RegistrationsPerS
-	}
-	m.RegistrationsPerS /= seconds
-	minutes := make(map[time.Duration]int)
-	messages := 0.0
-	for _, message := range s.Messages {
-		if message.At < 0 || message.At >= s.Duration {
-			continue
-		}
-		messages++
-		m.StoredPerSByFamily[message.Family]++
-		minute := message.At / time.Minute
-		minutes[minute]++
-		m.Burst = max(m.Burst, float64(minutes[minute]))
-		for _, recipients := range message.Recipients {
-			m.RecipientsPerMessageByKind[recipients.Kind] += float64(len(recipients.IDs))
-		}
-	}
-	for family := range m.StoredPerSByFamily {
-		m.StoredPerSByFamily[family] /= seconds
-	}
-	for kind := range m.RecipientsPerMessageByKind {
-		m.RecipientsPerMessageByKind[kind] /= messages
-	}
-	for _, send := range s.RoleSends {
-		if send.At >= 0 && send.At < s.Duration {
-			m.RoleSendsPerS++
-		}
-	}
-	m.RoleSendsPerS /= seconds
-	githubMinutes := map[time.Duration]int{}
-	for _, webhook := range s.Webhooks {
-		if webhook.At >= 0 && webhook.At < s.Duration {
-			if m.WebhookDeliveriesPerS[webhook.Route] == nil {
-				m.WebhookDeliveriesPerS[webhook.Route] = make(map[string]float64)
-			}
-			m.WebhookDeliveriesPerS[webhook.Route][webhook.Event]++
-			if webhook.Route == "github" {
-				minute := webhook.At / time.Minute
-				githubMinutes[minute]++
-				m.GitHubBusiestMinute = max(m.GitHubBusiestMinute, float64(githubMinutes[minute]))
-			}
-		}
-	}
-	for _, events := range m.WebhookDeliveriesPerS {
-		for event := range events {
-			events[event] /= seconds
-		}
-	}
-	for _, at := range s.QuestionMaps {
-		if at >= 0 && at < s.Duration {
-			m.QuestionMapPerS++
-		}
-	}
-	m.QuestionMapPerS /= seconds
-	return m
 }
 
 type TrafficReading struct {
@@ -1226,6 +908,9 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 		window, statistic := trafficToken(q.Window), trafficToken(q.Statistic)
 		busiest := window == "busiest_minute"
 		if busiest && q.ID == "T14" && trafficToken(q.Unit) != "stored_messages" {
+			if q.Route != "github" {
+				continue
+			}
 			axis, key = "webhook_deliveries_per_s", "github/busiest_minute"
 		} else if busiest && (q.ID == "T1" || q.ID == "T14") {
 			axis = "burst"

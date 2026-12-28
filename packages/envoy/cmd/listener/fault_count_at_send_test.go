@@ -7,10 +7,7 @@ import (
 )
 
 // The count_at_send fault is in the build with the tag envoyharnessfault and in no other: one copy a
-// relay sends counts sent in every build, and received beside it only in the fault build. The same
-// test runs in both builds (`go test -run '^TestTheCountAtSendFaultIsBuiltOnlyUnderItsTag$'
-// ./cmd/listener/`, with and without `-tags envoyharnessfault`) and holds each to its own count,
-// so a normal build that counted the fault and a fault build that lost it each fail it.
+// relay sends counts sent in every build, and received beside it only in the fault build.
 func TestTheCountAtSendFaultIsBuiltOnlyUnderItsTag(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()

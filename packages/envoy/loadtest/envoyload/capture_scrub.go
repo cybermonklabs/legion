@@ -11,8 +11,9 @@
 //     host-<n>.example, bucket-<n>, domain-<n> and identity-<n>. Domain placeholders contain no
 //     dot, so a label key `<domain>/omp-session` becomes `domain-<n>/omp-session`;
 //   - every credential the rules of credentialRules find becomes <removed>: a header's value, a
-//     JSON field named as a credential, a setting or a flag's value, a URL's user info, a bearer
-//     token and the known token shapes;
+//     field or an environment entry named as a credential, in JSON, in JSON inside a JSON string
+//     and in YAML, a setting or a flag's value, a URL's user info, a bearer token and the known
+//     token shapes;
 //   - every other byte is as it was: times, ids, generations and counts, so relative timing and
 //     the joins on ids nobody declared private hold.
 //
@@ -25,11 +26,15 @@
 //
 // The scrub writes nothing and names every finding when any output would still name a declared
 // value (inside a longer word), hold a credential, name a gs:// URL, a host below .internal, a
-// ts.net host or a label or annotation key under a domain outside publicLabelDomains, when a JSON
-// file would no longer parse, and for a symbolic link or another file that is not regular. A
-// finding names its file and line, never the text, and a file whose path names a private value by
-// its index alone. The output's scrub-manifest.json names each file with its mode, size, SHA-256,
-// replacements by placeholder and credentials removed, and never a declared value.
+// ts.net host, a label or annotation key under a domain outside publicLabelDomains, or an account,
+// a session or a queue that is no identity placeholder, when a JSON file would no longer parse, and
+// for a symbolic link or another file that is not regular. It looks for each of these in the text,
+// in the text with its JSON escapes decoded, and in the content of a field whose name ends in _b64
+// or _base64. It rewrites no escape, no encoded field and no YAML block, so it refuses a private
+// value in the first two and a credential in the third, and an encoded field that it cannot decode
+// to text. A finding names its file and line, never the text, and a file whose path names a private
+// value by its index alone. The output's scrub-manifest.json names each file with its mode, size,
+// SHA-256, replacements by placeholder and credentials removed, and never a declared value.
 package envoyload
 
 import (
@@ -37,6 +42,7 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -48,6 +54,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -280,7 +287,7 @@ func asciiLower(b []byte) []byte {
 type credentialRule struct {
 	name  string
 	re    *regexp.Regexp
-	group int
+	words []string
 }
 
 const (
@@ -288,31 +295,106 @@ const (
 	doubleQuotedSettingValue = `"(?:(?:[^"\\\r\n,:\]}]|\\.)(?:[^"\\\r\n]|\\.)*)?"`
 	settingValueInJSONString = `\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|'[^'\r\n]*'|[^\s,;}\])"'\\]+`
 	settingValue             = doubleQuotedSettingValue + `|` + settingValueInJSONString
+
+	credentialField = `(?:(?i:pass|pwd|jwt|sig|authorization|proxy-authorization|cookie|set-cookie` +
+		`|[a-z0-9_./-]*(?:password|passwd|secret)|[a-z0-9_./-]*[_-]token` +
+		`|[a-z0-9_./-]*(?:private|api|access|secret|signing|encryption)[_-]?key)` +
+		`|[A-Za-z0-9_./-]*[a-z0-9]Token|[A-Z0-9_]*_KEY)`
+	credentialEntry = `(?:` + credentialField + `|(?i:token)|KEY)`
+	encodedName     = `(?i:[a-z0-9_]*_(?:b64|base64))`
+	yamlBlockHeader = `[|>](?:[1-9][-+]?|[-+][1-9]?)?`
+
+	jsonStringDepths = 3
+	jsonSpace        = `(?:\s|\\+[nrt])*`
+)
+
+func jsonString(depth int) (quote, value string) {
+	escape := strings.Repeat(`\\`, 1<<depth)
+	quote = strings.Repeat(`\\`, 1<<depth-1) + `"`
+	return quote, quote + `((?:[^"\\]|` + escape + `(?:` + escape + `|` + quote + `|[^"\\]))*)` + quote
+}
+
+func jsonKey(quote, name string) string { return quote + name + quote + jsonSpace + `:` + jsonSpace }
+
+func fieldPatterns(name string) []string {
+	var patterns []string
+	for depth := range jsonStringDepths {
+		quote, value := jsonString(depth)
+		patterns = append(patterns, jsonKey(quote, name)+value)
+	}
+	return patterns
+}
+
+func entryPatterns(name string) []string {
+	var patterns []string
+	for depth := range jsonStringDepths {
+		quote, value := jsonString(depth)
+		named, valued := jsonKey(quote, `name`)+quote+name+quote, jsonKey(quote, `value`)+value
+		comma := jsonSpace + `,` + jsonSpace
+		patterns = append(patterns, named+comma+valued, valued+comma+named)
+	}
+	named := `name:[ \t]*["']?` + name + `["']?[ \t]*`
+	for _, form := range []struct{ start, plain, next, end string }{
+		{`^[ \t]*(?:-[ \t]+)?`, `[^\s"'#|>{\[][^\r\n]*`, `\r?\n[ \t]*`, `\r?$`},
+		{`\{[ \t]*`, `[^\s"',{}\[\]][^,{}\[\]\r\n]*`, `,[ \t]*`, `[,}]`},
+	} {
+		valued := `value:[ \t]*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|` + form.plain + `)`
+		patterns = append(patterns,
+			`(?m:`+form.start+named+form.next+valued+`)`,
+			`(?m:`+form.start+valued+`[ \t]*`+form.next+named+form.end+`)`)
+	}
+	return patterns
+}
+
+func anyPattern(patterns ...string) *regexp.Regexp {
+	return regexp.MustCompile(strings.Join(patterns, `|`))
+}
+
+func matchedValue(m []int) (start, end int) {
+	for i := 2; i < len(m); i += 2 {
+		if m[i] >= 0 {
+			return m[i], m[i+1]
+		}
+	}
+	return 0, 0
+}
+
+func holdsAny(lower []byte, words []string) bool {
+	return slices.ContainsFunc(words, func(word string) bool { return bytes.Contains(lower, []byte(word)) })
+}
+
+var (
+	credentialWords   = []string{"pass", "pwd", "secret", "token", "key", "jwt", "sig", "authorization", "cookie"}
+	upperSettingWords = []string{"_token", "_secret", "_password", "_key"}
 )
 
 var credentialRules = []credentialRule{
-	{"a JSON field named as a credential", regexp.MustCompile(`(?i)"(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|id_token|client_secret|secret|private_key|api_key|apikey|jwt|sig|authorization|proxy-authorization|cookie|set-cookie)"\s*:\s*"((?:[^"\\]|\\.)*)"`), 1},
-	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), 1},
-	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|client_secret|secret)[ \t]*[:=][ \t]*(` + settingValue + `)`), 1},
-	{"an upper-case setting's value", regexp.MustCompile(`(?:^|[\s{,;(])` + upperSettingName + `(` + settingValue + `)`), 1},
-	{"an upper-case setting's value in a JSON string", regexp.MustCompile(`"` + upperSettingName + `(` + settingValueInJSONString + `)`), 1},
-	{"a flag's value", regexp.MustCompile(`(?i)(?:^|\s)--?(?:password|passwd|pass|auth-token|access-token|client-secret|secret|token)(?:=|[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\\]+)`), 1},
-	{"a URL's user info", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@"'<>\\]+)@`), 1},
-	{"a credential query parameter", regexp.MustCompile(`(?i)[?&](?:password|auth_token|access_token|refresh_token|id_token|client_secret|api_key|key|token)=([^\s&#"'\\]+)`), 1},
-	{"a bearer token", regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`), 1},
-	{"a Google access token", regexp.MustCompile(`\b(ya29\.[0-9A-Za-z_.-]{10,})`), 1},
-	{"a GitHub token", regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), 1},
-	{"a Slack token", regexp.MustCompile(`\b(xox[abposr]-[A-Za-z0-9-]{10,})`), 1},
-	{"an AWS access key", regexp.MustCompile(`\b(AKIA[0-9A-Z]{16})\b`), 1},
-	{"a JSON web token", regexp.MustCompile(`\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`), 1},
-	{"a private key", regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)`), 1},
+	{"a JSON field named as a credential", anyPattern(fieldPatterns(credentialField)...), credentialWords},
+	{"an environment entry named as a credential", anyPattern(entryPatterns(credentialEntry)...), credentialWords},
+	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), []string{"authorization", "cookie", "-key", "-token"}},
+	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:pass|pwd|(?:[a-z0-9][a-z0-9_.-]*[_-])?(?:password|passwd|secret)|[a-z0-9][a-z0-9_.-]*[_-]token)[ \t]*[:=][ \t]*(` + settingValue + `)`), []string{"pass", "pwd", "secret", "token"}},
+	{"an upper-case setting's value", regexp.MustCompile(`(?:^|[\s{,;(])` + upperSettingName + `(` + settingValue + `)`), upperSettingWords},
+	{"an upper-case setting's value in a JSON string", regexp.MustCompile(`"` + upperSettingName + `(` + settingValueInJSONString + `)`), upperSettingWords},
+	{"a flag's value", regexp.MustCompile(`(?i)(?:^|\s)--?(?:[a-z0-9-]*-)?(?:password|passwd|pass|secret|token)(?:=|[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\\]+)`), []string{"-pass", "-secret", "-token"}},
+	{"a URL's user info", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@"'<>\\]+)@`), []string{"@"}},
+	{"a credential query parameter", regexp.MustCompile(`(?i)[?&](?:password|auth_token|access_token|refresh_token|id_token|client_secret|api_key|key|token)=([^\s&#"'\\]+)`), []string{"password=", "token=", "client_secret=", "key="}},
+	{"a bearer token", regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`), []string{"bearer"}},
+	{"a Google access token", regexp.MustCompile(`\b(ya29\.[0-9A-Za-z_.-]{10,})`), []string{"ya29."}},
+	{"a GitHub token", regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
+	{"a Slack token", regexp.MustCompile(`\b(xox[abposr]-[A-Za-z0-9-]{10,})`), []string{"xox"}},
+	{"an AWS access key", regexp.MustCompile(`\b(AKIA[0-9A-Z]{16})\b`), []string{"akia"}},
+	{"a JSON web token", regexp.MustCompile(`\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`), []string{"eyj"}},
+	{"a private key", regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)`), []string{"private key-----"}},
 }
 
-func (r credentialRule) spans(data []byte) [][2]int {
+func (r credentialRule) spans(data, lower []byte) [][2]int {
+	if !holdsAny(lower, r.words) {
+		return nil
+	}
 	var spans [][2]int
 	for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
-		start, end := m[2*r.group], m[2*r.group+1]
-		if start < 0 || start == end || string(data[start:end]) == removed {
+		start, end := matchedValue(m)
+		if value := data[start:end]; start == end || string(value) == removed || yamlBlock.Match(value) {
 			continue
 		}
 		spans = append(spans, [2]int{start, end})
@@ -322,8 +404,9 @@ func (r credentialRule) spans(data []byte) [][2]int {
 
 func removeCredentials(data []byte) ([]byte, int) {
 	n := 0
+	lower := asciiLower(data)
 	for _, r := range credentialRules {
-		spans := r.spans(data)
+		spans := r.spans(data, lower)
 		if len(spans) == 0 {
 			continue
 		}
@@ -341,14 +424,32 @@ func removeCredentials(data []byte) ([]byte, int) {
 	return data, n
 }
 
+var yamlBlock = regexp.MustCompile(`^` + yamlBlockHeader + `$`)
+
 var residueRules = []struct {
 	re     *regexp.Regexp
 	reason string
+	words  []string
 }{
-	{regexp.MustCompile(`(?i)gs://`), "names a gs:// URL"},
-	{regexp.MustCompile(`(?i)\.internal\b`), "names a host below .internal"},
-	{regexp.MustCompile(`(?i)\.ts\.net\b`), "names a ts.net host"},
+	{regexp.MustCompile(`(?i)gs://`), "names a gs:// URL", []string{"gs://"}},
+	{regexp.MustCompile(`(?i)\.internal\b`), "names a host below .internal", []string{".internal"}},
+	{regexp.MustCompile(`(?i)\.ts\.net\b`), "names a ts.net host", []string{".ts.net"}},
+	{regexp.MustCompile(`(?m)^[ \t]*(?:-[ \t]+)?(?:["']?` + credentialField + `["']?|name:[ \t]*["']?` + credentialEntry + `["']?[ \t]*\r?\n[ \t]*value)[ \t]*:[ \t]*` + yamlBlockHeader + `[ \t]*(?:#[^\r\n]*)?\r?$`),
+		"holds a credential in a YAML block, which the scrub does not remove", []string{":|", " |", "\t|", ":>", " >", "\t>"}},
 }
+
+const sessionEntryName = "SESSION"
+
+var (
+	identityField = anyPattern(append(entryPatterns(sessionEntryName),
+		`(?i:\b(?:submitter[-_]account|omp-session|(?:cluster-|local-)?queue-name))(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?([^\s"'\\,;{}\]]+)`)...)
+	identityWords       = []string{"submitter", "omp-session", "queue-name"}
+	identityPlaceholder = regexp.MustCompile(`^identity-[0-9]+$`)
+
+	encodedField = anyPattern(append(slices.Concat(entryPatterns(encodedName), fieldPatterns(encodedName)),
+		`\b`+encodedName+`[ \t]*[:=][ \t]*(`+settingValue+`)`)...)
+	encodedWords = []string{"_b64", "_base64"}
+)
 
 var labelKeyRules = []*regexp.Regexp{
 	regexp.MustCompile(`"((?:[a-z0-9](?:[-a-z0-9]*[a-z0-9])?\.)+[a-z]{2,63})/[^"\s]*"\s*:`),
@@ -372,16 +473,61 @@ type finding struct {
 	reason string
 }
 
-func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
+const (
+	exactForm   = " in a byte-exact file, which the scrub copies unchanged"
+	escapeForm  = " in a JSON escape, which the scrub does not rewrite"
+	encodedForm = " in an encoded field, which the scrub does not rewrite"
+)
+
+func (s *scrubber) residue(file string, data []byte, form string) []finding {
 	var found []finding
-	var lines lineIndex
-	indexed := false
-	add := func(offset int, reason string) {
-		if !indexed {
-			lines, indexed = newLineIndex(data), true
+	lines := newLineIndex(data)
+	seen := map[finding]bool{}
+	add := func(offset int, reason, form string) {
+		bare := finding{line: lines.at(offset), reason: reason}
+		if !seen[bare] {
+			seen[bare] = true
+			found = append(found, finding{file: file, line: bare.line, reason: reason + form})
 		}
-		found = append(found, finding{file: file, line: lines.at(offset), reason: reason})
 	}
+	for _, h := range s.hits(data) {
+		add(h.at, h.reason, cmp.Or(form, h.remedy))
+	}
+	text := decodeJSONEscapes(data)
+	if len(text.passes) > 0 {
+		for _, h := range s.hits(text.data) {
+			add(text.raw(h.at), h.reason, cmp.Or(form, escapeForm))
+		}
+	}
+	if !holdsAny(asciiLower(text.data), encodedWords) {
+		return found
+	}
+	for _, m := range encodedField.FindAllSubmatchIndex(text.data, -1) {
+		start, end := matchedValue(m)
+		value := bytes.Trim(text.data[start:end], `"'\`)
+		if len(value) == 0 || value[0] == '$' || string(value) == removed {
+			continue
+		}
+		at := text.raw(start)
+		content, err := decodeField(value)
+		if err != nil {
+			add(at, "holds an encoded field that the scrub cannot read: "+err.Error(), "")
+			continue
+		}
+		for _, f := range s.residue(file, content, encodedForm) {
+			add(at, f.reason, "")
+		}
+	}
+	return found
+}
+
+type hit struct {
+	at             int
+	reason, remedy string
+}
+
+func (s *scrubber) hits(data []byte) []hit {
+	var hits []hit
 	lower := asciiLower(data)
 	for _, v := range s.declared {
 		for from := 0; ; {
@@ -389,36 +535,141 @@ func (s *scrubber) residue(file string, data []byte, exact bool) []finding {
 			if i < 0 {
 				break
 			}
-			if exact {
-				add(from+i, fmt.Sprintf("names the %s of rules line %d in a byte-exact file, which the scrub copies unchanged", v.kind, v.line))
-			} else {
-				add(from+i, fmt.Sprintf("names the %s of rules line %d inside a longer word: declare that word as well", v.kind, v.line))
-			}
+			hits = append(hits, hit{from + i, fmt.Sprintf("names the %s of rules line %d", v.kind, v.line), " inside a longer word: declare that word as well"})
 			from += i + len(v.lower)
 		}
 	}
 	for _, r := range credentialRules {
-		for _, span := range r.spans(data) {
-			if exact {
-				add(span[0], "holds "+r.name+" in a byte-exact file, which the scrub cannot remove without changing its bytes")
-			} else {
-				add(span[0], "still holds "+r.name)
-			}
+		for _, span := range r.spans(data, lower) {
+			hits = append(hits, hit{at: span[0], reason: "holds " + r.name})
 		}
 	}
 	for _, r := range residueRules {
+		if !holdsAny(lower, r.words) {
+			continue
+		}
 		for _, m := range r.re.FindAllIndex(data, -1) {
-			add(m[0], r.reason)
+			hits = append(hits, hit{at: m[0], reason: r.reason})
 		}
 	}
 	for _, re := range labelKeyRules {
 		for _, m := range re.FindAllSubmatchIndex(lower, -1) {
 			if domain := string(lower[m[2]:m[3]]); !publicLabelDomain(domain) {
-				add(m[2], "names a label or annotation key under a domain that is not public: declare it as a domain")
+				hits = append(hits, hit{m[2], "names a label or annotation key under a domain that is not public", ": declare it as a domain"})
 			}
 		}
 	}
-	return found
+	if holdsAny(lower, identityWords) || bytes.Contains(data, []byte(sessionEntryName)) {
+		for _, m := range identityField.FindAllSubmatchIndex(data, -1) {
+			start, end := matchedValue(m)
+			if value := bytes.Trim(data[start:end], `"'`); len(value) > 0 && !identityPlaceholder.Match(value) {
+				hits = append(hits, hit{start, "names an account, a session or a queue that is no placeholder", ": declare it as an identity"})
+			}
+		}
+	}
+	return hits
+}
+
+type escapeShift struct{ at, lost int }
+
+type decodedText struct {
+	data   []byte
+	passes [][]escapeShift
+}
+
+func (t decodedText) raw(offset int) int {
+	for _, shifts := range slices.Backward(t.passes) {
+		before, _ := slices.BinarySearchFunc(shifts, offset+1, func(s escapeShift, at int) int { return cmp.Compare(s.at, at) })
+		if before > 0 {
+			offset += shifts[before-1].lost
+		}
+	}
+	return offset
+}
+
+func decodeJSONEscapes(data []byte) decodedText {
+	text := decodedText{data: data}
+	for {
+		decoded, shifts := decodeEscapeLevel(text.data)
+		if len(shifts) == 0 {
+			return text
+		}
+		text.data, text.passes = decoded, append(text.passes, shifts)
+	}
+}
+
+func decodeEscapeLevel(data []byte) ([]byte, []escapeShift) {
+	if bytes.IndexByte(data, '\\') < 0 {
+		return data, nil
+	}
+	var shifts []escapeShift
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); {
+		next := bytes.IndexByte(data[i:], '\\')
+		if next < 0 {
+			out = append(out, data[i:]...)
+			break
+		}
+		out = append(out, data[i:i+next]...)
+		i += next
+		decoded, width := jsonEscape(data[i:])
+		if width == 0 {
+			out = append(out, '\\')
+			i++
+			continue
+		}
+		out = utf8.AppendRune(out, decoded)
+		i += width
+		shifts = append(shifts, escapeShift{at: len(out), lost: i - len(out)})
+	}
+	return out, shifts
+}
+
+func jsonEscape(data []byte) (decoded rune, width int) {
+	if len(data) < 2 {
+		return 0, 0
+	}
+	switch data[1] {
+	case '"', '\\', '/':
+		return rune(data[1]), 2
+	case 'b':
+		return '\b', 2
+	case 'f':
+		return '\f', 2
+	case 'n':
+		return '\n', 2
+	case 'r':
+		return '\r', 2
+	case 't':
+		return '\t', 2
+	case 'u':
+		if len(data) >= 6 {
+			if code, err := strconv.ParseUint(string(data[2:6]), 16, 16); err == nil {
+				return rune(code), 6
+			}
+		}
+	}
+	return 0, 0
+}
+
+func decodeField(value []byte) ([]byte, error) {
+	text := strings.Join(strings.Fields(string(value)), "")
+	for _, encoding := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		content, err := encoding.DecodeString(text)
+		if err != nil {
+			continue
+		}
+		if isGzip(content) {
+			if content, err = gunzip(content); err != nil {
+				return nil, err
+			}
+		}
+		if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+			return nil, errors.New("it decodes to no text")
+		}
+		return content, nil
+	}
+	return nil, errors.New("it is no base64")
 }
 
 type lineIndex []int
@@ -515,7 +766,7 @@ func scrubTree(in, out string, declared []*privateValue) (scrubManifest, error) 
 		pathCounts := map[string]int{}
 		outRel := string(s.substitute([]byte(rel), pathCounts))
 		label := outRel
-		if pf := s.residue(outRel, []byte(outRel), false); len(pf) > 0 {
+		if pf := s.residue(outRel, []byte(outRel), ""); len(pf) > 0 {
 			label = fmt.Sprintf("file %d of the walk (its path names a private value)", i+1)
 			for _, f := range pf {
 				found = append(found, finding{file: label, reason: "its path " + f.reason})
@@ -592,33 +843,38 @@ func isGzip(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b
 }
 
-func (s *scrubber) exactResidue(label string, data []byte) []finding {
-	if !isGzip(data) {
-		return s.residue(label, data, true)
-	}
+func gunzip(data []byte) ([]byte, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
-		return []finding{{file: label, reason: "is a gzip file that does not open, so the scrub cannot read it"}}
+		return nil, errors.New("its gzip content does not open")
 	}
 	defer zr.Close()
 	content, err := io.ReadAll(io.LimitReader(zr, maxDecompressed+1))
-	if err == nil && len(content) > maxDecompressed {
-		err = errors.New("over the bound")
+	if err != nil || len(content) > maxDecompressed {
+		return nil, errors.New("its gzip content does not read whole")
 	}
+	return content, nil
+}
+
+func (s *scrubber) exactResidue(label string, data []byte) []finding {
+	if !isGzip(data) {
+		return s.residue(label, data, exactForm)
+	}
+	content, err := gunzip(data)
 	if err != nil {
-		return []finding{{file: label, reason: "is a gzip file whose content the scrub cannot read whole"}}
+		return []finding{{file: label, reason: "is a file that the scrub cannot read: " + err.Error()}}
 	}
-	found := s.residue(label, content, true)
+	found := s.residue(label, content, exactForm)
 	for i := range found {
 		found[i].reason += " (in its decompressed content)"
 	}
-	return append(s.residue(label, data, true), found...)
+	return append(s.residue(label, data, exactForm), found...)
 }
 
 func (s *scrubber) scrubText(label string, data []byte, counts map[string]int) ([]byte, string, int, []finding) {
 	mode := textMode(data)
 	out, n := removeCredentials(s.substitute(data, counts))
-	found := s.residue(label, out, false)
+	found := s.residue(label, out, "")
 	switch {
 	case mode == "json" && !json.Valid(out):
 		found = append(found, finding{file: label, reason: "was JSON and no longer parses after the scrub"})

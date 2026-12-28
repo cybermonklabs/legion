@@ -225,9 +225,11 @@ func TestASimulatedSessionAnswersEachWordAtItsShare(t *testing.T) {
 
 // A session that settles answers each frame received and then done, in that order, and its
 // transcript's last answer is the done, with the time of the received beside it. Slow delays a
-// frame's received; silent and absent win over settling. The next registration resumes from the
+// frame's received, and its messages wait for their turn while a second frame of one that is
+// answered takes none; silent and absent win over settling. The next registration resumes from the
 // last frame whose done was sent: a frame neither word could be sent for names both in its error
-// and moves no resume point.
+// and moves no resume point. Each recorded time is a time of day alone, with no reading of the
+// process's own clock, so a wait worked out from the record is the one that the driver saw.
 func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -280,7 +282,7 @@ func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
 	frame := func(seq int) *nats.Msg {
 		m := nats.NewMsg(bus.DeliverSubject(id))
 		m.Reply = replySubject(seq)
-		m.Data = []byte(`{}`)
+		m.Data = []byte(`{"event_id":"event-` + strconv.Itoa(seq) + `"}`)
 		m.Header.Set(listenerclient.HeaderSubject, "notifications.agent."+id)
 		m.Header.Set(listenerclient.HeaderStreamSeq, strconv.Itoa(seq))
 		m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
@@ -311,6 +313,7 @@ func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
 	}
 	deliver(settles, 1, 2)
 	deliver(AnswerPolicy{Settles: true, SlowInterval: slow}, 3)
+	testwait.Eventually(t, "the slow session's answer", func() bool { return len(driver.Transcripts()) == 3 })
 	deliver(AnswerPolicy{Settles: true, Silent: true}, 4)
 	deliver(AnswerPolicy{Settles: true, Absent: true}, 5)
 	if err := driver.SetAnswerPolicy(id, settles); err != nil {
@@ -359,6 +362,38 @@ func TestASettlingSessionAnswersReceivedThenDone(t *testing.T) {
 	}
 	if registrations := driver.Registrations(); len(registrations) != 2 || registrations[1].ResumeSeq != 3 {
 		t.Errorf("the registrations are %+v, want the second to resume from 3, the last frame whose done was sent", registrations)
+	}
+
+	deliver(AnswerPolicy{Settles: true, SlowInterval: slow}, 11, 12, 12, 13)
+	testwait.Eventually(t, "the slow session's four answers", func() bool { return len(driver.Transcripts()) == 9 })
+	var last FrameTranscript
+	for i, f := range driver.Transcripts()[5:] {
+		want := []uint64{11, 12, 12, 13}[i]
+		if f.StreamSeq != want || f.EventID != fmt.Sprintf("event-%d", want) || f.ReceiptAt == nil {
+			t.Fatalf("the slow session's answer %d is %+v, want the frame of message %d, with the event it carried and a receipt", i, f, want)
+		}
+		if i > 0 && f.StreamSeq != last.StreamSeq && (f.ReceiptAt.Sub(last.AnsweredAt) < slow || !f.ReceivedAt.Before(*last.ReceiptAt)) {
+			t.Errorf("message %d came at %v and was answered at %v, after an answer at %v; want it to wait for its turn, %s", want, f.ReceivedAt, f.ReceiptAt, last.AnsweredAt, slow)
+		}
+		if i == 0 || f.StreamSeq != last.StreamSeq {
+			last = f
+		}
+	}
+
+	recorded := []time.Time{(&EventContext{}).now()}
+	for _, f := range driver.Transcripts() {
+		recorded = append(recorded, f.ReceivedAt, f.AnsweredAt)
+		if f.ReceiptAt != nil {
+			recorded = append(recorded, *f.ReceiptAt)
+		}
+	}
+	for _, r := range driver.Registrations() {
+		recorded = append(recorded, r.SentAt, r.At)
+	}
+	for _, at := range recorded {
+		if at != at.Round(0) {
+			t.Fatalf("the recorded time %s holds a reading of the process's clock", at)
+		}
 	}
 }
 
@@ -825,7 +860,7 @@ func TestTheHarnessCountsAnAnswerGapAndTheNextFrameGapAsOneNotice(t *testing.T) 
 			if got := g.Notices(); got != row.want {
 				t.Errorf("the tracker counted %d notices, want %d", got, row.want)
 			}
-			summary := DeliveryAccounting{Registrations: registrations}.CountStorageToReceipt(nil, NewRecipientLedger(), frames, nil)
+			summary := DeliveryAccounting{Registrations: registrations}.CountStorageToReceipt(nil, NewRecipientLedger(), frames)
 			if summary.Gaps != row.want {
 				t.Errorf("the accounting counted %d notices from the transcripts, want %d", summary.Gaps, row.want)
 			}
@@ -875,33 +910,86 @@ func TestTheRunCountsEachMessageFromItsStorageToItsReceipt(t *testing.T) {
 		{SessionID: "ses_b", At: at(-time.Second), Status: http.StatusOK},
 	}}
 	var lost []LostDelivery
-	accounting.OnLost = func(d LostDelivery) { lost = append(lost, d) }
-	got := accounting.CountStorageToReceipt(stored, ledger, frames, map[string]bool{"ses_absent": true})
+	accounting.Each = func(outcome DeliveryOutcome, d LostDelivery) {
+		if outcome == DeliveryLost {
+			lost = append(lost, d)
+		}
+	}
+	accounting.Away = map[string]time.Time{"ses_absent": at(1500 * time.Millisecond)}
+	accounting.OnTheWay = 200 * time.Millisecond
+	got := accounting.CountStorageToReceipt(stored, ledger, frames)
 
-	want := StorageToReceiptSummary{Stored: 6, Eligible: 10, Delivered: 5, DeliveredTwice: 1, Lost: 2, Absent: 3, Gaps: 2}
+	want := StorageToReceiptSummary{Stored: 6, Eligible: 10, Delivered: 6, DeliveredTwice: 1, Lost: 3, Absent: 1, Gaps: 2}
 	latency := got.StorageToReceipt
 	got.StorageToReceipt = LatencySummary{}
 	if got != want {
 		t.Errorf("the counts are %+v, want %+v", got, want)
 	}
-	if got.Delivered+got.Lost+got.Absent != got.Eligible {
-		t.Errorf("delivered %d + lost %d + absent %d is not the %d deliveries: a delivery was left out", got.Delivered, got.Lost, got.Absent, got.Eligible)
+	if got.Delivered+got.Lost+got.Absent+got.Undecided != got.Eligible {
+		t.Errorf("delivered %d + lost %d + absent %d + undecided %d is not the %d deliveries: a delivery was left out", got.Delivered, got.Lost, got.Absent, got.Undecided, got.Eligible)
 	}
-	if latency.Count != 5 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
-		t.Errorf("storage to receipt is %s, want 5 samples with p50 20, p99 50 and max 50", latencyText(latency))
+	if latency.Count != 6 || latency.P50MS == nil || *latency.P50MS != 20 || latency.P99MS == nil || *latency.P99MS != 50 || latency.MaxMS == nil || *latency.MaxMS != 50 {
+		t.Errorf("storage to receipt is %s, want 6 samples with p50 20, p99 50 and max 50", latencyText(latency))
 	}
 	slices.SortFunc(lost, func(x, y LostDelivery) int { return strings.Compare(x.SessionID, y.SessionID) })
 	wantLost := []LostDelivery{
 		{SessionID: "ses_a", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
+		{SessionID: "ses_absent", StreamSeq: 2, Subject: squad, StoredAt: at(time.Second)},
 		{SessionID: "ses_b", StreamSeq: 3, Subject: squad, StoredAt: at(2 * time.Second)},
 	}
 	if !slices.Equal(lost, wantLost) || len(lost) != got.Lost {
-		t.Errorf("the count handed OnLost %+v, want its %d lost deliveries %+v", lost, got.Lost, wantLost)
+		t.Errorf("the count named the lost deliveries %+v, want its %d lost deliveries %+v", lost, got.Lost, wantLost)
 	}
 
-	empty := DeliveryAccounting{}.CountStorageToReceipt(nil, NewRecipientLedger(), nil, nil).StorageToReceipt
+	empty := DeliveryAccounting{}.CountStorageToReceipt(nil, NewRecipientLedger(), nil).StorageToReceipt
 	if empty.Count != 0 || empty.P50MS != nil || empty.P99MS != nil || empty.MaxMS != nil {
 		t.Errorf("with no receipt storage to receipt is %s, want 0 samples and no statistic", latencyText(empty))
+	}
+}
+
+func TestADeliveryToASessionThatWentAwayIsCountedByItsReceiptAndItsStorage(t *testing.T) {
+	t.Parallel()
+	const id = "ses_away"
+	subject := contracts.LegacyAgentSubject(id)
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) time.Time { return start.Add(offset) }
+	ledger := NewRecipientLedger()
+	ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true})
+	const away, onTheWay = time.Hour, 2 * time.Minute
+	for _, row := range []struct {
+		name     string
+		storedAt time.Duration
+		received []uint64
+		want     StorageToReceiptSummary
+	}{
+		{"received before it went away", away - time.Minute, []uint64{10}, StorageToReceiptSummary{Delivered: 1}},
+		{"received after it went away", away + time.Second, []uint64{10}, StorageToReceiptSummary{Delivered: 1}},
+		{"stored when it went away", away, nil, StorageToReceiptSummary{Absent: 1}},
+		{"stored after it went away", away + time.Minute, nil, StorageToReceiptSummary{Absent: 1}},
+		{"stored longer before than a delivery can take", away - onTheWay - time.Second, nil, StorageToReceiptSummary{Lost: 1}},
+		{"stored just before, with a later message received", away - time.Second, []uint64{11}, StorageToReceiptSummary{Lost: 1}},
+		{"stored just before, with only an earlier message received", away - time.Second, []uint64{9}, StorageToReceiptSummary{Undecided: 1}},
+		{"stored just before, with nothing received", away - time.Second, nil, StorageToReceiptSummary{Undecided: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var frames []FrameTranscript
+			for _, seq := range row.received {
+				frames = append(frames, FrameTranscript{SessionID: id, StreamSeq: seq, ReceivedAt: at(row.storedAt)})
+			}
+			named := map[DeliveryOutcome]int{}
+			got := DeliveryAccounting{Away: map[string]time.Time{id: at(away)}, OnTheWay: onTheWay,
+				Each: func(outcome DeliveryOutcome, _ LostDelivery) { named[outcome]++ },
+			}.CountStorageToReceipt([]StoredMessage{{StreamSeq: 10, Subject: subject, StoredAt: at(row.storedAt)}}, ledger, frames)
+			got.StorageToReceipt = LatencySummary{}
+			row.want.Stored, row.want.Eligible = 1, 1
+			if got != row.want {
+				t.Errorf("the counts are %+v, want %+v", got, row.want)
+			}
+			if len(named) != 1 || named[DeliveryReceived] != got.Delivered || named[DeliveryLost] != got.Lost ||
+				named[DeliveryAbsent] != got.Absent || named[DeliveryUndecided] != got.Undecided {
+				t.Errorf("the count named %v, which is not what it counted: %+v", named, got)
+			}
+		})
 	}
 }
 
@@ -1354,6 +1442,14 @@ func TestARefusedRegistrationIsTriedAgainUntilOneIsAccepted(t *testing.T) {
 			t.Errorf("registration %d has status %d and keep-alive %t, want %+v", i, got.Status, got.KeepAlive, want)
 		}
 	}
+	var refusal *listenerclient.Refusal
+	if refused := driver.takeRefusedKeepAlives(); len(refused) != 1 || refused[0].SessionID != id || refused[0].ListenerInstance != "a" ||
+		!errors.As(refused[0].err, &refusal) || refusal.Status != http.StatusServiceUnavailable || refused[0].due.IsZero() || refused[0].due.After(refused[0].SentAt) {
+		t.Errorf("the driver keeps the refused keep-alives %+v, want the first retry alone, due before it was sent", refused)
+	}
+	if again := driver.takeRefusedKeepAlives(); len(again) != 0 {
+		t.Errorf("the refused keep-alives are given twice: %+v", again)
+	}
 	if accepted := registrations[3].At; driver.unregistered(id, accepted.Add(time.Millisecond), accepted.Add(time.Second)) || !driver.unregistered(id, before, accepted.Add(time.Second)) {
 		t.Error("the session counts as unregistered after the accepted retry, or a call that began before it does not overlap")
 	}
@@ -1592,5 +1688,107 @@ func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
 				t.Errorf("the listener's last registration of the session names %v, want the followed %v", taken, followed)
 			}
 		})
+	}
+}
+
+func TestAPhaseCountsWhatItsRecipientsHadByTheSettle(t *testing.T) {
+	t.Parallel()
+	const squad, left = "notifications.team.squad", "notifications.team.left"
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
+	ledger := NewRecipientLedger()
+	ledger.PutSession(SessionRecord{SessionID: "ses_a", Topics: []string{squad, left}, State: SessionLive, ValidRow: true})
+	ledger.PutSession(SessionRecord{SessionID: "ses_a", Topics: []string{squad}, State: SessionLive, ValidRow: true, AskedAt: at(3000), Since: at(3001)})
+	ledger.PutSession(SessionRecord{SessionID: "ses_b", State: SessionLive, ValidRow: true})
+	stored := []StoredMessage{
+		{StreamSeq: 1, Subject: squad, StoredAt: at(999)}, {StreamSeq: 2, Subject: left, StoredAt: at(1000)}, {StreamSeq: 3, Subject: left, StoredAt: at(2000)},
+		{StreamSeq: 4, Subject: squad, StoredAt: at(4000)}, {StreamSeq: 5, Subject: squad, StoredAt: at(4500)}, {StreamSeq: 6, Subject: squad, StoredAt: at(5000)},
+	}
+	frames := []FrameTranscript{
+		{SessionID: "ses_a", StreamSeq: 1, ReceivedAt: at(1001)}, {SessionID: "ses_a", StreamSeq: 2, ReceivedAt: at(1010)},
+		{SessionID: "ses_a", StreamSeq: 4, ReceivedAt: at(4010)}, {SessionID: "ses_b", StreamSeq: 4, ReceivedAt: at(4011)}, {SessionID: "ses_b", StreamSeq: 4, ReceivedAt: at(4012)},
+		{SessionID: "ses_a", StreamSeq: 5, ReceivedAt: at(9001)}, {SessionID: "ses_a", StreamSeq: 6, ReceivedAt: at(5001)},
+	}
+	delivery := func(session string, m StoredMessage) LostDelivery {
+		return LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
+	}
+	for _, row := range []struct {
+		name    string
+		settled time.Time
+		lost    []LostDelivery
+	}{
+		{"a receipt after the settle came too late", at(9000), []LostDelivery{delivery("ses_a", stored[2]), delivery("ses_a", stored[4])}},
+		{"with no settle the receipts count until the transcripts were read", time.Time{}, []LostDelivery{delivery("ses_a", stored[2])}},
+	} {
+		got := countPhase(phaseWindow{rampEnd: at(1000), ended: at(5000), settled: row.settled, cut: at(9500)}, stored, frames, nil, nil, ledger)
+		if !slices.Equal(got.lost, row.lost) || got.summary.Lost != len(row.lost) || got.summary.Eligible != 4 || got.summary.Delivered != 4-len(row.lost) || got.summary.Stored != 4 {
+			t.Errorf("%s: counted %+v with lost %+v, want 4 owed and lost %+v", row.name, got.summary, got.lost, row.lost)
+		}
+		if want := []LostDelivery{delivery("ses_b", stored[3])}; !slices.Equal(got.unowed, want) {
+			t.Errorf("%s: the receipts nobody was owed are %+v, want %+v once", row.name, got.unowed, want)
+		}
+	}
+}
+
+func TestAPhasesRecordShowsItsCountsAgain(t *testing.T) {
+	t.Parallel()
+	const squad = "notifications.team.squad"
+	at := func(ms int) time.Time {
+		return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(ms) * time.Millisecond)
+	}
+	ledger := NewRecipientLedger()
+	for _, id := range []string{"ses_a", "ses_b", "ses_c", "ses_d"} {
+		ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true, Topics: map[string][]string{"ses_c": {squad}}[id]})
+	}
+	ledger.PutRole(RoleRecord{Role: "reviewer", HolderSessionID: "ses_a", KeptCopy: true})
+	ledger.PutRole(RoleRecord{Role: "reviewer", HolderSessionID: "ses_b", AskedAt: at(2400), Since: at(2410), KeptCopy: true})
+	ledger.PutRole(RoleRecord{Role: "planner", HolderSessionID: "ses_b", KeptCopy: true})
+	ledger.PutRole(RoleRecord{Role: "planner", HolderSessionID: "ses_d", AskedAt: at(3150), Since: at(3160), KeptCopy: true})
+	role := func(seq uint64, ms int, name, holder, sender string, forwards ...*RoleFrameForward) StoredMessage {
+		m := StoredMessage{StreamSeq: seq, Subject: contracts.LegacyAgentSubject(holder), StoredAt: at(ms), RecipientKind: RecipientRole, Role: name, SenderSession: sender}
+		for _, forward := range forwards {
+			forward.Previous, m.RoleForwards = m.RoleForwards, forward
+		}
+		return m
+	}
+	stored := []StoredMessage{
+		{StreamSeq: 10, Subject: squad, StoredAt: at(1100)},
+		role(11, 2000, "reviewer", "ses_a", "ses_c", &RoleFrameForward{SessionID: "ses_b", StreamSeq: 13}),
+		role(13, 2500, "reviewer", "ses_b", "ses_c"),
+		role(14, 2100, "reviewer", "ses_a", "ses_b", &RoleFrameForward{SessionID: "ses_b", StreamSeq: 16}),
+		role(16, 2600, "reviewer", "ses_b", "ses_b"),
+		role(18, 2200, "reviewer", "ses_a", "ses_c", &RoleFrameForward{SessionID: "ses_b", StreamSeq: 19}),
+		role(19, 2700, "reviewer", "ses_b", "ses_c"),
+		{StreamSeq: 20, Subject: squad, StoredAt: at(3000)},
+		role(21, 3100, "planner", "ses_b", "ses_c", &RoleFrameForward{SessionID: "ses_d", StreamSeq: 22}),
+		role(22, 3200, "planner", "ses_d", "ses_c"),
+	}
+	received := func(session string, seq uint64, storedAt, receivedAt int) FrameTranscript {
+		i := slices.IndexFunc(stored, func(m StoredMessage) bool { return m.StreamSeq == seq })
+		return FrameTranscript{SessionID: session, StreamSeq: seq, Subject: stored[i].Subject, StoredAt: at(storedAt), ReceivedAt: at(receivedAt), GapHeader: seq == 13}
+	}
+	frames := []FrameTranscript{received("ses_c", 10, 1100, 1105), received("ses_c", 10, 1100, 1110), received("ses_b", 13, 2500, 2520), received("ses_b", 16, 2600, 2640)}
+	window := phaseWindow{rampEnd: at(1000), ended: at(5000), settled: at(6000), cut: at(6100)}
+	counted := countPhase(window, stored, frames, []RegistrationTranscript{}, map[string]time.Time{"ses_d": at(3050)}, ledger)
+	if c := counted.summary; c.Eligible != 9 || c.Delivered != 4 || c.DeliveredTwice != 1 || c.Lost != 3 || c.Absent != 2 || c.Gaps != 1 || len(counted.unowed) != 0 {
+		t.Fatalf("the phase counts %+v with the unowed receipts %v, want 9 owed: 4 delivered, 1 twice, 3 lost and 2 absent, with 1 gap", c, counted.unowed)
+	}
+	if want := latencySummary([]float64{5, 520, 20, 540}); !sameLatency(counted.summary.StorageToReceipt, want) {
+		t.Fatalf("the phase's storage-to-receipt times are %+v, want %+v", counted.summary.StorageToReceipt, want)
+	}
+	issues := func(forwarded []ForwardedRoleMessage) []string {
+		var p jvPhase
+		if err := json.Unmarshal(workloadRaw(PhaseRecord{PhaseMeasures: PhaseMeasures{Name: "one-times", RampEndAt: window.rampEnd, EndedAt: window.ended, SettledAt: &window.settled, ComparisonCutAt: window.cut,
+			Counts: &counted.summary, LostDeliveries: counted.lost, UndecidedDeliveries: counted.undecided, UnowedReceipts: counted.unowed, RoleForwards: forwarded},
+			Registrations: []RegistrationTranscript{}, Frames: frames}), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p.countIssues()
+	}
+	if got := issues(counted.forwarded); len(got) > 0 {
+		t.Errorf("the phase's stored record shows other counts than its own: %v", got)
+	}
+	if got := issues([]ForwardedRoleMessage{}); len(got) == 0 {
+		t.Error("the phase's stored record shows its counts with no forward in it")
 	}
 }

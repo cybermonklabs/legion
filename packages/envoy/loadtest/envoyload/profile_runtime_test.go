@@ -78,8 +78,15 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 	if serviceFilterMatches(stream.Config.Subjects, exceptionSubject) {
 		t.Fatal("the actual notification stream captures the role exception")
 	}
-	if err := p.roleRequest(ctx, sessions, scheduleSessionID(0), vacant, "refused", false, false); err != nil {
-		t.Fatal(err)
+	for status, connected := range map[string]bool{"404": false, "409": true} {
+		outcome := &loadOutcome{}
+		if err := p.roleRequest(context.WithValue(ctx, loadOutcomeKey{}, outcome), sessions, scheduleSessionID(0), vacant, "refused-"+status, false, connected); err != nil {
+			t.Fatal(err)
+		}
+		want := []partRefusal{{axisLoad{"role_sends_per_s", 1}, loadRefusal{status: status, expected: true}}}
+		if outcome.whole != nil || !slices.Equal(outcome.parts, want) {
+			t.Errorf("a role send that the schedule means to be refused %s left %+v, want that refusal, expected", status, outcome.parts)
+		}
 	}
 	exception, err := exceptions.NextMsgWithContext(ctx)
 	if err != nil {

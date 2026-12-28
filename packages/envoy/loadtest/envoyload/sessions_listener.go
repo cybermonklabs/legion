@@ -3,6 +3,7 @@ package envoyload
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,7 +29,7 @@ import (
 // loadtest/listenerclient with consumer delivery and its resume point, and registers again once
 // its interval passed with no registration. It reads each relay frame with
 // listenerclient.ReadRelayFrame, answers it as its policy says (AnswerPolicy, listenerclient.Reply),
-// and records the frame, its answer and its gap notice (GapTracker). A session stops as a client's
+// and records the frame with its gap header, and its answer. A session stops as a client's
 // stop does: it hands back each role it holds, then deletes its session, each naming its client
 // instance, and records each answer (StopTranscript). Every listener route it calls is
 // listenerclient's.
@@ -46,12 +47,26 @@ type ListenerSessions struct {
 	frames         []FrameTranscript
 	registrations  []RegistrationTranscript
 	stops          []StopTranscript
-	endedNotices   map[string]int
-	gapBaseline    map[string]int
 	arrivals       []RelayFrameArrival
 	ledger         *sessionLedger
 	connectionGaps []ConnectionGap
 	relays         []sessionRelay
+
+	refusedKeepAlives []refusedKeepAlive
+}
+
+type refusedKeepAlive struct {
+	RegistrationTranscript
+	due time.Time
+	err error
+}
+
+func (s *ListenerSessions) takeRefusedKeepAlives() []refusedKeepAlive {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	refused := s.refusedKeepAlives
+	s.refusedKeepAlives = nil
+	return refused
 }
 
 type sessionRelay struct {
@@ -117,7 +132,7 @@ type listenerSession struct {
 	streamID                  string
 	written                   uint64
 	lastAnswer                time.Time
-	gaps                      GapTracker
+	lastTurn                  <-chan struct{}
 	disconnected              bool
 	frameReads                sync.WaitGroup
 }
@@ -135,11 +150,11 @@ func NewListenerSessions(cfg ListenerSessionsConfig) (*ListenerSessions, error) 
 	}
 	now := cfg.Now
 	if now == nil {
-		now = time.Now
+		now = timeOfDay
 	}
 	base, cancel := context.WithCancel(context.Background())
 	s := &ListenerSessions{cfg: cfg, now: now, base: base, cancel: cancel, sessions: make(map[string]*listenerSession),
-		starting: make(map[string]bool), endedNotices: make(map[string]int), gapBaseline: make(map[string]int)}
+		starting: make(map[string]bool)}
 	if cfg.observed {
 		s.ledger = &sessionLedger{sessions: map[string]*LedgerSession{}, held: map[string]int{}}
 	}
@@ -446,6 +461,7 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 		ClientInstanceID: sess.instance,
 	}
 	rec.RequestRecorded, rec.Plugin, rec.PluginVersion, rec.ClientInstanceID = true, request.Plugin, request.PluginVersion, request.ClientInstanceID
+	rec.DeliveryEpoch = delivery.Epoch
 	rec.ResumePresent = request.Delivery != nil && request.Delivery.Resume != nil
 	if !keepAliveDue.IsZero() {
 		rec.KeepAlive, rec.KeepAliveLagMS = true, float64(time.Since(keepAliveDue))/float64(time.Millisecond)
@@ -468,7 +484,6 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 				sess.written = d.ConsumerStart - 1
 			}
 		}
-		sess.gaps.RecordRegistrationGap(rec.GapAnswer)
 		sess.lastRegistered, sess.retryAt = time.Now(), time.Time{}
 		if !sess.refusedFrom.IsZero() && sess.refusedUntil.IsZero() {
 			sess.refusedUntil = rec.At
@@ -490,6 +505,9 @@ func (s *ListenerSessions) sendRegistration(ctx context.Context, sess *listenerS
 	s.mu.Lock()
 	s.registrations = append(s.registrations, rec)
 	s.ledger.registered(rec)
+	if err != nil && rec.KeepAlive && ctx.Err() == nil {
+		s.refusedKeepAlives = append(s.refusedKeepAlives, refusedKeepAlive{RegistrationTranscript: rec, due: keepAliveDue, err: err})
+	}
 	s.mu.Unlock()
 	return err
 }
@@ -508,18 +526,21 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			s.arrivals = append(s.arrivals, arrival)
 			s.mu.Unlock()
 		}
+		var envelope struct {
+			EventID string `json:"event_id"`
+		}
+		_ = json.Unmarshal(frame.Data, &envelope)
 		sess.mu.Lock()
 		if sess.disconnected {
 			sess.mu.Unlock()
 			return
 		}
-		sess.frameReads.Add(1)
-		defer sess.frameReads.Done()
 		policy := sess.policy
 		if policy.Absent {
 			sess.mu.Unlock()
 			return
 		}
+		sess.frameReads.Add(1)
 		rec := FrameTranscript{
 			SessionID:        sess.id,
 			ListenerInstance: sess.listener,
@@ -528,54 +549,83 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			Subject:          frame.Subject,
 			StreamSeq:        frame.StreamSeq,
 			StreamID:         frame.StreamID,
+			EventID:          envelope.EventID,
 			Delivered:        frame.Delivered,
 			StoredAt:         frame.StoredAt,
 			ReceivedAt:       s.now(),
 			GapHeader:        frame.Gap,
 		}
-		sess.gaps.RecordFrameGap(frame.Gap)
-		var wait time.Duration
 		if !policy.Silent {
 			rec.AnswerWord = bus.RelayReplyDone
 			if !policy.Settles {
 				rec.AnswerWord = policy.draw(sess.rng)
 			}
-			if policy.SlowInterval > 0 && !sess.lastAnswer.IsZero() {
-				wait = sess.lastAnswer.Add(policy.SlowInterval).Sub(rec.ReceivedAt)
+		}
+		if rec.AnswerWord == "" || policy.SlowInterval <= 0 {
+			sess.mu.Unlock()
+			s.answer(sess, m, policy, rec)
+			return
+		}
+		before, turn := sess.lastTurn, make(chan struct{})
+		sess.lastTurn = turn
+		sess.mu.Unlock()
+		go func() {
+			defer close(turn)
+			if before != nil {
+				<-before
 			}
+			s.awaitSlowTurn(sess, rec, policy.SlowInterval)
+			s.answer(sess, m, policy, rec)
+		}()
+	}
+}
+
+func (sess *listenerSession) answeredDone(rec FrameTranscript) bool {
+	return rec.StreamID != "" && rec.StreamID == sess.streamID && rec.StreamSeq <= sess.written
+}
+
+func (s *ListenerSessions) awaitSlowTurn(sess *listenerSession, rec FrameTranscript, interval time.Duration) {
+	sess.mu.Lock()
+	again, last := sess.answeredDone(rec), sess.lastAnswer
+	sess.mu.Unlock()
+	wait := last.Add(interval).Sub(s.now())
+	if again || last.IsZero() || wait <= 0 {
+		return
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-sess.ended:
+	}
+}
+
+func (s *ListenerSessions) answer(sess *listenerSession, m *nats.Msg, policy AnswerPolicy, rec FrameTranscript) {
+	defer sess.frameReads.Done()
+	if rec.AnswerWord != "" {
+		var receiptErr error
+		if policy.Settles {
+			if receiptErr = answerFrame(m, bus.RelayReplyReceived); receiptErr == nil {
+				rec.ReceiptAt = new(s.now())
+			}
+		}
+		err := answerFrame(m, rec.AnswerWord)
+		rec.AnsweredAt = s.now()
+		if failed := errors.Join(receiptErr, err); failed != nil {
+			rec.AnswerErr = failed.Error()
+		}
+		sess.mu.Lock()
+		if !sess.answeredDone(rec) {
+			sess.lastAnswer = rec.AnsweredAt
+		}
+		if err == nil && rec.AnswerWord == bus.RelayReplyDone {
+			sess.wrote(rec.StreamID, rec.StreamSeq)
 		}
 		sess.mu.Unlock()
-		if rec.AnswerWord != "" {
-			if wait > 0 {
-				timer := time.NewTimer(wait)
-				select {
-				case <-timer.C:
-				case <-sess.ended:
-					timer.Stop()
-				}
-			}
-			var receiptErr error
-			if policy.Settles {
-				if receiptErr = answerFrame(m, bus.RelayReplyReceived); receiptErr == nil {
-					rec.ReceiptAt = new(s.now())
-				}
-			}
-			err := answerFrame(m, rec.AnswerWord)
-			rec.AnsweredAt = s.now()
-			if failed := errors.Join(receiptErr, err); failed != nil {
-				rec.AnswerErr = failed.Error()
-			}
-			sess.mu.Lock()
-			sess.lastAnswer = rec.AnsweredAt
-			if err == nil && rec.AnswerWord == bus.RelayReplyDone {
-				sess.wrote(frame.StreamID, frame.StreamSeq)
-			}
-			sess.mu.Unlock()
-		}
-		s.mu.Lock()
-		s.frames = append(s.frames, rec)
-		s.mu.Unlock()
 	}
+	s.mu.Lock()
+	s.frames = append(s.frames, rec)
+	s.mu.Unlock()
 }
 
 func answerFrame(m *nats.Msg, word string) error {
@@ -653,6 +703,19 @@ func (s *ListenerSessions) Disconnected(sessionID string) (bool, error) {
 	return sess.disconnected, nil
 }
 
+func (s *ListenerSessions) resumePoint(sessionID string) (*FaultResume, error) {
+	sess, err := s.running(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.streamID == "" || sess.written == 0 {
+		return nil, fmt.Errorf("sessions: %s holds no resume point", sessionID)
+	}
+	return &FaultResume{StreamID: sess.streamID, Seq: sess.written}, nil
+}
+
 func (s *ListenerSessions) ReconnectSession(ctx context.Context, sessionID string) error {
 	sess, err := s.running(sessionID)
 	if err != nil {
@@ -688,10 +751,20 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 		interval: old.interval, lastRegistered: old.lastRegistered, retryAt: old.retryAt,
 		refusedFrom: old.refusedFrom, refusedUntil: old.refusedUntil,
 		rng: old.rng, policy: old.policy, topics: slices.Clone(old.topics), roles: slices.Clone(old.roles),
-		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer, gaps: old.gaps,
+		streamID: old.streamID, written: old.written, lastAnswer: old.lastAnswer,
 	}
 	old.mu.Unlock()
-	if err := s.open(ctx, next); err != nil {
+	var refused error
+	err = s.connect(next)
+	if err == nil || errors.Is(err, errCredentialRevoked) {
+		if err = s.register(ctx, next); err != nil {
+			err = fmt.Errorf("sessions: register %s with %s: %w", next.id, next.listener, err)
+			if ctx.Err() == nil && systemRefused(LoadError{Status: loadErrorStatus(err)}) {
+				err, refused = nil, &RefusedRegistration{err}
+			}
+		}
+	}
+	if err != nil {
 		cancel()
 		next.closeConnection()
 		return err
@@ -706,7 +779,7 @@ func (s *ListenerSessions) MoveSession(ctx context.Context, sessionID, listener 
 	s.sessions[sessionID] = next
 	s.mu.Unlock()
 	go s.registerEvery(runCtx, next)
-	return nil
+	return refused
 }
 
 // BindRole claims role for a running session through its listener (POST /v1/roles/set), naming
@@ -807,7 +880,6 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 		errs = append(errs, fmt.Errorf("sessions: delete %s: %w", sess.id, err))
 	}
 	sess.closeConnection()
-	s.keepNotices(sess)
 	s.mu.Lock()
 	s.stops = append(s.stops, rec)
 	s.ledger.stopped(rec)
@@ -982,16 +1054,6 @@ func (s *ListenerSessions) driverLedger() DriverLedger {
 	return ledger
 }
 
-func (s *ListenerSessions) keepNotices(sess *listenerSession) {
-	sess.mu.Lock()
-	notices := sess.gaps.Notices()
-	sess.mu.Unlock()
-	s.mu.Lock()
-	s.endedNotices[sess.id] += notices - s.gapBaseline[sess.id]
-	delete(s.gapBaseline, sess.id)
-	s.mu.Unlock()
-}
-
 // FollowTopics has a session follow topics in place of its earlier ones, and registers them. It
 // holds the session's registration turn from the change through the answer, so a keep-alive goes
 // wholly before it or after it.
@@ -1160,38 +1222,13 @@ func (s *ListenerSessions) Stops() []StopTranscript {
 	return slices.Clone(s.stops)
 }
 
-// GapNotices is each session's gap notices as its client read them in the record period, its
-// stopped runs included.
-func (s *ListenerSessions) GapNotices() map[string]int {
-	s.mu.Lock()
-	notices := maps.Clone(s.endedNotices)
-	baseline := maps.Clone(s.gapBaseline)
-	running := slices.Collect(maps.Values(s.sessions))
-	s.mu.Unlock()
-	for _, sess := range running {
-		sess.mu.Lock()
-		notices[sess.id] += sess.gaps.Notices() - baseline[sess.id]
-		sess.mu.Unlock()
-	}
-	return notices
-}
-
 // ResetRecords begins a new record period, for the next step of a run whose sessions carry over
-// from step to step: it drops the frames, registrations and stops recorded so far and the gap
-// notices of the sessions that stopped, and takes each running session's gap notices as the
-// baseline that GapNotices, and the notices the session leaves when it stops, count from. The
-// record period begins at the driver's start.
+// from step to step: it drops the frames, registrations and stops recorded so far. The record period
+// begins at the driver's start.
 func (s *ListenerSessions) ResetRecords() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.frames, s.registrations, s.stops = nil, nil, nil
-	clear(s.endedNotices)
-	clear(s.gapBaseline)
-	for id, sess := range s.sessions {
-		sess.mu.Lock()
-		s.gapBaseline[id] = sess.gaps.Notices()
-		sess.mu.Unlock()
-	}
 }
 
 // Close stops every running session as StopSession does and refuses any later start.
@@ -1205,10 +1242,10 @@ func (s *ListenerSessions) Close() error {
 }
 
 // Abandon ends the driver as Close does, but stops no session: it refuses any later start, and
-// ends each running session's run, closes its connection once its registration loop returned,
-// waits for its frame reads in flight, and keeps its gap notices. It hands back no role and deletes
-// no session. A run's end uses it: the cluster ends with the run's Job, so a stop would serve
-// nothing, and each one costs the listener a write to its session bucket and a consumer's delete.
+// ends each running session's run, closes its connection once its registration loop returned, and
+// waits for its frame reads in flight. It hands back no role and deletes no session. A run's end uses
+// it: the cluster ends with the run's Job, so a stop would serve nothing, and each one costs the
+// listener a write to its session bucket and a consumer's delete.
 func (s *ListenerSessions) Abandon() {
 	for _, sess := range s.closeRunning() {
 		sess.cancel()
@@ -1218,7 +1255,6 @@ func (s *ListenerSessions) Abandon() {
 		sess.mu.Unlock()
 		sess.closeConnection()
 		sess.frameReads.Wait()
-		s.keepNotices(sess)
 	}
 	s.cancel()
 }

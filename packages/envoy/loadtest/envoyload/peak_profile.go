@@ -137,7 +137,36 @@ func peakSpreadItems[T any](items []T) []T {
 
 func peakSpread(ids []int) []int { return peakSpreadItems(ids) }
 
-func buildPeakPhysicalSchedule(profile ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
+func checkPeakAxesApart(multipliers map[string]float64) error {
+	families := func(axis string) []string {
+		factor, multiplied := multipliers[axis]
+		switch {
+		case !multiplied || factor == 1:
+			return nil
+		case axis == "stored_per_s_by_family" || axis == "recipients_per_message_by_kind":
+			return peakFamilies
+		case axis == "webhook_deliveries_per_s":
+			return []string{"github"}
+		case axis == "session_starts_and_ends_per_min" && factor == 2:
+			return []string{"envoy_resume"}
+		case axis == "role_sends_per_s" && factor < 1:
+			return []string{"agent", "envoy_kept"}
+		}
+		return nil
+	}
+	setBy := map[string]string{}
+	for _, axis := range profileAxisNames {
+		for _, family := range families(axis) {
+			if other, set := setBy[family]; set {
+				return fmt.Errorf("profiles: %s and %s both set the %s stores, so one overwrites the other; multiply them in phases of their own", other, axis, family)
+			}
+			setBy[family] = axis
+		}
+	}
+	return nil
+}
+
+func buildRampedSchedule(profile ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
 	if seed == 0 {
 		return Schedule{}, errors.New("profiles schedule: seed must not be zero")
 	}
@@ -150,10 +179,7 @@ func buildPeakPhysicalSchedule(profile ResolvedProfile, seed int64, ramp, steady
 	if err := profile.Axes.validate(); err != nil {
 		return Schedule{}, err
 	}
-	config := profile.construction
-	if config == nil {
-		return Schedule{}, errors.New("physical schedule: no grounded causal inputs")
-	}
+	config := &profile.construction
 	if err := config.validate(); err != nil {
 		return Schedule{}, err
 	}
@@ -370,7 +396,7 @@ func buildPeakPhysicalSchedule(profile ResolvedProfile, seed int64, ramp, steady
 		return Schedule{}, err
 	}
 	if ramp > 0 {
-		if err := b.appendRamp(profile, seed, ramp); err != nil {
+		if err := b.appendRamp(ramp); err != nil {
 			return Schedule{}, err
 		}
 	}
@@ -1102,11 +1128,36 @@ func (b *peakBuilder) prepareServices() error {
 	return nil
 }
 
-func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration) error {
+func peakInterleave[K comparable](picked []int, kind func(int) K) []int {
+	totals, placed := map[K]int{}, map[K]int{}
+	for _, index := range picked {
+		totals[kind(index)]++
+	}
+	order, places := make([]int, len(picked)), make([]float64, len(picked))
+	for i, index := range picked {
+		key := kind(index)
+		order[i], places[i] = i, float64(2*placed[key]+1)/float64(2*totals[key])
+		placed[key]++
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(places[a], places[b]) })
+	for i, from := range order {
+		order[i] = picked[from]
+	}
+	return order
+}
+
+func (b *peakBuilder) appendRamp(ramp time.Duration) error {
 	steady := b.s.Duration - ramp
 	portion := float64(ramp) / float64(2*steady)
 	mapTime := func(i, count int) time.Duration {
 		return min(ramp-1, time.Duration(math.Sqrt(float64(2*i+1)/float64(2*count))*float64(ramp)))
+	}
+	pick := func(population int) []int {
+		picked := make([]int, peakNear(float64(population)*portion))
+		for i := range picked {
+			picked[i] = i * population / len(picked)
+		}
+		return picked
 	}
 	messages, publications := slices.Clone(b.s.Messages), slices.Clone(b.s.resolved.messages)
 	byCause := map[publicationCause][]int{}
@@ -1124,10 +1175,14 @@ func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration)
 		b.s.Messages = append(b.s.Messages, message)
 		b.s.resolved.messages = append(b.s.resolved.messages, pub)
 	}
-	count := peakNear(float64(len(own)) * portion)
-	for i := range count {
-		index := own[i*len(own)/count]
-		at := mapTime(i, count)
+	type storeKind struct {
+		path   publicationPath
+		family string
+	}
+	picked := peakInterleave(pick(len(own)), func(i int) storeKind { return storeKind{publications[own[i]].path, messages[own[i]].Family} })
+	for i, source := range picked {
+		index := own[source]
+		at := mapTime(i, len(picked))
 		next := len(b.s.Messages)
 		copyMessage(index, at, publicationCause{})
 		for _, effect := range byCause[publicationCause{kind: causeMessage, index: index}] {
@@ -1141,9 +1196,21 @@ func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration)
 			originals[hook.recipe.serial] = i
 		}
 	}
-	count = peakNear(float64(len(hooks)) * portion)
-	for i := range count {
-		index := i * len(hooks) / count
+	type hookKind struct {
+		event, action string
+		notifying     bool
+	}
+	eventOf := func(i int) hookKind {
+		recipe := hooks[i].recipe
+		return hookKind{event: hooks[i].Event, notifying: recipe.notifying || recipe.retryOf != 0}
+	}
+	actionOf := func(i int) hookKind {
+		kind := eventOf(i)
+		kind.action = hooks[i].recipe.action
+		return kind
+	}
+	picked = peakInterleave(peakInterleave(pick(len(hooks)), actionOf), eventOf)
+	for i, index := range picked {
 		hook := hooks[index]
 		effectSource := index
 		if hook.recipe != nil {
@@ -1167,7 +1234,7 @@ func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration)
 			}
 			hook.recipe = &recipe
 		}
-		hook.At = mapTime(i, count)
+		hook.At = mapTime(i, len(picked))
 		next := len(b.s.Webhooks)
 		b.s.Webhooks = append(b.s.Webhooks, hook)
 		if effectSource >= 0 {
@@ -1177,7 +1244,7 @@ func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration)
 		}
 	}
 	churn := slices.Clone(b.s.Churn)
-	count = peakNear(float64(len(churn)) * portion)
+	count := peakNear(float64(len(churn)) * portion)
 	for i := range count {
 		index := i * len(churn) / count
 		action := churn[index]
@@ -1189,10 +1256,10 @@ func (b *peakBuilder) appendRamp(_ ResolvedProfile, _ int64, ramp time.Duration)
 		}
 	}
 	registrations := slices.Clone(b.s.Registrations)
-	count = peakNear(float64(len(registrations)) * portion)
-	for i := range count {
-		action := registrations[i*len(registrations)/count]
-		action.At = mapTime(i, count)
+	picked = peakInterleave(pick(len(registrations)), func(i int) int { return registrations[i].Topics })
+	for i, index := range picked {
+		action := registrations[index]
+		action.At = mapTime(i, len(picked))
 		b.s.Registrations = append(b.s.Registrations, action)
 		b.s.resolved.registrationTopics = append(b.s.resolved.registrationTopics, b.topicsAt(action.Session, action.At))
 	}

@@ -1,21 +1,15 @@
 package envoyload
 
 import (
-	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -25,19 +19,17 @@ const (
 	brokerIntrospectPath   = "/v1/oauth/introspect"
 	brokerRepositoriesPath = "/v1/project-repositories"
 	brokerMaxFormBytes     = 64 << 10
-	brokerStandInShutdown  = 5 * time.Second
 )
 
 // BrokerStandInConfig is what a stand-in answers: the bearer each caller must present, the
 // introspection answer of each token, the tokens revoked, whether the broker is out, and each
-// project's repositories. Its JSON form is the command's -config file, which holds no bearer: the
-// command reads that from -bearer-file.
+// project's repositories.
 type BrokerStandInConfig struct {
-	BearerToken  string                             `json:"-"`
-	Identities   map[string]oauthwire.Introspection `json:"identities"`
-	Outage503    bool                               `json:"outage_503,omitempty"`
-	Revoked      map[string]bool                    `json:"revoked,omitempty"`
-	ProjectRepos map[string][]string                `json:"project_repositories,omitempty"`
+	BearerToken  string
+	Identities   map[string]oauthwire.Introspection
+	Outage503    bool
+	Revoked      map[string]bool
+	ProjectRepos map[string][]string
 }
 
 func (c BrokerStandInConfig) validate() error {
@@ -264,93 +256,4 @@ func IdentityAs(template oauthwire.Introspection, session, thumbprint string, ex
 	answer := cloneIntrospection(template)
 	answer.Session, answer.Thumbprint, answer.ExpiresAt = session, thumbprint, expires.Unix()
 	return answer, nil
-}
-
-func readBrokerStandInConfig(configPath, bearerPath string) (BrokerStandInConfig, error) {
-	f, err := os.Open(configPath)
-	if err != nil {
-		return BrokerStandInConfig{}, err
-	}
-	defer f.Close()
-	dec := json.NewDecoder(f)
-	dec.DisallowUnknownFields()
-	var cfg BrokerStandInConfig
-	if err := dec.Decode(&cfg); err != nil {
-		return BrokerStandInConfig{}, fmt.Errorf("read %s: %w", configPath, err)
-	}
-	bearer, err := os.ReadFile(bearerPath)
-	if err != nil {
-		return BrokerStandInConfig{}, err
-	}
-	cfg.BearerToken = strings.TrimSpace(string(bearer))
-	return cfg, nil
-}
-
-// RunBrokerStandInCommand is `loadgen envoy-broker-standin`: it serves the -config file's
-// identities on -addr, under the bearer -bearer-file holds, and prints the URL it serves on (and
-// writes it to -addr-file, where named). SIGHUP reads both files again and serves them whole, so a
-// run revokes a token, starts or ends an outage or holds a membership by rewriting the config;
-// a config it cannot read keeps what it served. SIGTERM or an interrupt ends it.
-func RunBrokerStandInCommand(args []string) error {
-	fs := flag.NewFlagSet("envoy-broker-standin", flag.ContinueOnError)
-	addr := fs.String("addr", "127.0.0.1:0", "the address to serve on")
-	configPath := fs.String("config", "", "the identities, revoked tokens, outage and project repositories, as JSON")
-	bearerPath := fs.String("bearer-file", "", "the file holding the bearer every caller presents: the listener's account token")
-	addrFile := fs.String("addr-file", "", "a file to write the URL served on to, once it serves")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *configPath == "" || *bearerPath == "" || fs.NArg() > 0 {
-		return errors.New("envoy-broker-standin: usage: -config <identities.json> -bearer-file <file> [-addr 127.0.0.1:0] [-addr-file <file>]")
-	}
-	cfg, err := readBrokerStandInConfig(*configPath, *bearerPath)
-	if err != nil {
-		return fmt.Errorf("envoy-broker-standin: %w", err)
-	}
-	standIn, err := NewBrokerStandIn(cfg)
-	if err != nil {
-		return fmt.Errorf("envoy-broker-standin: %w", err)
-	}
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return fmt.Errorf("envoy-broker-standin: %w", err)
-	}
-	served := "http://" + ln.Addr().String()
-	if *addrFile != "" {
-		if err := writeAuthFile(*addrFile, []byte(served+"\n")); err != nil {
-			_ = ln.Close()
-			return fmt.Errorf("envoy-broker-standin: %w", err)
-		}
-	}
-	fmt.Println(served)
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
-
-	srv := &http.Server{Handler: standIn, ReadHeaderTimeout: 10 * time.Second}
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.Serve(ln) }()
-	for {
-		select {
-		case <-hup:
-			next, err := readBrokerStandInConfig(*configPath, *bearerPath)
-			if err == nil {
-				err = standIn.Replace(next)
-			}
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "envoy-broker-standin: the reload kept the answers it served: %v\n", err)
-				continue
-			}
-			fmt.Fprintf(os.Stderr, "envoy-broker-standin: reloaded %s: %d identities, %d revoked, outage %t\n", *configPath, len(next.Identities), len(next.Revoked), next.Outage503)
-		case err := <-serveErr:
-			return fmt.Errorf("envoy-broker-standin: %w", err)
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), brokerStandInShutdown)
-			defer cancel()
-			return srv.Shutdown(shutdown)
-		}
-	}
 }

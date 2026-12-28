@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 const storedDiscardMessage = "envoy harness discarded stored delivery"
@@ -115,9 +119,27 @@ func uniqueJSONFields(line []byte) (map[string]json.RawMessage, error) {
 	return fields, nil
 }
 
+// DropProcess is one listener process of a drop_after_storage run: the window's eligible
+// deliveries that it dropped or a recipient received from it, how many of those it dropped, and
+// the deliveries stored outside the window that it dropped too. ProcessID is empty where it
+// dropped none.
+type DropProcess struct {
+	InstanceID    string `json:"instance_id"`
+	ProcessID     string `json:"process_id"`
+	Eligible      int    `json:"eligible"`
+	Dropped       int    `json:"dropped"`
+	OutsideWindow int    `json:"outside_window"`
+}
+
 // DropReconciliation compares injector attempts with independent stored recipients and transcripts.
+// Eligible is the window's deliveries that the listener counts for the fault (harnessdrop.Droppable).
+// Processes holds each listener process that delivered or dropped one, by instance.
+// ProcessesDropped is how many of them dropped a delivery stored inside the measured window.
 // UnexplainedLost retains collateral loss rather than removing it from the loss band.
 type DropReconciliation struct {
+	Eligible          int             `json:"eligible"`
+	Processes         []DropProcess   `json:"processes"`
+	ProcessesDropped  int             `json:"processes_dropped"`
 	Dropped           int             `json:"dropped"`
 	DiscardedAttempts int             `json:"discarded_attempts"`
 	MatchedLost       int             `json:"matched_lost"`
@@ -130,7 +152,7 @@ type DropReconciliation struct {
 }
 
 func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconciliation, error) {
-	r := DropReconciliation{UnexplainedLost: []LostDelivery{}, UnmatchedDiscards: []StoredDiscard{}, OutsideWindow: []StoredDiscard{}, AfterCut: []StoredDiscard{}, AckFailures: []StoredDiscard{}, ReceivedDiscards: []StoredDiscard{}}
+	r := DropReconciliation{Processes: []DropProcess{}, UnexplainedLost: []LostDelivery{}, UnmatchedDiscards: []StoredDiscard{}, OutsideWindow: []StoredDiscard{}, AfterCut: []StoredDiscard{}, AckFailures: []StoredDiscard{}, ReceivedDiscards: []StoredDiscard{}}
 	var problems []error
 	if cut.StreamID == "" || cut.MeasuredFrom.IsZero() || !cut.WorkloadStoppedAt.After(cut.MeasuredFrom) || cut.SettledAt.IsZero() || cut.SettledAt.Before(cut.WorkloadStoppedAt) || cut.ComparisonCutAt.Before(cut.SettledAt) {
 		problems = append(problems, errors.New("drop_after_storage: no settled independent window or stream identity"))
@@ -160,7 +182,7 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 			problems = append(problems, errors.New("drop_after_storage: lost identity is not independently stored and eligible"))
 		}
 	}
-	if len(lost) != cut.Counts.Lost || len(eligible) != cut.Counts.Eligible-cut.Counts.Absent || len(stored) != cut.Counts.Stored ||
+	if len(lost) != cut.Counts.Lost || len(eligible) != cut.Counts.Eligible-cut.Counts.Absent-cut.Counts.Undecided || len(stored) != cut.Counts.Stored ||
 		cut.Counts.Delivered+cut.Counts.Lost != len(eligible) {
 		problems = append(problems, errors.New("drop_after_storage: independent identities disagree with window counts"))
 	}
@@ -172,15 +194,18 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 		}
 	}
 	received := map[storedDeliveryKey]bool{}
+	handledBy := map[storedDeliveryKey]string{}
 	for _, f := range cut.Frames {
 		if !f.ReceivedAt.After(cut.ComparisonCutAt) {
-			received[storedDeliveryKey{f.SessionID, f.StreamSeq}] = true
+			key := storedDeliveryKey{f.SessionID, f.StreamSeq}
+			received[key], handledBy[key] = true, f.ListenerInstance
 		}
 	}
 	for _, m := range cut.Stored {
 		for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
-			if received[storedDeliveryKey{forward.SessionID, forward.StreamSeq}] {
-				received[storedDeliveryKey{forward.SessionID, m.StreamSeq}] = true
+			if forwarded := (storedDeliveryKey{forward.SessionID, forward.StreamSeq}); received[forwarded] {
+				key := storedDeliveryKey{forward.SessionID, m.StreamSeq}
+				received[key], handledBy[key] = true, handledBy[forwarded]
 			}
 		}
 	}
@@ -200,7 +225,14 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 	selected := map[discardIdentity]bool{}
 	matched := map[storedDeliveryKey]bool{}
 	settled := map[discardIdentity]bool{}
-	processes := map[string]string{}
+	outside := map[discardIdentity]bool{}
+	processes := map[string]*DropProcess{}
+	processOf := func(instance string) *DropProcess {
+		if processes[instance] == nil {
+			processes[instance] = &DropProcess{InstanceID: instance}
+		}
+		return processes[instance]
+	}
 	for _, d := range records {
 		if d.InstanceID == "" || d.MachineID == "" || d.ProcessID == "" || d.SessionID == "" || d.StreamID == "" || d.StreamSeq == 0 || d.Delivered == 0 ||
 			d.At.IsZero() || d.StoredAt.IsZero() || d.AckSent != (d.Error == "") {
@@ -211,19 +243,26 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 			r.AfterCut = append(r.AfterCut, d)
 			continue
 		}
+		process, identity := processOf(d.InstanceID), d.identity()
+		if process.ProcessID != "" && process.ProcessID != d.ProcessID {
+			problems = append(problems, fmt.Errorf("drop_after_storage: listener %s changed process identity", d.InstanceID))
+		}
+		process.ProcessID = d.ProcessID
 		if d.StoredAt.Before(cut.MeasuredFrom) || !d.StoredAt.Before(cut.WorkloadStoppedAt) {
 			r.OutsideWindow = append(r.OutsideWindow, d)
+			if !outside[identity] {
+				outside[identity] = true
+				process.OutsideWindow++
+			}
 			continue
 		}
 		r.DiscardedAttempts++
-		identity := d.identity()
-		selected[identity] = true
 		key := storedDeliveryKey{d.SessionID, d.StreamSeq}
-		processKey := d.InstanceID
-		if previous := processes[processKey]; previous != "" && previous != d.ProcessID {
-			problems = append(problems, fmt.Errorf("drop_after_storage: listener %s changed process identity", processKey))
+		if !selected[identity] {
+			selected[identity] = true
+			process.Dropped++
+			handledBy[key] = d.InstanceID
 		}
-		processes[processKey] = d.ProcessID
 		e, eligibleHere := eligible[key]
 		m, storedHere := stored[d.StreamSeq]
 		l, lostHere := lost[key]
@@ -231,7 +270,7 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 			r.ReceivedDiscards = append(r.ReceivedDiscards, d)
 			continue
 		}
-		if d.StreamID != cut.StreamID || !eligibleHere || !storedHere || e.Subject != d.Subject || !e.StoredAt.Equal(d.StoredAt) || m.Subject != d.Subject || !m.StoredAt.Equal(d.StoredAt) || !lostHere || !sameStoredDelivery(l, e) {
+		if d.StreamID != cut.StreamID || !eligibleHere || !storedHere || !harnessdrop.Droppable(d.SessionID, m.Control) || e.Subject != d.Subject || !e.StoredAt.Equal(d.StoredAt) || m.Subject != d.Subject || !m.StoredAt.Equal(d.StoredAt) || !lostHere || !sameStoredDelivery(l, e) {
 			r.UnmatchedDiscards = append(r.UnmatchedDiscards, d)
 			continue
 		}
@@ -242,6 +281,22 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 		settled[identity], matched[key] = true, true
 	}
 	r.Dropped, r.MatchedLost = len(selected), len(matched)
+	for key := range eligible {
+		if !harnessdrop.Droppable(key.session, stored[key.seq].Control) {
+			continue
+		}
+		r.Eligible++
+		if instance, handled := handledBy[key]; handled {
+			processOf(instance).Eligible++
+		}
+	}
+	for _, instance := range slices.Sorted(maps.Keys(processes)) {
+		process := *processes[instance]
+		r.Processes = append(r.Processes, process)
+		if process.Dropped > 0 {
+			r.ProcessesDropped++
+		}
+	}
 	for _, d := range cut.Lost {
 		if !matched[storedDeliveryKey{d.SessionID, d.StreamSeq}] {
 			r.UnexplainedLost = append(r.UnexplainedLost, d)

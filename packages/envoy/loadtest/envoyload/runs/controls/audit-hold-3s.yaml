@@ -1,6 +1,8 @@
-# Two low load steps exercise the receive hold across an inter-step boundary.
-# Their timestamp-bounded tallies must remain unchanged.
+# Two low load steps hold each of nats-1's advisories for 3 seconds, across an inter-step boundary.
+# Their timestamp-bounded tallies must remain unchanged, and audit.hold-each passes only where the
+# record shows that hold.
 checks: [h-v-api-audit]
+variant: hold_each_advisory
 driver: listener
 executor: load
 seed: 20261201

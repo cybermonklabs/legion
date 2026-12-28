@@ -18,7 +18,7 @@ const stageUsage = `usage: loadgen envoy-stage <subcommand> [flags]
          gs://<bucket>/in/<folder>/envoy-harness/<run id>/harness-<commit>.bundle, written once;
          pass its object, generation and SHA-256 to envoy-job render -bundle-*, with -run-id <run id>
   corpus -dir <corpus-dir> -bucket <bucket> -results-folder <folder> -name <name>
-         verify every corpus file, then stage it under in/<folder>/envoy-harness/corpus/<name>/`
+         verify every corpus file and that the repository commits the corpus, then stage it under in/<folder>/envoy-harness/corpus/<name>/`
 
 var stageCommands = map[string]func(args []string) error{
 	"bundle": runStageBundle,
@@ -168,6 +168,9 @@ func stageCorpus(ctx context.Context, client *StorageClient, dir, bucket, folder
 	}
 	_, files, err := LoadAndVerifyCorpus(dir)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkCommittedCorpus(sha256Hex(files["manifest.json"])); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(files))

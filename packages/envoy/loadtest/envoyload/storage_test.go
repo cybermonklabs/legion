@@ -308,3 +308,60 @@ func TestTheStorageClientParsesCapturedAnswers(t *testing.T) {
 		}
 	})
 }
+
+// GetBytesUpTo refuses an object above its limit by the object's resource and asks for none of its
+// bytes; and no read takes more than the resource's size, however many bytes storage sends.
+func TestAStorageReadIsLimitedByTheObjectsSize(t *testing.T) {
+	t.Parallel()
+	const size = 1 << 10
+	var sent atomic.Int64
+	media := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("alt") != "media" {
+			body, _ := json.Marshal(StorageObject{Name: "object", Bucket: "example-bucket", Generation: 1, Size: size})
+			writeAnswer(w, http.StatusOK, body)
+			return
+		}
+		media++
+		chunk := make([]byte, 1<<20)
+		for range 256 {
+			n, err := w.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	client := storageTestClient(srv)
+	if _, _, err := client.GetBytesUpTo(t.Context(), "example-bucket", "object", 0, size-1); err == nil || !strings.Contains(err.Error(), "1024 bytes") || !strings.Contains(err.Error(), "1023") {
+		t.Errorf("a read of 1,024 bytes limited to 1,023: %v, want a refusal naming both", err)
+	}
+	if media != 0 {
+		t.Errorf("the refused object's bytes were asked for %d times", media)
+	}
+	if _, _, err := client.GetBytesUpTo(t.Context(), "example-bucket", "object", 0, size); err == nil || !strings.Contains(err.Error(), "1024 bytes") {
+		t.Errorf("a read whose body passes its resource's size: %v, want a refusal", err)
+	}
+	if got := sent.Load(); media != 1 || got >= 256<<20 {
+		t.Errorf("the client asked for the bytes %d times and took %d of them, want one read cut at the object's size", media, got)
+	}
+}
+
+// The limit of a read holds for the object's bytes, not for a refusal's text: a read that storage
+// refuses keeps the refusal's status and reasons, however small the object is.
+func TestARefusedReadOfASmallObjectKeepsItsReasons(t *testing.T) {
+	t.Parallel()
+	refusal, status := capturedStorageAnswer(t, "missing-generation")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("alt") == "media" {
+			writeAnswer(w, status, refusal)
+			return
+		}
+		body, _ := json.Marshal(StorageObject{Name: "object", Bucket: "example-bucket", Generation: 1, Size: 3})
+		writeAnswer(w, http.StatusOK, body)
+	}))
+	defer srv.Close()
+	_, _, err := storageTestClient(srv).GetBytes(t.Context(), "example-bucket", "object", 0)
+	checkStorageError(t, "a refused read of 3 bytes", err, http.StatusNotFound, "notFound")
+}

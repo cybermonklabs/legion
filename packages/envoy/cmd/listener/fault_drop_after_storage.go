@@ -3,14 +3,13 @@
 package main
 
 import (
-	"encoding/json"
 	"log/slog"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 const faultDropAfterStorageEnabled = true
@@ -39,14 +38,7 @@ func parseHarnessDropEvery(value string) uint64 {
 }
 
 func faultDropAfterStorage(m *sessionRelays, sessionID, streamID string, msg bus.SessionMessage) bool {
-	if !strings.HasPrefix(sessionID, "load-session-") || streamID == "" || msg.StreamSeq == 0 {
-		return false
-	}
-	var envelope struct {
-		Source         string `json:"source"`
-		PayloadSummary string `json:"payload_summary"`
-	}
-	if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "agent" || envelope.PayloadSummary != "Load workload" {
+	if streamID == "" || msg.StreamSeq == 0 || !harnessdrop.Droppable(sessionID, harnessdrop.Control(msg.Data)) {
 		return false
 	}
 	key := harnessStoredDelivery{sessionID: sessionID, streamID: streamID, seq: msg.StreamSeq}

@@ -3,7 +3,6 @@ package envoyload
 import (
 	"archive/tar"
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,7 +26,7 @@ import (
 )
 
 const (
-	// DefaultRelayLogSetting is the setting that turns on the delivery change's relay log records.
+	// DefaultRelayLogSetting is the setting that turns on the listener's relay log records.
 	DefaultRelayLogSetting = "ENVOY_RELAY_LOG"
 	cranePackage           = "github.com/google/go-containerregistry/cmd/crane@v0.22.1"
 	maxCommandOutput       = 4096
@@ -36,6 +35,7 @@ const (
 var (
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	digestPattern = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+	tagPattern    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.]*$`)
 )
 
 var programPackages = map[string]string{
@@ -46,23 +46,27 @@ var programPackages = map[string]string{
 
 // BuildSpec is one entry of a run file's builds: one program under test, fetched by image digest
 // or built from a commit. Baseline marks a Commit the render resolved from `commit: baseline`.
-// Controls are paths of patches applied with git apply to the build's checkout.
+// Drive names the one drive that starts this build, beside the build the run's own programs of the
+// same name run at; it is empty for that one. Controls are paths of patches applied with git apply
+// to the build's checkout.
 type BuildSpec struct {
-	Program         string            `json:"program"`
-	Commit          string            `json:"commit,omitempty"`
-	Digest          string            `json:"digest,omitempty"`
-	Baseline        bool              `json:"baseline,omitempty"`
-	Tags            []string          `json:"tags,omitempty"`
-	LDFlags         []string          `json:"ldflags,omitempty"`
-	Flags           map[string]string `json:"flags,omitempty"`
-	Controls        []string          `json:"controls,omitempty"`
-	Settings        map[string]string `json:"settings,omitempty"`
-	BeforeCounters  bool              `json:"before_counters,omitempty"`
-	RelayLogSetting string            `json:"relay_log_setting,omitempty"`
+	Program        string            `json:"program"`
+	Drive          string            `json:"drive,omitempty"`
+	Commit         string            `json:"commit,omitempty"`
+	Digest         string            `json:"digest,omitempty"`
+	Baseline       bool              `json:"baseline,omitempty"`
+	Tags           []string          `json:"tags,omitempty"`
+	LDFlags        []string          `json:"ldflags,omitempty"`
+	Flags          map[string]string `json:"flags,omitempty"`
+	Controls       []string          `json:"controls,omitempty"`
+	Settings       map[string]string `json:"settings,omitempty"`
+	BeforeCounters bool              `json:"before_counters,omitempty"`
 }
 
 // BuildResult is results-v1.schema.json's build: what was asked for, what was fetched or built,
-// and the binary's SHA-256, or the error of a build that could not be fetched or built.
+// and the binary's SHA-256, or the error of a build that could not be fetched or built. Drive is
+// the drive that alone starts the build, and absent from the record for a build of the run's own
+// programs.
 // ServedSeries is each line of the listener's served-series list (servedSeriesPath) as the worktree
 // of a listener's build from a commit holds it, which GitBuild keeps only for a run that selects an
 // observer other than core (GitBuild.ServedSeries); nil, and absent from the record, for another
@@ -70,6 +74,7 @@ type BuildSpec struct {
 // build record keeps its shape.
 type BuildResult struct {
 	Program         string            `json:"program"`
+	Drive           string            `json:"drive,omitempty"`
 	Requested       BuildRequest      `json:"requested"`
 	Commit          *string           `json:"commit"`
 	Digest          *string           `json:"digest"`
@@ -107,8 +112,8 @@ type DigestFetcher func(ctx context.Context, program, digest, out string) error
 type CommitBuilder func(ctx context.Context, spec BuildSpec, out string) error
 
 // Validate refuses a spec of a program none of programPackages builds, one that names both or
-// neither of commit and digest, and tags, ldflags, flags or controls beside a digest: those need a
-// build from a commit.
+// neither of commit and digest, tags, ldflags, flags or controls beside a digest, since those need a
+// build from a commit, and an entry of Tags that is not one build tag.
 func (s BuildSpec) Validate() error {
 	switch {
 	case programPackages[s.Program] == "":
@@ -124,9 +129,14 @@ func (s BuildSpec) Validate() error {
 	case s.Baseline && s.Commit == "":
 		return fmt.Errorf("build %s: a baseline build needs its resolved commit", s.Program)
 	}
+	for i, tag := range s.Tags {
+		if !tagPattern.MatchString(tag) {
+			return fmt.Errorf("build %s: tags[%d] %q is not one build tag", s.Program, i, tag)
+		}
+	}
 	for name, value := range s.Flags {
 		if !token.IsIdentifier(name) || value == "" || strings.ContainsAny(value, " \t\r\n'\"") {
-			return fmt.Errorf("build %s: flag %s=%q needs an identifier and a value without spaces or quotes", s.Program, name, value)
+			return fmt.Errorf("build %s: flag %s needs an identifier for its name and a value without spaces or quotes", s.Program, name)
 		}
 	}
 	return nil
@@ -140,16 +150,16 @@ func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestF
 	if err := spec.Validate(); err != nil {
 		return BuildResult{}, err
 	}
-	relayLog := cmp.Or(spec.RelayLogSetting, DefaultRelayLogSetting)
 	r := BuildResult{
 		Program:         spec.Program,
+		Drive:           spec.Drive,
 		Tags:            nonNilSlice(spec.Tags),
 		LDFlags:         nonNilSlice(spec.LDFlags),
 		Flags:           nonNilMap(spec.Flags),
 		Controls:        []PatchRef{},
 		Settings:        nonNilMap(spec.Settings),
 		BeforeCounters:  spec.BeforeCounters,
-		RelayLogSetting: &relayLog,
+		RelayLogSetting: new(DefaultRelayLogSetting),
 	}
 	var err error
 	if spec.Digest != "" {
@@ -336,7 +346,7 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 			ldflags = append(ldflags, "-X", paths[name]+"="+spec.Flags[name])
 		}
 	}
-	args := []string{"go", "build"}
+	args := []string{"go", "build", "-trimpath"}
 	if len(spec.Tags) > 0 {
 		args = append(args, "-tags", strings.Join(spec.Tags, ","))
 	}

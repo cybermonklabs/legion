@@ -1,4 +1,6 @@
 # Readiness is a startup condition; one low load step supplies the other evidence.
+# The audit connection to nats-0 subscribes only after the first /varz reads, so nats-0's /subsz,
+# read once before them, does not list it.
 checks: [h-v-api-audit]
 driver: listener
 executor: load

@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,13 +50,16 @@ const (
 
 // natsStoreDir is where each NATS container mounts the volume that holds its server's store and
 // nothing else. DefaultNATSStoreGiB is that volume's size where the run file sets none. It is chosen
-// for its rates, not its room: its storage class provisions the default rates of its size
+// for its rates, not its room: the render's storage class provisions the default rates of its size
 // (natsStoreRates), and this size gives productionDiskIOPerS.
 const (
 	natsStoreDir        = "/store"
-	natsStoreClass      = "build-scratch"
 	DefaultNATSStoreGiB = 265
 )
+
+// PodStartMargin is the time an attempt allows between its pod's start, which the pod's deadline
+// counts from, and its container's, which is the start the driver can read.
+const PodStartMargin = 2 * time.Minute
 
 const (
 	productionDiskIOPerS  = 4590
@@ -76,9 +80,9 @@ type StoreVolume struct {
 	FasterThanProduction bool    `json:"faster_than_production"`
 }
 
-func natsStoreRates(gib int) StoreVolume {
+func natsStoreRates(class string, gib int) StoreVolume {
 	ioPerS := 3000 + 6*float64(gib)
-	return StoreVolume{StorageClass: natsStoreClass, SizeGiB: gib, IOPerS: ioPerS, MiBPerS: min(140+1.5*float64(gib), 2400),
+	return StoreVolume{StorageClass: class, SizeGiB: gib, IOPerS: ioPerS, MiBPerS: min(140+1.5*float64(gib), 2400),
 		ProductionIOPerS: productionDiskIOPerS, ProductionMiBPerS: productionDiskMiBPerS, FasterThanProduction: ioPerS > productionDiskIOPerS}
 }
 
@@ -103,6 +107,7 @@ func natsGoMemLimit(memory int64) string {
 const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folder <folder> -bucket <bucket>
   -label-domain <label domain> -harness-commit <commit> -session <session> -title <title>
   -owner <owner> -project <project> -image <image>@sha256:<digest>
+  -compute-class <class> -storage-class <class>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
   [-observers <a,b>] [-run-id <id>] -out <file>`
 
@@ -111,6 +116,7 @@ var (
 	labelValuePattern   = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$`)
 	bucketPattern       = regexp.MustCompile(`^[a-z0-9][-a-z0-9_.]{1,61}[a-z0-9]$`)
 	labelDomainPattern  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$`)
+	storageClassPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 	folderPattern       = regexp.MustCompile(`^[A-Za-z0-9][-A-Za-z0-9_.]{0,127}$`)
 	generationPattern   = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 	runIDCutPattern     = regexp.MustCompile(`[^a-z0-9]+`)
@@ -120,10 +126,11 @@ var (
 
 // JobRenderOptions are the render's inputs. Every private value is one of them, never a default.
 // The harness source is HarnessRepo, or the git bundle BundleObject at BundleGeneration with
-// BundleSHA256 that `loadgen envoy-stage bundle` staged. Observers, where not nil, overrides the
-// run file's list. BaselineResolver resolves a build's `commit: baseline` for its program;
-// RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is refused
-// where it is nil.
+// BundleSHA256 that `loadgen envoy-stage bundle` staged. ComputeClass is the class the pod's node
+// is of, and StorageClass the class of each NATS server's store volume. Observers, where not nil,
+// overrides the run file's list. BaselineResolver resolves a build's `commit: baseline` for its
+// program; RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is
+// refused where it is nil.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -141,6 +148,8 @@ type JobRenderOptions struct {
 	Owner            string
 	Project          string
 	Image            string
+	ComputeClass     string
+	StorageClass     string
 	Observers        []string
 	BaselineResolver func(program string) (string, error)
 }
@@ -279,7 +288,7 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 }
 
 func jobDeadlines(d time.Duration) (pod, job int64) {
-	pod = int64(math.Ceil((d + DeadlineReserve).Seconds()))
+	pod = int64(math.Ceil((d + DeadlineReserve + PodStartMargin).Seconds()))
 	return pod, 2 * pod
 }
 
@@ -289,6 +298,7 @@ func (o JobRenderOptions) validate() error {
 		{"-bucket", o.Bucket}, {"-label-domain", o.LabelDomain}, {"-results-folder", o.ResultsFolder},
 		{"-harness-commit", o.HarnessCommit}, {"-session", o.Session}, {"-title", o.Title},
 		{"-owner", o.Owner}, {"-project", o.Project}, {"-image", o.Image}, {"-run-id", o.RunID},
+		{"-compute-class", o.ComputeClass}, {"-storage-class", o.StorageClass},
 	}
 	for _, r := range required {
 		if r.value == "" {
@@ -306,7 +316,8 @@ func (o JobRenderOptions) validate() error {
 	check(o.HarnessCommit == "" || commitPattern.MatchString(o.HarnessCommit), "-harness-commit %q is not a full commit", o.HarnessCommit)
 	check(o.RunID == "" || runIDPattern.MatchString(o.RunID), "-run-id %q must be lower-case letters, digits and '-', at most 40", o.RunID)
 	check(o.Image == "" || digestPattern.MatchString(o.Image), "-image %q is not pinned by its index digest (<image>@sha256:<digest>)", o.Image)
-	for _, l := range []struct{ flag, value string }{{"-session", o.Session}, {"-owner", o.Owner}, {"-project", o.Project}} {
+	check(o.StorageClass == "" || storageClassPattern.MatchString(o.StorageClass), "-storage-class %q is not a storage class name", o.StorageClass)
+	for _, l := range []struct{ flag, value string }{{"-session", o.Session}, {"-owner", o.Owner}, {"-project", o.Project}, {"-compute-class", o.ComputeClass}} {
 		check(l.value == "" || labelValuePattern.MatchString(l.value), "%s %q is not a label value", l.flag, l.value)
 	}
 	check(len(o.Title) <= 200 && !strings.ContainsFunc(o.Title, func(r rune) bool { return r < ' ' || r == 0x7f }), "-title must be one line of at most 200 characters")
@@ -323,12 +334,45 @@ func (o JobRenderOptions) validate() error {
 	case o.HarnessRepo == "":
 		errs = append(errs, errors.New("-repo or -bundle-object, -bundle-generation and -bundle-sha256 is required: the harness's source"))
 	default:
-		check(!strings.ContainsAny(o.HarnessRepo, " \t\n\"'\\"), "-repo %q is not one URL", o.HarnessRepo)
+		if err := checkHarnessRepo(o.HarnessRepo); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("envoy-job render: %w", err)
 	}
 	return nil
+}
+
+func checkHarnessRepo(repo string) error {
+	u, err := url.Parse(repo)
+	if err != nil || strings.ContainsAny(repo, " \t\n\"'\\") {
+		return errors.New("-repo is not one URL")
+	}
+	if _, credentials := removeCredentials([]byte(repo)); u.User != nil || credentials > 0 {
+		return errors.New("-repo carries a user part or a credential, which the Job's text would hold: the pod reads the repository with none")
+	}
+	return nil
+}
+
+var foreignSecretCount = regexp.MustCompile(`\bforeign_secret:[ \t]*[0-9]{1,6}\b`)
+
+func checkRunFileText(data []byte) error {
+	data = foreignSecretCount.ReplaceAll(data, nil)
+	for _, empty := range []string{`""`, "''"} {
+		data = bytes.ReplaceAll(data, []byte(empty), nil)
+	}
+	if _, credentials := removeCredentials(data); credentials == 0 {
+		return nil
+	}
+	n := 0
+	for line := range bytes.Lines(data) {
+		n++
+		if _, credentials := removeCredentials(line); credentials > 0 {
+			return fmt.Errorf("run file: line %d holds a credential, which the Job's text and the stored record would hold", n)
+		}
+	}
+	return errors.New("run file: it holds a credential, which the Job's text and the stored record would hold")
 }
 
 var objectNamePattern = regexp.MustCompile(`^[-A-Za-z0-9_./]+$`)
@@ -341,6 +385,7 @@ type jobTemplateData struct {
 	Session             string
 	Title               string
 	Image               string
+	ComputeClass        string
 	Bucket              string
 	ResultsFolder       string
 	HarnessCommit       string
@@ -386,6 +431,9 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
 	}
+	if err := checkRunFileText(opts.RunFileData); err != nil {
+		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+	}
 	pod, job := jobDeadlines(plan.Duration)
 	override := ""
 	if opts.Observers != nil {
@@ -407,6 +455,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		Session:             opts.Session,
 		Title:               opts.Title,
 		Image:               opts.Image,
+		ComputeClass:        opts.ComputeClass,
 		Bucket:              opts.Bucket,
 		ResultsFolder:       opts.ResultsFolder,
 		HarnessCommit:       opts.HarnessCommit,
@@ -429,7 +478,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		NATSCPU:             natsCPU,
 		NATSMemory:          plan.Run.NATS.Memory,
 		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
-		NATSStoreClass:      natsStoreClass,
+		NATSStoreClass:      opts.StorageClass,
 		NATSStoreGiB:        plan.Run.NATS.StoreGiB,
 		NATSStoreDir:        natsStoreDir,
 	}
@@ -532,6 +581,8 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.Owner, "owner", "", "the owner label (required)")
 	fs.StringVar(&opts.Project, "project", "", "the project label (required)")
 	fs.StringVar(&opts.Image, "image", "", "the worker image by its index digest (required)")
+	fs.StringVar(&opts.ComputeClass, "compute-class", "", "the build farm's compute class for the pod (required, no default)")
+	fs.StringVar(&opts.StorageClass, "storage-class", "", "the build farm's storage class for the NATS servers' store volumes (required, no default)")
 	fs.StringVar(&opts.RunID, "run-id", "", "the run id; generated from the run file's name and the time where empty")
 	observers := fs.String("observers", "", "a comma-separated list that overrides the run file's observers")
 	out := fs.String("out", "", "the Job file to write (required)")

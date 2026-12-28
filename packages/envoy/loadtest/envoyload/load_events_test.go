@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -11,6 +12,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -117,8 +121,10 @@ func listenerRefusal(status int) error {
 // overlaps the window in which an event has a service away and is one that event explains, and with
 // none elsewhere. A server killed for 3 seconds explains a refused connection and a 503 inside
 // those seconds, and no error before or after them. A 403 or an answer the harness cannot read is
-// no refusal by the system, so it ends the step, unless the event took away that action's right. A revoked credential explains a refusal of its own session alone,
-// and the harness's reload of NATS for it an answer that no responder was there, while it lasts.
+// no refusal by the system, so it ends the step, unless the event took away that action's right. A
+// revoked credential explains a refusal of its own session alone, and the harness's reload of NATS
+// for it an answer that no responder was there, and a webhook's 503, which names no cause, while it
+// lasts.
 // Each explained error is kept with the event's name and counted in the event's record.
 func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 	t.Parallel()
@@ -150,15 +156,19 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 		{"no answer in time once the server is back", kill, webhook(6 * time.Second), context.DeadlineExceeded, actionWebhook, "timeout", true, false},
 		{"a 503 that found no responder while the harness reloads NATS", revoke, webhook(3 * time.Second), noResponder, actionWebhook, "503", false, false},
 		{"a 503 that found no responder once the reload is over", revoke, webhook(6 * time.Second), noResponder, actionWebhook, "503", true, false},
+		{"a 503 that names no cause while the harness reloads NATS", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", false, false},
+		{"a 503 that names no cause once the reload is over", revoke, webhook(6 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", true, false},
+		{"a 504 while the harness reloads NATS", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusGatewayTimeout), actionWebhook, "504", true, false},
 		{"a 403 of an action on no session while a credential is revoked", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				e, s, _ := newLaneTestContext(t)
-				e.NATSController = eventTestNATS{log: s.log}
-				e.RevokeCredential = func(ctx context.Context, _ string) ([]EventEvidence, error) {
+				e.NATSController = eventTestNATS{s}
+				e.RevokeCredential = func(ctx context.Context, id string) ([]EventEvidence, error) {
 					defer e.reloading()()
+					s.log("revoke " + id)
 					return nil, sleepContext(ctx, 3*time.Second)
 				}
 				sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}}}
@@ -183,7 +193,7 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 				if len(kept.Errors) != 1 || (kept.Errors[0].Event == nil) != row.alone || !row.alone && *kept.Errors[0].Event != row.event.Name || kept.Errors[0].Action != row.action || kept.Errors[0].Status != row.status {
 					t.Errorf("the load errors are %+v, want one %s with status %s, explained by %s: %t", kept.Errors, row.action, row.status, row.event.Name, !row.alone)
 				}
-				refused := stepLoad(kept, 0, sched.Duration, nil).Refused["webhook_deliveries_per_s/github/push"]
+				refused := stepLoad(kept, 0, sched.Duration, nil, nil).Refused["webhook_deliveries_per_s/github/push"]
 				if refused.Explained[row.status] != 1 && !row.alone || refused.Unexplained[row.status] != 1 && row.alone || len(refused.Explained)+len(refused.Unexplained) != 1 {
 					t.Errorf("the step records the refused webhook as %+v, want it unexplained: %t", refused, row.alone)
 				}
@@ -200,6 +210,115 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// An event that takes one listener away excuses the failures at that listener, and, apart from
+// them, those at the listener that takes over its sessions. Dispatch and NATS serve on, and so
+// does a listener that takes over nothing. Every program depends on a killed NATS server.
+func TestAnEventExcusesOnlyTheProgramsItTouches(t *testing.T) {
+	t.Parallel()
+	restart := ScheduledEvent{Name: "rolling_restart", At: 2 * time.Second, Params: map[string]any{"machine_id": "m0", "new_instance_id": "r3"}}
+	kill := ScheduledEvent{Name: "kill_delivering_replica", At: 2 * time.Second, Params: map[string]any{"machine_id": "m0"}}
+	server := ScheduledEvent{Name: "kill_nats_server", At: 2 * time.Second, Params: map[string]any{"server": "nats-0", "down_for": "3s"}}
+	refused := listenerRefusal(http.StatusServiceUnavailable)
+	const away, handOver, alone = "load_errors", "hand_over_errors", ""
+	for _, row := range []struct {
+		name     string
+		event    ScheduledEvent
+		program  string
+		listener string
+		err      error
+		want     string
+	}{
+		{"the restarted listener", restart, programListener, "r0", syscall.ECONNREFUSED, away},
+		{"the listener that takes over the restarted one's sessions", restart, programListener, "r3", refused, handOver},
+		{"a listener beside a restarted one", restart, programListener, "r1", refused, alone},
+		{"Dispatch while a listener restarts", restart, programDispatch, "", refused, alone},
+		{"NATS while a listener restarts", restart, programNATS, "", nats.ErrNoResponders, alone},
+		{"the killed listener", kill, programListener, "r0", syscall.ECONNREFUSED, away},
+		{"a listener that takes over a killed one's sessions", kill, programListener, "r1", refused, handOver},
+		{"Dispatch while a listener is down", kill, programDispatch, "", refused, alone},
+		{"a listener while a NATS server is down", server, programListener, "r1", refused, away},
+		{"Dispatch while a NATS server is down", server, programDispatch, "", refused, away},
+		{"NATS while one of its servers is down", server, programNATS, "", nats.ErrNoResponders, away},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				e, s, _ := newLaneTestContext(t)
+				e.NATSController, e.SettleBound = eventTestNATS{s}, 30*time.Second
+				sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}},
+					Webhooks: []ProfileWebhook{{At: 3 * time.Second, Route: "github", Event: "push"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var kept ScheduleKept
+				records, err := RunScheduleOnSessions(t.Context(), sched, &lateAnswerSessions{eventTestSessions: s, after: 3 * time.Second}, []ScheduledEvent{row.event}, ScheduleRunOptions{Events: e, Kept: &kept,
+					Webhook: func(ctx context.Context, _ ProfileWebhook) error {
+						if row.program != programNATS {
+							calls(ctx, row.program, row.listener)
+						}
+						return row.err
+					}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(kept.Errors) != 1 {
+					t.Fatalf("the load errors are %+v, want the webhook's alone", kept.Errors)
+				}
+				failed := kept.Errors[0]
+				if (failed.Event != nil) != (row.want != alone) || failed.HandOver != (row.want == handOver) {
+					t.Errorf("the webhook's failure is %+v, want it recorded in %q", failed, row.want)
+				}
+				if failed.Program != row.program || (failed.Listener == nil) != (row.listener == "") || failed.Listener != nil && *failed.Listener != row.listener {
+					t.Errorf("the failure names program %q and listener %v, want %q and %q", failed.Program, failed.Listener, row.program, row.listener)
+				}
+				for _, field := range []string{away, handOver} {
+					counts, _ := records[0].Fields[field].(map[string]map[string]int)
+					if want := map[bool]int{true: 1}[field == row.want]; counts[actionWebhook][failed.Status] != want {
+						t.Errorf("the event's %s are %v, want %d webhook with status %s", field, counts, want, failed.Status)
+					}
+				}
+				value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(failed)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := resultsSchema(t, "#/$defs/load_error").Validate(value); err != nil {
+					t.Errorf("the load error violates its schema: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestARequestRecordsTheProgramThatItCalled(t *testing.T) {
+	t.Parallel()
+	w, _ := timingTestWorkload(t)
+	program := func(name, instance, address string) RunProgram {
+		return RunProgram{Program: name, Generations: []RunGeneration{{InstanceID: instance, Address: address}}}
+	}
+	w.oc.Run = &EffectiveRun{}
+	for _, row := range []struct {
+		programs []RunProgram
+		program  string
+		listener string
+	}{
+		{[]RunProgram{program(programListener, "machine-0-a", "127.0.0.1:1"), program(programListener, "machine-1-a", "listener.invalid")}, programListener, "machine-1-a"},
+		{[]RunProgram{program(programListener, "machine-0-a", "127.0.0.1:1"), program(programDispatch, "dispatch-a", "listener.invalid")}, programDispatch, ""},
+	} {
+		w.oc.Run.Run.Programs = row.programs
+		ctx := recordingCalls(t.Context())
+		if before, _ := lastCalled(ctx); before != programNATS {
+			t.Errorf("an action that made no request called %q, want %s", before, programNATS)
+		}
+		if err := timingTestRequest(t, w, timingTestTransport{}, ctx, "/v1/messages/publish", `{"topic":"notifications.load.topic"}`); err != nil {
+			t.Fatal(err)
+		}
+		called, listener := lastCalled(ctx)
+		if called != row.program || (listener == nil) != (row.listener == "") || listener != nil && *listener != row.listener {
+			t.Errorf("the request called %q %v, want %q %q", called, listener, row.program, row.listener)
+		}
 	}
 }
 
@@ -231,9 +350,9 @@ func TestAChurnAnOutageRefusesBringsItsSessionBack(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		e, s, _ := newLaneTestContext(t)
-		e.NATSController = eventTestNATS{log: s.log}
+		e.NATSController = eventTestNATS{s}
 		sessions := &refusingSessions{eventTestSessions: s, refuse: func() error {
-			if s.logged("kill-nats nats-0") && !s.logged("stream-accepts") {
+			if s.logged("kill-nats nats-0") && !s.logged("serves nats-0") {
 				return listenerRefusal(http.StatusServiceUnavailable)
 			}
 			return nil
@@ -336,15 +455,15 @@ func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
 				if row.event.Name == "reconnect_all" {
 					sessions.after = row.lasts
 				}
-				e.StoreMessages = func(ctx context.Context, ids []string, _ int) ([]MovedMessage, error) {
-					if err := sleepContext(ctx, row.lasts); err != nil {
-						return nil, err
+				store := e.StoreMessages
+				e.StoreMessages = func(ctx context.Context, via, ids []string, count int) ([]MovedMessage, error) {
+					s.awaitMoved(ids, via)
+					if !s.logged("wait r0") {
+						if err := sleepContext(ctx, row.lasts); err != nil {
+							return nil, err
+						}
 					}
-					s.mu.Lock()
-					defer s.mu.Unlock()
-					at := time.Now()
-					s.frames = append(s.frames, FrameTranscript{SessionID: ids[0], ListenerInstance: s.specs[ids[0]].Listener, StreamSeq: 1, StoredAt: at, ReceivedAt: at})
-					return []MovedMessage{{SessionID: ids[0], Stored: StoredMessage{StreamSeq: 1, StoredAt: at}}}, nil
+					return store(ctx, via, ids, count)
 				}
 				sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}, {ID: 2, Topics: 1}}})
 				if err != nil {
@@ -412,7 +531,7 @@ func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
 				if counts, _ := records[0].Fields["load_errors"].(map[string]map[string]int); counts[actionKeepClaim][loadTimeout] != explained {
 					t.Errorf("the event's record counts %v, want %d keep claims timed out", counts, explained)
 				}
-				load := stepLoad(kept, 0, sched.Duration, nil)
+				load := stepLoad(kept, 0, sched.Duration, nil, nil)
 				if refused := load.Refused["stored_per_s_by_family/envoy_kept"]; refused.Explained[loadTimeout] != float64(explained) || refused.Unexplained[loadTimeout] != float64(unexplained) {
 					t.Errorf("the step records the refused kept stores as %+v, want %d explained and %d not", refused, explained, unexplained)
 				}
@@ -420,8 +539,8 @@ func TestAnEventHoldExplainsOnlyAKeepClaimWhoseDeadlineItPassed(t *testing.T) {
 				if unexplained > 0 {
 					status = ClauseFail
 				}
-				verdict := refusalsVerdict(&EndRecord{Execution: ExecutionRecord{Executor: ExecutorLoad},
-					LoadSections: &LoadSections{Phases: workloadRaw([]map[string]any{{"name": "one-times", "load": load}})}}, "events.refusals")
+				verdict := refusalsVerdict(readJudgeView(&JudgeInput{Record: &EndRecord{Execution: ExecutionRecord{Executor: ExecutorLoad},
+					LoadSections: &LoadSections{Phases: workloadRaw([]map[string]any{{"name": "one-times", "load": load}})}}}), "events.refusals")
 				if verdict.Status != status {
 					t.Errorf("events.refusals is %s (%s), want %s", verdict.Status, verdict.Detail, status)
 				}
@@ -434,10 +553,88 @@ func TestARevokedCredentialExplainsOnlyARegistrationOrAChurn(t *testing.T) {
 	t.Parallel()
 	session := scheduleSessionID(0)
 	explains := credentialRevoked(map[string]bool{session: true})
-	for action, want := range map[string]bool{actionRegistration: true, actionChurn: true, actionKeepClaim: false} {
+	for action, want := range map[string]bool{actionRegistration: true, actionKeepAlive: true, actionChurn: true, actionKeepClaim: false} {
 		if got := explains(LoadError{Action: action, SessionID: &session, Status: "403"}); got != want {
 			t.Errorf("a revoked credential explains its session's refused %s: %t, want %t", action, got, want)
 		}
+	}
+}
+
+// A refused keep-alive is on record as a refused registration is, with its session, its listener
+// and its times. The event whose window it overlaps explains it, and one that no event explains
+// fails the check. It is no registration of the schedule's, so it takes nothing from that axis.
+func TestARefusedKeepAliveIsExplainedByAnEventOrFailsTheCheck(t *testing.T) {
+	t.Parallel()
+	consumerError := &listenerclient.Refusal{URL: "http://listener.example/v1/interests/subscribe", Status: http.StatusServiceUnavailable,
+		Body: []byte(`{"error":"the session consumer could not be read or created","reason":"consumer_error"}`)}
+	kill := ScheduledEvent{Name: "kill_nats_server", At: 2 * time.Second, Params: map[string]any{"server": "nats-0", "down_for": "3s"}}
+	revoke := ScheduledEvent{Name: "revoke_credential", At: 2 * time.Second, Params: map[string]any{"sessions": 1}}
+	for _, row := range []struct {
+		name      string
+		event     ScheduledEvent
+		sent      time.Duration
+		err       error
+		status    string
+		explained bool
+	}{
+		{"a 503 while a server is away", kill, 3 * time.Second, listenerRefusal(http.StatusServiceUnavailable), "503", true},
+		{"a 503 once the server is back", kill, 6 * time.Second, listenerRefusal(http.StatusServiceUnavailable), "503", false},
+		{"a 400 while a server is away", kill, 3 * time.Second, listenerRefusal(http.StatusBadRequest), "400", false},
+		{"a consumer_error while the harness reloads NATS", revoke, 3 * time.Second, consumerError, "503", true},
+		{"a consumer_error once the reload is over", revoke, 6 * time.Second, consumerError, "503", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				e, s, _ := newLaneTestContext(t)
+				e.NATSController = eventTestNATS{s}
+				e.RevokeCredential = func(ctx context.Context, id string) ([]EventEvidence, error) {
+					defer e.reloading()()
+					s.log("revoke " + id)
+					return nil, sleepContext(ctx, 3*time.Second)
+				}
+				sched, err := resolvePhysicalSchedule(Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sent := time.Now().UTC().Add(row.sent)
+				var kept ScheduleKept
+				records, err := RunScheduleOnSessions(t.Context(), sched, s, []ScheduledEvent{row.event}, ScheduleRunOptions{Events: e, Kept: &kept})
+				if err != nil {
+					t.Fatal(err)
+				}
+				session := scheduleSessionID(1)
+				e.keepAlivesRefused(&kept, []refusedKeepAlive{{RegistrationTranscript: RegistrationTranscript{SessionID: session, ListenerInstance: "r1",
+					SentAt: sent, At: sent.Add(10 * time.Millisecond), KeepAlive: true}, due: sent.Add(-time.Second), err: row.err}})
+				if len(kept.Errors) != 1 {
+					t.Fatalf("the load errors are %+v, want the keep-alive's", kept.Errors)
+				}
+				failed := kept.Errors[0]
+				if failed.Action != actionKeepAlive || failed.Status != row.status || failed.SessionID == nil || *failed.SessionID != session || failed.Listener == nil || *failed.Listener != "r1" ||
+					!failed.ScheduledAt.Equal(sent.Add(-time.Second)) || !failed.StartedAt.Equal(sent) || !failed.EndedAt.Equal(sent.Add(10*time.Millisecond)) {
+					t.Errorf("the load error is %s, want the keep-alive with its session, listener, status and times", workloadRaw(failed))
+				}
+				if (failed.Event != nil) != row.explained || row.explained && *failed.Event != row.event.Name {
+					t.Errorf("the keep-alive is explained by %v, want %s to explain it: %t", failed.Event, row.event.Name, row.explained)
+				}
+				if counts, _ := records[0].Fields["load_errors"].(map[string]map[string]int); (counts[actionKeepAlive][row.status] == 1) != row.explained {
+					t.Errorf("the event's record counts %v, want the keep-alive there: %t", counts, row.explained)
+				}
+				load := stepLoad(kept, 0, sched.Duration, nil, nil)
+				if got := load.RefusedActions[actionKeepAlive]; got.Explained[row.status]+got.Unexplained[row.status] != 1 || (got.Explained[row.status] == 1) != row.explained || len(load.Refused) != 0 || len(load.Steady) != 0 {
+					t.Errorf("the step records %+v of the keep-alives, %+v of the axes and %+v sent, want one keep-alive and no axis", got, load.Refused, load.Steady)
+				}
+				status := ClauseFail
+				if row.explained {
+					status = ClausePass
+				}
+				verdict := refusalsVerdict(readJudgeView(&JudgeInput{Record: &EndRecord{Execution: ExecutionRecord{Executor: ExecutorLoad},
+					LoadSections: &LoadSections{Phases: workloadRaw([]map[string]any{{"name": "one-times", "load": load}})}}}), "events.refusals")
+				if verdict.Status != status {
+					t.Errorf("events.refusals is %s (%s), want %s", verdict.Status, verdict.Detail, status)
+				}
+			})
+		})
 	}
 }
 
@@ -448,7 +645,9 @@ type lateAnswerSessions struct {
 }
 
 func (s *lateAnswerSessions) MoveSession(ctx context.Context, id, listener string) error {
+	s.mu.Lock()
 	s.moved = time.Now()
+	s.mu.Unlock()
 	return s.eventTestSessions.MoveSession(ctx, id, listener)
 }
 

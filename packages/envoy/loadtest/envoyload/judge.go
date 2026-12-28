@@ -4,23 +4,26 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -81,17 +84,23 @@ type JudgeReport struct {
 }
 
 // JudgeInput is what a check's judge reads: the check, the run's variant and the clauses it
-// requires, the end record (a registered copy's where -copy is given), the saved Job record
-// where one was given, and a reader of the attempt's folder where the record was read from
-// storage.
+// requires, the end record (a registered copy's where -copy is given), the run that the record's
+// committed run file states, which is all that a clause expects the record to hold, the saved Job
+// record where one was given, a reader of the attempt's folder where the record was read from
+// storage, the merge commit of a check that needs one, and the record that a made copy was
+// changed from.
 type JudgeInput struct {
-	Check    string
-	Variant  string
-	Required []string
-	Record   *EndRecord
-	Job      *ManagerJobRecord
-	Attempt  ObjectReader
-	Profiles *ProfilesFile
+	Check       string
+	Variant     string
+	Required    []string
+	Record      *EndRecord
+	Run         *EffectiveRun
+	RunFiles    fs.FS
+	Job         *ManagerJobRecord
+	Attempt     ObjectReader
+	Profiles    *ProfilesFile
+	MergeCommit string
+	CopyOf      *EndRecord
 }
 
 func (in *JudgeInput) profiles() (*ProfilesFile, error) {
@@ -99,6 +108,46 @@ func (in *JudgeInput) profiles() (*ProfilesFile, error) {
 		return in.Profiles, nil
 	}
 	return committedProfiles()
+}
+
+func (in *JudgeInput) citedObject(ctx context.Context, ref *ObjectRef) ([]byte, error) {
+	if ref == nil {
+		return nil, errors.New("the record cites no stored object")
+	}
+	if in.Attempt == nil {
+		return nil, errors.New("no attempt reader for the stored object")
+	}
+	data, err := in.Attempt.ReadObject(ctx, ref.Object, ref.ObjectGeneration)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(data)) != ref.Bytes || sha256Hex(data) != ref.SHA256 {
+		return nil, errors.New("the stored object differs from its cited size or SHA-256")
+	}
+	return data, nil
+}
+
+func (in *JudgeInput) memStatsIssues(ctx context.Context, sv StepServerReads) []string {
+	var issues issueList
+	var stored MemStats
+	raw, err := in.citedObject(ctx, sv.HeapDebug1.Object)
+	if err == nil {
+		stored, err = ParseHeapDebug1MemStats(raw)
+	}
+	switch {
+	case err != nil:
+		issues.addf("its stored debug=1 profile: %v", err)
+	case sv.MemStats == nil:
+		issues.addf("the record holds no memstats, and its stored debug=1 profile does")
+	case !reflect.DeepEqual(*sv.MemStats, stored):
+		issues.addf("the record's memstats are not those of its stored debug=1 profile")
+	}
+	if err == nil {
+		if err := stored.VerifySysSum(); err != nil {
+			issues.addf("its stored debug=1 profile: %v", err)
+		}
+	}
+	return issues
 }
 
 // CheckJudgeFunc gives verdicts for clauses of one check. A verdict for a clause the run's variant
@@ -116,14 +165,21 @@ type ControlExitFunc func(rec *EndRecord, expected []string) bool
 
 // JudgeOptions are one judgement's inputs beside the record. RunID is the run -run names, checked
 // against the record and the Job record. JobRecord is the saved final manager Job record. State
-// is every attempt read from storage; Attempt reads the newest attempt's folder.
+// is every attempt read from storage; Attempt reads the newest attempt's folder. MergeCommit is
+// the pull request's merge commit as GitHub gives it, which a record cannot vouch for itself.
+// CopyOf is the record that a made copy of h-v-api-audit was changed from. RunFiles holds the
+// committed run files, runs/<name>.yaml and runs/controls/<name>.yaml; nil is this build's own.
 type JudgeOptions struct {
-	RunID     string
-	CopyKind  string
-	JobRecord *ManagerJobRecord
-	State     *RunState
-	Attempt   ObjectReader
-	Profiles  *ProfilesFile
+	RunID       string
+	CopyKind    string
+	JobRecord   *ManagerJobRecord
+	State       *RunState
+	Attempt     ObjectReader
+	Profiles    *ProfilesFile
+	MergeCommit string
+	CopyOf      *EndRecord
+	RunFiles    fs.FS
+	copied      bool
 }
 
 type checkContributor struct {
@@ -147,12 +203,6 @@ var defaultJudges = func() *judgeRegistry {
 	registerSideAJudges(r)
 	return r
 }()
-
-// RegisterCheckJudge adds the judge of every clause of check. It panics on a check the manifest
-// lacks, a nil judge or a check that already has a judge, as a registration at init does.
-func RegisterCheckJudge(check string, fn CheckJudgeFunc) {
-	defaultJudges.addCheck(check, "", fn)
-}
 
 // RegisterCheckClausesJudge adds the judge of side owner's clauses of check, beside the other
 // side's: each judges only its own clauses, and neither replaces the other. It panics on a check
@@ -267,6 +317,7 @@ type ManagerJobRecord struct {
 	Failed         bool
 	Active         int
 	FailedCount    int
+	SucceededCount int
 	Conditions     []ManagerJobCondition
 	StartTime      *time.Time
 	CompletionTime *time.Time
@@ -307,6 +358,7 @@ func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
 		Status struct {
 			Active         int                   `json:"active"`
 			Failed         int                   `json:"failed"`
+			Succeeded      int                   `json:"succeeded"`
 			Conditions     []ManagerJobCondition `json:"conditions"`
 			StartTime      *time.Time            `json:"startTime"`
 			CompletionTime *time.Time            `json:"completionTime"`
@@ -324,7 +376,7 @@ func ParseManagerJobRecord(data []byte) (ManagerJobRecord, error) {
 	}
 	job := ManagerJobRecord{
 		Name: md.Name, UID: md.UID, Namespace: md.Namespace, GenerateName: md.GenerateName,
-		Active: raw.Status.Active, FailedCount: raw.Status.Failed, Conditions: raw.Status.Conditions,
+		Active: raw.Status.Active, FailedCount: raw.Status.Failed, SucceededCount: raw.Status.Succeeded, Conditions: raw.Status.Conditions,
 		StartTime: raw.Status.StartTime, CompletionTime: raw.Status.CompletionTime,
 	}
 	var env map[string]string
@@ -399,10 +451,15 @@ func VerifyManagerJobRecord(job ManagerJobRecord, expectedRunID string, rec *End
 // JudgeRecord judges check from rec with envoy-judge's registry. It refuses a check the manifest
 // lacks, a variant the check has not, an invalid drive_coverage declaration, an unregistered copy
 // kind, a Job record that is active or of another run, and a record of another run or of a run
-// that does not serve the check. The manifest's variant clauses are narrowed by drive_coverage
-// for h-v-drive-events. A nil rec with an ended Job record is a killed attempt (A5), which fails.
-// Each required clause with no verdict is incomplete, and an incomplete clause never passes.
-// A check with no registered judge is refused with every required clause incomplete.
+// that does not serve the check. Before it reads the record it refuses a check that needs the
+// merge commit and is given none, and a merge commit that no clause of the check reads. rec is a
+// record that ReadEndRecord read. What it should hold comes from the committed run file that it
+// names (JudgeOptions.RunFiles), never from the record: one that names no such file is refused, and
+// one whose effective run differs from it fails. A clause works each conclusion out from the
+// record's raw values. The manifest's variant clauses are narrowed by drive_coverage for
+// h-v-drive-events. A nil rec with an ended Job record is a killed attempt (A5), which fails. Each
+// required clause with no verdict is incomplete, and an incomplete clause never passes. A check with
+// no registered judge is refused with every required clause incomplete.
 func JudgeRecord(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions) (JudgeReport, error) {
 	return defaultJudges.judge(ctx, check, rec, opts)
 }
@@ -411,6 +468,14 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 	m, ok := CheckClauseManifest(check)
 	if !ok {
 		return JudgeReport{}, fmt.Errorf("no check %q in the clause manifest", check)
+	}
+	if err := checkMergeCommit(m, opts.MergeCommit); err != nil {
+		return JudgeReport{}, err
+	}
+	if opts.CopyOf != nil {
+		if err := checkMadeCopy(check, opts.CopyKind, opts.JobRecord != nil); err != nil {
+			return JudgeReport{}, err
+		}
 	}
 	report := JudgeReport{Check: check, RunID: opts.RunID, CopyKind: opts.CopyKind, ExpectFail: []string{}, Clauses: []ClauseVerdict{}, Attempts: attemptNames(opts.State)}
 	if rec != nil {
@@ -438,6 +503,17 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		report.RunID = cmp.Or(report.RunID, job.RunID)
 	}
 	run := runMetaOf(rec, opts.State).normalized()
+	var committed committedRun
+	if rec != nil {
+		var err error
+		if committed, err = statedRun(opts.runFiles(), rec.Run, rec.Harness.Commit); err != nil {
+			return report, err
+		}
+		if opts.copied {
+			committed.meta.ExpectFail, committed.meta.MustPass = run.ExpectFail, run.MustPass
+		}
+		run = committed.meta
+	}
 	report.Variant, report.MustPass = run.Variant, run.MustPass
 	if (rec != nil || opts.State != nil && opts.State.Newest.Started != nil) && !slices.Contains(run.Checks, check) {
 		return report, fmt.Errorf("run %s serves the checks %v, not %s", report.RunID, run.Checks, check)
@@ -497,27 +573,90 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 		report.Status, report.Error = ReportIncomplete, detail
 		return report, errors.New(detail)
 	}
-	in := &JudgeInput{Check: check, Variant: run.Variant, Required: slices.Clone(required), Record: rec, Job: opts.JobRecord, Attempt: opts.Attempt, Profiles: opts.Profiles}
+	problems, err := committed.differences(rec.Run)
+	if err != nil {
+		return report, err
+	}
+	for i := range problems {
+		problems[i] = "the record's effective run is not the one that " + committed.file + " states: " + problems[i]
+	}
+	problems = append(problems, jobProblems(run, expected, opts)...)
+	original := JudgeReport{Passed: true}
+	if opts.CopyOf != nil {
+		source := opts
+		source.CopyOf, source.RunID = nil, ""
+		if original, err = r.judge(ctx, check, opts.CopyOf, source); err != nil {
+			return report, fmt.Errorf("the record the copy was changed from: %w", err)
+		}
+	}
+	in := &JudgeInput{Check: check, Variant: run.Variant, Required: slices.Clone(required), Record: rec, Run: committed.run, RunFiles: opts.runFiles(), Job: opts.JobRecord, Attempt: opts.Attempt,
+		Profiles: opts.Profiles, MergeCommit: opts.MergeCommit, CopyOf: opts.CopyOf}
 	verdicts, judgeErrs, err := runContributors(ctx, m, contributors, in)
 	if err != nil {
 		return report, err
 	}
+	view := readJudgeView(in)
 	for _, id := range required {
 		if clause, _ := m.Clause(id); clause.Shared {
-			verdicts[id] = refusalsVerdict(rec, id)
+			verdicts[id] = sharedVerdict(view, id)
 		}
 	}
 	report.Clauses = reconcileVerdicts(m, run.Variant, required, contributors, verdicts, judgeErrs)
-	evaluateReport(&report, m, rec, expected, r.controlExit(rec.Execution.Executor))
-	if len(judgeErrs) > 0 {
-		var msgs []string
-		for owner, err := range judgeErrs {
-			msgs = append(msgs, fmt.Sprintf("judge of side %s: %v", cmp.Or(owner, "every"), err))
-		}
-		slices.Sort(msgs)
-		report.Error = strings.Join(append(msgs, nonEmpty(report.Error)...), "; ")
+	for _, owner := range slices.Sorted(maps.Keys(judgeErrs)) {
+		problems = append(problems, fmt.Sprintf("judge of side %s: %v", cmp.Or(owner, "every"), judgeErrs[owner]))
 	}
+	evaluateReport(&report, m, rec, expected, problems, r.controlExit(rec.Execution.Executor))
+	failBesideOriginal(&report, original)
 	return report, nil
+}
+
+func jobProblems(run RunMeta, expected []string, opts JudgeOptions) []string {
+	job := opts.JobRecord
+	if job == nil {
+		return nil
+	}
+	var problems issueList
+	if run.Variant != VariantInvalidBuild && len(expected) == 0 && !job.Complete {
+		problems.addf("the run expects no failure, and its Job %s did not complete: %d of its pods failed", job.Name, job.FailedCount)
+	}
+	if opts.State != nil {
+		if pods, stored := job.FailedCount+job.SucceededCount, len(opts.State.Earlier)+1; stored < pods {
+			problems.addf("the Job %s ran %d pods, and storage holds the attempts of %d: the newest stored one need not be the last pod's", job.Name, pods, stored)
+		}
+	}
+	return problems
+}
+
+func sharedVerdict(v *judgeView, id string) ClauseVerdict {
+	if strings.HasSuffix(id, "."+notServedClause) {
+		return notServedVerdict(v, id)
+	}
+	return refusalsVerdict(v, id)
+}
+
+func checkMergeCommit(m CheckManifest, commit string) error {
+	switch {
+	case m.MergeCommit && !commitPattern.MatchString(commit):
+		return fmt.Errorf("%s is judged against the merge commit that GitHub gives, 40 hex digits (-merge-commit), not %q", m.Check, commit)
+	case !m.MergeCommit && commit != "":
+		return fmt.Errorf("%s takes no -merge-commit: no clause of it reads one", m.Check)
+	}
+	return nil
+}
+
+func checkMadeCopy(check, kind string, hasJob bool) error {
+	if check != "h-v-api-audit" || kind != "" || hasJob {
+		return errors.New("-copy-of is for a made copy of h-v-api-audit's record alone, which has no Job record and is no registered copy (-copy)")
+	}
+	return nil
+}
+
+func failBesideOriginal(report *JudgeReport, original JudgeReport) {
+	if original.Passed {
+		return
+	}
+	report.Passed, report.Status = false, ReportFail
+	report.Error = strings.Join(append([]string{fmt.Sprintf("the original record reads %s, not pass: no failed original is rescued by its copy", original.Status)}, nonEmpty(report.Error)...), "; ")
 }
 
 func (r *judgeRegistry) judgeCopy(ctx context.Context, check string, rec *EndRecord, opts JudgeOptions, transform CopyTransformFunc) (JudgeReport, error) {
@@ -527,7 +666,7 @@ func (r *judgeRegistry) judgeCopy(ctx context.Context, check string, rec *EndRec
 	if err != nil {
 		return original, fmt.Errorf("the original of copy %s: %w", kind, err)
 	}
-	clone, err := deepCopyRecord(rec)
+	clone, err := reread(rec)
 	if err != nil {
 		return original, err
 	}
@@ -538,15 +677,16 @@ func (r *judgeRegistry) judgeCopy(ctx context.Context, check string, rec *EndRec
 	if copied == nil {
 		return original, fmt.Errorf("copy kind %s made no record", kind)
 	}
+	if copied, err = reread(copied); err != nil {
+		return original, fmt.Errorf("copy kind %s: %w", kind, err)
+	}
+	opts.copied = true
 	report, err := r.judge(ctx, check, copied, opts)
 	report.CopyKind = kind
 	if err != nil {
 		return report, fmt.Errorf("copy kind %s: %w", kind, err)
 	}
-	if !original.Passed {
-		report.Passed, report.Status = false, ReportFail
-		report.Error = strings.Join(append([]string{fmt.Sprintf("the original record reads %s, not pass: no failed original is rescued by its copy", original.Status)}, nonEmpty(report.Error)...), "; ")
-	}
+	failBesideOriginal(&report, original)
 	return report, nil
 }
 
@@ -664,7 +804,7 @@ func expectedFailures(m CheckManifest, run RunMeta) ([]string, error) {
 	return nonNilSlice(expanded), nil
 }
 
-func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expected []string, controlExit ControlExitFunc) {
+func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expected, problems []string, controlExit ControlExitFunc) {
 	var failing, incomplete, unavailable []string
 	for _, v := range report.Clauses {
 		clause, _ := m.Clause(v.ID)
@@ -679,7 +819,6 @@ func evaluateReport(report *JudgeReport, m CheckManifest, rec *EndRecord, expect
 			}
 		}
 	}
-	var problems []string
 	status := ReportPass
 	if len(incomplete) > 0 {
 		status = ReportIncomplete
@@ -763,16 +902,12 @@ func attemptNames(state *RunState) []string {
 	return append(names, fmt.Sprintf("%s %s %s (newest, judged)", state.Newest.PodUID, cmp.Or(state.Newest.Row, "-"), state.Newest.State))
 }
 
-func deepCopyRecord(rec *EndRecord) (*EndRecord, error) {
+func reread(rec *EndRecord) (*EndRecord, error) {
 	data, err := json.Marshal(rec)
 	if err != nil {
 		return nil, fmt.Errorf("copy the record: %w", err)
 	}
-	var out EndRecord
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("copy the record: %w", err)
-	}
-	return &out, nil
+	return ReadEndRecord(data)
 }
 
 func setMinus(a, b []string) []string {
@@ -795,8 +930,10 @@ func nonEmpty(s string) []string {
 const judgeUsage = `usage: loadgen envoy-judge -check <check id>
   (-record <results.json> [-job-record <job.json>] |
    -bucket <bucket> -results-folder <folder> -run <run id> -job-record <job.json>)
-  [-copy <kind>] [-json]
-  or: loadgen envoy-judge -make-control-record [-out-dir <dir>]`
+  [-copy <kind>] [-merge-commit <commit>] [-json]
+  or: loadgen envoy-judge -check h-v-api-audit -record <copy.json> -copy-of <results.json> [-json]
+  or: loadgen envoy-judge -make-control-record [-out-dir <dir>]
+-merge-commit is required for h-v-production, and refused for every other check.`
 
 // RunJudgeCommand is `loadgen envoy-judge`: it judges one check from a committed record (-record)
 // or from the newest attempt of a run in storage, read with the metadata credential once the saved
@@ -804,10 +941,10 @@ const judgeUsage = `usage: loadgen envoy-judge -check <check id>
 // clause and fails unless the check passed. -make-control-record judges nothing: it writes the
 // record made for h-v-api-audit's control and its two copies (MakeAPIAuditControlRecords).
 func RunJudgeCommand(args []string) error {
-	return runJudgeCommand(context.Background(), args, os.Stdout)
+	return runJudgeCommand(context.Background(), &StorageClient{Tokens: MetadataTokenSource{}}, args, os.Stdout)
 }
 
-func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
+func runJudgeCommand(ctx context.Context, client *StorageClient, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("envoy-judge", flag.ContinueOnError)
 	check := fs.String("check", "", "the check id (required)")
 	record := fs.String("record", "", "judge this end record file in place of a run in storage")
@@ -816,6 +953,8 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 	run := fs.String("run", "", "the run id")
 	jobRecord := fs.String("job-record", "", "the saved final manager Job record (kubectl get job -o json)")
 	copyKind := fs.String("copy", "", "judge this registered copy kind of the record")
+	copyOf := fs.String("copy-of", "", "the end record file that -record, a made copy of h-v-api-audit's, was changed from")
+	mergeCommit := fs.String("merge-commit", "", "the pull request's merge commit, as GitHub gives it (h-v-production)")
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	makeControl := fs.Bool("make-control-record", false, "write the record made for h-v-api-audit's control and its two copies into -out-dir, and judge nothing")
 	outDir := fs.String("out-dir", APIAuditControlRecordDir, "the directory -make-control-record writes into")
@@ -823,7 +962,7 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	if *makeControl {
-		if *check != "" || *record != "" || *bucket != "" || *folder != "" || *run != "" || *jobRecord != "" || *copyKind != "" || fs.NArg() > 0 {
+		if *check != "" || *record != "" || *bucket != "" || *folder != "" || *run != "" || *jobRecord != "" || *copyKind != "" || *copyOf != "" || *mergeCommit != "" || fs.NArg() > 0 {
 			return fmt.Errorf("-make-control-record judges nothing: it is refused beside -check, -record, a run's flags and arguments\n%s", judgeUsage)
 		}
 		if err := MakeAPIAuditControlRecords(*outDir); err != nil {
@@ -842,6 +981,12 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if *check == "" {
 		errs = append(errs, errors.New("-check is required"))
+	}
+	if m, ok := CheckClauseManifest(*check); ok {
+		errs = append(errs, checkMergeCommit(m, *mergeCommit))
+	}
+	if *copyOf != "" {
+		errs = append(errs, checkMadeCopy(*check, *copyKind, *jobRecord != ""))
 	}
 	fromStorage := *bucket != "" || *folder != ""
 	switch {
@@ -867,7 +1012,14 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("%w\n%s", err, judgeUsage)
 	}
 
-	opts := JudgeOptions{RunID: *run, CopyKind: *copyKind}
+	opts := JudgeOptions{RunID: *run, CopyKind: *copyKind, MergeCommit: *mergeCommit}
+	if *copyOf != "" {
+		original, err := readEndRecord(*copyOf)
+		if err != nil {
+			return err
+		}
+		opts.CopyOf = original
+	}
 	if *jobRecord != "" {
 		data, err := os.ReadFile(*jobRecord)
 		if err != nil {
@@ -881,27 +1033,30 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	var rec *EndRecord
 	if *record != "" {
-		data, err := os.ReadFile(*record)
+		r, err := readEndRecord(*record)
 		if err != nil {
 			return err
 		}
-		var r EndRecord
-		if err := json.Unmarshal(data, &r); err != nil {
-			return fmt.Errorf("%s: %w", *record, err)
-		}
-		rec = &r
+		rec = r
 	} else {
 		if err := VerifyManagerJobRecord(*opts.JobRecord, *run, nil); err != nil {
 			return err
 		}
-		client := &StorageClient{Tokens: MetadataTokenSource{}}
 		state, err := ReadAttemptState(ctx, GCSAttemptStore{Client: client, Bucket: *bucket}, RunPrefix(*folder, *run), opts.JobRecord.Ended())
 		if err != nil {
 			return err
 		}
 		opts.State = &state
 		opts.Attempt = GCSAttemptStore{Client: client, Bucket: *bucket, Prefix: AttemptPrefix(*folder, *run, state.Newest.PodUID)}
-		rec = state.Newest.End
+		if state.Newest.End != nil {
+			data, err := opts.Attempt.ReadObject(ctx, state.Newest.EndObject, "")
+			if err != nil {
+				return err
+			}
+			if rec, err = ReadEndRecord(data); err != nil {
+				return fmt.Errorf("%s of pod %s: %w", state.Newest.EndObject, state.Newest.PodUID, err)
+			}
+		}
 	}
 	report, err := JudgeRecord(ctx, *check, rec, opts)
 	if err != nil && len(report.Clauses) == 0 {
@@ -917,6 +1072,18 @@ func runJudgeCommand(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("%s of run %s reads %s: %s", report.Check, report.RunID, report.Status, report.Error)
 	}
 	return nil
+}
+
+func readEndRecord(file string) (*EndRecord, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := ReadEndRecord(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return rec, nil
 }
 
 func printJudgeReport(out io.Writer, report JudgeReport, asJSON bool) error {
@@ -962,80 +1129,67 @@ func (l LatencySummary) sampled() bool {
 	return l.Count > 0 && l.P50MS != nil && l.P99MS != nil && l.MaxMS != nil
 }
 
-type jvCounts struct {
-	Stored           int            `json:"stored"`
-	Eligible         int            `json:"eligible"`
-	Delivered        int            `json:"delivered"`
-	Lost             int            `json:"lost"`
-	Absent           int            `json:"absent"`
-	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
-}
-
-type jvProfile struct {
-	Version     string             `json:"version"`
-	Provisional bool               `json:"provisional"`
-	Scale       *string            `json:"scale"`
-	Steps       []float64          `json:"steps"`
-	Axes        map[string]float64 `json:"axes"`
-	Seed        int64              `json:"seed"`
-}
-
 type jvPhase struct {
-	Name                    string             `json:"name"`
-	Profile                 jvProfile          `json:"profile"`
-	Offered                 json.RawMessage    `json:"offered"`
-	Load                    *StepLoad          `json:"load"`
-	Counts                  *jvCounts          `json:"counts"`
-	Answers                 *R3Answers         `json:"answers"`
-	Step                    *int               `json:"step"`
-	StartedAt               time.Time          `json:"started_at"`
-	RampEndAt               time.Time          `json:"ramp_end_at"`
-	EndedAt                 time.Time          `json:"ended_at"`
-	SettledAt               *time.Time         `json:"settled_at"`
-	LostDeliveries          []LostDelivery     `json:"lost_deliveries"`
-	ComparisonCutAt         time.Time          `json:"comparison_cut_at"`
-	RequestAnswers          *ObservationParts  `json:"request_answers"`
-	Registrations           json.RawMessage    `json:"registration_transcripts"`
-	Frames                  json.RawMessage    `json:"recipient_transcripts"`
-	Stops                   json.RawMessage    `json:"session_stops"`
-	KVWritesPerS            map[string]float64 `json:"kv_writes_per_s"`
-	StreamBytesRead         *uint64            `json:"stream_bytes_read"`
-	StreamBytesPerDelivered *float64           `json:"stream_bytes_per_delivered"`
-	Events                  []string           `json:"events"`
-	Fault                   *string            `json:"fault"`
+	PhaseMeasures
+	Offered       json.RawMessage `json:"offered"`
+	Registrations json.RawMessage `json:"registration_transcripts"`
+	Frames        json.RawMessage `json:"recipient_transcripts"`
+	Stops         json.RawMessage `json:"session_stops"`
+}
+
+func (p jvPhase) transcripts() (registrations []RegistrationTranscript, frames []FrameTranscript, err error) {
+	return registrations, frames, errors.Join(json.Unmarshal(p.Registrations, &registrations), json.Unmarshal(p.Frames, &frames))
+}
+
+func (p jvPhase) countIssues() []string {
+	c := p.Counts
+	if c == nil {
+		return []string{fmt.Sprintf("phase %s holds no counts", p.Name)}
+	}
+	registrations, frames, err := p.transcripts()
+	if err != nil {
+		return []string{fmt.Sprintf("the transcripts of phase %s do not read, so its counts stand on nothing: %v", p.Name, err)}
+	}
+	var issues issueList
+	again := p.recount(registrations, frames)
+	if c.Delivered != again.Delivered || c.DeliveredTwice != again.DeliveredTwice || c.Gaps != again.Gaps {
+		issues.addf("phase %s counts %d delivered, %d of them twice, and %d gaps, and its transcripts show %d, %d and %d", p.Name, c.Delivered, c.DeliveredTwice, c.Gaps, again.Delivered, again.DeliveredTwice, again.Gaps)
+	}
+	if !sameLatency(c.StorageToReceipt, again.StorageToReceipt) {
+		issues.addf("the storage-to-receipt times of phase %s are not those that its transcripts show", p.Name)
+	}
+	if c.Lost != len(p.LostDeliveries) || c.Undecided != len(p.UndecidedDeliveries) || again.Lost != c.Lost+c.Undecided {
+		issues.addf("phase %s counts %d lost and %d undecided, names %d and %d, and its transcripts show no receipt of %d of them", p.Name, c.Lost, c.Undecided, len(p.LostDeliveries), len(p.UndecidedDeliveries), again.Lost)
+	}
+	if c.Delivered+c.Lost+c.Absent+c.Undecided != c.Eligible {
+		issues.addf("phase %s counts %d delivered, %d lost, %d absent and %d undecided of %d owed deliveries", p.Name, c.Delivered, c.Lost, c.Absent, c.Undecided, c.Eligible)
+	}
+	return issues
 }
 
 func (p jvPhase) loadIssue() string {
 	if p.Load == nil || len(p.Load.Steady) == 0 {
 		return "records no planned load beside what it sent"
 	}
+	if p.Load.StoredByFamily == nil {
+		return "records no stored family beside its profile"
+	}
 	if short := p.Load.shortfall(); short != "" {
-		return "sent too little of its schedule to be a load point: " + short
+		return "is no load point: " + short
 	}
 	return ""
 }
 
 type jvCluster struct {
-	NATSServerVersion string `json:"nats_server_version"`
-	ChartArchive      struct {
-		Path   string `json:"path"`
-		SHA256 string `json:"sha256"`
-	} `json:"chart_archive"`
-	ConfigSHA256 string       `json:"config_sha256"`
-	StoreVolume  *StoreVolume `json:"store_volume"`
-	Servers      []struct {
+	NATSServerVersion string       `json:"nats_server_version"`
+	ChartArchive      chartArchive `json:"chart_archive"`
+	ConfigSHA256      string       `json:"config_sha256"`
+	StoreVolume       *StoreVolume `json:"store_volume"`
+	Servers           []struct {
 		Name     string `json:"name"`
 		ServerID string `json:"server_id"`
 	} `json:"servers"`
-	Accounts []struct {
-		Name      string `json:"name"`
-		JetStream bool   `json:"jetstream"`
-	} `json:"accounts"`
-	Streams []struct {
-		Name     string    `json:"name"`
-		Replicas int       `json:"replicas"`
-		Read     TimedRead `json:"read"`
-	} `json:"streams"`
+	Streams []streamReplicas `json:"streams"`
 }
 
 type jvProgram struct {
@@ -1048,6 +1202,7 @@ type jvProgram struct {
 type jvProcess struct {
 	Name            string   `json:"name"`
 	Kind            string   `json:"kind"`
+	TreeProcesses   int      `json:"tree_processes"`
 	PeakMemoryBytes *uint64  `json:"peak_memory_bytes"`
 	EndMemoryBytes  *uint64  `json:"end_memory_bytes"`
 	PeakCPUCores    *float64 `json:"peak_cpu_cores"`
@@ -1062,6 +1217,9 @@ type jvEvent struct {
 	NextDelivery            *LatencySummary   `json:"next_delivery"`
 	RestartedAt             *time.Time        `json:"restarted_at"`
 	StreamAcceptsAgainMS    *float64          `json:"stream_accepts_again_ms"`
+	ServerServesAgainMS     *float64          `json:"server_serves_again_ms"`
+	ReconnectAt             *time.Time        `json:"reconnect_at"`
+	MostInFlight            int               `json:"most_registrations_in_flight"`
 	Sessions                json.RawMessage   `json:"sessions"`
 	Phase                   *string           `json:"phase"`
 	Step                    *int              `json:"step"`
@@ -1071,41 +1229,23 @@ type jvEvent struct {
 	MovedSessions           int               `json:"moved_sessions"`
 	NotCurrent              int               `json:"not_current"`
 	NoDelivery              int               `json:"no_delivery"`
+	ReceiptWaits            *LatencySummary   `json:"receipt_waits"`
+	Evidence                evidenceList      `json:"evidence"`
 	TimingObservations      *ObservationParts `json:"timing_observations"`
 	TimingObservedThroughAt *time.Time        `json:"timing_observed_through_at"`
 }
 
-type jvFaultSide struct {
-	Source string `json:"source"`
-}
-
 type jvFault struct {
-	Outcome           string          `json:"outcome"`
-	Every             int             `json:"every"`
-	Dropped           int             `json:"dropped"`
-	Lost              int             `json:"lost"`
-	LostShare         *float64        `json:"lost_share"`
-	Phase             *string         `json:"phase"`
-	FaultSeen         bool            `json:"fault_seen"`
-	DiscardedAttempts int             `json:"discarded_attempts"`
-	MatchedLost       int             `json:"matched_lost"`
-	DiscardRecords    []StoredDiscard `json:"discard_records"`
-	Boundaries        faultBoundaries `json:"boundaries"`
-	Evidence          []EventEvidence `json:"evidence"`
-	DeliveredCounter  struct {
-		Delta *float64 `json:"delta"`
-	} `json:"delivered_counter"`
-	DistinctReceipts    int          `json:"distinct_receipts"`
-	Excess              *float64     `json:"excess"`
-	Snapshots           []ObjectRef  `json:"snapshots"`
-	SenderStatus        *jvFaultSide `json:"sender_status"`
-	RecipientTranscript *jvFaultSide `json:"recipient_transcript"`
-	CommittedEffect     *jvFaultSide `json:"committed_effect"`
-	Agree               bool         `json:"agree"`
-	Detected            bool         `json:"detected"`
+	Outcome        string          `json:"outcome"`
+	Every          int             `json:"every"`
+	Phase          *string         `json:"phase"`
+	DiscardRecords []StoredDiscard `json:"discard_records"`
+	Boundaries     faultBoundaries `json:"boundaries"`
+	Evidence       evidenceList    `json:"evidence"`
 }
 
 type jvDrive struct {
+	Phase         *string        `json:"phase"`
 	Outcome       string         `json:"outcome"`
 	Error         *string        `json:"error"`
 	Params        map[string]any `json:"params"`
@@ -1136,14 +1276,8 @@ type jvReplay struct {
 }
 
 type jvEvaluator struct {
-	Rules []struct {
-		Group         string   `json:"group"`
-		Alert         string   `json:"alert"`
-		Series        []string `json:"series"`
-		Status        string   `json:"status"`
-		Program       string   `json:"program"`
-		MissingSeries []string `json:"missing_series"`
-	} `json:"rules"`
+	Rules          []EvaluatorRule  `json:"rules"`
+	MetricsAtStart []MetricsAtStart `json:"metrics_at_start"`
 }
 
 type jvNotRun struct {
@@ -1151,17 +1285,6 @@ type jvNotRun struct {
 	Build          string `json:"build"`
 	Route          string `json:"route"`
 	BeforeCounters bool   `json:"before_counters"`
-}
-
-type jvAuditTally struct {
-	ByOperation         map[string]int64 `json:"by_operation"`
-	ByClient            map[string]int64 `json:"by_client"`
-	ByServer            map[string]int64 `json:"by_server"`
-	ByAccount           map[string]int64 `json:"by_account"`
-	NoClient            int64            `json:"no_client"`
-	NoJetStreamAccounts map[string]int64 `json:"no_jetstream_accounts"`
-	NextPulls           int64            `json:"next_pulls"`
-	UnknownClients      []string         `json:"unknown_clients"`
 }
 
 type jvAuditStepServer struct {
@@ -1173,14 +1296,13 @@ type jvAuditStepServer struct {
 }
 
 type jvAuditStep struct {
-	Phase           string              `json:"phase"`
-	Index           int                 `json:"index"`
-	Servers         []jvAuditStepServer `json:"servers"`
-	Advisories      int64               `json:"advisories"`
-	APITotalDelta   int64               `json:"api_total_delta"`
-	MinimumMet      bool                `json:"minimum_met"`
-	WithinTolerance bool                `json:"within_tolerance"`
-	Tally           json.RawMessage     `json:"tally"`
+	Phase         string              `json:"phase"`
+	Index         int                 `json:"index"`
+	Servers       []jvAuditStepServer `json:"servers"`
+	Advisories    int64               `json:"advisories"`
+	APITotalDelta int64               `json:"api_total_delta"`
+	Tally         AuditTally          `json:"tally"`
+	Failures      []FailureRecord     `json:"failures"`
 }
 
 type jvAuditQuiet struct {
@@ -1199,7 +1321,8 @@ type jvAuditDrain struct {
 		PublishedAt *time.Time `json:"published_at"`
 		ReceivedAt  *time.Time `json:"received_at"`
 	} `json:"marker"`
-	TimedOut bool `json:"timed_out"`
+	TimedOut       bool  `json:"timed_out"`
+	HeldAdvisories int64 `json:"held_advisories"`
 }
 
 type jvAudit struct {
@@ -1210,20 +1333,24 @@ type jvAudit struct {
 		Subscriptions      []string   `json:"subscriptions"`
 		Dropped            int64      `json:"dropped"`
 		SlowConsumerEvents int64      `json:"slow_consumer_events"`
+		Unparsed           int64      `json:"unparsed"`
 	} `json:"connections"`
-	Readiness  []AuditReadinessRecord `json:"readiness"`
-	QuietPoint []jvAuditQuiet         `json:"quiet_point"`
-	Steps      []jvAuditStep          `json:"steps"`
-	Drain      []jvAuditDrain         `json:"drain"`
-	WholeRun   struct {
-		Advisories      int64 `json:"advisories"`
-		APITotalDelta   int64 `json:"api_total_delta"`
-		WithinTolerance bool  `json:"within_tolerance"`
+	Readiness               []AuditReadinessRecord `json:"readiness"`
+	QuietPoint              []jvAuditQuiet         `json:"quiet_point"`
+	StreamConsumerStartedAt *time.Time             `json:"stream_consumer_started_at"`
+	Steps                   []jvAuditStep          `json:"steps"`
+	Drain                   []jvAuditDrain         `json:"drain"`
+	WholeRun                struct {
+		Advisories    int64 `json:"advisories"`
+		APITotalDelta int64 `json:"api_total_delta"`
 	} `json:"whole_run"`
+	Holds    []AuditHoldRecord `json:"holds"`
+	Failures []FailureRecord   `json:"failures"`
 }
 
 type judgeView struct {
 	rec       *EndRecord
+	run       *EffectiveRun
 	cluster   *jvCluster
 	programs  []jvProgram
 	phases    []jvPhase
@@ -1240,8 +1367,9 @@ type judgeView struct {
 	absent    map[string]string
 }
 
-func readJudgeView(rec *EndRecord) *judgeView {
-	v := &judgeView{rec: rec, absent: map[string]string{}}
+func readJudgeView(in *JudgeInput) *judgeView {
+	rec := in.Record
+	v := &judgeView{rec: rec, run: in.Run, absent: map[string]string{}}
 	s := rec.LoadSections
 	if s == nil {
 		s = &LoadSections{}
@@ -1262,6 +1390,7 @@ func readJudgeView(rec *EndRecord) *judgeView {
 	section("consumer_reads", s.ConsumerReads, &v.consumer)
 	section("processes", s.Processes, &v.processes)
 	section("events", s.Events, &v.events)
+	v.findSteps()
 	section("faults", s.Faults, &v.faults)
 	section("drives", s.Drives, &v.drives)
 	section("replay", s.Replay, &v.replay)
@@ -1269,6 +1398,20 @@ func readJudgeView(rec *EndRecord) *judgeView {
 	section("audit", s.Audit, &v.audit)
 	section("not_run", s.NotRun, &v.notRun)
 	return v
+}
+
+func (v *judgeView) findSteps() {
+	for _, events := range v.events {
+		for i := range events {
+			event := &events[i]
+			step := slices.IndexFunc(v.phases, func(p jvPhase) bool {
+				return p.Name == deref(event.Phase) && !event.StartedAt.Before(p.StartedAt) && event.StartedAt.Before(p.EndedAt)
+			})
+			if event.Step == nil && step >= 0 {
+				event.Step = v.phases[step].Step
+			}
+		}
+	}
 }
 
 type issueList []string
@@ -1343,49 +1486,54 @@ func registerSideAJudges(r *judgeRegistry) {
 }
 
 func judgeJob(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	var out verdictList
 	out = append(out, invalidBuildVerdict(v))
 	clusterVerdicts(&out, v, "job.cluster", "job.replicas")
-	out.rule("job.harness-identity", harnessIdentityIssues(in.Record), "the harness's commit "+in.Record.Harness.Commit+", its controls and the loadgen binary are recorded")
-	out.rule("job.target-identity", targetIdentityIssues(in.Record), fmt.Sprintf("each of %d builds under test is recorded apart from the harness, by its resolved commit or digest and its binary", len(in.Record.Builds)))
-	out.from(v, "job.not-served", []string{"evaluator"}, func() ([]string, string) { return notServedIssues(v) })
-	out.from(v, "job.durable-results", []string{"phases", "consumer_reads", "processes"}, func() ([]string, string) {
+	out.rule("job.harness-identity", harnessIdentityIssues(v), "the harness's commit "+in.Record.Harness.Commit+", its controls and the loadgen binary are recorded")
+	out.rule("job.target-identity", targetIdentityIssues(v), fmt.Sprintf("each of the run file's %d builds under test is recorded apart from the harness, by its resolved commit or digest and its binary", len(v.run.Builds)))
+	out.from(v, "job.durable-results", []string{"programs", "phases", "steps", "consumer_reads", "processes"}, func() ([]string, string) {
 		return durableIssues(v, in.Job), "the attempt's counts, reads, identities and status are stored and its end is complete"
 	})
 	out.from(v, "job.profile", []string{"phases"}, func() ([]string, string) { return profileIssues(v, in) })
 	out.from(v, "job.chart-once", []string{"cluster"}, func() ([]string, string) {
 		var issues issueList
-		a := v.cluster.ChartArchive
-		if base := path.Base(a.Path); a.Path == "" || !strings.HasPrefix(base, "nats-") || !strings.HasSuffix(base, ".tgz") {
-			issues.addf("the chart archive %q is no nats-<version>.tgz", a.Path)
+		got, rendered := v.cluster.ChartArchive, renderedChart()
+		if got != rendered {
+			issues.addf("the record names the chart archive %q (SHA-256 %q), and the harness's configuration is the render of %s (SHA-256 %s)", got.Path, got.SHA256, rendered.Path, rendered.SHA256)
 		}
-		if !sha256Pattern.MatchString(a.SHA256) {
-			issues.addf("the chart archive %s has no SHA-256", a.Path)
-		}
-		return issues, "the cluster is the render of the one chart archive " + a.Path
+		return issues, "the record names the chart archive that the harness's configuration is the render of, " + rendered.Path + ", by its SHA-256"
 	})
 	return out, nil
 }
 
+const unknownManifest = "MANIFEST_UNKNOWN"
+
 func invalidBuildVerdict(v *judgeView) ClauseVerdict {
 	rec := v.rec
-	var failed []string
+	var failed, unknown []string
 	for _, b := range rec.Builds {
-		if deref(b.Error) != "" && b.BinarySHA256 == nil {
-			failed = append(failed, b.Program+": "+*b.Error)
+		why := deref(b.Error)
+		if why == "" || b.BinarySHA256 != nil {
+			continue
+		}
+		failed = append(failed, b.Program)
+		if slices.ContainsFunc(v.run.Builds, func(want BuildSpec) bool {
+			return want.Program == b.Program && want.Digest != "" && strings.Contains(why, want.Digest) && strings.Contains(why, unknownManifest)
+		}) {
+			unknown = append(unknown, b.Program)
 		}
 	}
 	const id = "job.invalid-build"
 	switch {
-	case rec.Status == StatusFailed && !rec.LoadOffered && len(failed) > 0 && len(v.phases) == 0:
-		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: "failed.json stores the build's error (" + strings.Join(failed, "; ") + ") and the run offered no load"}
+	case rec.Status == StatusFailed && !rec.LoadOffered && len(unknown) > 0 && len(v.phases) == 0:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: "failed.json stores that the registry holds no such digest (" + unknownManifest + ") for " + strings.Join(unknown, ", ") + ", and the run offered no load"}
 	case rec.Status != StatusFailed && len(failed) == 0:
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "every build under test was fetched or built: no build is invalid"}
 	}
 	return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf(
-		"the record is neither an invalid build's stored failure (failed.json, a build's error, no offered load) nor a valid build's run: status %s, load_offered %v, %d failed build(s), %d phase(s)",
-		rec.Status, rec.LoadOffered, len(failed), len(v.phases))}
+		"the record is neither an invalid build's stored failure (failed.json, the registry's %s for a digest of the run file, no offered load) nor a valid build's run: status %s, load_offered %v, failed builds %v, of them %v for an unknown digest, %d phase(s)",
+		unknownManifest, rec.Status, rec.LoadOffered, failed, unknown, len(v.phases))}
 }
 
 func clusterVerdicts(out *verdictList, v *judgeView, clusterID, replicasID string) {
@@ -1393,43 +1541,60 @@ func clusterVerdicts(out *verdictList, v *judgeView, clusterID, replicasID strin
 		out.putAll(ClauseIncomplete, why, clusterID, replicasID)
 		return
 	}
-	servers, replicas := clusterIssues(v.cluster)
+	servers, replicas := clusterIssues(v)
 	out.rule(clusterID, servers, fmt.Sprintf("the run's own %d NATS servers, nats-server %s", len(v.cluster.Servers), v.cluster.NATSServerVersion))
-	out.rule(replicasID, replicas, fmt.Sprintf("each of %d streams holds 3 replicas by its /jsz read", len(v.cluster.Streams)))
+	out.rule(replicasID, replicas, "each server's /jsz lists each stream with 3 replicas")
 }
 
-func clusterIssues(c *jvCluster) (servers, replicas issueList) {
-	if len(c.Servers) != 3 {
-		servers.addf("the cluster ran %d NATS servers, not 3", len(c.Servers))
+func (c *jvCluster) streamNames() []string {
+	names := make([]string, 0, len(c.Streams))
+	for _, s := range c.Streams {
+		names = append(names, s.Name)
 	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+func clusterIssues(v *judgeView) (servers, replicas issueList) {
+	c := v.cluster
+	names, ids := make([]string, 0, len(c.Servers)), map[string]bool{}
 	for _, s := range c.Servers {
-		if s.Name == "" || s.ServerID == "" {
-			servers.addf("a server has no name or id (%q, %q)", s.Name, s.ServerID)
+		names = append(names, s.Name)
+		if s.ServerID == "" || ids[s.ServerID] {
+			servers.addf("server %s has no id of its own (%q)", s.Name, s.ServerID)
 		}
+		ids[s.ServerID] = true
 	}
+	servers = append(servers, v.serverIssues("the cluster", names)...)
 	if c.NATSServerVersion == "" {
 		servers.addf("the record names no nats-server version")
 	}
 	if !sha256Pattern.MatchString(c.ConfigSHA256) {
 		servers.addf("the rendered configuration has no SHA-256")
 	}
-	if len(c.Streams) == 0 {
-		replicas.addf("no stream was read from /jsz")
-	}
+	listed := map[string][]string{bus.Stream: nil}
 	for _, s := range c.Streams {
+		listed[s.Name] = append(listed[s.Name], s.Server)
 		if s.Replicas != 3 {
-			replicas.addf("stream %s holds %d replicas, not 3", s.Name, s.Replicas)
+			replicas.addf("the /jsz of server %q names %d replicas of stream %s, not 3", s.Server, s.Replicas, s.Name)
 		}
 		if !readDone(s.Read) {
-			replicas.addf("stream %s has no complete /jsz read", s.Name)
+			replicas.addf("the /jsz read of server %q that lists stream %s is not complete", s.Server, s.Name)
+		}
+	}
+	for _, stream := range slices.Sorted(maps.Keys(listed)) {
+		for _, server := range jobServers {
+			if !slices.Contains(listed[stream], server) {
+				replicas.addf("no /jsz read of server %s lists stream %s", server, stream)
+			}
 		}
 	}
 	return servers, replicas
 }
 
-func harnessIdentityIssues(rec *EndRecord) []string {
+func harnessIdentityIssues(v *judgeView) []string {
 	var issues issueList
-	h := rec.Harness
+	h := v.rec.Harness
 	if !commitPattern.MatchString(h.Commit) {
 		issues.addf("the harness commit %q is not a full commit", h.Commit)
 	}
@@ -1439,18 +1604,51 @@ func harnessIdentityIssues(rec *EndRecord) []string {
 	if h.GoVersion == "" {
 		issues.addf("the record names no Go version")
 	}
+	if paths := patchPaths(h.Controls); !slices.Equal(paths, v.run.Run.Harness.Controls) {
+		issues.addf("the harness ran with the controls %v, not %v as its run file states", paths, v.run.Run.Harness.Controls)
+	}
 	for _, c := range h.Controls {
-		if c.Path == "" || !sha256Pattern.MatchString(c.SHA256) {
+		if !sha256Pattern.MatchString(c.SHA256) {
 			issues.addf("the harness control %q has no SHA-256", c.Path)
 		}
 	}
 	return issues
 }
 
-func targetIdentityIssues(rec *EndRecord) []string {
+func patchPaths(refs []PatchRef) []string {
+	paths := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		paths = append(paths, ref.Path[max(strings.LastIndex(ref.Path, "controls/"), 0):])
+	}
+	return paths
+}
+
+func (b BuildSpec) request() BuildRequest {
+	switch {
+	case b.Digest != "":
+		return BuildRequest{Kind: "digest", Value: b.Digest}
+	case b.Baseline:
+		return BuildRequest{Kind: "baseline", Value: BaselineCommit}
+	}
+	return BuildRequest{Kind: "commit", Value: b.Commit}
+}
+
+func builtAs(want BuildSpec, got BuildResult) bool {
+	return got.Program == want.Program && got.Drive == want.Drive && got.Requested == want.request() && got.BeforeCounters == want.BeforeCounters &&
+		slices.Equal(got.Tags, want.Tags) && slices.Equal(got.LDFlags, want.LDFlags) && maps.Equal(got.Flags, want.Flags) &&
+		maps.Equal(got.Settings, want.Settings) && slices.Equal(patchPaths(got.Controls), want.Controls)
+}
+
+func targetIdentityIssues(v *judgeView) []string {
 	var issues issueList
-	if len(rec.Builds) == 0 {
-		issues.addf("the record names no build under test")
+	rec := v.rec
+	if len(rec.Builds) != len(v.run.Builds) {
+		issues.addf("the record names %d builds under test, and its run file %d", len(rec.Builds), len(v.run.Builds))
+	}
+	for _, want := range v.run.Builds {
+		if !slices.ContainsFunc(rec.Builds, func(b BuildResult) bool { return builtAs(want, b) }) {
+			issues.addf("the record names no build of %s as its run file states it: %s, tags %v, controls %v", want.Program, cmp.Or(want.Digest, want.Commit), want.Tags, want.Controls)
+		}
 	}
 	for _, b := range rec.Builds {
 		switch b.Requested.Kind {
@@ -1478,67 +1676,153 @@ func targetIdentityIssues(rec *EndRecord) []string {
 	return issues
 }
 
-func notServedIssues(v *judgeView) ([]string, string) {
-	var issues issueList
-	before := len(v.rec.Builds) > 0 && !slices.ContainsFunc(v.rec.Builds, func(b BuildResult) bool { return !b.BeforeCounters })
-	started, programsRead := runFilePrograms(v.rec)
-	notServed := 0
-	var notRun []string
-	for _, r := range v.evaluator.Rules {
-		switch r.Status {
-		case "not_served":
-			notServed++
-			if !before {
-				issues.addf("rule %s/%s is not served by a build with before_counters: false", r.Group, r.Alert)
-			}
-			if len(r.MissingSeries) == 0 {
-				issues.addf("the not-served rule %s/%s names no series the build lacks", r.Group, r.Alert)
-			}
-		case "not_run":
-			needs := rulePrograms(r.Series)
-			switch {
-			case !programsRead:
-				issues.addf("the not_run rule %s/%s is unchecked: the record's run file names no programs", r.Group, r.Alert)
-			case len(needs) == 0:
-				issues.addf("the not_run rule %s/%s names no series", r.Group, r.Alert)
-			case r.Program != strings.Join(needs, ","):
-				issues.addf("the not_run rule %s/%s names the program %q, but its series %v are served by %s", r.Group, r.Alert, r.Program, r.Series, strings.Join(needs, ","))
-			}
-			for _, p := range needs {
-				if started[p] {
-					issues.addf("rule %s/%s is not_run, but the run file starts %s, which serves its series %v", r.Group, r.Alert, p, r.Series)
-				}
-			}
-			notRun = append(notRun, fmt.Sprintf("%s/%s (%s)", r.Group, r.Alert, r.Program))
+func notServedVerdict(v *judgeView, id string) ClauseVerdict {
+	if v.rec.Execution.Executor != ExecutorLoad {
+		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the run is an external test's, which evaluates no rule"}
+	}
+	if why, absent := v.absent["evaluator"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	before, started := map[string]bool{}, map[string]bool{}
+	for _, b := range v.run.Builds {
+		if b.Drive == "" {
+			before[b.Program] = b.BeforeCounters
 		}
 	}
-	for _, n := range v.notRun {
-		if !n.BeforeCounters {
-			issues.addf("%s was not run for route %s, which build %s with before_counters: false does not serve", n.Name, n.Route, n.Build)
+	_, programOf := startedGenerations(v.run)
+	for _, program := range programOf {
+		started[program] = true
+	}
+	answered := map[string]bool{}
+	for _, m := range v.evaluator.MetricsAtStart {
+		answered[m.Program] = answered[m.Program] || m.Status == http.StatusOK
+	}
+	var missing, broken issueList
+	if len(v.evaluator.Rules) == 0 {
+		broken.addf("the evaluator reports no rule")
+	}
+	notServed, probeNotRun := 0, false
+	var notRun []string
+	for _, r := range v.evaluator.Rules {
+		name, needs := r.Group+"/"+r.Alert, rulePrograms(r.Series)
+		owners := strings.Join(needs, ",")
+		runs := slices.ContainsFunc(needs, func(p string) bool { return started[p] })
+		switch {
+		case len(needs) == 0:
+			broken.addf("rule %s names no series", name)
+			continue
+		case !runs && (r.Status != ruleNotRun || r.Program != owners):
+			broken.addf("rule %s is reported %q for the program %q, not %s for %s: the run file starts none of the programs that serve its series %v", name, r.Status, r.Program, ruleNotRun, owners, r.Series)
+			continue
+		case !runs:
+			probeNotRun = probeNotRun || owners == programProbe
+			notRun = append(notRun, fmt.Sprintf("%s (%s)", name, r.Program))
+			continue
+		case r.Status == ruleNotRun:
+			broken.addf("rule %s is reported %s, and the run file starts a program of %s, which serve its series %v", name, ruleNotRun, owners, r.Series)
+			continue
 		}
+		if r.Health != "ok" || r.LastError != "" || !slices.ContainsFunc(r.Transitions, func(t RuleTransition) bool { return t.At != nil }) {
+			broken.addf("Prometheus shows no evaluation of rule %s without an error (health %q, last error %q)", name, r.Health, r.LastError)
+		}
+		switch {
+		case r.Status == ruleServed && len(r.MissingSeries) == 0:
+			for _, p := range needs {
+				if !answered[p] {
+					broken.addf("rule %s is reported served, and no /metrics answer of %s at the run's start could hold its series %v", name, p, r.Series)
+				}
+			}
+		case r.Status == ruleNotServed && len(r.MissingSeries) > 0 && !slices.ContainsFunc(r.MissingSeries, func(s string) bool { return !slices.Contains(r.Series, s) }):
+			notServed++
+			for _, s := range r.MissingSeries {
+				if owner := seriesProgram(s); !before[owner] {
+					missing.addf("rule %s is not served: the build of %s, with before_counters: false, serves no %s", name, owner, s)
+				}
+			}
+		default:
+			broken.addf("rule %s is reported %q with the missing series %v of its series %v", name, r.Status, r.MissingSeries, r.Series)
+		}
+	}
+	if !started[programProbe] && !probeNotRun {
+		broken.addf("the run file starts no probe, and the record reports no rule not_run for it")
+	}
+	for _, n := range v.notRun {
+		if !before[n.Build] {
+			missing.addf("%s was not run for route %s, which the build of %s with before_counters: false does not serve", n.Name, n.Route, n.Build)
+		}
+	}
+	switch {
+	case len(broken) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(slices.Concat(broken, missing))}
+	case len(missing) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(missing)}
 	}
 	detail := fmt.Sprintf("%d of %d rules not served, each by a build with before_counters: true, and none fails the run", notServed, len(v.evaluator.Rules))
 	if len(notRun) > 0 {
 		detail += "; not run, each for a program the run file does not start: " + strings.Join(notRun, ", ")
 	}
-	return issues, detail
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: detail}
 }
 
-func runFilePrograms(rec *EndRecord) (started map[string]bool, ok bool) {
-	programs, ok := rec.Run.Effective["programs"].([]any)
-	if !ok {
-		return nil, false
-	}
-	started = map[string]bool{}
-	for _, p := range programs {
-		entry, _ := p.(map[string]any)
-		name, _ := entry["program"].(string)
-		if name == "" || (name == programDispatch && rec.Run.Effective["dispatch"] == DispatchOff) {
-			continue
+func (v *judgeView) eventParams(phase, event string) map[string]any {
+	for _, p := range v.run.Run.Phases {
+		for _, e := range p.Events {
+			if p.Name == phase && e.Event == event {
+				return e.Params
+			}
 		}
-		started[name] = true
 	}
-	return started, true
+	return nil
+}
+
+func (v *judgeView) eventIssues() []string {
+	var issues issueList
+	kinds := RegisteredEventMakers()
+	for _, phase := range v.run.Run.Phases {
+		scheduled := map[string]int{}
+		for _, e := range phase.Events {
+			scheduled[e.Event]++
+		}
+		for _, name := range slices.Sorted(maps.Keys(scheduled)) {
+			listed, held := 0, 0
+			for _, p := range v.phases {
+				for _, e := range p.Events {
+					if p.Name == phase.Name && e == name {
+						listed++
+					}
+				}
+			}
+			if kinds[name] == "drive" {
+				for _, d := range v.drives[name] {
+					if deref(d.Phase) == phase.Name {
+						held++
+					}
+				}
+			} else {
+				for _, e := range v.events[name] {
+					if deref(e.Phase) == phase.Name {
+						held++
+					}
+				}
+			}
+			if owed := scheduled[name]; listed < owed || held < owed {
+				issues.addf("the run file schedules %s %d time(s) in phase %s: the phase's list names it %d time(s), and the record holds %d of it there", name, owed, phase.Name, listed, held)
+			}
+		}
+	}
+	return issues
+}
+
+func (v *judgeView) startedIssues() []string {
+	var issues issueList
+	instances, programOf := startedGenerations(v.run)
+	for _, instance := range instances {
+		program := programOf[instance]
+		if !slices.ContainsFunc(v.programs, func(p jvProgram) bool { return p.Program == program && p.InstanceID == instance }) {
+			issues.addf("the record holds no identity of %s %s, which its run file starts", program, instance)
+		}
+	}
+	return issues
 }
 
 func durableIssues(v *judgeView, job *ManagerJobRecord) []string {
@@ -1555,7 +1839,9 @@ func durableIssues(v *judgeView, job *ManagerJobRecord) []string {
 			issues.addf("event part %q is not cited by its SHA-256 and generation", p.Object)
 		}
 	}
+	outputs := map[string]bool{}
 	for _, o := range rec.ProcessOutput {
+		outputs[o.Program+" "+o.InstanceID] = true
 		if o.WaitResult == nil {
 			issues.addf("%s has no Wait result", o.InstanceID)
 		}
@@ -1565,25 +1851,37 @@ func durableIssues(v *judgeView, job *ManagerJobRecord) []string {
 			}
 		}
 	}
+	issues = append(issues, v.startedIssues()...)
+	instances, programOf := startedGenerations(v.run)
+	for _, instance := range instances {
+		program := programOf[instance]
+		if !outputs[program+" "+instance] {
+			issues.addf("the record holds no output of %s %s, which its run file starts", program, instance)
+		}
+	}
+	if !outputs[evaluatorProgram+" "+evaluatorInstanceID] {
+		issues.addf("the record holds no output of the evaluator's %s", evaluatorProgram)
+	}
 	if f := rec.Finalization; f == nil || f.TimedOut || f.CompletedAt == nil {
 		issues.addf("the finalization did not complete inside its bound")
+	}
+	for _, observer := range v.run.Observers {
+		if !slices.ContainsFunc(rec.Finalizers, func(f FinalizerResult) bool { return f.Observer == observer }) {
+			issues.addf("the record holds no finalizer of the run's observer %s", observer)
+		}
 	}
 	for _, f := range rec.Finalizers {
 		if f.Verdict != VerdictPass {
 			issues.addf("finalizer %s reads %s", f.Name, f.Verdict)
 		}
 	}
-	if len(v.phases) == 0 {
-		issues.addf("the record holds no phase")
-	}
 	for _, p := range v.phases {
-		if p.Counts == nil {
-			issues.addf("phase %s holds no counts", p.Name)
-		}
+		issues = append(issues, p.countIssues()...)
 		if !presentJSON(p.Offered) {
 			issues.addf("phase %s holds no offered load", p.Name)
 		}
 	}
+	issues = append(issues, v.stepReadIssues()...)
 	if v.consumer == nil || v.consumer.Reads == 0 {
 		issues.addf("the record holds no consumer read")
 	}
@@ -1597,10 +1895,7 @@ func durableIssues(v *judgeView, job *ManagerJobRecord) []string {
 }
 
 func profileIssues(v *judgeView, in *JudgeInput) ([]string, string) {
-	var issues issueList
-	if len(v.phases) == 0 {
-		issues.addf("the record holds no phase")
-	}
+	issues := issueList(v.profileRunIssues())
 	pf, err := in.profiles()
 	if err != nil {
 		issues.addf("the committed profiles file does not load: %v", err)
@@ -1615,14 +1910,11 @@ func profileIssues(v *judgeView, in *JudgeInput) ([]string, string) {
 		case pv.Provisional != p.Profile.Provisional:
 			issues.addf("phase %s records version %s as provisional %v, the profiles file as %v", p.Name, pv.Name, p.Profile.Provisional, pv.Provisional)
 		}
-		if p.Profile.Seed == 0 {
-			issues.addf("phase %s records no seed", p.Name)
-		}
 		if !slices.Contains(versions, p.Profile.Version) {
 			versions = append(versions, p.Profile.Version)
 		}
 	}
-	return issues, "each phase records its committed profile version " + strings.Join(versions, ", ") + " and its seed"
+	return issues, "each phase ran its run file's profile version " + strings.Join(versions, ", ") + ", scale, seed, ramp and duration"
 }
 
 func profileVersionOf(pf *ProfilesFile, name string) (ProfileVersion, bool) {
@@ -1634,90 +1926,115 @@ func profileVersionOf(pf *ProfilesFile, name string) (ProfileVersion, bool) {
 }
 
 func judgeProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	rec := in.Record
 	var out verdictList
-	var merge issueList
-	if !commitPattern.MatchString(rec.Harness.Commit) {
-		merge.addf("the harness commit %q is not a full commit", rec.Harness.Commit)
-	}
-	if len(rec.Builds) == 0 {
-		merge.addf("the record holds no build identity")
+	merge := issueList(append(harnessIdentityIssues(v), targetIdentityIssues(v)...))
+	if rec.Harness.Commit != in.MergeCommit {
+		merge.addf("the harness ran at commit %q, not at the merge commit %s", rec.Harness.Commit, in.MergeCommit)
 	}
 	for _, b := range rec.Builds {
-		if b.Requested.Kind != "commit" || b.Commit == nil || *b.Commit != rec.Harness.Commit {
-			merge.addf("build %s is not a build of the merge commit %s", b.Program, rec.Harness.Commit)
-		}
-		if b.BinarySHA256 == nil || !sha256Pattern.MatchString(*b.BinarySHA256) {
-			merge.addf("build %s has no binary SHA-256", b.Program)
-		}
-		if deref(b.Error) != "" {
-			merge.addf("build %s failed: %s", b.Program, *b.Error)
+		if b.Requested.Kind != "commit" || deref(b.Commit) != in.MergeCommit {
+			merge.addf("build %s is of the %s %q, not of the merge commit %s", b.Program, b.Requested.Kind, deref(b.Commit), in.MergeCommit)
 		}
 	}
-	out.rule("production.merge-build", merge, "every build under test is of the merge commit "+rec.Harness.Commit+", with its binary")
+	out.rule("production.merge-build", merge, "the harness and every build under test are of the merge commit "+in.MergeCommit+", each build with its binary")
 	out.from(v, "production.cluster", []string{"cluster"}, func() ([]string, string) {
-		servers, replicas := clusterIssues(v.cluster)
-		return append(servers, replicas...), "the run's own three NATS servers, each stream with 3 replicas"
+		servers, replicas := clusterIssues(v)
+		return append(servers, replicas...), "the run's own three NATS servers, whose /jsz each list each stream with 3 replicas"
 	})
-	out.from(v, "production.durable-results", []string{"phases", "consumer_reads", "processes"}, func() ([]string, string) {
+	out.from(v, "production.durable-results", []string{"programs", "phases", "steps", "consumer_reads", "processes"}, func() ([]string, string) {
 		return durableIssues(v, in.Job), "the attempt's results are stored and its end is complete"
 	})
 	out.from(v, "production.counts", []string{"phases"}, func() ([]string, string) {
-		return r3CountIssues(v), "each phase holds R3's counts"
+		return r3CountIssues(v), "each phase holds R3's counts, which its transcripts show again"
 	})
 	out.from(v, "production.profile", []string{"phases"}, func() ([]string, string) { return profileIssues(v, in) })
 	return out, nil
 }
 
 func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	var out verdictList
 	phases := []string{"phases"}
 	out.from(v, "events.counts", phases, func() ([]string, string) {
-		return r3CountIssues(v), "each phase holds its offered load and R3's counts"
+		return append(v.profileRunIssues(), r3CountIssues(v)...), "each phase of the run file ran its load and holds R3's counts, which its transcripts show again"
 	})
 	out.from(v, "events.timings", phases, func() ([]string, string) { return timingIssues(ctx, in, v) })
 	out = append(out, consumerReadsVerdict(v))
 	out.from(v, "events.stream-bytes", phases, func() ([]string, string) {
 		var issues issueList
 		for _, p := range v.phases {
-			if p.StreamBytesRead == nil || p.StreamBytesPerDelivered == nil {
+			switch {
+			case p.StreamBytesRead == nil || p.StreamBytesPerDelivered == nil:
 				issues.addf("phase %s holds no stream bytes per delivered message", p.Name)
+			case programStreamBytes(p.StreamReads) != *p.StreamBytesRead:
+				issues.addf("phase %s reads %d stream bytes, and its kinds of consumer read %d", p.Name, *p.StreamBytesRead, programStreamBytes(p.StreamReads))
+			case p.StreamReadsThroughAt == nil || p.StreamReadsThroughAt.Before(p.EndedAt):
+				issues.addf("phase %s counts its stream bytes from consumer reads that end before it does", p.Name)
 			}
 		}
 		return issues, "each phase holds the stream bytes read for each delivered message"
 	})
-	out.from(v, "events.kv-rate", phases, func() ([]string, string) {
+	out.from(v, "events.kv-rate", []string{"phases", "cluster"}, func() ([]string, string) {
 		var issues issueList
-		for _, p := range v.phases {
-			if len(p.KVWritesPerS) == 0 {
-				issues.addf("phase %s holds no key-value write rate", p.Name)
+		var buckets []string
+		for _, stream := range v.cluster.streamNames() {
+			if bucket, ok := strings.CutPrefix(stream, authKVStream); ok {
+				buckets = append(buckets, bucket)
 			}
 		}
-		return issues, "each phase holds the key-value writes a second of each bucket"
+		if len(buckets) == 0 {
+			issues.addf("no server's /jsz lists a key-value bucket, so nothing says which rates the run owes")
+		}
+		for _, p := range v.phases {
+			for _, bucket := range buckets {
+				if _, rated := p.KVWritesPerS[bucket]; !rated {
+					issues.addf("phase %s holds no key-value write rate of bucket %s", p.Name, bucket)
+				}
+			}
+		}
+		return issues, fmt.Sprintf("each phase holds the key-value writes a second of each of the run's %d buckets", len(buckets))
 	})
 	out.from(v, "events.resources", []string{"processes"}, func() ([]string, string) {
-		var issues issueList
-		kinds := map[string]bool{}
-		for _, p := range v.processes {
-			kinds[p.Kind] = true
-			if p.PeakMemoryBytes == nil || p.EndMemoryBytes == nil || p.PeakCPUCores == nil || p.EndCPUCores == nil {
-				issues.addf("process %s has no peak and end memory and CPU", p.Name)
-			}
-		}
-		for _, kind := range []string{"program", "nats_server", "harness"} {
-			if !kinds[kind] {
-				issues.addf("no process of kind %s is measured", kind)
-			}
-		}
-		return issues, fmt.Sprintf("the peak and end memory and CPU of each of %d processes", len(v.processes))
+		return processIssues(v), fmt.Sprintf("the peak and end memory and CPU of each of %d processes", len(v.processes))
 	})
-	out = append(out, noLossVerdict(v), dropVerdict(v), countAtSendVerdict(v), storeFaultsVerdict(v))
+	out = append(out, noLossVerdict(v), dropVerdict(v), countAtSendVerdict(ctx, in, v), storeFaultsVerdict(v))
 	return out, nil
 }
 
-func stepReadIssues(s StepRecord) []string {
+func processIssues(v *judgeView) []string {
+	var issues issueList
+	owed := map[string]string{"harness": "harness", evaluatorInstanceID: evaluatorProgram}
+	if v.run.Dispatch {
+		owed[postgresProgram] = postgresProgram
+	}
+	instances, _ := startedGenerations(v.run)
+	for _, instance := range instances {
+		owed[instance] = "program"
+	}
+	for _, server := range jobServers {
+		owed[server] = "nats_server"
+	}
+	measured := map[string]bool{}
+	for _, p := range v.processes {
+		measured[p.Kind+" "+p.Name] = true
+		if p.PeakMemoryBytes == nil || p.EndMemoryBytes == nil || p.PeakCPUCores == nil || p.EndCPUCores == nil {
+			issues.addf("process %s has no peak and end memory and CPU", p.Name)
+		}
+		if p.Kind == postgresProgram && p.TreeProcesses < 2 {
+			issues.addf("process %s is measured as %d process(es), not as the postmaster with its backends", p.Name, p.TreeProcesses)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(owed)) {
+		if !measured[owed[name]+" "+name] {
+			issues.addf("the run's %s process %s is not measured", owed[name], name)
+		}
+	}
+	return issues
+}
+
+func stepFailureIssues(s StepRecord) []string {
 	var issues issueList
 	for _, failure := range s.Failures {
 		issues.addf("%s: %s", stepName(s), failure.Detail)
@@ -1725,11 +2042,10 @@ func stepReadIssues(s StepRecord) []string {
 	return issues
 }
 
-func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
-	if rec.Execution.Executor != ExecutorLoad {
+func refusalsVerdict(v *judgeView, id string) ClauseVerdict {
+	if v.rec.Execution.Executor != ExecutorLoad {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the run is an external test's, which sends none of the harness's load"}
 	}
-	v := readJudgeView(rec)
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
@@ -1740,13 +2056,15 @@ func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
 			issues.addf("phase %s records no load, so nothing says what of it was refused", p.Name)
 			continue
 		}
-		for _, axis := range slices.Sorted(maps.Keys(p.Load.Refused)) {
-			refused := p.Load.Refused[axis]
-			for _, status := range slices.Sorted(maps.Keys(refused.Unexplained)) {
-				issues.addf("phase %s: %g of %s refused (%s) with no event to explain it", p.Name, refused.Unexplained[status], axis, status)
-			}
-			for _, n := range refused.Explained {
-				explained += n
+		for _, refusals := range []map[string]AxisRefusals{p.Load.Refused, p.Load.RefusedActions} {
+			for _, what := range slices.Sorted(maps.Keys(refusals)) {
+				refused := refusals[what]
+				for _, status := range slices.Sorted(maps.Keys(refused.Unexplained)) {
+					issues.addf("phase %s: %g of %s refused (%s) with no event to explain it", p.Name, refused.Unexplained[status], what, status)
+				}
+				for _, n := range refused.Explained {
+					explained += n
+				}
 			}
 		}
 	}
@@ -1754,16 +2072,44 @@ func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
 		issues.addf("%d consumer samples were not answered whole within their bound", v.consumer.Missed)
 	}
 	for _, s := range v.steps {
-		issues = append(issues, stepReadIssues(s)...)
+		issues = append(issues, stepFailureIssues(s)...)
+	}
+	accepted := ""
+	if v.replay != nil {
+		var refused []string
+		refused, accepted = replayRefusals(v.replay)
+		issues = append(issues, refused...)
 	}
 	if len(issues) > 0 {
 		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
 	}
-	detail := fmt.Sprintf("the system refused nothing across %d phase(s)", len(v.phases))
+	detail := fmt.Sprintf("the system refused none of the scheduled load across %d phase(s)", len(v.phases))
 	if explained > 0 {
-		detail = fmt.Sprintf("an event explains each refusal of the system across %d phase(s): %g, summed over the axes", len(v.phases), explained)
+		detail = fmt.Sprintf("an event explains each refusal of the system across %d phase(s): %g, summed over the axes and the actions", len(v.phases), explained)
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: detail}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: detail + accepted}
+}
+
+func replayRefusals(r *jvReplay) (issues issueList, accepted string) {
+	count := 0
+	for _, status := range slices.Sorted(maps.Keys(r.Answers.ByStatus)) {
+		n := r.Answers.ByStatus[status]
+		if strings.HasPrefix(status, "2") {
+			count += n
+			continue
+		}
+		if status == "401" {
+			n -= r.ForeignSecret.Refused
+		}
+		if n > 0 {
+			issues.addf("%d replayed deliveries refused (%s) with nothing to explain it", n, status)
+		}
+	}
+	accepted = fmt.Sprintf("; the listener accepted %d of %d replayed deliveries", count, r.Sent)
+	if r.ForeignSecret.Refused > 0 {
+		accepted += fmt.Sprintf(" and answered 401 to the %d signed with a foreign secret", r.ForeignSecret.Refused)
+	}
+	return issues, accepted
 }
 
 func noLossVerdict(v *judgeView) ClauseVerdict {
@@ -1771,20 +2117,31 @@ func noLossVerdict(v *judgeView) ClauseVerdict {
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
+	planted := map[string]bool{}
+	for _, p := range v.run.Run.Phases {
+		planted[p.Name] = p.Fault != nil
+	}
 	var issues, unsettled issueList
-	clean := 0
+	clean, undecided := 0, 0
 	for _, p := range v.phases {
-		if p.Fault != nil {
+		if n := len(p.UnowedReceipts); n > 0 {
+			first := p.UnowedReceipts[0]
+			issues.addf("phase %s received %d messages that nobody was owed, %s at sequence %d by session %s the first", p.Name, n, first.Subject, first.StreamSeq, first.SessionID)
+		}
+		if planted[p.Name] {
 			continue
 		}
 		clean++
-		switch {
+		undecided += len(p.UndecidedDeliveries)
+		switch lost := len(p.LostDeliveries); {
 		case p.Counts == nil:
 			issues.addf("phase %s holds no counts", p.Name)
 		case p.SettledAt == nil:
-			unsettled.addf("phase %s ended before its settle: its %d lost deliveries are what was owed at its cut", p.Name, p.Counts.Lost)
-		case p.Counts.Lost > 0:
-			issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, p.Counts.Lost)
+			unsettled.addf("phase %s ended before its settle: its %d lost deliveries are what was owed at its cut", p.Name, lost)
+		case lost > 0 || p.Counts.Lost > 0:
+			issues.addf("phase %s lost %d deliveries with no planted fault", p.Name, max(lost, p.Counts.Lost))
+		case p.Counts.Delivered+p.Counts.Absent+p.Counts.Undecided != p.Counts.Eligible:
+			issues.addf("phase %s counts %d delivered, 0 lost, %d absent and %d undecided of %d owed deliveries", p.Name, p.Counts.Delivered, p.Counts.Absent, p.Counts.Undecided, p.Counts.Eligible)
 		}
 	}
 	switch {
@@ -1793,12 +2150,15 @@ func noLossVerdict(v *judgeView) ClauseVerdict {
 	case len(unsettled) > 0:
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(unsettled)}
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no delivery lost in the %d settled phase(s) with no planted fault", clean)}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("no message received that nobody was owed, and no delivery lost in the %d settled phase(s) with no planted fault; %d undecided, on their way when their recipient went away", clean, undecided)}
 }
 
 func consumerReadsVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.consumer-reads"
 	if why, absent := v.absent["consumer_reads"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	if why, absent := v.absent["cluster"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
 	var issues issueList
@@ -1812,8 +2172,34 @@ func consumerReadsVerdict(v *judgeView) ClauseVerdict {
 	if c.Missed > 0 {
 		issues.addf("%d consumer reads were missed", c.Missed)
 	}
+	slack := time.Duration(1.1 * c.IntervalS * float64(time.Second))
+	owed := 0
+	for i, p := range v.phases {
+		if slack > 0 {
+			owed += int(p.EndedAt.Sub(p.StartedAt) / slack)
+		}
+		if i == 0 && c.FirstAt != nil && c.FirstAt.After(p.StartedAt.Add(slack)) || i == len(v.phases)-1 && c.LastAt != nil && c.LastAt.Before(p.EndedAt.Add(-slack)) {
+			issues.addf("the consumer reads do not span phase %s", p.Name)
+		}
+	}
+	if c.Reads < owed {
+		issues.addf("the record counts %d consumer reads, too few for one every %gs of its phases", c.Reads, c.IntervalS)
+	}
 	if c.MaxGapS != nil && *c.MaxGapS > 1.1*c.IntervalS {
 		issues.addf("two consecutive consumer reads started %gs apart, more than 10%% over their %gs interval", *c.MaxGapS, c.IntervalS)
+	}
+	streams, whole := v.cluster.streamNames(), c.Reads-c.Missed
+	if len(streams) == 0 {
+		issues.addf("no server's /jsz lists a stream, so nothing says whose consumers the run owed")
+	}
+	for _, stream := range streams {
+		r := c.Streams[stream]
+		switch {
+		case r.Reads == 0:
+			issues.addf("no sample read the consumers of stream %s", stream)
+		case r.Reads < whole && (r.FirstAt == nil || c.FirstAt == nil || !r.FirstAt.After(*c.FirstAt)):
+			issues.addf("%d of %d samples read the consumers of stream %s", r.Reads, whole, stream)
+		}
 	}
 	switch {
 	case len(issues) > 0:
@@ -1821,29 +2207,25 @@ func consumerReadsVerdict(v *judgeView) ClauseVerdict {
 	case c.MaxGapS == nil:
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: "consumer_reads holds no max_gap_s, so the reads' cadence is unknown"}
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("%d consumer reads every 10 seconds, none missed, at most %gs apart", c.Reads, *c.MaxGapS)}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("%d reads of the consumers of each of %d streams every 10 seconds, none missed, at most %gs apart", c.Reads, len(streams), *c.MaxGapS)}
 }
 
 func r3CountIssues(v *judgeView) []string {
 	var issues issueList
-	if len(v.phases) == 0 {
-		issues.addf("the record holds no phase")
-	}
 	for _, p := range v.phases {
 		if !presentJSON(p.Offered) {
 			issues.addf("phase %s holds no offered load", p.Name)
 		}
-		if issue := p.loadIssue(); issue != "" {
-			issues.addf("phase %s %s", p.Name, issue)
+		if p.UnreadableMessages > 0 {
+			issues.addf("phase %s stored %d messages that the harness could not read, so its counts leave them out", p.Name, p.UnreadableMessages)
 		}
 		switch c := p.Counts; {
-		case c == nil:
-			issues.addf("phase %s holds no counts", p.Name)
-		case c.Stored == 0:
+		case c != nil && c.Stored == 0:
 			issues.addf("phase %s stored no message", p.Name)
-		case !c.StorageToReceipt.sampled():
+		case c != nil && !c.StorageToReceipt.sampled():
 			issues.addf("phase %s holds no storage-to-receipt time", p.Name)
 		}
+		issues = append(issues, p.countIssues()...)
 	}
 	return issues
 }
@@ -1896,11 +2278,16 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 			}
 		}
 	}
+	issues = append(issues, v.eventIssues()...)
 	history, historyIssues := readTimingHistory(v)
 	issues = append(issues, historyIssues...)
+	issues = append(issues, effectIssues(v, history)...)
 	for i, e := range v.events["reconnect_all"] {
 		if e.CurrentAgain == nil || !e.CurrentAgain.sampled() {
 			issues.addf("reconnect_all[%d] holds no time until each session is current again", i)
+		}
+		if e.ReconnectAt == nil || e.TimingObservations != nil && e.TimingObservations.Count > 1 && e.MostInFlight < 2 {
+			issues.addf("reconnect_all[%d] does not show its sessions registering at once: at most %d registration in flight", i, e.MostInFlight)
 		}
 		issues = append(issues, sessionTimingIssues(ctx, in, history, "current_again", e)...)
 		if e.TimingObservations != nil {
@@ -1911,14 +2298,17 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 		if e.KilledAt == nil || e.NextDelivery == nil || !e.NextDelivery.sampled() {
 			issues.addf("kill_delivering_replica[%d] holds no time from the kill to each next delivery", i)
 		}
+		if e.MovedSessions > 1 && e.MostInFlight < 2 {
+			issues.addf("kill_delivering_replica[%d] does not show its sessions moving at once: at most %d registration in flight", i, e.MostInFlight)
+		}
 		issues = append(issues, sessionTimingIssues(ctx, in, history, "next_delivery", e)...)
 		if e.TimingObservations != nil {
 			sessionCount += e.TimingObservations.Count
 		}
 	}
 	for i, e := range v.events["kill_nats_server"] {
-		if e.KilledAt == nil || e.RestartedAt == nil || e.StreamAcceptsAgainMS == nil {
-			issues.addf("kill_nats_server[%d] holds no time until the stream accepts again", i)
+		if e.KilledAt == nil || e.RestartedAt == nil || e.StreamAcceptsAgainMS == nil || e.ServerServesAgainMS == nil {
+			issues.addf("kill_nats_server[%d] holds no time until the stream accepts again and until the server serves again", i)
 		}
 	}
 	for i, e := range v.events["revoke_credential"] {
@@ -1926,6 +2316,7 @@ func timingIssues(ctx context.Context, in *JudgeInput, v *judgeView) ([]string, 
 		if err := json.Unmarshal(e.Sessions, &sessions); err != nil || len(sessions) == 0 {
 			issues.addf("revoke_credential[%d] names no revoked session", i)
 		}
+		issues = append(issues, lastMessageIssues(history, e, sessions, i)...)
 		for _, s := range sessions {
 			if m := s.LastMessageByPath; m.Direct == nil || m.Role == nil || m.Topic == nil {
 				issues.addf("revoke_credential[%d] session %s has no last message on each path", i, s.SessionID)
@@ -1956,13 +2347,9 @@ func visitTimingParts(ctx context.Context, in *JudgeInput, refs *ObservationPart
 			continue
 		}
 		seen[object] = true
-		data, err := in.Attempt.ReadObject(ctx, object, ref.ObjectGeneration)
+		data, err := in.citedObject(ctx, &ref)
 		if err != nil {
 			issues.addf("timing part %s: %v", object, err)
-			continue
-		}
-		if uint64(len(data)) != ref.Bytes || sha256Hex(data) != ref.SHA256 {
-			issues.addf("timing part %s differs from its cited size or SHA-256", object)
 			continue
 		}
 		decoder := json.NewDecoder(bytes.NewReader(data))
@@ -2094,9 +2481,19 @@ type timingRegistration struct {
 type timingFrame struct {
 	SessionID        string
 	ListenerInstance string
+	Subject          string
 	StreamSeq        uint64
 	StoredAt         time.Time
 	ReceivedAt       time.Time
+	ReceiptAt        *time.Time
+	AnswerWord       string
+	AnsweredAt       time.Time
+	AnswerErr        string
+}
+
+func (f timingFrame) transcript() FrameTranscript {
+	return FrameTranscript{SessionID: f.SessionID, ListenerInstance: f.ListenerInstance, Subject: f.Subject, StreamSeq: f.StreamSeq, StoredAt: f.StoredAt,
+		ReceivedAt: f.ReceivedAt, ReceiptAt: f.ReceiptAt, AnswerWord: f.AnswerWord, AnsweredAt: f.AnsweredAt, AnswerErr: f.AnswerErr}
 }
 
 type timingStop struct {
@@ -2116,17 +2513,14 @@ type timingPhaseHistory struct {
 }
 
 func readTimingHistory(v *judgeView) ([]timingPhaseHistory, []string) {
-	last := -1
-	frameScopes := map[answerScope]bool{}
-	for _, name := range []string{"reconnect_all", "kill_delivering_replica"} {
+	last, withFrames := -1, map[answerScope]bool{}
+	for _, name := range []string{"reconnect_all", "slow_recipients", "absent_recipients", "kill_delivering_replica", "rolling_restart", "kill_nats_server", "revoke_credential"} {
 		for _, event := range v.events[name] {
 			for i := range v.phases {
 				p := &v.phases[i]
 				if event.Phase != nil && event.Step != nil && p.Step != nil && p.Name == *event.Phase && *p.Step == *event.Step {
 					last = max(last, i)
-					if name == "kill_delivering_replica" {
-						frameScopes[answerScope{p.Name, *p.Step}] = true
-					}
+					withFrames[answerScope{p.Name, *p.Step}] = true
 				}
 			}
 		}
@@ -2145,11 +2539,209 @@ func readTimingHistory(v *judgeView) ([]timingPhaseHistory, []string) {
 		}
 		decode("registration_transcripts", p.Registrations, &h.registrations)
 		decode("session_stops", p.Stops, &h.stops)
-		if p.Step != nil && frameScopes[answerScope{p.Name, *p.Step}] {
+		if p.Step != nil && withFrames[answerScope{p.Name, *p.Step}] {
 			decode("recipient_transcripts", p.Frames, &h.frames)
 		}
 	}
 	return history, issues
+}
+
+func phaseHistoryOf(history []timingPhaseHistory, event jvEvent) int {
+	return slices.IndexFunc(history, func(h timingPhaseHistory) bool {
+		return event.Phase != nil && event.Step != nil && h.phase.Step != nil && h.phase.Name == *event.Phase && *h.phase.Step == *event.Step
+	})
+}
+
+func effectIssues(v *judgeView, history []timingPhaseHistory) []string {
+	var issues issueList
+	changed := map[string]string{}
+	for _, name := range []string{"slow_recipients", "absent_recipients", "rolling_restart", "kill_nats_server", "revoke_credential"} {
+		for i, event := range v.events[name] {
+			h := phaseHistoryOf(history, event)
+			if h < 0 {
+				issues.addf("%s[%d] began at %s, in no step of the phase that it names", name, i, event.StartedAt.Format(time.RFC3339Nano))
+				continue
+			}
+			var frames []FrameTranscript
+			for _, frame := range history[h].frames {
+				frames = append(frames, frame.transcript())
+			}
+			var found []string
+			switch name {
+			case "slow_recipients", "absent_recipients":
+				found = recipientsIssues(name, event, frames, changed)
+			case "rolling_restart":
+				found = successorIssues(event.Evidence, frames)
+			case "kill_nats_server":
+				found = serverKillIssues(event.Evidence)
+			case "revoke_credential":
+				found = revocationIssues(event)
+			}
+			for _, issue := range found {
+				issues.addf("%s[%d] %s", name, i, issue)
+			}
+		}
+	}
+	return issues
+}
+
+type evidenceList []EventEvidence
+
+func (l evidenceList) read(kind string, out any) error {
+	for _, evidence := range l {
+		if evidence.Kind == kind {
+			return json.Unmarshal([]byte(evidence.Detail), out)
+		}
+	}
+	return fmt.Errorf("no %s evidence", kind)
+}
+
+func recipientsIssues(name string, event jvEvent, frames []FrameTranscript, changed map[string]string) []string {
+	var issues issueList
+	var stored []MovedMessage
+	if err := event.Evidence.read("messages_stored", &stored); err != nil {
+		issues.addf("does not show which messages it stored for its sessions: %v", err)
+		return issues
+	}
+	each := map[string]int{}
+	for _, message := range stored {
+		each[message.SessionID]++
+	}
+	sessions := 0
+	_ = json.Unmarshal(event.Sessions, &sessions)
+	if sessions == 0 || len(each) != sessions {
+		issues.addf("stored messages for %d of its %d sessions", len(each), sessions)
+	}
+	for _, id := range slices.Sorted(maps.Keys(each)) {
+		key := stepKey(*event.Phase, *event.Step) + "/" + id
+		if other := changed[key]; other != "" {
+			issues.addf("chose session %s, which %s had chosen", id, other)
+		}
+		changed[key] = name
+	}
+	if name == "absent_recipients" {
+		if received := receivedOf(stored, frames); len(received) > 0 {
+			issues.addf("stored a message for each absent session, and %d received it, %s the first", len(received), received[0])
+		}
+		return issues
+	}
+	receipts, missing := slowReceipts(stored, frames)
+	waits, quick := slowWaits(receipts, SlowRecipientInterval)
+	single := 0
+	for _, n := range each {
+		if n < 2 {
+			single++
+		}
+	}
+	switch {
+	case missing > 0:
+		issues.addf("has no receipt of %d of its messages", missing)
+	case single > 0:
+		issues.addf("stored no second message for %d of its sessions", single)
+	case len(quick) > 0:
+		issues.addf("slowed %d of its sessions by less than %s for each receipt, %s the first", len(quick), SlowRecipientInterval, quick[0])
+	case event.ReceiptWaits == nil || !sameLatency(*event.ReceiptWaits, latencySummary(waits)):
+		issues.addf("records other receipt waits than its sessions' frames show")
+	}
+	return issues
+}
+
+func successorIssues(evidence evidenceList, frames []FrameTranscript) []string {
+	var stored []MovedMessage
+	if err := evidence.read("stored_after_old_process_ended", &stored); err != nil || len(stored) == 0 {
+		return []string{"stored no message once its old process had ended, so nothing shows that the new one delivers"}
+	}
+	ended := slices.IndexFunc(evidence, func(e EventEvidence) bool { return e.Kind == "process_wait" })
+	if ended < 0 || stored[0].Stored.StoredAt.Before(evidence[ended].At) {
+		return []string{"does not show its old process ended before the message that only the new one can deliver"}
+	}
+	if len(receivedOf(stored, frames)) == 0 {
+		return []string{"has no receipt of the message stored once its old process had ended"}
+	}
+	return nil
+}
+
+func serverKillIssues(evidence evidenceList) []string {
+	var down, back struct {
+		ServerID string `json:"server_id"`
+	}
+	if err := errors.Join(evidence.read("nats_down", &down), evidence.read("nats_back", &back)); err != nil {
+		return []string{fmt.Sprintf("does not show its server down and then back: %v", err)}
+	}
+	if down.ServerID == "" || back.ServerID == "" || down.ServerID == back.ServerID {
+		return []string{fmt.Sprintf("shows the server %q after its start and %q before its kill, not two processes", back.ServerID, down.ServerID)}
+	}
+	return nil
+}
+
+func revocationIssues(event jvEvent) []string {
+	var issues issueList
+	admitted := map[string]map[string][]string{"admitted_before": {}, "admitted_after": {}}
+	for _, entry := range event.Evidence {
+		bySession, asked := admitted[entry.Kind]
+		if !asked {
+			continue
+		}
+		var answer struct {
+			SessionID string   `json:"session_id"`
+			Servers   []string `json:"servers"`
+		}
+		if err := json.Unmarshal([]byte(entry.Detail), &answer); err != nil {
+			issues.addf("has unreadable %s evidence: %v", entry.Kind, err)
+			continue
+		}
+		bySession[answer.SessionID] = nonNilSlice(answer.Servers)
+	}
+	var sessions []R3RevokedSession
+	_ = json.Unmarshal(event.Sessions, &sessions)
+	for _, s := range sessions {
+		before, after := admitted["admitted_before"][s.SessionID], admitted["admitted_after"][s.SessionID]
+		if len(before) == 0 || after == nil || len(after) > 0 {
+			issues.addf("does not show that NATS admitted the credential of session %s before its revocation and no server after it", s.SessionID)
+		}
+	}
+	return issues
+}
+
+func lastMessageIssues(history []timingPhaseHistory, event jvEvent, sessions []R3RevokedSession, index int) []string {
+	var issues issueList
+	h := phaseHistoryOf(history, event)
+	if h < 0 {
+		issues.addf("revoke_credential[%d] has no matching phase", index)
+		return issues
+	}
+	type last struct{ agent, topic time.Time }
+	latest := map[string]*last{}
+	for _, s := range sessions {
+		latest[s.SessionID] = &last{}
+	}
+	for _, frame := range history[h].frames {
+		l := latest[frame.SessionID]
+		if l == nil {
+			continue
+		}
+		at := &l.topic
+		if _, direct := agentSubjectSession(frame.Subject); direct {
+			at = &l.agent
+		}
+		if frame.ReceivedAt.After(*at) {
+			*at = frame.ReceivedAt
+		}
+	}
+	for _, s := range sessions {
+		m, l := s.LastMessageByPath, latest[s.SessionID]
+		if m.Direct == nil || m.Role == nil || m.Topic == nil {
+			continue
+		}
+		agent := *m.Direct
+		if m.Role.After(agent) {
+			agent = *m.Role
+		}
+		if !agent.Equal(l.agent) || !m.Topic.Equal(l.topic) {
+			issues.addf("revoke_credential[%d] session %s received a later message than its last one on each path says", index, s.SessionID)
+		}
+	}
+	return issues
 }
 
 func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPhaseHistory, kind string, event jvEvent) []string {
@@ -2193,7 +2785,13 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 	}
 	firstFrames := map[string]*timingFrame{}
 	firstAnswers := map[[2]string]time.Time{}
+	framesOf := map[string][]timingFrame{}
 	if current != nil {
+		if kind == "current_again" {
+			for _, frame := range current.frames {
+				framesOf[frame.SessionID] = append(framesOf[frame.SessionID], frame)
+			}
+		}
 		for i := range current.frames {
 			frame := &current.frames[i]
 			if kind == "next_delivery" && event.KilledAt != nil && !frame.ReceivedAt.Before(*event.KilledAt) && !frame.ReceivedAt.After(phase.EndedAt) {
@@ -2237,7 +2835,7 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 			return
 		}
 		seen[observation.SessionID] = true
-		origin := new(event.StartedAt)
+		origin := event.ReconnectAt
 		var at *time.Time
 		var firstFrame *timingFrame
 		if kind == "next_delivery" {
@@ -2251,7 +2849,12 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 			}
 		} else {
 			if first, found := firstAnswers[[2]string{observation.SessionID, observation.ListenerInstance}]; found && !first.After(observation.ThroughAt) {
-				at = new(first)
+				if observation.RegisteredAt == nil || !observation.RegisteredAt.Equal(first) {
+					issues.addf("%s session %s does not name its first accepted registration", kind, observation.SessionID)
+				}
+				if origin != nil {
+					at = new(currentAt(framesOf[observation.SessionID], *origin, first))
+				}
 			}
 			if event.EndedAt == nil || observation.ThroughAt.After(*event.EndedAt) {
 				issues.addf("%s session %s has no valid observation boundary", kind, observation.SessionID)
@@ -2302,20 +2905,36 @@ func sessionTimingIssues(ctx context.Context, in *JudgeInput, history []timingPh
 
 func phasesWithFault(v *judgeView, fault string) []string {
 	var names []string
-	for _, p := range v.phases {
-		if p.Fault != nil && *p.Fault == fault {
+	for _, p := range v.run.Run.Phases {
+		if p.Fault != nil && p.Fault.Fault == fault {
 			names = append(names, p.Name)
 		}
 	}
 	return names
 }
 
+func (v *judgeView) faultParams(phase string) map[string]any {
+	i := slices.IndexFunc(v.run.Run.Phases, func(p RunPhase) bool { return p.Name == phase && p.Fault != nil })
+	if i < 0 {
+		return nil
+	}
+	return v.run.Run.Phases[i].Fault.Params
+}
+
+func (v *judgeView) faultPhase(fault string, r jvFault) *jvPhase {
+	i := slices.IndexFunc(v.phases, func(p jvPhase) bool { return r.Phase != nil && p.Name == *r.Phase && deref(p.Fault) == fault })
+	if i < 0 || !slices.Contains(phasesWithFault(v, fault), *r.Phase) {
+		return nil
+	}
+	return &v.phases[i]
+}
+
 func dropVerdict(v *judgeView) ClauseVerdict {
-	const id = "events.drop"
+	const id, fault = "events.drop", "drop_after_storage"
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
-	planted, recs := phasesWithFault(v, "drop_after_storage"), v.faults["drop_after_storage"]
+	planted, recs := phasesWithFault(v, fault), v.faults[fault]
 	if len(planted) == 0 && len(recs) == 0 {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no drop_after_storage is planted: no delivery is dropped"}
 	}
@@ -2324,41 +2943,21 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 	}
 	var shown, unseen, off []string
 	for i, r := range recs {
-		if r.Dropped == 0 && r.Lost == 0 && len(r.DiscardRecords) == 0 {
-			unseen = append(unseen, fmt.Sprintf("drop_after_storage[%d] shows neither discarded nor lost deliveries", i))
+		p := v.faultPhase(fault, r)
+		if p == nil {
+			off = append(off, fmt.Sprintf("%s[%d] names no phase that plants it", fault, i))
 			continue
 		}
-		phase := slices.IndexFunc(v.phases, func(p jvPhase) bool {
-			return r.Phase != nil && p.Name == *r.Phase && p.Fault != nil && *p.Fault == "drop_after_storage"
-		})
-		if phase < 0 {
-			off = append(off, fmt.Sprintf("drop_after_storage[%d] names no planted phase", i))
+		if len(r.DiscardRecords) == 0 && len(p.LostDeliveries) == 0 {
+			unseen = append(unseen, fmt.Sprintf("%s[%d] shows neither discarded nor lost deliveries", fault, i))
 			continue
 		}
-		p := v.phases[phase]
-		cut, err := dropJudgeCut(p, r)
-		if err == nil {
-			var comparison DropReconciliation
-			comparison, err = reconcileStoredDiscards(cut, r.DiscardRecords)
-			if err == nil && (comparison.Dropped != r.Dropped || comparison.DiscardedAttempts != r.DiscardedAttempts || comparison.MatchedLost != r.MatchedLost) {
-				err = errors.New("discard counts differ from the recorded attempts and independent lost identities")
-			}
-		}
-		if err == nil && (r.Outcome != "made" || !r.FaultSeen || r.Every < 1 || r.LostShare == nil || p.Counts == nil ||
-			r.Lost != p.Counts.Lost || r.Lost != len(p.LostDeliveries) || p.Counts.Delivered+r.Lost == 0) {
-			err = errors.New("fault outcome or independent full lost set is missing or inconsistent")
-		}
-		if err == nil {
-			share := float64(p.Counts.Lost) / float64(p.Counts.Delivered+p.Counts.Lost)
-			if math.Abs(*r.LostShare-share) > 1e-12 || relDiff(share, 1/float64(r.Every)) > 0.5 {
-				err = fmt.Errorf("full independent loss %.3f%% is not the recorded share within 50%% of 1/%d", 100*share, r.Every)
-			}
-		}
+		said, err := v.dropShown(*p, r)
 		if err != nil {
-			off = append(off, fmt.Sprintf("drop_after_storage[%d]: %v", i, err))
+			off = append(off, fmt.Sprintf("%s[%d]: %v", fault, i, err))
 			continue
 		}
-		shown = append(shown, fmt.Sprintf("drop_after_storage[%d] discarded %d identities in %d attempts and independently lost %.3f%% (every %d)", i, r.Dropped, r.DiscardedAttempts, 100**r.LostShare, r.Every))
+		shown = append(shown, fmt.Sprintf("%s[%d] %s", fault, i, said))
 	}
 	switch {
 	case len(off) > 0 || len(shown) > 0 && len(unseen) > 0:
@@ -2367,6 +2966,34 @@ func dropVerdict(v *judgeView) ClauseVerdict {
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the planted drop shows no loss: " + joinIssues(unseen)}
 	}
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
+}
+
+func (v *judgeView) dropShown(p jvPhase, r jvFault) (string, error) {
+	every, err := eventCount(v.faultParams(p.Name), "every", 100)
+	if err != nil {
+		return "", err
+	}
+	cut, err := dropJudgeCut(p, r)
+	if err != nil {
+		return "", err
+	}
+	comparison, err := reconcileStoredDiscards(cut, r.DiscardRecords)
+	if err != nil {
+		return "", err
+	}
+	if r.Outcome != "made" || r.Every != every {
+		return "", fmt.Errorf("the fault reads %s, for each delivery in %d, and its run file plants each in %d", r.Outcome, r.Every, every)
+	}
+	lost, eligible, processes := len(p.LostDeliveries), comparison.Eligible, len(comparison.Processes)
+	share, owed := float64(lost)/float64(max(eligible, 1)), float64(eligible)/float64(every)
+	if relDiff(share, 1/float64(every)) > 0.5 {
+		return "", fmt.Errorf("the independent loss of %d of %d deliveries, %.3f%%, is not within 50%% of 1/%d", lost, eligible, 100*share, every)
+	}
+	if math.Abs(float64(lost)-owed) > float64(processes) {
+		return "", fmt.Errorf("the independent loss of %d of %d deliveries is not each %dth of them, %.2f, within one for each of the %d listener processes", lost, eligible, every, owed, processes)
+	}
+	return fmt.Sprintf("discarded %d identities in %d attempts and independently lost %d of %d deliveries, %.3f%% (every %d, %d listener processes)",
+		comparison.Dropped, comparison.DiscardedAttempts, lost, eligible, 100*share, every, processes), nil
 }
 
 func dropJudgeCut(p jvPhase, r jvFault) (faultCut, error) {
@@ -2380,35 +3007,60 @@ func dropJudgeCut(p jvPhase, r jvFault) (faultCut, error) {
 		!cut.SettledAt.Equal(*r.Boundaries.SettledAt) || !cut.ComparisonCutAt.Equal(*r.Boundaries.ComparisonCutAt) {
 		return cut, errors.New("fault and independent phase windows differ")
 	}
-	cut.Counts = StorageToReceiptSummary{Stored: p.Counts.Stored, Eligible: p.Counts.Eligible, Delivered: p.Counts.Delivered, Lost: p.Counts.Lost, Absent: p.Counts.Absent}
+	cut.Counts = *p.Counts
 	if err := json.Unmarshal(p.Frames, &cut.Frames); err != nil {
 		return cut, fmt.Errorf("recipient transcripts: %w", err)
 	}
-	for _, value := range []struct {
-		kind string
-		dst  any
-	}{{"stream_id", &cut.StreamID}, {"stored_messages", &cut.Stored}, {"eligible_deliveries", &cut.Eligible}} {
-		found := false
-		for _, evidence := range r.Evidence {
-			if evidence.Kind != value.kind {
-				continue
-			}
-			if found {
-				return cut, fmt.Errorf("duplicate %s evidence", value.kind)
-			}
-			found = true
-			if err := json.Unmarshal([]byte(evidence.Detail), value.dst); err != nil {
-				return cut, fmt.Errorf("%s evidence: %w", value.kind, err)
-			}
-		}
-		if !found {
-			return cut, fmt.Errorf("no independent %s evidence", value.kind)
-		}
-	}
-	return cut, nil
+	return cut, errors.Join(r.Evidence.read("stream_id", &cut.StreamID), r.Evidence.read("stored_messages", &cut.Stored), r.Evidence.read("eligible_deliveries", &cut.Eligible))
 }
 
-func countAtSendVerdict(v *judgeView) ClauseVerdict {
+func readMetricsBodies(ctx context.Context, in *JudgeInput, reads []ListenerMetricsRead) error {
+	for i := range reads {
+		body, err := in.citedObject(ctx, &reads[i].Object)
+		if err != nil {
+			return fmt.Errorf("listener %s's /metrics body: %w", reads[i].InstanceID, err)
+		}
+		reads[i].Body = body
+	}
+	return nil
+}
+
+func countAtSendWindow(ctx context.Context, in *JudgeInput, v *judgeView, r jvFault) (CountAtSendObservation, error) {
+	var none CountAtSendObservation
+	p := v.faultPhase("count_at_send", r)
+	if p == nil {
+		return none, errors.New("names no phase that plants it")
+	}
+	var start, after []ListenerMetricsRead
+	if err := errors.Join(r.Evidence.read("metrics_"+metricsStart, &start), r.Evidence.read("metrics_"+metricsAfter, &after)); err != nil {
+		return none, fmt.Errorf("holds no /metrics reads of its measured window: %w", err)
+	}
+	for _, read := range start {
+		if read.AskedAt.Before(p.RampEndAt) {
+			return none, fmt.Errorf("reads listener %s's /metrics at %s, before its measured window begins at %s", read.InstanceID, read.AskedAt.Format(time.RFC3339Nano), p.RampEndAt.Format(time.RFC3339Nano))
+		}
+	}
+	instances, programOf := startedGenerations(v.run)
+	for _, instance := range instances {
+		if programOf[instance] == programListener && !slices.ContainsFunc(start, func(read ListenerMetricsRead) bool { return read.InstanceID == instance }) {
+			return none, fmt.Errorf("holds no /metrics read of listener %s", instance)
+		}
+	}
+	if p.Counts == nil || p.Counts.Absent == 0 {
+		return none, errors.New("owes no delivery to an absent recipient in its phase")
+	}
+	if err := errors.Join(readMetricsBodies(ctx, in, start), readMetricsBodies(ctx, in, after)); err != nil {
+		return none, err
+	}
+	var frames []FrameTranscript
+	if err := json.Unmarshal(p.Frames, &frames); err != nil {
+		return none, fmt.Errorf("recipient transcripts: %w", err)
+	}
+	observations, err := observeCountWindow(start, after, frames)
+	return sumCountWindow(observations), err
+}
+
+func countAtSendVerdict(ctx context.Context, in *JudgeInput, v *judgeView) ClauseVerdict {
 	const id = "events.count-at-send"
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
@@ -2422,20 +3074,39 @@ func countAtSendVerdict(v *judgeView) ClauseVerdict {
 	}
 	var issues issueList
 	for i, r := range recs {
-		delta, excess := r.DeliveredCounter.Delta, r.Excess
-		switch {
-		case delta == nil || excess == nil || len(r.Snapshots) == 0:
-			return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("count_at_send[%d] holds no delivered count from raw /metrics snapshots", i)}
-		case math.Abs(*excess-(*delta-float64(r.DistinctReceipts))) > 1e-6:
-			issues.addf("count_at_send[%d]'s excess %v is not the delivered count %v less the %d distinct receipts", i, *excess, *delta, r.DistinctReceipts)
-		case *excess <= 0:
-			issues.addf("count_at_send[%d] counts %v delivered against %d distinct receipts: no excess", i, *delta, r.DistinctReceipts)
+		window, err := countAtSendWindow(ctx, in, v, r)
+		if err != nil {
+			return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("count_at_send[%d] %v", i, err)}
+		}
+		if !window.PositiveExcess {
+			issues.addf("count_at_send[%d] counts %d delivered against %d distinct receipts in its measured window: no excess", i, window.DeliveredDelta, window.DistinctReceipts)
 		}
 	}
 	if len(issues) > 0 {
 		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("each of %d count_at_send fault(s) counts delivered above the distinct receipts", len(recs))}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("each of %d count_at_send fault(s) counts delivered above the distinct receipts of its measured window", len(recs))}
+}
+
+func storeFaultShown(v *judgeView, name string, r jvFault) (agree bool, missing string, err error) {
+	p := v.faultPhase(name, r)
+	if p == nil {
+		return false, "", errors.New("names no phase that plants it")
+	}
+	var act StoreFaultAct
+	var committed StoreFaultCommitted
+	var frames []FrameTranscript
+	var registrations []RegistrationTranscript
+	if err := errors.Join(r.Evidence.read("fault_act", &act), r.Evidence.read("committed_read", &committed), json.Unmarshal(p.Frames, &frames), json.Unmarshal(p.Registrations, &registrations)); err != nil {
+		return false, "", fmt.Errorf("does not hold the sender's calls, the transcripts and the committed effect: %w", err)
+	}
+	if len(act.Sends) == 0 || committed.At.IsZero() {
+		return false, "", errors.New("does not hold the sender's calls and the committed effect")
+	}
+	receipts := faultReceipts(frames, slices.Concat(act.Stored, committed.Copies), act.Target)
+	o, _ := observeStoreFault(name, act, committed, receipts, frames, registrations)
+	agree, missing = compareStoreFault(name, o)
+	return agree, missing, nil
 }
 
 func storeFaultsVerdict(v *judgeView) ClauseVerdict {
@@ -2443,36 +3114,40 @@ func storeFaultsVerdict(v *judgeView) ClauseVerdict {
 	if why, absent := v.absent["phases"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
-	var shown, unseen []string
+	var shown, unseen, off issueList
 	for _, fault := range storeFaults {
 		name := fault.name
 		planted, recs := phasesWithFault(v, name), v.faults[name]
-		if len(recs) < len(planted) {
-			return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d phase(s) plant %s, the record holds %d fault record(s)", len(planted), name, len(recs))}
+		if len(recs) != len(planted) {
+			off.addf("%d phase(s) plant %s, the record holds %d fault record(s)", len(planted), name, len(recs))
 		}
 		for i, r := range recs {
-			for _, side := range []*jvFaultSide{r.SenderStatus, r.RecipientTranscript, r.CommittedEffect} {
-				if side == nil || side.Source == "" {
-					return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%s[%d] does not compare the sender's status, the transcripts and the committed effect", name, i)}
-				}
-			}
-			if r.Detected {
-				shown = append(shown, fmt.Sprintf("%s[%d] shows its fault (the three observations agree: %v)", name, i, r.Agree))
-			} else {
-				unseen = append(unseen, fmt.Sprintf("%s[%d] does not show its fault", name, i))
+			agree, missing, err := storeFaultShown(v, name, r)
+			switch {
+			case err != nil:
+				off.addf("%s[%d] %v", name, i, err)
+			case missing == "":
+				shown.addf("%s[%d] shows its fault (the three observations agree: %v)", name, i, agree)
+			default:
+				unseen.addf("%s[%d] does not show its fault: %s", name, i, missing)
 			}
 		}
 	}
 	switch {
+	case len(off) > 0 || len(shown) > 0 && len(unseen) > 0:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(slices.Concat(off, unseen, shown))}
 	case len(shown) == 0 && len(unseen) == 0:
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no F-envoy-64 store fault is planted"}
-	case len(shown) > 0 && len(unseen) > 0:
-		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: joinIssues(slices.Concat(unseen, shown))}
 	case len(unseen) > 0:
 		return ClauseVerdict{ID: id, Status: ClausePass, Detail: joinIssues(unseen)}
 	}
 	return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(shown)}
 }
+
+const (
+	raftGroupTolerance = 0.01
+	raftGroupChurn     = 5
+)
 
 type namedRead struct {
 	name string
@@ -2487,11 +3162,35 @@ func stepServerReads(sv StepServerReads) []namedRead {
 	for i, p := range sv.JSZPages {
 		reads = append(reads, namedRead{fmt.Sprintf("/jsz page %d", i), p})
 	}
+	for _, a := range sv.RaftzAccounts {
+		reads = append(reads, namedRead{"/raftz of account " + a.Account, a.Read})
+	}
 	return reads
 }
 
 func stepName(s StepRecord) string {
 	return fmt.Sprintf("step %s/%d (%vx)", s.Phase, s.Index, s.LoadFactor)
+}
+
+func (v *judgeView) stepReadIssues() []string {
+	issues := issueList(v.stepIssues())
+	for _, s := range v.steps {
+		issues = append(issues, v.stepServerIssues(s)...)
+		for _, sv := range s.Servers {
+			if len(sv.JSZPages) == 0 {
+				issues.addf("%s server %s: no /jsz page", stepName(s), sv.Server)
+			}
+			for _, r := range stepServerReads(sv) {
+				if !readDone(r.read) {
+					issues.addf("%s server %s: no complete %s read", stepName(s), sv.Server, r.name)
+				}
+			}
+			if sv.MemoryCurrentBytes == nil || len(sv.MemoryStatValues) == 0 {
+				issues.addf("%s server %s: no memory.current or memory.stat values", stepName(s), sv.Server)
+			}
+		}
+	}
+	return issues
 }
 
 func (v *judgeView) stepLoadIssue(s StepRecord) string {
@@ -2502,8 +3201,8 @@ func (v *judgeView) stepLoadIssue(s StepRecord) string {
 	return v.phases[i].loadIssue()
 }
 
-func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+func judgeMemory(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
+	v := readJudgeView(in)
 	var out verdictList
 	steps := []string{"steps"}
 	out.from(v, "memory.points", []string{"steps", "phases"}, func() ([]string, string) {
@@ -2518,8 +3217,17 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				factors = append(factors, s.LoadFactor)
 			}
 		}
+		issues := issueList(append(v.phaseIssues(), v.stepIssues()...))
 		if len(factors) < 5 {
-			return append([]string{fmt.Sprintf("the run has %d load points, fewer than 5", len(factors))}, short...), ""
+			issues.addf("the run has %d load points, fewer than 5", len(factors))
+		}
+		for _, factor := range []float64{1, 10} {
+			if !slices.Contains(factors, factor) {
+				issues.addf("the run has no load point at %v times", factor)
+			}
+		}
+		if len(issues) > 0 {
+			return append(issues, short...), ""
 		}
 		said := fmt.Sprintf("%d load points: %v", len(factors), factors)
 		if v.cluster != nil && v.cluster.StoreVolume != nil && v.cluster.StoreVolume.FasterThanProduction {
@@ -2529,30 +3237,7 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return nil, strings.Join(append([]string{said}, short...), "; ")
 	})
 	out.from(v, "memory.complete", steps, func() ([]string, string) {
-		var issues issueList
-		want := 0
-		if v.cluster != nil {
-			want = len(v.cluster.Servers)
-		}
-		for _, s := range v.steps {
-			if len(s.Servers) == 0 || want > 0 && len(s.Servers) != want {
-				issues.addf("%s read %d servers, not %d", stepName(s), len(s.Servers), want)
-			}
-			for _, sv := range s.Servers {
-				if len(sv.JSZPages) == 0 {
-					issues.addf("%s server %s: no /jsz page", stepName(s), sv.Server)
-				}
-				for _, r := range stepServerReads(sv) {
-					if !readDone(r.read) {
-						issues.addf("%s server %s: no complete %s read", stepName(s), sv.Server, r.name)
-					}
-				}
-				if sv.MemoryCurrentBytes == nil || len(sv.MemoryStatValues) == 0 {
-					issues.addf("%s server %s: no memory.current or memory.stat values", stepName(s), sv.Server)
-				}
-			}
-		}
-		return issues, fmt.Sprintf("each of %d steps holds every read of each server", len(v.steps))
+		return v.stepReadIssues(), fmt.Sprintf("each of %d steps holds every read of each server", len(v.steps))
 	})
 	out.from(v, "memory.window", steps, func() ([]string, string) {
 		var issues issueList
@@ -2578,9 +3263,6 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			case last.Sub(first) > 5*time.Second:
 				issues.addf("%s: its reads span %v, more than 5 seconds", stepName(s), last.Sub(first))
 			}
-			if !s.Collection.Within5S || s.Collection.SpanS == nil || *s.Collection.SpanS > 5 {
-				issues.addf("%s: the run marks its reads not within 5 seconds", stepName(s))
-			}
 		}
 		return issues, "each step's reads lie within 5 seconds of each other"
 	})
@@ -2598,23 +3280,36 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return issues, "each server's heap profile in its default form at each step"
 	})
-	out.from(v, "memory.memstats", steps, func() ([]string, string) {
+	out.from(v, "memory.raft-groups", steps, func() ([]string, string) {
 		var issues issueList
 		for _, s := range v.steps {
 			for _, sv := range s.Servers {
+				i := slices.IndexFunc(sv.RaftzAccounts, func(a AccountRaftRead) bool { return a.Account == AccountENVOY })
 				switch {
-				case sv.MemStats == nil:
-					issues.addf("%s server %s: the debug=1 profile holds no # runtime.MemStats section", stepName(s), sv.Server)
-				case sv.MemStatsSumHolds == nil || !*sv.MemStatsSumHolds:
-					issues.addf("%s server %s: the run marks Sys not the sum of its parts", stepName(s), sv.Server)
+				case i < 0:
+					issues.addf("%s server %s: no Raft groups of the account %s", stepName(s), sv.Server, AccountENVOY)
+				case sv.RaftzAccounts[i].Groups == nil || *sv.RaftzAccounts[i].Groups == 0:
+					issues.addf("%s server %s: its /raftz lists no group of the account %s", stepName(s), sv.Server, AccountENVOY)
 				default:
-					if err := sv.MemStats.VerifySysSum(); err != nil {
-						issues.addf("%s server %s: %v", stepName(s), sv.Server, err)
+					listed, named := float64(*sv.RaftzAccounts[i].Groups), float64(sv.RaftzAccounts[i].Replicated)
+					if math.Abs(listed-named) > max(raftGroupTolerance*named, raftGroupChurn) {
+						issues.addf("%s server %s: its /raftz lists %g groups of the account %s, and its /jsz %g replicated streams and consumers", stepName(s), sv.Server, listed, AccountENVOY, named)
 					}
 				}
 			}
 		}
-		return issues, "each server's # runtime.MemStats section at each step, whose Sys is the sum of its parts"
+		return issues, "each server's /raftz lists the Raft group of each replicated stream and consumer its /jsz names"
+	})
+	out.from(v, "memory.memstats", steps, func() ([]string, string) {
+		var issues issueList
+		for _, s := range v.steps {
+			for _, sv := range s.Servers {
+				for _, issue := range in.memStatsIssues(ctx, sv) {
+					issues.addf("%s server %s: %s", stepName(s), sv.Server, issue)
+				}
+			}
+		}
+		return issues, "each server's stored debug=1 profile at each step ends with the # runtime.MemStats section the record holds, whose Sys is the sum of its parts"
 	})
 	out.from(v, "memory.no-audit", steps, func() ([]string, string) {
 		var issues issueList
@@ -2626,8 +3321,10 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				issues.addf("%s is marked as including the audit advisories", stepName(s))
 			}
 			for _, sv := range s.Servers {
-				if len(sv.AdvisorySubscribers) == 0 {
-					issues.addf("%s server %s: no /subsz read of $JS.EVENT.ADVISORY.API", stepName(s), sv.Server)
+				for _, account := range clusterAccounts(v.run) {
+					if !slices.ContainsFunc(sv.AdvisorySubscribers, func(a AdvisorySubscriberRead) bool { return a.Account == account }) {
+						issues.addf("%s server %s: no /subsz read of $JS.EVENT.ADVISORY.API in account %s", stepName(s), sv.Server, account)
+					}
 				}
 				for _, a := range sv.AdvisorySubscribers {
 					switch {
@@ -2655,56 +3352,23 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 
 func stepKey(phase string, index int) string { return fmt.Sprintf("%s/%d", phase, index) }
 
-func auditTally(s jvAuditStep) (jvAuditTally, map[string]json.RawMessage, error) {
-	var t jvAuditTally
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(s.Tally, &keys); err != nil {
-		return t, nil, err
-	}
-	if err := json.Unmarshal(s.Tally, &t); err != nil {
-		return t, nil, err
-	}
-	return t, keys, nil
-}
-
 func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	var out verdictList
 	audit := []string{"audit"}
-	withCluster := []string{"audit", "cluster"}
-	out.from(v, "audit.same-schedule", []string{"audit", "steps", "phases"}, func() ([]string, string) {
-		var issues issueList
-		for _, p := range v.phases {
-			if len(p.Profile.Steps) == 0 {
-				issues.addf("phase %s is not a stepped schedule", p.Name)
-				continue
-			}
-			if issue := p.loadIssue(); p.Load != nil && issue != "" {
-				issues.addf("phase %s at %s times %s", p.Name, deref(p.Profile.Scale), issue)
-			}
-			var factors []float64
-			for _, s := range v.steps {
-				if s.Phase == p.Name {
-					factors = append(factors, s.LoadFactor)
-				}
-			}
-			if !slices.Equal(factors, p.Profile.Steps) {
-				issues.addf("phase %s read its steps at %v, not at its schedule %v", p.Name, factors, p.Profile.Steps)
-			}
-		}
-		var reads, tallied []string
-		for _, s := range v.steps {
-			reads = append(reads, stepKey(s.Phase, s.Index))
+	out.from(v, "audit.same-schedule", []string{"audit", "steps", "phases", "events"}, func() ([]string, string) {
+		issues := issueList(slices.Concat(v.profileRunIssues(), v.stepIssues(), v.eventIssues(), in.memoryScheduleIssues()))
+		var owed, tallied []string
+		for _, s := range owedSteps(v.run) {
+			owed = append(owed, s.name())
 		}
 		for _, s := range v.audit.Steps {
 			tallied = append(tallied, stepKey(s.Phase, s.Index))
 		}
-		slices.Sort(reads)
-		slices.Sort(tallied)
-		if !slices.Equal(reads, tallied) {
-			issues.addf("the audit tallies the steps %v, the R4 reads are of the steps %v", tallied, reads)
+		if !slices.Equal(owed, tallied) {
+			issues.addf("the audit tallies the steps %v, and the run file states %v", tallied, owed)
 		}
-		return issues, fmt.Sprintf("the audit tallies each of the %d steps of the stepped schedule", len(reads))
+		return issues, fmt.Sprintf("the audit tallies each of the %d steps of its run file, each a step of %s", len(owed), memoryRunFile)
 	})
 	firstRead := map[string]time.Time{}
 	if v.audit != nil {
@@ -2714,23 +3378,23 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			}
 		}
 	}
-	out.from(v, "audit.readiness", withCluster, func() ([]string, string) {
+	out.from(v, "audit.readiness", audit, func() ([]string, string) {
 		var issues issueList
-		for _, s := range v.cluster.Servers {
-			for _, acc := range v.cluster.Accounts {
-				i := slices.IndexFunc(v.audit.Readiness, func(r AuditReadinessRecord) bool { return r.Server == s.Name && r.Account == acc.Name })
+		for _, server := range jobServers {
+			for _, account := range clusterAccounts(v.run) {
+				i := slices.IndexFunc(v.audit.Readiness, func(r AuditReadinessRecord) bool { return r.Server == server && r.Account == account })
 				if i < 0 {
-					issues.addf("no /subsz readiness read of server %s in account %s", s.Name, acc.Name)
+					issues.addf("no /subsz readiness read of server %s in account %s", server, account)
 					continue
 				}
 				r := v.audit.Readiness[i]
-				switch first, ok := firstRead[s.Name]; {
+				switch first, ok := firstRead[server]; {
 				case !r.Listed:
-					issues.addf("server %s's /subsz of account %s does not list the audit connection", s.Name, acc.Name)
+					issues.addf("server %s's /subsz of account %s does not list the audit connection", server, account)
 				case !readDone(r.Read):
-					issues.addf("server %s's /subsz of account %s did not complete", s.Name, acc.Name)
+					issues.addf("server %s's /subsz of account %s did not complete", server, account)
 				case ok && r.Read.CompletedAt.After(first):
-					issues.addf("server %s's /subsz of account %s completed after its first /varz read", s.Name, acc.Name)
+					issues.addf("server %s's /subsz of account %s completed after its first /varz read", server, account)
 				}
 			}
 		}
@@ -2742,21 +3406,17 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			markers[d.Server] = d.Marker.ReceivedAt
 		}
 	}
-	out.from(v, "audit.pinned", withCluster, func() ([]string, string) {
+	out.from(v, "audit.pinned", []string{"audit", "cluster"}, func() ([]string, string) {
 		var issues issueList
 		ids := map[string]string{}
 		for _, s := range v.cluster.Servers {
 			ids[s.Name] = s.ServerID
 		}
-		count := map[string]int{}
+		connected := make([]string, 0, len(v.audit.Connections))
 		for _, c := range v.audit.Connections {
-			count[c.Server]++
-			want, ok := ids[c.Server]
-			switch {
-			case !ok:
-				issues.addf("an audit connection to %s, which the cluster lacks", c.Server)
-			case c.ServerID != want:
-				issues.addf("the audit connection to %s reached server id %s, not %s", c.Server, c.ServerID, want)
+			connected = append(connected, c.Server)
+			if want := ids[c.Server]; c.ServerID == "" || c.ServerID != want {
+				issues.addf("the audit connection to %s reached server id %q, not %q", c.Server, c.ServerID, want)
 			}
 			if !slices.Equal(c.Subscriptions, []string{">"}) {
 				issues.addf("the audit connection to %s holds the subscriptions %v, not the one >", c.Server, c.Subscriptions)
@@ -2767,36 +3427,38 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				}
 			}
 		}
-		for _, s := range v.cluster.Servers {
-			if count[s.Name] != 1 {
-				issues.addf("server %s has %d audit connections, not 1", s.Name, count[s.Name])
-			}
-		}
+		issues = append(issues, v.serverIssues("the list of audit connections", connected)...)
 		return issues, "one audit connection to each server, which stays on it with its one subscription"
 	})
-	out.from(v, "audit.quiet", withCluster, func() ([]string, string) {
-		var issues issueList
+	out.from(v, "audit.quiet", []string{"audit", "programs"}, func() ([]string, string) {
+		issues := issueList(v.startedIssues())
 		var firstProgram time.Time
 		for _, p := range v.programs {
 			if firstProgram.IsZero() || p.StartedAt.Before(firstProgram) {
 				firstProgram = p.StartedAt
 			}
 		}
-		for _, s := range v.cluster.Servers {
-			i := slices.IndexFunc(v.audit.QuietPoint, func(q jvAuditQuiet) bool { return q.Server == s.Name })
+		for _, server := range jobServers {
+			i := slices.IndexFunc(v.audit.QuietPoint, func(q jvAuditQuiet) bool { return q.Server == server })
 			if i < 0 {
-				issues.addf("server %s has no quiet-point read", s.Name)
+				issues.addf("server %s has no quiet-point read", server)
 				continue
 			}
 			q := v.audit.QuietPoint[i]
 			if q.APIInflight != nil && *q.APIInflight != 0 {
-				issues.addf("server %s's quiet-point read shows api.inflight %d", s.Name, *q.APIInflight)
+				issues.addf("server %s's quiet-point read shows api.inflight %d", server, *q.APIInflight)
 			}
-			if !firstProgram.IsZero() && q.readAt().After(firstProgram) {
-				issues.addf("server %s's quiet-point read follows the first program's start", s.Name)
+			if q.readAt().After(firstProgram) {
+				issues.addf("server %s's quiet-point read follows the first program's start", server)
+			}
+			if at := v.audit.StreamConsumerStartedAt; at != nil && q.readAt().After(*at) {
+				issues.addf("server %s's quiet-point read follows the start of the harness's own stream consumer", server)
 			}
 		}
-		return issues, "each server's first /varz read is at a quiet point, before any program starts"
+		if v.audit.StreamConsumerStartedAt == nil {
+			issues.addf("the record does not say when the harness's own stream consumer started")
+		}
+		return issues, "each server's first /varz read is at a quiet point, before the harness's own stream consumer and any program starts"
 	})
 	drainOf := func(server string) (jvAuditDrain, bool) {
 		i := slices.IndexFunc(v.audit.Drain, func(d jvAuditDrain) bool { return d.Server == server })
@@ -2805,133 +3467,171 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return v.audit.Drain[i], true
 	}
-	out.from(v, "audit.drain", withCluster, func() ([]string, string) {
+	out.from(v, "audit.drain", audit, func() ([]string, string) {
 		var issues issueList
-		for _, s := range v.cluster.Servers {
-			d, ok := drainOf(s.Name)
+		for _, server := range jobServers {
+			d, ok := drainOf(server)
 			if !ok {
-				issues.addf("server %s has no drain", s.Name)
+				issues.addf("server %s has no drain", server)
 				continue
 			}
 			if d.TimedOut {
-				issues.addf("server %s's drain timed out", s.Name)
+				issues.addf("server %s's drain timed out", server)
 			}
 			if len(d.EqualReads) < 2 {
-				issues.addf("server %s's drain has %d reads, not two", s.Name, len(d.EqualReads))
+				issues.addf("server %s's drain has %d reads, not two", server, len(d.EqualReads))
 				continue
 			}
 			first, last := d.EqualReads[0], d.EqualReads[len(d.EqualReads)-1]
 			if first.APITotal != last.APITotal {
-				issues.addf("server %s's api.total moved from %d to %d across its drain", s.Name, first.APITotal, last.APITotal)
+				issues.addf("server %s's api.total moved from %d to %d across its drain", server, first.APITotal, last.APITotal)
 			}
 			if last.Now.Sub(first.Now) < 10*time.Second {
-				issues.addf("server %s's equal drain reads lie %v apart, under 10 seconds", s.Name, last.Now.Sub(first.Now))
+				issues.addf("server %s's equal drain reads lie %v apart, under 10 seconds", server, last.Now.Sub(first.Now))
 			}
 			for _, p := range d.EqualReads {
 				if p.APIInflight != nil && *p.APIInflight != 0 {
-					issues.addf("server %s's drain read shows api.inflight %d", s.Name, *p.APIInflight)
+					issues.addf("server %s's drain read shows api.inflight %d", server, *p.APIInflight)
 				}
 			}
 			switch sys := d.SystemVarz; {
 			case sys.AnsweredAt == nil || sys.APITotal == nil:
-				issues.addf("server %s has no system-account /varz answer", s.Name)
+				issues.addf("server %s has no system-account /varz answer", server)
 			case *sys.APITotal < last.APITotal:
-				issues.addf("server %s's system-account answer reads api.total %d, below its drain's %d", s.Name, *sys.APITotal, last.APITotal)
+				issues.addf("server %s's system-account answer reads api.total %d, below its drain's %d", server, *sys.APITotal, last.APITotal)
 			}
 		}
 		return issues, "each server's two equal api.total reads 10 seconds apart and its system-account answer, its last read"
 	})
-	out.from(v, "audit.marker", withCluster, func() ([]string, string) {
+	out.from(v, "audit.marker", audit, func() ([]string, string) {
 		var issues issueList
-		for _, s := range v.cluster.Servers {
-			d, ok := drainOf(s.Name)
+		for _, server := range jobServers {
+			d, ok := drainOf(server)
 			m := d.Marker
 			switch {
 			case !ok || m.PublishedAt == nil || m.ReceivedAt == nil:
-				issues.addf("server %s's subscription took no marker", s.Name)
+				issues.addf("server %s's subscription took no marker", server)
 			case m.ReceivedAt.Before(*m.PublishedAt):
-				issues.addf("server %s's marker arrived before it was published", s.Name)
+				issues.addf("server %s's marker arrived before it was published", server)
 			case d.SystemVarz.AnsweredAt != nil && m.PublishedAt.Before(*d.SystemVarz.AnsweredAt):
-				issues.addf("server %s's marker was published before its system-account answer", s.Name)
+				issues.addf("server %s's marker was published before its system-account answer", server)
 			}
 		}
 		return issues, "each server's tally closes at its marker, after its system-account answer"
 	})
-	type stepTally struct {
-		t    jvAuditTally
-		keys map[string]json.RawMessage
-		err  error
-	}
-	var tallies []stepTally
-	if v.audit != nil {
-		tallies = make([]stepTally, len(v.audit.Steps))
-		for i, s := range v.audit.Steps {
-			tallies[i].t, tallies[i].keys, tallies[i].err = auditTally(s)
-		}
-	}
-	eachStep := func(f func(s jvAuditStep, t jvAuditTally, keys map[string]json.RawMessage, issues *issueList)) []string {
-		var issues issueList
-		for i, s := range v.audit.Steps {
-			st := tallies[i]
-			if st.err != nil {
-				issues.addf("step %s/%d: its tally does not read: %v", s.Phase, s.Index, st.err)
-				continue
-			}
-			f(s, st.t, st.keys, &issues)
-		}
-		return issues
-	}
 	out.from(v, "audit.dimensions", audit, func() ([]string, string) {
-		return eachStep(func(s jvAuditStep, t jvAuditTally, keys map[string]json.RawMessage, issues *issueList) {
-			for _, k := range []string{"by_operation", "by_client", "by_server", "by_account", "no_client", "no_jetstream_accounts"} {
-				if !presentJSON(keys[k]) {
-					issues.addf("step %s/%d tallies no %s", s.Phase, s.Index, k)
+		var issues issueList
+		for _, s := range v.audit.Steps {
+			at, t := "step "+stepKey(s.Phase, s.Index), s.Tally
+			unnamed := tallySum(t.UnnamedOtherKinds)
+			for _, by := range []struct {
+				what string
+				sum  int64
+			}{{"API subject", tallySum(t.ByOperation) + tallySum(t.UnknownSubjects)}, {"client", tallySum(t.ByClient) + t.NoClient + unnamed}, {"server", tallySum(t.ByServer)}, {"account", tallySum(t.ByAccount)}} {
+				if by.sum != s.Advisories {
+					issues.addf("%s tallies %d of its %d advisories by %s", at, by.sum, s.Advisories, by.what)
 				}
 			}
-			if s.Advisories > 0 && (len(t.ByOperation) == 0 || len(t.ByClient) == 0 || len(t.ByServer) == 0 || len(t.ByAccount) == 0) {
-				issues.addf("step %s/%d tallies its advisories by no API subject, client, server or account", s.Phase, s.Index)
+			for _, sv := range s.Servers {
+				if t.ByServer[sv.Server] != sv.Advisories {
+					issues.addf("%s tallies %d advisories of server %s, whose reads bound %d", at, t.ByServer[sv.Server], sv.Server, sv.Advisories)
+				}
 			}
-		}), "each step's advisories tallied by API subject, client name, server and account, with no client and accounts without JetStream apart"
+		}
+		return issues, "each step's advisories tallied by API subject, client name, server and account, with no client and accounts without JetStream apart"
 	})
-	out.from(v, "audit.programs", audit, func() ([]string, string) {
-		return eachStep(func(s jvAuditStep, t jvAuditTally, _ map[string]json.RawMessage, issues *issueList) {
-			if len(t.UnknownClients) > 0 {
-				issues.addf("step %s/%d tallies client names no program uses: %v", s.Phase, s.Index, t.UnknownClients)
+	out.from(v, "audit.programs", []string{"audit", "programs"}, func() ([]string, string) {
+		issues := issueList(v.startedIssues())
+		seen, used := map[string][]string{}, map[string]string{}
+		for name, kind := range harnessAuditClients(jobServers, true) {
+			used[name] = kind
+		}
+		for _, p := range v.programs {
+			seen[p.InstanceID] = p.ConnectionNames
+			for _, name := range p.ConnectionNames {
+				used[name] = p.InstanceID
 			}
-		}), "each program's calls appear under the connection name that program uses"
+		}
+		called := map[string]bool{}
+		advisories := int64(0)
+		for _, s := range v.audit.Steps {
+			at, t := "step "+stepKey(s.Phase, s.Index), s.Tally
+			advisories += s.Advisories
+			for _, name := range slices.Sorted(maps.Keys(t.ByClient)) {
+				if used[name] == "" && !strings.HasPrefix(name, sessionConnectionName("")) {
+					issues.addf("%s tallies calls of the client %q, a name that no program and no part of the harness uses", at, name)
+				}
+			}
+			if len(t.UnnamedOtherKinds) > 0 {
+				issues.addf("%s tallies calls of connections with no name: %v", at, t.UnnamedOtherKinds)
+			}
+			for _, id := range slices.Sorted(maps.Keys(t.ByProgram)) {
+				called[id] = true
+				for _, name := range slices.Sorted(maps.Keys(t.ByProgram[id])) {
+					if !slices.Contains(seen[id], name) {
+						issues.addf("%s tallies calls of %s under %q, and the program map's connection names of it are %q", at, id, name, seen[id])
+					}
+				}
+			}
+		}
+		if advisories == 0 {
+			return issues, "the steps tally no advisory, so none under a name its program does not use"
+		}
+		instances, _ := startedGenerations(v.run)
+		for _, instance := range instances {
+			if !called[instance] {
+				issues.addf("no step tallies a call of %s", instance)
+			}
+		}
+		return issues, "each program's calls appear under a name that program uses and the servers listed its connection by"
 	})
 	out.from(v, "audit.no-next", audit, func() ([]string, string) {
-		return eachStep(func(s jvAuditStep, t jvAuditTally, _ map[string]json.RawMessage, issues *issueList) {
-			if t.NextPulls > 0 {
-				issues.addf("step %s/%d tallies %d $JS.API.CONSUMER.MSG.NEXT. pulls", s.Phase, s.Index, t.NextPulls)
+		var issues issueList
+		for _, s := range v.audit.Steps {
+			if s.Tally.NextPulls > 0 {
+				issues.addf("step %s/%d tallies %d $JS.API.CONSUMER.MSG.NEXT. pulls", s.Phase, s.Index, s.Tally.NextPulls)
 			}
-		}), "no $JS.API.CONSUMER.MSG.NEXT. pull is in the tally"
+		}
+		return issues, "no $JS.API.CONSUMER.MSG.NEXT. pull is in the tally"
 	})
 	out.from(v, "audit.step-volume", audit, func() ([]string, string) {
 		var issues issueList
-		for _, s := range v.audit.Steps {
-			if s.Advisories < 2000 || !s.MinimumMet {
-				issues.addf("step %s/%d holds %d advisories, fewer than 2,000", s.Phase, s.Index, s.Advisories)
+		counted, whose := v.audit.Steps, "each step"
+		if in.CopyOf != nil {
+			original := readJudgeView(&JudgeInput{Record: in.CopyOf, Run: in.Run}).audit
+			if original == nil || !slices.EqualFunc(original.Steps, v.audit.Steps, sameAuditReads) {
+				issues.addf("its servers' /varz reads are not those of run %s, so it is no copy of that record, and its minimum is not read from it", in.CopyOf.RunID)
+				return issues, ""
+			}
+			counted, whose = original.Steps, "each step of run "+in.CopyOf.RunID+", whose record this one was changed from,"
+		}
+		for _, s := range counted {
+			if s.Advisories < auditMinimumAdvisories {
+				issues.addf("step %s/%d holds %d advisories, fewer than %d", s.Phase, s.Index, s.Advisories, auditMinimumAdvisories)
 			}
 		}
-		return issues, "each step holds at least 2,000 advisories"
+		return issues, whose + " holds at least 2,000 advisories"
 	})
 	out.from(v, "audit.step-total", audit, func() ([]string, string) {
 		var issues issueList
 		for _, s := range v.audit.Steps {
 			var delta, advisories int64
+			names := make([]string, 0, len(s.Servers))
 			for _, sv := range s.Servers {
-				if d := sv.Second.APITotal - sv.First.APITotal; d != sv.APITotalDelta {
+				d := sv.Second.APITotal - sv.First.APITotal
+				if d != sv.APITotalDelta {
 					issues.addf("step %s/%d server %s: api.total moved %d between its reads, the record says %d", s.Phase, s.Index, sv.Server, d, sv.APITotalDelta)
 				}
-				delta += sv.APITotalDelta
+				names = append(names, sv.Server)
+				delta += d
 				advisories += sv.Advisories
 			}
+			issues = append(issues, v.serverIssues("the tally of step "+stepKey(s.Phase, s.Index), names)...)
 			if delta != s.APITotalDelta || advisories != s.Advisories {
 				issues.addf("step %s/%d: its servers sum to %d advisories and %d calls, the step says %d and %d", s.Phase, s.Index, advisories, delta, s.Advisories, s.APITotalDelta)
 			}
-			if r := ratioOf(s.Advisories, s.APITotalDelta); r > 0.05 || !s.WithinTolerance {
-				issues.addf("step %s/%d: %d advisories against %d calls differ by %.2f%%, beyond 5%%", s.Phase, s.Index, s.Advisories, s.APITotalDelta, 100*r)
+			if r := ratioOf(advisories, delta); r > auditStepTolerance {
+				issues.addf("step %s/%d: %d advisories against %d calls differ by %.2f%%, beyond 5%%", s.Phase, s.Index, advisories, delta, 100*r)
 			}
 		}
 		return issues, "each step's advisories equal the change of api.total within 5%"
@@ -2939,8 +3639,24 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.from(v, "audit.whole-total", audit, func() ([]string, string) {
 		var issues issueList
 		w := v.audit.WholeRun
-		if r := ratioOf(w.Advisories, w.APITotalDelta); r > 0.01 || !w.WithinTolerance {
-			issues.addf("the whole run's %d advisories against %d calls differ by %.3f%%, beyond 1%%", w.Advisories, w.APITotalDelta, 100*r)
+		var delta, tallied int64
+		for _, server := range jobServers {
+			i := slices.IndexFunc(v.audit.QuietPoint, func(q jvAuditQuiet) bool { return q.Server == server })
+			d, drained := drainOf(server)
+			if i < 0 || !drained || d.SystemVarz.APITotal == nil {
+				issues.addf("server %s has no first and last read to bound the whole run", server)
+				continue
+			}
+			delta += *d.SystemVarz.APITotal - v.audit.QuietPoint[i].APITotal
+		}
+		for _, s := range v.audit.Steps {
+			tallied += s.Advisories
+		}
+		if delta != w.APITotalDelta || w.Advisories < tallied {
+			issues.addf("the servers' first and last reads lie %d calls apart and the steps tally %d advisories, and the record says %d and %d for the whole run", delta, tallied, w.APITotalDelta, w.Advisories)
+		}
+		if r := ratioOf(w.Advisories, delta); r > auditWholeRunTolerance {
+			issues.addf("the whole run's %d advisories against %d calls differ by %.3f%%, beyond 1%%", w.Advisories, delta, 100*r)
 		}
 		return issues, fmt.Sprintf("the whole run's %d advisories equal the change of api.total within 1%%", w.Advisories)
 	})
@@ -2950,26 +3666,144 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			if c.Dropped > 0 || c.SlowConsumerEvents > 0 {
 				issues.addf("the audit connection to %s dropped %d messages with %d slow-consumer events", c.Server, c.Dropped, c.SlowConsumerEvents)
 			}
+			if c.Unparsed > 0 {
+				issues.addf("the audit connection to %s took %d messages that do not read", c.Server, c.Unparsed)
+			}
 		}
-		return issues, "no audit connection dropped a message or saw a slow-consumer event"
+		return issues, "no audit connection dropped a message, took one that does not read or saw a slow-consumer event"
 	})
 	out.from(v, "audit.cost-reads", []string{"audit", "steps"}, func() ([]string, string) {
-		var issues issueList
-		if len(v.steps) == 0 {
-			issues.addf("the audit run holds no R4 step reads")
-		}
+		issues := issueList(v.stepReadIssues())
 		for _, s := range v.steps {
 			if !s.IncludingAuditAdvisories {
 				issues.addf("%s is not marked as including the audit advisories", stepName(s))
 			}
-			issues = append(issues, stepReadIssues(s)...)
-			if len(s.Servers) == 0 {
-				issues.addf("%s holds no server's reads", stepName(s))
-			}
+			issues = append(issues, stepFailureIssues(s)...)
 		}
 		return issues, fmt.Sprintf("the run's %d R4 steps are marked including_audit_advisories, apart from h-v-memory's", len(v.steps))
 	})
+	out.from(v, "audit.hold-each", audit, func() ([]string, string) {
+		if len(v.audit.Holds) != 1 {
+			return []string{fmt.Sprintf("the receive paths of %d servers held advisories, not of one", len(v.audit.Holds))}, ""
+		}
+		var issues issueList
+		h := v.audit.Holds[0]
+		if h.Held == 0 || h.Held != h.Advisories {
+			issues.addf("server %s's receive path held %d of its %d advisories, not each", h.Server, h.Held, h.Advisories)
+		}
+		if h.ShortestS < auditHoldEach.Seconds() {
+			issues.addf("server %s's receive path held an advisory for %.3fs, under %v", h.Server, h.ShortestS, auditHoldEach)
+		}
+		return issues, fmt.Sprintf("server %s's receive path held each of its %d advisories, for %.3fs to %.3fs", h.Server, h.Advisories, h.ShortestS, h.LongestS)
+	})
+	out.from(v, "audit.hold-last", audit, func() ([]string, string) {
+		var held []jvAuditDrain
+		for _, d := range v.audit.Drain {
+			if d.HeldAdvisories > 0 {
+				held = append(held, d)
+			}
+		}
+		if len(held) != 1 {
+			return []string{fmt.Sprintf("%d servers' last advisories were held past their system-account answer, not one's", len(held))}, ""
+		}
+		var issues issueList
+		d, run := held[0], v.audit.WholeRun.Advisories
+		if 100*d.HeldAdvisories < auditHoldLastPercent*run {
+			issues.addf("server %s's receive path held %d of the run's %d advisories, under %d%%", d.Server, d.HeldAdvisories, run, auditHoldLastPercent)
+		}
+		answered, taken := d.SystemVarz.AnsweredAt, d.Marker.ReceivedAt
+		if answered == nil || taken == nil {
+			issues.addf("server %s has no system-account answer and marker to time its hold by", d.Server)
+			return issues, ""
+		}
+		if after := taken.Sub(*answered); after < auditHoldLast {
+			issues.addf("server %s's marker, behind its held advisories, was taken %v after its system-account answer, under %v", d.Server, after, auditHoldLast)
+		}
+		return issues, fmt.Sprintf("server %s's receive path held its last %d of the run's %d advisories until %v after its system-account answer", d.Server, d.HeldAdvisories, run, taken.Sub(*answered))
+	})
+	if v.audit != nil {
+		out.failTally(v.audit, in.CopyOf != nil)
+	}
 	return out, nil
+}
+
+func tallySum(counts map[string]int64) (sum int64) {
+	for _, n := range counts {
+		sum += n
+	}
+	return sum
+}
+
+func sameAuditReads(a, b jvAuditStep) bool {
+	same := func(x, y AuditVarzPoint) bool { return x.Now.Equal(y.Now) && x.APITotal == y.APITotal }
+	return a.Phase == b.Phase && a.Index == b.Index && slices.EqualFunc(a.Servers, b.Servers, func(x, y jvAuditStepServer) bool {
+		return x.Server == y.Server && same(x.First, y.First) && same(x.Second, y.Second)
+	})
+}
+
+const (
+	auditHoldEach        = 3 * time.Second
+	auditHoldLast        = 30 * time.Second
+	auditHoldLastPercent = 3
+)
+
+const auditUnownedFailures = "audit.no-drop"
+
+var auditFailureClauses = map[string]string{
+	auditFailReadiness:      "audit.readiness",
+	auditFailQuiet:          "audit.quiet",
+	auditFailRead:           "audit.step-total",
+	auditFailVolume:         "audit.step-volume",
+	auditFailTotal:          "audit.step-total",
+	auditFailNextPull:       "audit.no-next",
+	auditFailUnknownClient:  "audit.programs",
+	auditFailUnknownSubject: "audit.dimensions",
+	auditFailUnparsed:       "audit.no-drop",
+	auditFailDropped:        "audit.no-drop",
+	auditFailDisconnected:   "audit.pinned",
+	auditFailSubscriptions:  "audit.pinned",
+	auditFailConnection:     "audit.pinned",
+	auditFailShutdown:       "audit.drain",
+	auditFailDrain:          "audit.drain",
+	auditFailSystemVarz:     "audit.drain",
+	auditFailMarker:         "audit.marker",
+	auditFailWholeRun:       "audit.whole-total",
+}
+
+func (l verdictList) failTally(audit *jvAudit, copied bool) {
+	issues := map[string]issueList{}
+	add := func(kind, detail string) {
+		clause := cmp.Or(auditFailureClauses[kind], auditUnownedFailures)
+		issues[clause] = append(issues[clause], detail)
+	}
+	listed := audit.Failures != nil
+	for _, f := range audit.Failures {
+		add(f.Kind, f.Detail)
+	}
+	for _, s := range audit.Steps {
+		listed = listed && s.Failures != nil
+		for _, f := range s.Failures {
+			if copied && f.Kind == auditFailVolume {
+				continue
+			}
+			add(f.Kind, fmt.Sprintf("step %s/%d: %s", s.Phase, s.Index, f.Detail))
+		}
+	}
+	if !listed {
+		for _, clause := range auditFailureClauses {
+			issues[clause] = issueList{"the record holds no list of the failures of the tally or of a step"}
+		}
+	}
+	for i := range l {
+		own := issues[l[i].ID]
+		switch {
+		case len(own) == 0 || l[i].Status == ClauseIncomplete:
+		case l[i].Status == ClauseFail:
+			l[i].Detail += "; " + joinIssues(own)
+		default:
+			l[i].Status, l[i].Detail = ClauseFail, joinIssues(own)
+		}
+	}
 }
 
 // APIAuditControlRecordDir is where `loadgen envoy-judge -make-control-record` writes the record
@@ -2988,33 +3822,36 @@ var apiAuditControlFiles = []struct {
 }
 
 const (
-	auditControlPerFactor = 2500
-	auditControlShutdown  = 30
-	auditControlListener  = "envoy-listener machine-0-a"
-	auditControlHarness   = "harness-admin"
-	auditControlInfo      = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.load-session-00000001"
-	auditControlDelete    = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.load-session-00000001"
+	auditControlRunFile  = "runs/controls/audit-made-record.yaml"
+	auditControlSteps    = 5
+	auditControlPerStep  = 2000
+	auditControlShutdown = 30
+	auditControlDrain    = 54 * time.Minute
+	auditControlListenA  = "envoy-listener machine-0-a"
+	auditControlListenB  = "envoy-listener machine-1-a"
+	auditControlDispatch = "dispatch"
+	auditControlInfo     = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.load-session-00000001"
+	auditControlDelete   = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.load-session-00000001"
 )
 
 var (
-	auditControlT0       = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
-	auditControlServers  = []string{"nats-0", "nats-1", "nats-2"}
-	auditControlAccounts = []string{AccountAUDIT, AccountENVOY, AccountSYS}
-	auditControlQuiet    = []int64{1500, 1300, 1200}
-	auditControlCycle    = []struct {
+	auditControlT0    = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	auditControlUsers = map[string]string{auditControlListenA: "listener-machine-0-a", auditControlListenB: "listener-machine-1-a", auditControlDispatch: "dispatch-a", HarnessAdminUser: HarnessAdminUser}
+	auditControlQuiet = []int64{1500, 1300, 1200}
+	auditControlCycle = []struct {
 		server          int
 		subject, client string
 	}{
-		{0, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
-		{0, auditControlInfo, auditControlListener},
-		{0, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
-		{0, auditControlDelete, auditControlListener},
-		{1, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
-		{1, auditControlInfo, auditControlListener},
-		{1, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
-		{2, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListener},
-		{2, auditControlInfo, auditControlListener},
-		{2, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlHarness},
+		{0, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListenA},
+		{0, auditControlInfo, auditControlListenB},
+		{0, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", HarnessAdminUser},
+		{0, auditControlDelete, auditControlListenA},
+		{1, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListenB},
+		{1, auditControlInfo, auditControlListenA},
+		{1, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", auditControlDispatch},
+		{2, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", auditControlListenA},
+		{2, auditControlInfo, auditControlListenB},
+		{2, "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", HarnessAdminUser},
 	}
 )
 
@@ -3028,10 +3865,10 @@ func auditControlAt(d time.Duration) time.Time { return auditControlT0.Add(d) }
 
 func auditControlBounds() []time.Time {
 	bounds := []time.Time{auditControlAt(2 * time.Minute)}
-	for i := range SteppedSchedulePoints {
+	for i := range auditControlSteps {
 		bounds = append(bounds, auditControlAt(3*time.Minute+time.Duration(i+1)*10*time.Minute))
 	}
-	return append(bounds, auditControlAt(64*time.Minute+11*time.Second))
+	return append(bounds, auditControlAt(auditControlDrain+11*time.Second))
 }
 
 func auditControlAdvisories() ([]auditControlAdvisory, error) {
@@ -3044,8 +3881,8 @@ func auditControlAdvisories() ([]auditControlAdvisory, error) {
 			if err != nil {
 				return err
 			}
-			out = append(out, auditControlAdvisory{server: auditControlServers[server], step: step, entry: auditEntry{
-				at: auditControlAt(from + spacing*time.Duration(j+1)), subject: subject, op: op, client: client,
+			out = append(out, auditControlAdvisory{server: jobServers[server], step: step, entry: auditEntry{
+				at: auditControlAt(from + spacing*time.Duration(j+1)), subject: subject, op: op, client: client, user: auditControlUsers[client],
 				kind: "Client", account: AccountENVOY, next: excluded,
 			}})
 		}
@@ -3055,17 +3892,17 @@ func auditControlAdvisories() ([]auditControlAdvisory, error) {
 		c := auditControlCycle[j%len(auditControlCycle)]
 		return c.server, c.subject, c.client
 	}
-	for i, factor := range SteppedSchedulePoints {
+	for i := range auditControlSteps {
 		from := 3*time.Minute + time.Duration(i)*10*time.Minute
-		if err := add(i, auditControlPerFactor*factor, from, from+10*time.Minute, cycle); err != nil {
+		if err := add(i, auditControlPerStep, from, from+10*time.Minute, cycle); err != nil {
 			return nil, err
 		}
 	}
 	shutdown := func(j int) (int, string, string) {
-		return j % len(auditControlServers), auditControlDelete, auditControlListener
+		return j % len(jobServers), auditControlDelete, auditControlListenA
 	}
-	from := 3*time.Minute + time.Duration(len(SteppedSchedulePoints))*10*time.Minute
-	if err := add(len(SteppedSchedulePoints), auditControlShutdown, from, from+30*time.Second, shutdown); err != nil {
+	from := 3*time.Minute + auditControlSteps*10*time.Minute
+	if err := add(auditControlSteps, auditControlShutdown, from, from+30*time.Second, shutdown); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3073,7 +3910,7 @@ func auditControlAdvisories() ([]auditControlAdvisory, error) {
 
 func auditControlLeaveOutLast(n int) auditControlChange {
 	return func(advs []auditControlAdvisory) []auditControlAdvisory {
-		last := len(SteppedSchedulePoints) - 1
+		last := auditControlSteps - 1
 		end := slices.IndexFunc(advs, func(a auditControlAdvisory) bool { return a.step > last })
 		if end < 0 {
 			end = len(advs)
@@ -3084,16 +3921,20 @@ func auditControlLeaveOutLast(n int) auditControlChange {
 
 func auditControlMovePastStepEnd(step, n int) auditControlChange {
 	return func(advs []auditControlAdvisory) []auditControlAdvisory {
-		out := slices.Clone(advs)
+		out, bound := slices.Clone(advs), auditControlBounds()[step+1]
 		end := slices.IndexFunc(out, func(a auditControlAdvisory) bool { return a.step > step })
-		for i := end - n; i < end; i++ {
-			out[i].entry.at = out[i].entry.at.Add(10 * time.Second)
+		for i := range n {
+			out[end-n+i].entry.at = bound.Add(time.Duration(i+1) * time.Millisecond)
 		}
 		return out
 	}
 }
 
 func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord, error) {
+	made, err := newMadeRecord(committedRunFiles, auditControlRunFile, strings.Repeat("0", 40), runID)
+	if err != nil {
+		return nil, err
+	}
 	stated, err := auditControlAdvisories()
 	if err != nil {
 		return nil, err
@@ -3104,29 +3945,26 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 	}
 	at, ptr := auditControlAt, func(t time.Time) *time.Time { return &t }
 	bounds := auditControlBounds()
-	known := map[string]string{auditControlListener: ProgramListener, auditControlHarness: ProgramHarness}
+	known, programs := harnessAuditClients(jobServers, false), map[string]AuditProgram{}
+	for _, p := range made.programs {
+		names, _ := p["connection_names"].([]string)
+		programs[p["nats_user"].(string)] = AuditProgram{InstanceID: p["instance_id"].(string), ClientNames: names}
+	}
 	audit := AuditRecord{
 		Connections: []AuditConnectionRecord{}, Readiness: []AuditReadinessRecord{}, QuietPoint: []AuditQuietRecord{},
-		Steps: []AuditStepRecord{}, Drain: []AuditDrainRecord{},
+		StreamConsumerStartedAt: ptr(at(150 * time.Second)),
+		Steps:                   []AuditStepRecord{}, Drain: []AuditDrainRecord{}, Holds: []AuditHoldRecord{}, Failures: []FailureRecord{},
+		Subjects: *madeObject(auditSubjectsObject),
 	}
-	var clusterServers []any
 	servers := map[string]*auditServerState{}
-	for i, name := range auditControlServers {
-		id := fmt.Sprintf("NAUDITCONTROLSERVER%d", i)
-		clusterServers = append(clusterServers, map[string]any{"name": name, "server_id": id})
+	for i, name := range jobServers {
 		audit.Connections = append(audit.Connections, AuditConnectionRecord{
-			Server: name, ServerID: id, ConnectedAt: at(time.Minute), Subscriptions: []string{">"},
+			Server: name, ServerID: madeServerID(name), ConnectedAt: at(time.Minute), Subscriptions: []string{">"},
 			PendingLimits: AuditPendingLimitsRecord{Msgs: 1000000, Bytes: 1 << 30},
 		})
-		for _, account := range auditControlAccounts {
-			answer, err := json.Marshal(map[string]any{"now": at(70 * time.Second), "server_id": id,
-				"subscriptions_list": []any{map[string]any{"account": AccountAUDIT, "cid": 11 + i, "subject": ">"}}})
-			if err != nil {
-				return nil, err
-			}
-			object := ObjectRef{Object: "audit/" + name + "/subsz-" + account + "-1.json", Bytes: uint64(len(answer)), SHA256: sha256Hex(answer), ObjectGeneration: "1"}
+		for _, account := range clusterAccounts(made.run) {
 			audit.Readiness = append(audit.Readiness, AuditReadinessRecord{Server: name, Account: account, Listed: true,
-				Read: TimedRead{StartedAt: at(70 * time.Second), CompletedAt: ptr(at(71 * time.Second)), Object: &object}})
+				Read: madeRead("audit/"+name+"/subsz-"+account+"-1.json", at(70*time.Second))})
 		}
 		s := &auditServerState{name: name}
 		total := auditControlQuiet[i]
@@ -3150,18 +3988,16 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 		audit.QuietPoint = append(audit.QuietPoint, AuditQuietRecord{Server: name, AuditVarzPoint: s.points[0]})
 		audit.Drain = append(audit.Drain, AuditDrainRecord{
 			Server:     name,
-			EqualReads: []AuditVarzPoint{{Now: at(64 * time.Minute), APITotal: final}, {Now: at(64*time.Minute + 10*time.Second), APITotal: final}},
-			SystemVarz: AuditSystemVarz{RequestedAt: at(64*time.Minute + 11*time.Second), AnsweredAt: ptr(at(64*time.Minute + 12*time.Second)),
+			EqualReads: []AuditVarzPoint{{Now: at(auditControlDrain), APITotal: final}, {Now: at(auditControlDrain + 10*time.Second), APITotal: final}},
+			SystemVarz: AuditSystemVarz{RequestedAt: at(auditControlDrain + 11*time.Second), AnsweredAt: ptr(at(auditControlDrain + 12*time.Second)),
 				Now: ptr(bounds[len(bounds)-1]), APITotal: &final},
-			Marker: AuditMarkerRecord{PublishedAt: ptr(at(64*time.Minute + 13*time.Second)), ReceivedAt: ptr(at(64*time.Minute + 14*time.Second))},
+			Marker: AuditMarkerRecord{PublishedAt: ptr(at(auditControlDrain + 13*time.Second)), ReceivedAt: ptr(at(auditControlDrain + 14*time.Second))},
 		})
 	}
-	var steps []any
-	for i, factor := range SteppedSchedulePoints {
-		step := AuditStepRecord{Phase: "stepped", Index: i, Servers: []AuditStepServer{}, Failures: []FailureRecord{}}
+	for i, owed := range made.steps {
+		step := AuditStepRecord{Phase: owed.Phase, Index: owed.Index, Servers: []AuditStepServer{}, Failures: []FailureRecord{}}
 		merged, byServer := newAuditCounts(), map[string]int64{}
-		var reads []any
-		for _, name := range auditControlServers {
+		for _, name := range jobServers {
 			s := servers[name]
 			first, second, counts := s.points[i], s.points[i+1], s.tallies[i]
 			delta := second.APITotal - first.APITotal
@@ -3170,18 +4006,14 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 			step.APITotalDelta += delta
 			merged.merge(counts)
 			byServer[name] = counts.advisories
-			reads = append(reads, map[string]any{"server": name})
 		}
-		step.Tally = merged.tally(byServer, known)
+		step.Tally = merged.tally(byServer, known, programs)
 		step.checkTotals()
 		audit.Steps = append(audit.Steps, step)
-		from := 3*time.Minute + time.Duration(i)*10*time.Minute
-		steps = append(steps, map[string]any{"phase": "stepped", "index": i, "load_factor": float64(factor), "started_at": at(from),
-			"ended_at": at(from + 10*time.Minute), "servers": reads, "including_audit_advisories": true, "failures": []any{}})
 	}
 	whole := newAuditCounts()
 	var delta int64
-	for _, name := range auditControlServers {
+	for _, name := range jobServers {
 		s := servers[name]
 		for _, t := range s.tallies {
 			whole.merge(t)
@@ -3191,48 +4023,8 @@ func apiAuditControlRecord(runID string, change auditControlChange) (*EndRecord,
 	ratio := auditRatio(whole.advisories, delta)
 	audit.WholeRun = AuditWholeRun{Advisories: whole.advisories, APITotalDelta: delta, DifferenceRatio: ratio,
 		WithinTolerance: ratio != nil && *ratio <= auditWholeRunTolerance}
-	subjects, err := json.Marshal(whole.subjects)
-	if err != nil {
-		return nil, err
-	}
-	audit.Subjects = ObjectRef{Object: auditSubjectsObject, Bytes: uint64(len(subjects)), SHA256: sha256Hex(subjects), ObjectGeneration: "1"}
-
-	var accounts []any
-	for _, name := range auditControlAccounts {
-		accounts = append(accounts, map[string]any{"name": name, "jetstream": name == AccountENVOY})
-	}
-	factors := make([]float64, 0, len(SteppedSchedulePoints))
-	for _, factor := range SteppedSchedulePoints {
-		factors = append(factors, float64(factor))
-	}
-	sections := &LoadSections{}
-	for _, s := range []struct {
-		to *json.RawMessage
-		v  any
-	}{
-		{&sections.Cluster, map[string]any{"nats_server_version": "v2.15.3", "servers": clusterServers, "accounts": accounts}},
-		{&sections.Programs, []any{map[string]any{"program": programListener, "instance_id": "machine-0-a",
-			"connection_names": []string{auditControlListener}, "started_at": at(3 * time.Minute)}}},
-		{&sections.Phases, []any{map[string]any{"name": "stepped", "profile": map[string]any{"steps": factors}}}},
-		{&sections.Steps, steps},
-		{&sections.Audit, audit},
-	} {
-		if *s.to, err = json.Marshal(s.v); err != nil {
-			return nil, err
-		}
-	}
-	return &EndRecord{
-		Schema: ResultsSchema, RunID: runID, Status: StatusComplete, Failures: []FailureRecord{},
-		Attempt: AttemptRecord{PodUID: runID, StartedAt: at(0), EndedAt: at(70 * time.Minute), DeadlineAt: at(4 * time.Hour)},
-		Job:     JobRecord{Namespace: "builds", Name: "envoy-harness-" + runID, UID: runID, PodName: "envoy-harness-" + runID + "-0"},
-		Run: RunMeta{File: "runs/h-v-api-audit.yaml", FileSHA256: strings.Repeat("0", 64), Checks: []string{"h-v-api-audit"},
-			Variant: VariantNormal, Effective: map[string]any{}, Observers: []string{ObserverCore}, ExpectFail: []string{}, MustPass: true, Knobs: map[string]any{}},
-		Harness:     HarnessMeta{Commit: strings.Repeat("0", 40), Controls: []PatchRef{}, LoadgenSHA256: strings.Repeat("0", 64)},
-		Builds:      []BuildResult{},
-		Execution:   ExecutionRecord{Executor: ExecutorLoad},
-		LoadOffered: true, LoadSections: sections,
-		EventParts: []ObjectRef{}, ProcessOutput: []ProcessOutput{}, Finalizers: []FinalizerResult{},
-	}, nil
+	made.audit = &audit
+	return made.finish()
 }
 
 func apiAuditControlJSON(runID string, change auditControlChange) ([]byte, error) {
@@ -3262,59 +4054,121 @@ func MakeAPIAuditControlRecords(dir string) error {
 	return nil
 }
 
-func judgeReplay(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+func judgeReplay(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
+	v := readJudgeView(in)
 	var out verdictList
-	replay := []string{"replay"}
+	replay := []string{"replay", "phases"}
+	corpus := v.run.Run.Corpus
 	out.from(v, "replay.corpus", replay, func() ([]string, string) {
 		var issues issueList
 		c := v.replay.Corpus
-		if c.Name == "" || c.ManifestObject == "" || !sha256Pattern.MatchString(c.ManifestSHA256) || !presentJSON(c.ManifestObjectGeneration) {
-			issues.addf("the record does not name its corpus by name, manifest object, SHA-256 and generation")
-		}
 		if c.Deliveries == 0 {
 			issues.addf("the corpus %s holds no delivery", c.Name)
 		}
 		if !c.FilesVerified {
 			issues.addf("the corpus %s's staged files were not each checked against its manifest", c.Name)
 		}
-		named, _ := in.Record.Run.Effective["corpus"].(map[string]any)
-		switch name, sum := named["name"], named["manifest_sha256"]; {
-		case named == nil:
-			issues.addf("the run names no corpus")
-		case name != c.Name || sum != c.ManifestSHA256:
-			issues.addf("the run names corpus %v (%v), the replay sent %s (%s)", name, sum, c.Name, c.ManifestSHA256)
+		switch {
+		case corpus == nil:
+			issues.addf("the run file names no corpus")
+		case corpus.Name != c.Name || corpus.ManifestSHA256 != c.ManifestSHA256:
+			issues.addf("the run file names corpus %s (%s), the replay sent %s (%s)", corpus.Name, corpus.ManifestSHA256, c.Name, c.ManifestSHA256)
 		}
 		return issues, "the run names its corpus " + c.Name + ", each staged file checked against its manifest"
 	})
+	var sent replayedDeliveries
+	if v.replay != nil {
+		sent = readReplayedDeliveries(ctx, in, v.phases)
+	}
 	out.from(v, "replay.answers", replay, func() ([]string, string) {
-		var issues issueList
+		issues := slices.Clone(sent.issues)
 		r := v.replay
-		answered := 0
-		for _, n := range r.Answers.ByStatus {
-			answered += n
+		if sent.count == 0 {
+			issues.addf("the record holds the row of no replayed delivery")
 		}
-		if r.Sent == 0 {
-			issues.addf("the replay sent no delivery")
+		if sent.count != r.Sent || !maps.Equal(sent.statuses, r.Answers.ByStatus) || !sameLatency(latencySummary(slices.Clone(sent.ms)), r.Answers.LatencySummary) {
+			issues.addf("the replay counts %d deliveries answered %v, and its rows show %d answered %v, or other answer times", r.Sent, r.Answers.ByStatus, sent.count, sent.statuses)
 		}
-		if answered != r.Sent || r.Answers.Count != r.Sent || !r.Answers.sampled() {
-			issues.addf("the replay sent %d deliveries; %d have an outcome and %d an answer time", r.Sent, answered, r.Answers.Count)
+		if none := sent.statuses["transport_error"]; none > 0 {
+			issues.addf("%d of %d replayed deliveries got no HTTP answer", none, sent.count)
 		}
-		return issues, fmt.Sprintf("each of %d replayed deliveries has its answer time and outcome", r.Sent)
+		return issues, fmt.Sprintf("each of %d replayed deliveries has its answer time and outcome", sent.count)
 	})
 	out.from(v, "replay.rate", replay, func() ([]string, string) {
-		var issues issueList
-		r := v.replay
-		switch {
-		case r.OfferedPerS == nil || r.RatePerS <= 0:
-			issues.addf("the record holds no stated and offered rate")
-		case relDiff(*r.OfferedPerS, r.RatePerS) > 0.05:
-			issues.addf("the offered rate %.3f/s is not within 5%% of the stated %.3f/s", *r.OfferedPerS, r.RatePerS)
+		issues := issueList(v.profileRunIssues())
+		stated, planned := 0.0, 0.0
+		for i, phase := range v.run.Phases {
+			if rate := v.run.Run.Phases[i].ReplayRatePerS; rate != nil {
+				stated, planned = *rate, *rate*phase.Duration.Seconds()
+			}
 		}
-		return issues, fmt.Sprintf("the offered rate is within 5%% of the stated %v/s", r.RatePerS)
+		offered := sent.rate()
+		if stated <= 0 || v.replay.RatePerS != stated {
+			issues.addf("the replay ran at a stated %v/s, and its run file states %v/s", v.replay.RatePerS, stated)
+		}
+		if relDiff(offered, stated) > 0.05 || relDiff(float64(sent.count), planned) > 0.05 {
+			issues.addf("the replay's rows show %d deliveries at %.3f/s, not within 5%% of the %.0f that the stated %v/s makes", sent.count, offered, planned, stated)
+		}
+		return issues, fmt.Sprintf("%d deliveries at %.3f/s, within 5%% of the stated %v/s", sent.count, offered, stated)
 	})
-	out = append(out, publicInputVerdict(v), signatureVerdict(v))
+	out = append(out, publicInputVerdict(v), signatureVerdict(v, sent))
 	return out, nil
+}
+
+type replayedDeliveries struct {
+	issues                 issueList
+	count                  int
+	first, last            time.Time
+	ms                     []float64
+	statuses               map[string]int
+	foreign, foreignDenied int
+}
+
+func readReplayedDeliveries(ctx context.Context, in *JudgeInput, phases []jvPhase) replayedDeliveries {
+	sent := replayedDeliveries{statuses: map[string]int{}}
+	for _, p := range phases {
+		sent.issues = append(sent.issues, visitTimingParts(ctx, in, p.RequestAnswers, func(kind string, _ time.Time, raw json.RawMessage) {
+			if kind != "webhook_delivery" {
+				return
+			}
+			var row struct {
+				workloadAnswer
+				HTTPStatus    *int `json:"status"`
+				ForeignSecret bool `json:"foreign_secret"`
+			}
+			if err := json.Unmarshal(raw, &row); err != nil {
+				sent.issues.addf("the row of a replayed delivery does not read: %v", err)
+				return
+			}
+			status := "transport_error"
+			if row.HTTPStatus != nil {
+				status = strconv.Itoa(*row.HTTPStatus)
+			}
+			sent.count++
+			sent.statuses[status]++
+			sent.ms = append(sent.ms, row.MS)
+			if sent.first.IsZero() || row.StartedAt.Before(sent.first) {
+				sent.first = row.StartedAt
+			}
+			if row.StartedAt.After(sent.last) {
+				sent.last = row.StartedAt
+			}
+			if row.ForeignSecret {
+				sent.foreign++
+				if status == "401" {
+					sent.foreignDenied++
+				}
+			}
+		})...)
+	}
+	return sent
+}
+
+func (d replayedDeliveries) rate() float64 {
+	if d.count < 2 || !d.last.After(d.first) {
+		return 0
+	}
+	return float64(d.count-1) / d.last.Sub(d.first).Seconds()
 }
 
 func publicInputVerdict(v *judgeView) ClauseVerdict {
@@ -3323,32 +4177,33 @@ func publicInputVerdict(v *judgeView) ClauseVerdict {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
 	c := v.replay.Corpus
-	sum, isFixtures := strings.CutPrefix(c.Name, "fixtures-")
-	switch {
-	case c.Source == "fixtures" && isFixtures && sha256Pattern.MatchString(sum):
-		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the fixture corpus " + c.Name + " holds only the repository's committed test bodies"}
-	case c.Source == "fixtures":
-		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: fmt.Sprintf("the fixture corpus is named %q, not fixtures-<sha256>", c.Name)}
+	if err := checkCommittedCorpus(c.ManifestSHA256); err != nil {
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: err.Error()}
 	}
-	return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("the %s corpus %s carries no proof that another build may read each delivery", c.Source, c.Name)}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the corpus " + c.Name + " is one that this public repository commits, by the SHA-256 of its manifest"}
 }
 
-func signatureVerdict(v *judgeView) ClauseVerdict {
+func signatureVerdict(v *judgeView, sent replayedDeliveries) ClauseVerdict {
 	const id = "replay.signature"
 	if why, absent := v.absent["replay"]; absent {
 		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
 	}
-	r := v.replay
-	fs := r.ForeignSecret
-	switch unauthorized := r.Answers.ByStatus["401"]; {
-	case unauthorized != fs.Refused:
-		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d deliveries were refused with 401, %d of them foreign-secret: the listener refused the run's own signature", unauthorized, fs.Refused)}
-	case fs.Sent == 0:
-		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no delivery was signed with a foreign secret"}
-	case fs.Refused == fs.Sent:
-		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: fmt.Sprintf("the intake refused each of %d foreign-secret deliveries with 401, and the run records the refusals", fs.Sent)}
+	owed := 0
+	if knob, planted := v.run.Run.Knobs["foreign_secret"]; planted {
+		owed, _ = knobCount(knob)
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("the intake accepted %d of %d foreign-secret deliveries", fs.Sent-fs.Refused, fs.Sent)}
+	fs := v.replay.ForeignSecret
+	switch denied := sent.statuses["401"]; {
+	case sent.foreign != owed || fs.Sent != sent.foreign || fs.Refused != sent.foreignDenied:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("the run file signs %d deliveries with a foreign secret, the rows show %d of them and %d refused, and the record counts %d and %d", owed, sent.foreign, sent.foreignDenied, fs.Sent, fs.Refused)}
+	case denied != sent.foreignDenied:
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: fmt.Sprintf("%d deliveries were refused with 401, %d of them foreign-secret: the listener refused the run's own signature", denied, sent.foreignDenied)}
+	case owed == 0:
+		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "no delivery was signed with a foreign secret"}
+	case sent.foreignDenied == sent.foreign:
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: fmt.Sprintf("the intake refused each of %d foreign-secret deliveries with 401, and the run records the refusals", sent.foreign)}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("the intake accepted %d of %d foreign-secret deliveries", sent.foreign-sent.foreignDenied, sent.foreign)}
 }
 
 var driveClauses = []struct {
@@ -3357,15 +4212,15 @@ var driveClauses = []struct {
 }{
 	{"drives.registration", "interest_registration", []string{"answers", "interest_record", "interest_keys_after_register", "interest_keys_after_heartbeat",
 		"claim_revisions", "second_listener", "interest_keys_after_deregister", "log"}},
-	{"drives.first-delivery", "held_first_delivery_mention", []string{"order", "held_delivery", "stored_mention", "log"}},
+	{"drives.first-delivery", "held_first_delivery_mention", []string{"programs", "order", "held_delivery", "stored_mention", "log"}},
 	{"drives.role-kill", "role_holder_kill", []string{"deliveries_to_next_holder", "log"}},
-	{"drives.handback", "takeover_stalled_handback", []string{"client_send_queue", "deliveries", "naks"}},
-	{"drives.refused-role", "role_lane_refused_revoked", []string{"self_health_probe", "log"}},
-	{"drives.revoked-role", "role_lane_refused_revoked", []string{"rebind", "log"}},
-	{"drives.failed-requests", "two_failed_requests", []string{"answers"}},
-	{"drives.resends", "resend_in_process", []string{"answers"}},
+	{"drives.handback", "takeover_stalled_handback", []string{"client_send_queue", "handed_back", "durable_created", "deliveries", "naks", "severed_lines"}},
+	{"drives.refused-role", "role_lane_refused_revoked", []string{"grant_changes", "lane_refused", "self_health_probe", "rebind", "log"}},
+	{"drives.revoked-role", "role_lane_refused_revoked", []string{"grant_changes", "lane_revoked", "self_health_probe", "rebind", "log"}},
+	{"drives.failed-requests", "two_failed_requests", []string{"requests"}},
+	{"drives.resends", "resend_in_process", []string{"answers", "in_process"}},
 	{"drives.replay-inflight", "webhook_replay_in_process", []string{"answers", "in_process_lines", "log"}},
-	{"drives.bad-envelope", "undecodable_role_envelope", []string{"session_copies", "kept_lane_copy", "log"}},
+	{"drives.bad-envelope", "undecodable_role_envelope", []string{"stored_frames", "session_copies", "kept_lane_copy", "log"}},
 	{"drives.unreadable-role", "unreadable_role_frame_kept", []string{"kept_lane_error_line", "log"}},
 }
 
@@ -3386,7 +4241,7 @@ func listLen(value any) int {
 }
 
 func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	var out verdictList
 	var outside issueList
 	for _, c := range driveClauses {
@@ -3402,23 +4257,31 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 			}
 			for i, d := range recs {
 				at := fmt.Sprintf("%s[%d]", c.drive, i)
+				d.Params = v.eventParams(deref(d.Phase), c.drive)
 				if d.Outcome != "made" {
 					issues.addf("%s reads %s (%s)", at, d.Outcome, cmp.Or(deref(d.Error), "no error"))
 				}
 				if d.Build == "" {
 					issues.addf("%s names no build", at)
 				}
+				for _, b := range v.run.Builds {
+					own := b.revision()
+					if b.Drive == c.drive && slices.Index(driveStarts[c.drive], b.Program) == 0 && d.Build != own {
+						issues.addf("%s names build %s, not %s, the one its run gives the drive", at, d.Build, own)
+					}
+				}
 				for _, name := range c.reads {
-					if _, ok := driveRead(d, name); !ok {
+					if value, ok := driveRead(d, name); !ok || value == nil {
 						issues.addf("%s holds no read %s", at, name)
 					}
 				}
-				if log, ok := driveRead(d, "log"); ok {
-					if m, _ := log.(map[string]any); m["shown"] != true {
-						issues.addf("%s's log does not show the pass read (missing %v, refused %v)", at, m["missing"], m["refused"])
-					}
+				if slices.Contains(c.reads, "log") {
+					issues = append(issues, driveLogIssues(at, c.drive, d)...)
 				}
 				issues = append(issues, driveSpecificIssues(c.id, at, d)...)
+				if c.drive == mentionDrive {
+					issues = append(issues, mentionProgramIssues(at, d, v.run.Builds)...)
+				}
 			}
 			return issues, fmt.Sprintf("%s was made with each read the catalogue names", c.drive)
 		}
@@ -3430,7 +4293,7 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 		}
 	}
 	out.from(v, "drives.event-exists", []string{"drives", "phases"}, func() ([]string, string) {
-		issues := outside
+		issues := issueList(slices.Concat(outside, v.profileRunIssues(), v.eventIssues()))
 		kinds := RegisteredEventMakers()
 		named := 0
 		for _, p := range v.phases {
@@ -3455,7 +4318,7 @@ func judgeDriveEvents(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error
 		if named == 0 {
 			issues.addf("the run's phases name no drive event")
 		}
-		return issues, fmt.Sprintf("each of the %d drive events the run names is in the catalogue and its record", named)
+		return issues, fmt.Sprintf("each event the run file schedules is in its phase's list and has its record, and each of the %d drives among them is in the catalogue", named)
 	})
 	return out, nil
 }
@@ -3471,31 +4334,13 @@ func driveSpecificIssues(id, at string, d jvDrive) []string {
 	case "drives.role-kill":
 		issues = append(issues, nextHolderIssues(at, d)...)
 	case "drives.handback":
-		if d.HandbackProxy != "stalling" {
-			issues.addf("%s ran behind the %q proxy, not the stalling one", at, d.HandbackProxy)
-		}
-		if d.BytesHeld == nil || !*d.BytesHeld {
-			issues.addf("%s's hand-back bytes left the client's own send queue", at)
-		}
+		issues = append(issues, handbackIssues(at, d)...)
 	case "drives.refused-role":
-		if listLen(read("self_health_probe")) < 2 {
-			issues.addf("%s's log holds fewer than two failed self-health probes", at)
-		}
+		issues = append(issues, laneChangeIssues(at, d, laneGrantRefused, laneRefusedRead, "NATS's refusal of a new subscription of the role lane", 2)...)
 	case "drives.revoked-role":
-		if listLen(read("rebind")) == 0 {
-			issues.addf("%s's log holds no rebind", at)
-		}
+		issues = append(issues, laneChangeIssues(at, d, laneGrantRevoked, laneRevokedRead, "the end of the live role lane's subscription", 1)...)
 	case "drives.failed-requests":
-		answers, _ := read("answers").([]any)
-		subjects := map[any]bool{}
-		for _, a := range answers {
-			if m, ok := a.(map[string]any); ok {
-				subjects[m["subject"]] = true
-			}
-		}
-		if len(answers) < 2 || len(subjects) < 2 {
-			issues.addf("%s holds %d answers on %d subjects, not two failed requests on different subjects", at, len(answers), len(subjects))
-		}
+		issues = append(issues, failedRequestIssues(at, d)...)
 	case "drives.resends":
 		issues = append(issues, resendIssues(at, d)...)
 	case "drives.replay-inflight":
@@ -3504,16 +4349,9 @@ func driveSpecificIssues(id, at string, d jvDrive) []string {
 		}
 		issues = append(issues, webhookReplayIssues(at, d)...)
 	case "drives.bad-envelope":
-		if n := listLen(read("session_copies")); n > 0 {
-			issues.addf("%s's session that does not hold the role received %d copies of the frame", at, n)
-		}
-		if n := listLen(read("kept_lane_copy")); n != 1 {
-			issues.addf("%s's holder received %d copies of the frame from the kept lane, not one", at, n)
-		}
+		issues = append(issues, roleFrameIssues(at, d)...)
 	case "drives.unreadable-role":
-		if listLen(read("kept_lane_error_line")) == 0 {
-			issues.addf("%s's log holds no kept-lane ERROR line", at)
-		}
+		issues = append(issues, keptErrorLineIssues(at, d)...)
 	}
 	return issues
 }
@@ -3529,6 +4367,57 @@ func driveReadAs[T any](d jvDrive, name string) (T, error) {
 		return read, fmt.Errorf("read %s: %w", name, err)
 	}
 	return read, nil
+}
+
+func driveLogIssues(at, drive string, d jvDrive) []string {
+	var issues issueList
+	recorded, err := driveReadAs[DriveLogMatch](d, "log")
+	if err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	var lines []DriveLogLine
+	for _, read := range slices.Sorted(maps.Keys(recorded.Lines)) {
+		lines = append(lines, recorded.Lines[read]...)
+	}
+	for _, refused := range recorded.Refused {
+		lines = append(lines, refused.Line)
+	}
+	slices.SortStableFunc(lines, func(a, b DriveLogLine) int { return cmp.Or(strings.Compare(a.Log, b.Log), a.Line-b.Line) })
+	lines = slices.CompactFunc(lines, func(a, b DriveLogLine) bool { return a.Log == b.Log && a.Line == b.Line })
+	match, err := judgeDriveLog(drive, lines)
+	if err != nil {
+		issues.addf("%s's log is unread: %v", at, err)
+		return issues
+	}
+	for _, missing := range match.Missing {
+		issues.addf("%s's log does not show the pass read: %s", at, missing)
+	}
+	for _, refused := range match.Refused {
+		issues.addf("%s's log holds a line it must not: %s", at, refused.Why)
+	}
+	return issues
+}
+
+func keptErrorLineIssues(at string, d jvDrive) []string {
+	var issues issueList
+	lines, err := driveReadAs[[]DriveLogLine](d, "kept_lane_error_line")
+	if err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	match, err := judgeDriveLog("unreadable_role_frame_kept", lines)
+	if err != nil {
+		issues.addf("%s's kept-lane line is unread: %v", at, err)
+		return issues
+	}
+	for _, missing := range match.Missing {
+		issues.addf("%s's kept_lane_error_line: %s", at, missing)
+	}
+	for _, refused := range match.Refused {
+		issues.addf("%s's kept_lane_error_line holds a line it must not: %s", at, refused.Why)
+	}
+	return issues
 }
 
 func registrationIssues(at string, d jvDrive) []string {
@@ -3607,8 +4496,9 @@ func registrationIssues(at string, d jvDrive) []string {
 func heldMentionIssues(at string, d jvDrive) []string {
 	var issues issueList
 	order, orderErr := driveReadAs[[]HeldMentionMoment](d, "order")
+	held, heldErr := driveReadAs[[]DriveMessage](d, "held_delivery")
 	copies, copiesErr := driveReadAs[[]DriveMessage](d, "stored_mention")
-	if err := errors.Join(orderErr, copiesErr); err != nil {
+	if err := errors.Join(orderErr, heldErr, copiesErr); err != nil {
 		issues.addf("%s holds a read of another form: %v", at, err)
 		return issues
 	}
@@ -3631,6 +4521,9 @@ func heldMentionIssues(at string, d jvDrive) []string {
 	if stored, released := moments[heldMentionStored], moments[heldDeliveryReleased]; !stored.IsZero() && !released.IsZero() && released.Sub(stored) < time.Minute {
 		issues.addf("%s held the event for %s after it stored the mention, less than a minute", at, released.Sub(stored))
 	}
+	if len(held) != 1 {
+		issues.addf("%s's session received %d copies of the held event, not one", at, len(held))
+	}
 	if len(copies) != 1 {
 		issues.addf("%s's session received %d copies of the mention, not one", at, len(copies))
 	}
@@ -3648,17 +4541,188 @@ func nextHolderIssues(at string, d jvDrive) []string {
 		issues.addf("%s's killed holder was owed no role message", at)
 	}
 	for _, id := range reads.Owed {
-		if !slices.ContainsFunc(reads.Received, func(m DriveMessage) bool { return m.EventID == id }) {
-			issues.addf("%s's next holder received no copy of owed message %s", at, id)
+		if reads.NextHolder == "" || !slices.ContainsFunc(reads.Received, func(m DriveMessage) bool {
+			return m.EventID == id && m.Receiver == reads.NextHolder
+		}) {
+			issues.addf("%s's next holder %q received no copy of owed message %s", at, reads.NextHolder, id)
 		}
+	}
+	for _, copy := range reads.Received {
+		if copy.Receiver != reads.NextHolder {
+			issues.addf("%s's owed message %s went to %s, which is not the next holder", at, copy.EventID, copy.Receiver)
+		}
+	}
+	return issues
+}
+
+func laneChangeIssues(at string, d jvDrive, change, effect, what string, probes int) []string {
+	var issues issueList
+	changes, changesErr := driveReadAs[[]RoleLaneChange](d, "grant_changes")
+	effects, effectsErr := driveReadAs[[]DriveLogLine](d, effect)
+	failed, failedErr := driveReadAs[[]DriveLogLine](d, laneProbeRead)
+	rebound, reboundErr := driveReadAs[[]DriveLogLine](d, laneRebindRead)
+	if err := errors.Join(changesErr, effectsErr, failedErr, reboundErr); err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	i := slices.IndexFunc(changes, func(c RoleLaneChange) bool { return c.Change == change })
+	if i < 0 || i+1 == len(changes) || changes[i+1].Change != laneGrantRestored {
+		issues.addf("%s records no %s of the lane's grant and its restore: %v", at, change, changes)
+		return issues
+	}
+	taken, restored := changes[i].At, changes[i+1].At
+	var next time.Time
+	if i+2 < len(changes) {
+		next = changes[i+2].At
+	}
+	before, back := 0, 0
+	for _, l := range rebound {
+		when, err := l.at()
+		switch {
+		case err != nil || roleLaneRead(l) != laneRebindRead:
+		case when.Before(taken):
+			before = max(before, l.Line)
+		case !when.Before(restored) && (next.IsZero() || when.Before(next)) && back == 0:
+			back = l.Line
+		}
+	}
+	if back == 0 {
+		issues.addf("%s's log holds no rebind of the lane once its grant was restored at %s", at, restored.Format(time.RFC3339Nano))
+		return issues
+	}
+	during := func(lines []DriveLogLine, read string) (n int) {
+		for _, l := range lines {
+			if roleLaneRead(l) == read && l.Line > before && l.Line < back {
+				n++
+			}
+		}
+		return n
+	}
+	if during(effects, effect) == 0 {
+		issues.addf("%s's log holds no line of %s between the %s at %s and the lane's return", at, what, change, taken.Format(time.RFC3339Nano))
+	}
+	if n := during(failed, laneProbeRead); n < probes {
+		issues.addf("%s's log holds %d failed self-health probes of the lane after the %s, not %d or more", at, n, change, probes)
+	}
+	return issues
+}
+
+func roleFrameIssues(at string, d jvDrive) []string {
+	var issues issueList
+	stored, storedErr := driveReadAs[RoleFrameStores](d, "stored_frames")
+	session, sessionErr := driveReadAs[[]DriveMessage](d, "session_copies")
+	holder, holderErr := driveReadAs[[]DriveMessage](d, "kept_lane_copy")
+	if err := errors.Join(storedErr, sessionErr, holderErr); err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	places := func(copies []DriveMessage) string {
+		var places []string
+		for _, copy := range copies {
+			places = append(places, fmt.Sprintf("%s from %s at %d", copy.Receiver, copy.Path, copy.StreamSeq))
+		}
+		return strings.Join(places, ", ")
+	}
+	if len(stored.Kept) != 1 || stored.Original == 0 || stored.Kept[0] <= stored.Original {
+		issues.addf("%s stored the frame at %d and its kept-lane copies at %v, not one copy after the frame", at, stored.Original, stored.Kept)
+	}
+	if len(session) > 0 {
+		issues.addf("%s's sessions that do not hold the role received %d copies of the frame: %s", at, len(session), places(session))
+	}
+	if len(holder) != 1 {
+		issues.addf("%s's holder received %d copies of the frame, not one: %s", at, len(holder), places(holder))
+	}
+	for _, copy := range holder {
+		if !slices.Contains(stored.Kept, copy.StreamSeq) && !(slices.Contains(stored.Forwarded, copy.StreamSeq) && len(stored.Kept) > 0 && copy.StreamSeq > stored.Kept[0]) {
+			issues.addf("%s's holder received the copy at %d, which came from no copy on the kept lane", at, copy.StreamSeq)
+		}
+	}
+	return issues
+}
+
+func handbackIssues(at string, d jvDrive) []string {
+	var issues issueList
+	if d.HandbackProxy != "stalling" {
+		issues.addf("%s ran behind the %q proxy, not the stalling one", at, d.HandbackProxy)
+	}
+	if d.BytesHeld == nil || !*d.BytesHeld {
+		issues.addf("%s's hand-back bytes left the client's own send queue", at)
+	}
+	sockets, socketsErr := driveReadAs[[]HandbackSocket](d, "client_send_queue")
+	handedBack, handedBackErr := driveReadAs[[]string](d, "handed_back")
+	created, createdErr := driveReadAs[[]HandbackConsumer](d, "durable_created")
+	deliveries, deliveriesErr := driveReadAs[[]DriveMessage](d, "deliveries")
+	naks, naksErr := driveReadAs[[]DriveMessage](d, "naks")
+	severed, severedErr := driveReadAs[[]DriveLogLine](d, "severed_lines")
+	if err := errors.Join(socketsErr, handedBackErr, createdErr, deliveriesErr, naksErr, severedErr); err != nil {
+		issues.addf("%s holds a read of another form: %v", at, err)
+		return issues
+	}
+	if !slices.ContainsFunc(sockets, func(s HandbackSocket) bool { return s.Moment == handbackHandedBack && s.TxQueue > 0 }) {
+		issues.addf("%s read no byte in the client's own send queue before the hold was lost", at)
+	}
+	if !slices.ContainsFunc(sockets, func(s HandbackSocket) bool { return s.Moment == handbackTakenOver }) {
+		issues.addf("%s holds no read of the client's socket after the hold was lost", at)
+	}
+	if len(severed) == 0 {
+		issues.addf("%s's holder logged no WARN that it severed the connection that carried its hand-back", at)
+	}
+	if len(handedBack) == 0 {
+		issues.addf("%s's holder handed back no message", at)
+	}
+	standby := slices.IndexFunc(created, func(c HandbackConsumer) bool { return c.Receiver == "standby" })
+	if standby < 0 {
+		issues.addf("%s's standby did not create the durable again", at)
+		return issues
+	}
+	late := 0
+	for _, nak := range naks {
+		if !nak.At.Before(created[standby].CreatedAt) {
+			late++
+		}
+	}
+	if late > 0 {
+		issues.addf("%s: %d naks reached the durable after the standby created it again", at, late)
+	}
+	first, again := map[string]uint64{}, map[string]uint64{}
+	for _, delivery := range deliveries {
+		counts := first
+		if delivery.Consumer == created[standby].Consumer {
+			counts = again
+		}
+		counts[delivery.EventID] = max(counts[delivery.EventID]+1, delivery.Count)
+	}
+	var unheld, missed, repeated []string
+	for _, id := range handedBack {
+		if first[id] == 0 {
+			unheld = append(unheld, id)
+		}
+		if again[id] == 0 {
+			missed = append(missed, id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(again)) {
+		if again[id] > 1 {
+			repeated = append(repeated, id)
+		}
+	}
+	if len(unheld) > 0 {
+		issues.addf("%s's holder was not delivered %d of the %d messages it is said to have handed back, %s among them", at, len(unheld), len(handedBack), unheld[0])
+	}
+	if len(missed) > 0 {
+		issues.addf("%s's standby was not delivered %d of the %d messages the holder handed back, %s among them", at, len(missed), len(handedBack), missed[0])
+	}
+	if len(repeated) > 0 {
+		issues.addf("%s's standby was delivered %d of its messages more than once, %s %d times", at, len(repeated), repeated[0], again[repeated[0]])
 	}
 	return issues
 }
 
 func resendIssues(at string, d jvDrive) []string {
 	var issues issueList
-	answers, err := driveReadAs[[]DriveAnswer](d, "answers")
-	if err != nil {
+	answers, answersErr := driveReadAs[[]DriveAnswer](d, "answers")
+	carried, carriedErr := driveReadAs[[]InProcessPublish](d, "in_process")
+	if err := errors.Join(answersErr, carriedErr); err != nil {
 		issues.addf("%s holds a read of another form: %v", at, err)
 		return issues
 	}
@@ -3675,6 +4739,13 @@ func resendIssues(at string, d jvDrive) []string {
 		}
 		if !resend.SentAt.Before(first.At) {
 			issues.addf("%s resent its %s at %s, once the first was answered", at, request, resend.SentAt.Format(time.RFC3339Nano))
+		}
+		i := slices.IndexFunc(carried, func(p InProcessPublish) bool { return p.Request == request })
+		switch {
+		case i < 0 || carried[i].SeenAt.IsZero() || carried[i].MessageID == "" || resend.SentAt.Before(carried[i].SeenAt):
+			issues.addf("%s does not show its first %s at NATS before the resend at %s", at, request, resend.SentAt.Format(time.RFC3339Nano))
+		case carried[i].RefusedAt.IsZero() || carried[i].RefusedAt.Before(resend.SentAt):
+			issues.addf("%s does not show that the stream refused the resend of its %s: nothing says that the first was in process", at, request)
 		}
 		switch {
 		case resend.accepted() && resend.Stored && (!resend.Duplicate || first.Status != http.StatusOK || first.EventID == resend.EventID):
@@ -3694,8 +4765,19 @@ func webhookReplayIssues(at string, d jvDrive) []string {
 		issues.addf("%s holds a read of another form: %v", at, err)
 		return issues
 	}
-	if !slices.ContainsFunc(answers, func(a DriveAnswer) bool { return a.Request == "webhook_replay" && a.Status != 0 }) {
-		issues.addf("%s holds no answer to its replay", at)
+	answered := func(request string) (DriveAnswer, bool) {
+		i := slices.IndexFunc(answers, func(a DriveAnswer) bool { return a.Request == request && a.Status != 0 })
+		if i < 0 {
+			issues.addf("%s holds no answer to its %s", at, request)
+			return DriveAnswer{}, false
+		}
+		return answers[i], true
+	}
+	original, delivered := answered("webhook_delivery")
+	replay, replayed := answered("webhook_replay")
+	if delivered && replayed && (replay.SentAt.Before(original.SentAt) || !replay.SentAt.Before(original.At)) {
+		issues.addf("%s sent its replay at %s, not while its original was in process, from %s to %s", at,
+			replay.SentAt.Format(time.RFC3339Nano), original.SentAt.Format(time.RFC3339Nano), original.At.Format(time.RFC3339Nano))
 	}
 	if !slices.ContainsFunc(answers, func(a DriveAnswer) bool { return a.Request == "delivery_exception" && a.Stored }) {
 		issues.addf("%s's delivery exception was not stored", at)
@@ -3812,8 +4894,13 @@ func doubledAxis(p jvPhase) (string, float64, bool) {
 	return axis, mult, n == 1
 }
 
+//go:embed testdata/traffic-one-axis-25.json
+var oneAxisTraffic []byte
+
+const trafficAxisAbove = "registrations_per_s"
+
 func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
-	v := readJudgeView(in.Record)
+	v := readJudgeView(in)
 	var out verdictList
 	ids := []string{"profiles.axes", "profiles.burst", "profiles.question-map", "profiles.compare", "profiles.ten-times",
 		"profiles.recipient-distribution", "profiles.topic-distribution", "profiles.stress-fanout", "profiles.stress-topics", "profiles.independent-offer"}
@@ -3828,9 +4915,9 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		return out, nil
 	}
 	var versions []string
-	for _, p := range v.phases {
-		if !slices.Contains(versions, p.Profile.Version) {
-			versions = append(versions, p.Profile.Version)
+	for _, p := range v.run.Run.Phases {
+		if !slices.Contains(versions, p.Profile) {
+			versions = append(versions, p.Profile)
 		}
 	}
 	resolve := func(version, scale string, axes map[string]float64) (map[string]map[string]float64, ResolvedProfile, error) {
@@ -3840,11 +4927,6 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		}
 		return profileComponents(r.Axes), r, nil
 	}
-	if len(versions) == 0 {
-		out.putAll(ClauseIncomplete, "the record holds no phase", ids...)
-		return out, nil
-	}
-
 	offered := make([]phaseOffered, len(v.phases))
 	for i, p := range v.phases {
 		offered[i] = offeredOf(p)
@@ -3868,6 +4950,10 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	}
 	out.rule("profiles.axes", axes, fmt.Sprintf("every version of the committed profiles file loads with every axis, and the run measures each of %d axes in a phase that multiplies it alone", len(profileAxisNames)))
 
+	var traffic TrafficReading
+	if err := json.Unmarshal(oneAxisTraffic, &traffic); err != nil {
+		return nil, fmt.Errorf("the committed traffic reading: %w", err)
+	}
 	var burst, question, compare, ten, recipients, topics, fanout, topicStress issueList
 	for _, version := range versions {
 		base, baseProfile, err := resolve(version, "1", nil)
@@ -3883,21 +4969,18 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		if base["question_map_per_s"][""] <= 0 {
 			question.addf("version %s has no question-map rate", version)
 		}
-		for _, axis := range profileAxisNames {
-			scaled, _, err := resolve(version, "1", map[string]float64{axis: 1.25})
-			if err != nil {
-				compare.addf("version %s with %s 25%% above does not resolve: %v", version, axis, err)
-				continue
+		comparisons, err := CompareProfileWithTraffic(pf, version, traffic)
+		if err != nil {
+			compare.addf("version %s does not compare with the traffic reading: %v", version, err)
+		}
+		var named []string
+		for _, c := range comparisons {
+			if c.ExceedsTwentyPercent {
+				named = append(named, c.Axis)
 			}
-			var named []string
-			for _, other := range profileAxisNames {
-				if len(axisDiffers(scaled, base, other, 1, 0.20)) > 0 {
-					named = append(named, other)
-				}
-			}
-			if !slices.Equal(named, []string{axis}) {
-				compare.addf("version %s with %s 25%% above: the 20%% rule names %v, not that axis alone", version, axis, named)
-			}
+		}
+		if !slices.Equal(named, []string{trafficAxisAbove}) {
+			compare.addf("the traffic reading holds %s 25%% above version %s, and the comparison names %v, not that axis alone", trafficAxisAbove, version, named)
 		}
 		tenTimes, tenProfile, err := resolve(version, "10", nil)
 		if err != nil {
@@ -3970,14 +5053,14 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	all := strings.Join(versions, ", ")
 	out.rule("profiles.burst", burst, "each version holds its burst, and each phase offers it")
 	out.rule("profiles.question-map", question, "each version holds its question-map rate, and each phase offers it")
-	out.rule("profiles.compare", compare, "for each axis of "+all+" 25% above, the 20% rule names that axis alone")
+	out.rule("profiles.compare", compare, "the comparison of "+all+" with a traffic reading whose "+trafficAxisAbove+" is 25% above names that axis alone")
 	out.rule("profiles.ten-times", ten, "the ten-times profile of "+all+" is ten times each axis that grows with use")
 	out.rule("profiles.recipient-distribution", recipients, "the ten-times profile keeps the recipient distributions")
 	out.rule("profiles.topic-distribution", topics, "the ten-times profile keeps the topic distribution")
 	out.rule("profiles.stress-fanout", fanout, "the fanout stress profile scales session and service-durable recipients alone and keeps the role distribution")
 	out.rule("profiles.stress-topics", topicStress, "the topics stress profile changes the topic axis alone")
 
-	var independent issueList
+	independent := issueList(v.profileRunIssues())
 	for i, p := range v.phases {
 		axis, mult, one := doubledAxis(p)
 		if !one {

@@ -438,9 +438,10 @@ func (e *Evaluator) HarnessRules() *HarnessRules {
 	return &HarnessRules{Source: rulesSourcePath, Rendered: e.rulesPath, RenderedSHA256: sha256Hex(e.rendered)}
 }
 
-// Start reads the /metrics of each started target once and reports each rule it evaluates that
-// reads a series none of those answers serves as not_served, a target that answers 404 serving
-// none; then it starts Prometheus as a child of the attempt and waits for its /-/ready.
+// Start reads the /metrics of each started target once and reports as not_served each rule it
+// evaluates that reads a series of which no target of the program that owns it answers a sample, a
+// target that answers 404 serving none; then it starts Prometheus as a child of the attempt and
+// waits for its /-/ready.
 func (e *Evaluator) Start(ctx context.Context) error {
 	switch {
 	case e.child != nil:
@@ -485,7 +486,11 @@ func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
 			}
-			maps.Copy(served, names)
+			for name := range names {
+				if seriesProgram(name) == t.Program {
+					served[name] = true
+				}
+			}
 			read.SHA256, read.Bytes, read.Body = sha256Hex(body), len(body), body
 		}
 		reads = append(reads, read)
@@ -793,16 +798,7 @@ func servedSeriesOf(body []byte) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	served := make(map[string]bool, len(exp.types)+len(exp.samples))
-	for name, typ := range exp.types {
-		served[name] = true
-		switch typ {
-		case "histogram":
-			served[name+"_bucket"], served[name+"_count"], served[name+"_sum"] = true, true, true
-		case "summary":
-			served[name+"_count"], served[name+"_sum"] = true, true
-		}
-	}
+	served := make(map[string]bool, len(exp.samples))
 	for _, s := range exp.samples {
 		served[s.name] = true
 	}

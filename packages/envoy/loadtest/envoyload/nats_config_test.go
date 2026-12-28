@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -50,79 +49,6 @@ func asJSON(t *testing.T, v any) string {
 		t.Fatalf("encoding %v: %v", v, err)
 	}
 	return string(b)
-}
-
-func TestEveryAccountOfTheRenderHasAnAuditSubscription(t *testing.T) {
-	t.Parallel()
-	withNOJS, err := RenderServerConfig(natsConfTemplate, testServerOptions(0, true))
-	if err != nil {
-		t.Fatalf("RenderServerConfig with IncludeNOJS: %v", err)
-	}
-	for _, tc := range []struct {
-		name     string
-		conf     string
-		accounts []string
-	}{
-		{"the chart's render", natsConfTemplate, []string{"AUDIT", "ENVOY", "SYS"}},
-		{"server nats-0's config with NOJS", withNOJS, []string{"AUDIT", "ENVOY", "NOJS", "SYS"}},
-	} {
-		accounts, system, err := ParseRenderedAccounts(tc.conf)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if system != "SYS" {
-			t.Errorf("%s: system_account is %q, not SYS", tc.name, system)
-		}
-		names := make([]string, 0, len(accounts))
-		for _, account := range accounts {
-			names = append(names, account.Name)
-		}
-		if !slices.Equal(names, tc.accounts) {
-			t.Fatalf("%s: the accounts are %v, not %v", tc.name, names, tc.accounts)
-		}
-		others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == "AUDIT" })
-		for _, account := range accounts {
-			if account.JetStream != (account.Name == "ENVOY") {
-				t.Errorf("%s: account %s has JetStream %t; only ENVOY has it", tc.name, account.Name, account.JetStream)
-			}
-			if account.SystemAccount != (account.Name == "SYS") {
-				t.Errorf("%s: account %s is the system account %t; only SYS is", tc.name, account.Name, account.SystemAccount)
-			}
-			if account.Name == "AUDIT" {
-				if account.ExportsAuditToAudit {
-					t.Errorf("%s: AUDIT exports %s to itself", tc.name, advisorySubject)
-				}
-				if !slices.Equal(account.ImportsAuditFrom, others) {
-					t.Errorf("%s: AUDIT imports %s, each under its account's name, from %v, not from every other account %v",
-						tc.name, advisorySubject, account.ImportsAuditFrom, others)
-				}
-				continue
-			}
-			if !account.ExportsAuditToAudit {
-				t.Errorf("%s: account %s does not export %s to AUDIT", tc.name, account.Name, advisorySubject)
-			}
-			if len(account.ImportsAuditFrom) > 0 {
-				t.Errorf("%s: account %s, not AUDIT, imports %s from %v", tc.name, account.Name, advisorySubject, account.ImportsAuditFrom)
-			}
-		}
-	}
-
-	accounts, _, err := ParseRenderedAccounts(`accounts: {
-  A: {exports: [{stream: "$JS.EVENT.ADVISORY.API", accounts: [B]}]}
-  B: {}
-}`)
-	if err != nil {
-		t.Fatalf("an export to B: %v", err)
-	}
-	if accounts[0].Name != "A" || accounts[0].ExportsAuditToAudit {
-		t.Errorf("an export of %s to B alone reads as %+v, which exports it to AUDIT", advisorySubject, accounts[0])
-	}
-	if _, _, err := ParseRenderedAccounts(`accounts: {
-  A: {exports: [{stream: "$JS.EVENT.ADVISORY.API", accounts: [AUDIT]}]}
-  AUDIT: {imports: [{stream: {account: A, subject: "$JS.EVENT.ADVISORY.API"}, prefix: B}]}
-}`); err == nil {
-		t.Errorf("ParseRenderedAccounts accepted AUDIT's import of A's %s under prefix B", advisorySubject)
-	}
 }
 
 func wantServerConfig(t *testing.T, opts ServerConfigOptions) map[string]any {

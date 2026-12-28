@@ -6,9 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -205,37 +207,55 @@ func LoadAndVerifyCorpus(dir string) (CorpusManifest, map[string][]byte, error) 
 	return manifest, snapshot.files, nil
 }
 
-func corpusManifestFiles(raw []byte) ([]string, error) {
-	var names []string
+type corpusFile struct {
+	path     string
+	maxBytes uint64
+}
+
+func corpusManifestFiles(raw []byte) ([]corpusFile, error) {
+	var files []corpusFile
+	add := func(path string, size *int64) {
+		file := corpusFile{path: path, maxBytes: maxCorpusBodyBytes}
+		if size != nil {
+			file.maxBytes = uint64(max(*size, 0))
+		}
+		files = append(files, file)
+	}
 	if isGeneratorManifest(raw) {
 		m, err := parseGeneratorManifest(raw)
 		if err != nil {
 			return nil, err
 		}
 		for _, file := range m.Files {
-			names = append(names, file.Path)
+			add(file.Path, &file.Bytes)
 		}
 	} else {
-		var m CorpusManifest
+		var m struct {
+			Files []struct {
+				Path  string `json:"path"`
+				Bytes *int64 `json:"bytes"`
+			} `json:"files"`
+			Deliveries []struct {
+				BodyFile  string `json:"body_file"`
+				BodyBytes *int64 `json:"body_bytes"`
+			} `json:"deliveries"`
+		}
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return nil, fmt.Errorf("corpus manifest.json: %w", err)
 		}
 		for _, file := range m.Files {
-			names = append(names, file.Path)
+			add(file.Path, file.Bytes)
 		}
 		for _, delivery := range m.Deliveries {
-			names = append(names, delivery.BodyFile)
+			add(delivery.BodyFile, delivery.BodyBytes)
 		}
 	}
 	seen := map[string]bool{"manifest.json": true}
-	unique := names[:0]
-	for _, name := range names {
-		if !seen[name] {
-			seen[name] = true
-			unique = append(unique, name)
-		}
-	}
-	return unique, nil
+	return slices.DeleteFunc(files, func(file corpusFile) bool {
+		again := seen[file.path]
+		seen[file.path] = true
+		return again
+	}), nil
 }
 
 func checkCorpusPath(name string) error {
@@ -282,6 +302,26 @@ func (s *corpusSnapshot) verify(name, hash string, size *int64) error {
 	s.files[name] = body
 	return nil
 }
+
+var committedCorpora = map[string]string{
+	"fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398":       "ca79fdc2b98012cf580f2a4c253e1b89da6aae4c5fd611a22a1c7a340d997ed8",
+	"webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6": "e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6",
+}
+
+func checkCommittedCorpus(manifestSHA256 string) error {
+	for _, committed := range committedCorpora {
+		if manifestSHA256 == committed {
+			return nil
+		}
+	}
+	return fmt.Errorf("corpus: manifest.json has SHA-256 %s, which is the manifest of no corpus this repository commits (%s): another corpus can hold a delivery that another build may not read",
+		manifestSHA256, strings.Join(slices.Sorted(maps.Keys(committedCorpora)), ", "))
+}
+
+const (
+	maxCorpusManifestBytes = 16 << 20
+	maxCorpusBodyBytes     = 25 << 20
+)
 
 const corpusUsage = `usage: loadgen envoy-corpus -out <dir> [-name <name>] [-github-dir <dir>] [-slack-dir <dir>]
        loadgen envoy-corpus reduce -in <generator corpus> -out <new dir> -max-body-bytes <n>

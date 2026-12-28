@@ -55,6 +55,31 @@
       "kind": "identity",
       "placeholder": "identity-8",
       "replacements": 1
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-9",
+      "replacements": 6
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-10",
+      "replacements": 15
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-11",
+      "replacements": 6
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-12",
+      "replacements": 3
+    },
+    {
+      "kind": "identity",
+      "placeholder": "identity-13",
+      "replacements": 9
     }
   ],
   "credentials_removed": 3,
@@ -187,9 +212,9 @@
     },
     {
       "path": "drive-logs/role_lane_refused_revoked.txt",
-      "mode": "jsonl",
-      "bytes": 1204,
-      "sha256": "743e4a90a6e6e884fcafd3e7abba154c1d562ef294823a040b28931a070fa53d"
+      "mode": "text",
+      "bytes": 8661,
+      "sha256": "5cae20e191715c3b3792e36b74a3e8a401e9656bde0a9c9f1059a19b05c4954e"
     },
     {
       "path": "drive-logs/undecodable_role_envelope.txt",
@@ -260,45 +285,60 @@
     {
       "path": "manager/active.json",
       "mode": "json",
-      "bytes": 24428,
-      "sha256": "96fc5d0a08cc7872c4b1c09ed3b63f688169093599ccf07e74587c928382a84f",
+      "bytes": 24268,
+      "sha256": "4e5dbd1099fa8967e26f06e4e5b60983e9cebcb6839f7fa2efabe1b2ed2a2fae",
       "replacements": {
         "bucket-1": 1,
         "domain-1": 13,
         "host-1.example": 5,
         "identity-1": 5,
+        "identity-10": 5,
+        "identity-11": 2,
+        "identity-12": 1,
+        "identity-13": 3,
         "identity-6": 3,
-        "identity-7": 2
+        "identity-7": 2,
+        "identity-9": 2
       },
       "credentials_removed": 1
     },
     {
       "path": "manager/complete.json",
       "mode": "json",
-      "bytes": 25165,
-      "sha256": "343d1171f39293bbd1d8e335af89747e909d3aa410ce6b2adab78ebd8707871f",
+      "bytes": 25005,
+      "sha256": "2c3b3be24c95430ae6b4479504d68b9e04307a3066219c4ab08b0d44e9a40471",
       "replacements": {
         "bucket-1": 1,
         "domain-1": 13,
         "host-1.example": 5,
         "identity-1": 5,
+        "identity-10": 5,
+        "identity-11": 2,
+        "identity-12": 1,
+        "identity-13": 3,
         "identity-6": 3,
-        "identity-7": 2
+        "identity-7": 2,
+        "identity-9": 2
       },
       "credentials_removed": 1
     },
     {
       "path": "manager/failed.json",
       "mode": "json",
-      "bytes": 25160,
-      "sha256": "94095aa0bd94b24f530d94671f014f4e412b1447c10e3d1965ae24a09cdd82dc",
+      "bytes": 25000,
+      "sha256": "f8e21b7088397fe75aad5d83622728ebcc8f9f04dfe6691d398817f4220a028e",
       "replacements": {
         "bucket-1": 1,
         "domain-1": 13,
         "host-1.example": 5,
         "identity-1": 5,
+        "identity-10": 5,
+        "identity-11": 2,
+        "identity-12": 1,
+        "identity-13": 3,
         "identity-6": 3,
-        "identity-7": 2
+        "identity-7": 2,
+        "identity-9": 2
       },
       "credentials_removed": 1
     },
@@ -458,20 +498,20 @@
     {
       "path": "run-9c715778-20261227/events-0.jsonl.gz",
       "mode": "exact",
-      "bytes": 300,
-      "sha256": "abba632ad0c5e653bc04c44f8d5a66b6e32f8737ab5d49adaaca3261e5d63105"
+      "bytes": 288,
+      "sha256": "6c38dcddaeb21e8bbf8b830f718fa770cab245405bb234154e673d0159e015a5"
     },
     {
       "path": "run-9c715778-20261227/results.json.gz",
       "mode": "exact",
-      "bytes": 808725,
-      "sha256": "814970a8706747423b54c1dd937ff3097b8939b3f7b8c55719ca1f0236b3ce62"
+      "bytes": 921949,
+      "sha256": "f027953c3d19daa2b5d692447d02d653c2f0ec8df8cffc235d9de80dbc33b3c1"
     },
     {
       "path": "run-9c715778-20261227/started.json",
       "mode": "json",
-      "bytes": 2907,
-      "sha256": "690f6b5cee800864648ef9e444fd1ad3ef89efcc0fb8c4dce22b8ff256b34c41"
+      "bytes": 2841,
+      "sha256": "346be8c55ebcdbf531482ad84a7972514319705b4b98484176ad96db5e204c7f"
     },
     {
       "path": "storage/get.json",

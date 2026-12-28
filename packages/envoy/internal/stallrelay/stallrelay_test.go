@@ -70,6 +70,10 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 			if accepted := relay.Accepted(); accepted != 1 {
 				t.Fatalf("the relay accepted %d connections, want the client's one", accepted)
 			}
+			connections := relay.Connections()
+			if len(connections) != 1 || connections[0].Client.String() != client.LocalAddr().String() || connections[0].Upstream.String() != server.conn.RemoteAddr().String() {
+				t.Fatalf("the relay lists the connections %v, want the client's, from %s to it and from %s to the server", connections, client.LocalAddr(), server.conn.RemoteAddr())
+			}
 
 			link.stall(relay)
 			payload := bytes.Repeat([]byte("0123456789abcdef"), (64<<10)/16)
@@ -90,6 +94,13 @@ func TestTheStallRelayKeepsTheClientsBytesInItsOwnSendQueue(t *testing.T) {
 			if len(read) >= len(pub) || !bytes.Equal(read, pub[:len(read)]) {
 				t.Fatalf("the relay read or holds %d bytes of the stalled client's %d-byte PUB (a start of it: %t), want only a start of it, the rest in the client's own send queue",
 					len(read), len(pub), bytes.Equal(read, pub[:min(len(read), len(pub))]))
+			}
+			own, err := relay.ReadFromClient(client.LocalAddr().String())
+			if err != nil || !bytes.HasPrefix(own, read) {
+				t.Fatalf("the relay read or holds %d bytes of the client at its own address (%v), want the %d of the one client there is", len(own), err, len(read))
+			}
+			if other, err := relay.ReadFromClient(server.addr); err != nil || len(other) != 0 {
+				t.Fatalf("the relay read or holds %d bytes of a client it relays nothing for (%v), want none", len(other), err)
 			}
 			if got := server.bytes(); !bytes.Equal(got, []byte(first)) {
 				t.Fatalf("the server read %d bytes past the client's first operations while the relay stalled, want none of the PUB", len(got)-len(first))

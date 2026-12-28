@@ -3,8 +3,7 @@
 # Off for the whole file: NATS subjects begin with $ and are single-quoted on purpose (SC2016),
 # and wait_for, the traps and the checks call functions by name (SC2317).
 #
-# loadtest/envoyload/spike.sh: the spike Job of the Envoy delivery harness (README.md, "The spike
-# Job"). The Job runs a three-server NATS cluster of its own in one pod and captures, from the real
+# The Job runs a three-server NATS cluster of its own in one pod and captures, from the real
 # servers, the shapes the harness's readers parse. This script configures that cluster itself
 # (three servers, three copies of each stream, prof_port and the monitor port, and the accounts
 # ENVOY, AUDIT, SYS and NOJS with the capture users); the harness's own runs use the NATS chart's

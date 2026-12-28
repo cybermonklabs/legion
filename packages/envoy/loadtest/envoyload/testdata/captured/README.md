@@ -2,7 +2,7 @@
 
 These fixtures were captured by `loadtest/envoyload/spike.sh` in external Kubernetes Jobs on the build farm (`computeClass: build-nosandbox-c4d`, native Linux container runtime with cgroup v2) and scrubbed with `go run ./loadtest envoy-capture scrub` against a private rules file held outside the repository.
 The `manager/` records come from the submitter, outside the pod, the `evaluator-*` files from a later run ("Later evaluator captures"), and `reads/`, `run-9c715778-20261227/` and `drive-logs/` from harness runs ("A harness consumer page", "A whole record of the baseline build", "The drives' log lines").
-Private deployment names (bucket, cluster, node prefix, label domain, private registry host, issue key, and operator login) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
+Private deployment names (bucket, cluster, node prefix, label domain, private registry host and image path, issue key, operator login, submitter account, session and queues) are replaced with numbered placeholders (`bucket-1`, `domain-1`, `host-1.example`, `identity-*`) recorded in `scrub-manifest.json`.
 Wire captures (`*.wire`, `*.wire.gz`) and compressed profiles (`*.pb.gz`) are kept byte-exact (`audit/audit-advisories.wire.gz` is a lossless gzip of the 5,784,634-byte `audit-advisories.wire` capture, raw SHA-256 `1996ccf932877e8f7d2ab8091fc9ceea771965ac35521750dc0ea66092fd5315`, so every committed file stays under jj's 1 MiB snapshot limit).
 
 ## Capture runs
@@ -38,7 +38,7 @@ The cluster's server n listens for clients on port `1422<n>`, serves its monitor
 Where a fixture's own content names its server, that server is `nats-0`, so its raw path is server 0's and its commands use ports `14220`, `18220` and `19220`.
 Byte comparisons identify the node fixtures as `nats-0`'s end-of-run reads and the heap profiles as server 0's; the constant filesystem-type text also matches the other read points.
 `<id>` is the answering server's id, read from its `/varz`.
-`nats` stands for `/work/bin/nats --server nats://127.0.0.1:14220 --user capture-accepted --password test --inbox-prefix _INBOX.capture.natscli`, natscli built with `go install github.com/nats-io/natscli/nats@v0.5.2`.
+`nats` stands for `/work/bin/nats --server nats://127.0.0.1:14220 --user capture-accepted --password <removed> --inbox-prefix _INBOX.capture.natscli`, natscli built with `go install github.com/nats-io/natscli/nats@v0.5.2`.
 
 | Fixture | Raw path in `capture.tgz` | Command as the run ran it |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ Byte comparisons identify the node fixtures as `nats-0`'s end-of-run reads and t
 | `node/proc-io` | `node/nats-0/end/nats-server/io` | `cat /proc/<pid>/io` of `nats-server` in container `nats-0` |
 | `node/proc-status` | `node/nats-0/end/nats-server/status` | `cat /proc/<pid>/status` of `nats-server` in container `nats-0` |
 | `node/proc-stat` | `node/nats-0/end/nats-server/stat` | `cat /proc/<pid>/stat` of `nats-server` in container `nats-0` |
-| `node/proc-net-tcp` | `node/driver/net/tcp-during-server-0.txt` | `cat /proc/net/tcp` in container `driver`, 8 s into server 0's raw capture block; one address is substituted ("A substitution after the scrub") |
+| `node/proc-net-tcp` | `node/driver/net/tcp-during-server-0.txt` | `cat /proc/net/tcp` in container `driver`, 8 s into server 0's raw capture block; one address is substituted ("Substitutions after the scrub") |
 | `nats/varz.json` | `nats/server-0/varz.json` | `curl -sS -m 30 --fail-with-body http://127.0.0.1:18220/varz`, after the three raw capture blocks |
 | `nats/jsz-page-0.json`, `nats/jsz-page-1.json` | `nats/server-0/jsz-page-0.json`, `nats/server-0/jsz-page-1.json` | `curl -sS -m 30 --fail-with-body "http://127.0.0.1:18220/jsz?accounts=true&streams=true&consumers=true&config=true&offset=<i>&limit=1"` for `<i>` 0 and 1; page 1 holds no account, the end of the pages |
 | `nats/raftz.json` | `nats/server-0/raftz.json` | `curl -sS -m 30 --fail-with-body http://127.0.0.1:18220/raftz`; its group's peers are `nats-1` and `nats-2`, so it is `nats-0`'s answer |
@@ -57,7 +57,7 @@ Byte comparisons identify the node fixtures as `nats-0`'s end-of-run reads and t
 | `nats/heap-debug1.txt` | `nats/server-0/heap-debug1.txt` | `curl -sS -m 60 --fail-with-body "http://127.0.0.1:19220/debug/pprof/heap?debug=1"` |
 | `audit/audit-advisories.wire.gz` | `audit/server-0/audit-advisories.wire` | `python3 -u spike/observe.py 14220 capture-audit '>' 3000`, started before the first JetStream API request and ended with `SIGTERM` 3 s after the markers arrived (losslessly gzipped; captures `ENVOY`, `NOJS`, error, sourced-stream `JetStream`-kind no-client, and marker advisories) |
 | `audit/subsz-{ENVOY,SYS,NOJS,AUDIT}-{before,after}.json` | `audit/server-0/subsz-<account>-{before,after}.json` | `curl -sS -m 30 --fail-with-body 'http://127.0.0.1:18220/subsz?subs=1&acc=<account>&test=$JS.EVENT.ADVISORY.API'`, before the audit connection starts and after it subscribes |
-| `audit/sys-varz.txt` | `audit/server-0/sys-varz.txt` | `/work/bin/nats --server nats://127.0.0.1:14220 --user capture-sys --password test request '$SYS.REQ.SERVER.<id>.VARZ' ''` |
+| `audit/sys-varz.txt` | `audit/server-0/sys-varz.txt` | `/work/bin/nats --server nats://127.0.0.1:14220 --user capture-sys --password <removed> request '$SYS.REQ.SERVER.<id>.VARZ' ''` |
 | `audit/sys-varz.wire` | `audit/server-0/sys-varz.wire` | `python3 spike/raw-request.py 14220 capture-sys '$SYS.REQ.SERVER.<id>.VARZ' ''` |
 | `audit/quiet-varz.json` | `nats/server-0/varz-quiet.json` | `curl -sS -m 30 --fail-with-body http://127.0.0.1:18220/varz` before the first JetStream API request (`api.total` 0, `api.inflight` absent) |
 | `audit/busy-varz.json` | `nats/server-0/varz-busy/varz-0007.json` | one of the reads `curl -sS -m 5 http://127.0.0.1:18220/varz` repeats for about 4 s, with a 10 ms pause after each round of the three servers, beside `python3 spike/burst.py 14220 capture-accepted '$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS' 3000` (`api.inflight = 24`) |
@@ -107,33 +107,43 @@ It holds 254 consumer infos of a total of 2,140, and two names in `missing` that
 
 ## A whole record of the baseline build
 
-`run-9c715778-20261227/` holds the record that `runs/h-v-job-9c715778.yaml` stored against the listener and Dispatch of the baseline image (commit `9c715778818bddbafebc9b15e6ab5b11b8e246d4`), with the harness at commit `613c06fa47abdfef14c1c16120b646b7d1d80273`.
-It is run `r4-job-9c715778-1227-134559`, attempt `578769f5-1c17-4d88-8e02-70ffacc37e21`, which `envoy-judge -check h-v-job` passed.
-`envoy-capture scrub` replaced one private value in it, the issue key: `identity-1` in these files alone, which is another value than the `identity-1` of the captures above, with 2 replacements in `started.json` and 2 in `results.json`.
+`run-9c715778-20261227/` holds the record that `runs/h-v-job-9c715778.yaml` stored against the listener and Dispatch of the baseline image (commit `9c715778818bddbafebc9b15e6ab5b11b8e246d4`), with the harness at commit `5e01a7f5344f3476955a60743bf34a8832c6c18f`.
+It is run `r6-job-9c715778-1227-2220`, attempt `d1d00121-a457-4d23-8f69-000ed104477e`, which the `envoy-judge -check h-v-job` of that harness commit passed.
+`envoy-capture scrub` replaced one private value in it, the issue key: `identity-1` in these files alone, which is another value than the `identity-1` of the captures above, with one replacement in each of `started.json` and `results.json`.
 `results.json.gz` and `events-0.jsonl.gz` are lossless gzips of the scrubbed files.
 
 | File | As stored | Scrubbed | Committed |
 | --- | --- | --- | --- |
-| `started.json` | 2,907 bytes, SHA-256 `610c6af122982c5adb5497fcedcb2a9cf52c05d55575d2a616d4b7023a075ba1` | 2,907 bytes | the scrubbed file |
-| `events-0.jsonl.gz` | 464 bytes, SHA-256 `93499cfcb9533644515aac01f64dde7b52993f9a8e670a25a7ad240b2270fe25` | the same bytes | 300 bytes |
-| `results.json.gz` | 10,371,573 bytes, SHA-256 `a0ff7315024981b3a5deb1e3ab42e4744faa45acb4dbd04126a918fbec3708aa` | 10,371,573 bytes, SHA-256 `88c7b9e6a87f3d4f6f4bd6b667b0114970612146dfe44617905e2418a0f08db3` | 808,725 bytes |
+| `started.json` | 2,841 bytes, SHA-256 `1f32e44803e9fac5f700aacfedbf62da1bd49af19d594d77d5d53f93997e90dd` | 2,841 bytes | the scrubbed file |
+| `events-0.jsonl.gz` | 436 bytes, SHA-256 `9d84832532839a7b3ddd28eb5ec811398db0ff488f822725d16f8179883a60ec` | the same bytes | 288 bytes |
+| `results.json.gz` | 11,300,727 bytes, SHA-256 `f4032a2116b3d0cbe0bc422cff1515562eb8b2b39bdea46e8955b9987498a5b4` | 11,300,727 bytes, SHA-256 `901d10060ee8285fb4b4acf01a57fdffcb1ee762c4ce803afe8c6b9062fead8f` | 921,949 bytes |
 
 `TestTheRunRecordHoldsEveryCountAndTimeOfR3` reads the record against `results-v1.schema.json`.
 
 ## The drives' log lines
 
 `drive-logs/<drive>.txt` holds, for each drive whose reads are log lines, the lines that the drive's record names, whole and in time order, from the output that the harness stored of the listener or Dispatch.
-They are from run `r4-drive-events-1227-134559` of `runs/h-v-drive-events.yaml`, attempt `b05bca85-46f4-4cb2-ad35-4bea3b178730`, with the harness and both programs at commit `613c06fa47abdfef14c1c16120b646b7d1d80273`, which `envoy-judge -check h-v-drive-events` passed.
-The scrub found no private value in them, so they are as the programs wrote them.
+All but `role_lane_refused_revoked.txt` are from run `r4-drive-events-1227-134559` of `runs/h-v-drive-events.yaml`, attempt `b05bca85-46f4-4cb2-ad35-4bea3b178730`, with the harness and both programs at commit `613c06fa47abdfef14c1c16120b646b7d1d80273`, which `envoy-judge -check h-v-drive-events` passed.
+`role_lane_refused_revoked.txt` is from the row `NATS takes each change` of `TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect`, since that run's record names no line of NATS's refusals.
+Its listener is the one `cmd/listener` builds, with a self-health probe every 250 ms in place of every 30 seconds, and its NATS server is the one the tests embed.
+The scrub found no private value in the run's lines, and the test's hold none, so they are all as the programs wrote them.
 The directory is not named `logs`, because the repository's `.gitignore` ignores each directory of that name.
 `TestEachDriveParsesItsCapturedLogLines` finds each drive's pass read in them.
 
-## A substitution after the scrub
+## Substitutions after the scrub
 
 `envoy-capture scrub` replaces names of the kinds `host`, `bucket`, `domain` and `identity`, and no address.
 `node/proc-net-tcp` named the driver pod's own private IPv4 address outside loopback; it is replaced by `192.0.2.19`, an address of the documentation range of RFC 5737, written as the kernel writes it (`130200C0`) in each of the nine sockets that named it.
 Every loopback and unspecified address, every other address, and every port, state, queue, timer, uid and inode are as captured, and the file keeps its 21,000 bytes.
 `scrub-manifest.json` records the file's SHA-256 after the substitution, and `TestNoCapturedSocketTableNamesAPrivateAddress` reads the table with the harness's own reader and refuses a private address in it.
+
+The three `manager/` records named five values that the private rules file did not declare.
+`identity-9` replaces the submitter's account, the value of the `submitter-account` label of the Job and of its pod template, twice in each file.
+`identity-10` replaces the worker image's repository path below the registry's project, five times in each file.
+`identity-11` replaces the local queue's name, twice in each file, and `identity-12` the cluster queue's name, once in each file.
+`identity-13` replaces the submitting session's id, the value of two `omp-session` labels and of the `SESSION` environment entry, three times in each file.
+`scrub-manifest.json` counts those replacements and records each file's size and SHA-256 after them.
+`envoy-capture scrub` refuses an account, a session or a queue that is no placeholder, and `TestNoCapturedFileNamesABucketOrAHost` holds every committed fixture to the scrub's refusals.
 No other fixture is changed after the scrub.
 
 ## Scrubbed command

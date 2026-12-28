@@ -54,14 +54,19 @@ type ReplayConfig struct {
 	Sleep              func(context.Context, time.Duration) error
 }
 
-// ReplayDeliveryRecord is the answer to one attempted delivery. A transport failure
-// has Status zero and Err set; HTTP failures retain their actual status.
+// ReplayDeliveryRecord is the answer to one attempted delivery. A transport failure, an answer
+// that broke off before its end among them, has Status zero and Err set; HTTP failures retain
+// their actual status. ScheduledAt is when the replay's schedule had the delivery due, SentAt the
+// time just before its request, from which LatencyMs counts, and SignedAt the time a Slack
+// delivery's signature names, zero for a GitHub delivery, whose signature names none.
 type ReplayDeliveryRecord struct {
 	Route         string    `json:"route"`
 	Event         string    `json:"event"`
 	Action        string    `json:"action,omitempty"`
 	DeliveryID    string    `json:"delivery_id"`
 	ForeignSecret bool      `json:"foreign_secret"`
+	ScheduledAt   time.Time `json:"scheduled_at"`
+	SignedAt      time.Time `json:"signed_at,omitzero"`
 	SentAt        time.Time `json:"sent_at"`
 	LatencyMs     float64   `json:"latency_ms"`
 	Status        int       `json:"status"`
@@ -69,8 +74,8 @@ type ReplayDeliveryRecord struct {
 }
 
 // ReplayResult retains every answer, including the planted invalid signatures.
-// AchievedRatePerSec divides attempts by the actual elapsed replay window, which
-// includes the final pacing wait and any response that extends beyond that window.
+// AchievedRatePerSec is the rate of the sends alone: those after the first, over the time from the
+// first send to the last. It is zero for fewer than two sends, which show no rate.
 type ReplayResult struct {
 	CorpusName            string                 `json:"corpus_name"`
 	RatePerSec            float64                `json:"rate_per_s"`
@@ -151,7 +156,14 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		workers.Wait()
 		result.Deliveries = result.Deliveries[:result.Sent]
 		latencies := make([]float64, 0, result.Sent)
+		var first, last time.Time
 		for _, record := range result.Deliveries {
+			if first.IsZero() || record.SentAt.Before(first) {
+				first = record.SentAt
+			}
+			if record.SentAt.After(last) {
+				last = record.SentAt
+			}
 			result.ByStatus[record.Status]++
 			result.ByRoute[record.Route]++
 			latencies = append(latencies, record.LatencyMs)
@@ -159,8 +171,8 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 				result.ForeignSecret401Count++
 			}
 		}
-		if elapsed := cfg.Now().Sub(start).Seconds(); elapsed > 0 {
-			result.AchievedRatePerSec = float64(result.Sent) / elapsed
+		if elapsed := last.Sub(first).Seconds(); elapsed > 0 {
+			result.AchievedRatePerSec = float64(result.Sent-1) / elapsed
 		}
 		result.LatencySummary = latencySummary(latencies)
 		return result, err
@@ -182,7 +194,7 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		}
 		record := ReplayDeliveryRecord{
 			Route: delivery.Route, Event: delivery.Event, Action: delivery.Action,
-			DeliveryID: rand.Text(), ForeignSecret: foreign,
+			DeliveryID: rand.Text(), ForeignSecret: foreign, ScheduledAt: due,
 		}
 		body := bodies[deliveryIndex]
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(cfg.BaseURL, "/")+delivery.Route, bytes.NewReader(body))
@@ -195,7 +207,6 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		for _, header := range []string{"X-Hub-Signature-256", "X-GitHub-Delivery", "X-Slack-Request-Timestamp", "X-Slack-Signature"} {
 			req.Header.Del(header)
 		}
-		record.SentAt = cfg.Now()
 		secret := cfg.GitHubSecret
 		if delivery.Route == "/webhook/slack" {
 			secret = cfg.SlackSecret
@@ -211,7 +222,8 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 			}
 			req.Header.Set("X-Hub-Signature-256", SignGitHubDelivery(secret, body))
 		} else {
-			ts, signature := SignSlackDelivery(secret, record.SentAt, body)
+			record.SignedAt = cfg.Now()
+			ts, signature := SignSlackDelivery(secret, record.SignedAt, body)
 			req.Header.Set("X-Slack-Request-Timestamp", ts)
 			req.Header.Set("X-Slack-Signature", signature)
 		}
@@ -219,11 +231,15 @@ func ReplayCorpus(ctx context.Context, corpusDir string, cfg ReplayConfig) (Repl
 		result.Sent++
 		go func(index int, record ReplayDeliveryRecord, req *http.Request) {
 			defer workers.Done()
+			record.SentAt = cfg.Now()
 			response, err := client.Do(req)
 			if err == nil {
-				record.Status = response.StatusCode
 				_, readErr := io.Copy(io.Discard, response.Body)
-				err = errors.Join(readErr, response.Body.Close())
+				if err = errors.Join(readErr, response.Body.Close()); err == nil {
+					record.Status = response.StatusCode
+				} else {
+					err = fmt.Errorf("the answer %d broke off: %w", response.StatusCode, err)
+				}
 			}
 			record.LatencyMs = float64(cfg.Now().Sub(record.SentAt)) / float64(time.Millisecond)
 			if err != nil {

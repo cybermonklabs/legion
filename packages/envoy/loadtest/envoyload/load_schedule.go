@@ -18,7 +18,11 @@ const (
 	actionRoleSend     = "role_send"
 	actionWebhook      = "webhook"
 	actionQuestionMap  = "question_map"
+	actionKeepAlive    = "keep_alive"
+	actionRowRead      = "row_read"
 )
+
+var errRouteNotServed = errors.New("schedule: the build under test serves no route for the action")
 
 func serviceDurableName(n int) string { return fmt.Sprintf("load-service-%d", n) }
 
@@ -35,6 +39,7 @@ type ScheduleRunOptions struct {
 	profileKeep      func(context.Context, int) error
 	profileConnected func(context.Context, peakRoleRequest) error
 	profileDrain     func(context.Context) error
+	profileReads     func(durable int) bool
 	// Fetch makes one fetch of a service durable.
 	Fetch func(ctx context.Context, durable int) error
 	// RoleHolder is the session that holds a role now; nil takes the schedule's own bindings.
@@ -75,8 +80,7 @@ type laneEvent struct {
 // waits for no earlier one but its session's own (loadLane). The events, and the acts a caller
 // adds, run one after another. The first error of either ends both, but a load action that the
 // system refused, or whose failure an event explains, ends nothing (EventContext.refused): the load
-// measures where the system begins to refuse. The seed has already resolved every draw in
-// BuildSchedule.
+// measures where the system begins to refuse. Every offset is the schedule's own: a run draws none.
 func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Sessions, events []ScheduledEvent, options ...ScheduleRunOptions) ([]EventRecord, error) {
 	var opts ScheduleRunOptions
 	if len(options) > 1 {
@@ -174,11 +178,14 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	}
 	err := e.runLanes(ctx, sched.Duration, actions, timed, opts)
 	loadErrors, counts := e.load.outages.kept()
-	for i, byAction := range counts {
+	for i, explained := range counts {
 		if records[i].Fields == nil {
 			records[i].Fields = map[string]any{}
 		}
-		records[i].Fields["load_errors"] = byAction
+		records[i].Fields["load_errors"] = explained.away
+		if explained.handOver != nil {
+			records[i].Fields["hand_over_errors"] = explained.handOver
+		}
 		if reloads := e.load.reloads[i]; len(reloads) > 0 {
 			records[i].Fields["harness_reloads"] = reloads
 		}
@@ -276,13 +283,39 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		}
 		action.run = func(ctx context.Context) error {
 			began := e.now()
+			ctx = recordingCalls(ctx)
 			err := run(ctx)
+			if errors.Is(err, errRouteNotServed) {
+				if outcome, _ := ctx.Value(loadOutcomeKey{}).(*loadOutcome); outcome != nil {
+					outcome.notServed = true
+				}
+				return nil
+			}
 			if err != nil && e.refused(ctx, action.kind, session, began, err) {
 				return nil
 			}
 			return err
 		}
 		actions = append(actions, action)
+	}
+	addFetches := func(message ProfileMessage) {
+		for _, group := range message.Recipients {
+			if group.Kind != RecipientServiceDurable {
+				continue
+			}
+			for _, recipient := range group.IDs {
+				if opts.profileReads != nil && !opts.profileReads(recipient) {
+					continue
+				}
+				durable := serviceDurableName(recipient)
+				add(loadAction{at: message.At, kind: fetchKind(durable), turn: durable, axes: []axisLoad{{fetchKind(durable), 1}}, run: func(ctx context.Context) error {
+					if opts.Fetch == nil {
+						return errors.New("schedule: no service-durable executor")
+					}
+					return opts.Fetch(ctx, recipient)
+				}})
+			}
+		}
 	}
 	for i, registration := range sched.Registrations {
 		id := scheduleSessionID(registration.Session)
@@ -315,20 +348,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 				return sendMessage(ctx, i, message, publication)
 			}})
 		}
-		for _, group := range message.Recipients {
-			if group.Kind != RecipientServiceDurable {
-				continue
-			}
-			for _, recipient := range group.IDs {
-				durable := serviceDurableName(recipient)
-				add(loadAction{at: message.At, kind: fetchKind(durable), turn: durable, axes: []axisLoad{{fetchKind(durable), 1}}, run: func(ctx context.Context) error {
-					if opts.Fetch == nil {
-						return errors.New("schedule: no service-durable executor")
-					}
-					return opts.Fetch(ctx, recipient)
-				}})
-			}
-		}
+		addFetches(message)
 	}
 	for i := range sched.RoleSends {
 		publication, message := sched.resolved.roleSends[i], sched.roleSendMessage(i)
@@ -338,20 +358,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 			}
 			return sendMessage(ctx, i, message, publication)
 		}})
-		for _, group := range message.Recipients {
-			if group.Kind != RecipientServiceDurable {
-				continue
-			}
-			for _, recipient := range group.IDs {
-				durable := serviceDurableName(recipient)
-				add(loadAction{at: message.At, kind: fetchKind(durable), turn: durable, axes: []axisLoad{{fetchKind(durable), 1}}, run: func(ctx context.Context) error {
-					if opts.Fetch == nil {
-						return errors.New("schedule: no service-durable executor")
-					}
-					return opts.Fetch(ctx, recipient)
-				}})
-			}
-		}
+		addFetches(message)
 	}
 	for i, webhook := range sched.Webhooks {
 		turn := ""

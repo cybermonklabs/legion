@@ -60,7 +60,7 @@ func (w *loadWorkload) dropBuild(every int) (any, error) {
 		if !ok || len(program.Generations) != 1 {
 			return builds, fmt.Errorf("drop_after_storage: listener %s must keep its one process generation", replica.InstanceID)
 		}
-		i := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program })
+		i := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program && r.Drive == "" })
 		if i < 0 {
 			return builds, fmt.Errorf("drop_after_storage: listener %s has no recorded build", replica.InstanceID)
 		}

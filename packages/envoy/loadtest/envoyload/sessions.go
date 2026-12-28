@@ -26,10 +26,11 @@ const DefaultRegistrationInterval = contracts.SessionHeartbeat
 // each frame bus.RelayReplyReceived as it arrives and then bus.RelayReplyDone, as the shipped client
 // does (packages/envoy-client/src/consumer-delivery.ts), and has no share. For any other session
 // each frame draws one word at the shares, which sum to 1: bus.RelayReplyReceived,
-// bus.RelayReplyProgress, bus.RelayReplyDone or bus.RelayReplyNak. A slow session gives a frame its
-// first answer no sooner than SlowInterval after its last answer. A silent session reads each frame
-// and answers nothing; an absent one reads nothing at all, and each delivery to it counts as
-// intentionally absent.
+// bus.RelayReplyProgress, bus.RelayReplyDone or bus.RelayReplyNak. A slow session has each frame as
+// it arrives, and answers its messages in turn, the first answer to each no sooner than SlowInterval
+// after its last answer; a second frame of a message it has already answered done takes no turn of
+// its own. A silent session reads each frame and answers nothing; an absent one reads nothing at
+// all, and each delivery to it counts as intentionally absent.
 type AnswerPolicy struct {
 	Settles       bool
 	ReceivedShare float64
@@ -109,6 +110,8 @@ type SessionSpec struct {
 	// Revoked says that the run revoked the session's credential, which it does not get back: NATS
 	// refuses its connection, so it receives nothing, while its client goes on registering.
 	Revoked bool
+	// AwayAt is when the run made a session absent or began to revoke its credential.
+	AwayAt time.Time
 }
 
 const sessionPluginsKnob = "session_plugins"
@@ -148,7 +151,9 @@ func sessionPlugins(v any) ([]sessionPlugin, error) {
 // FrameTranscript is one relay frame a session read and its last answer: AnswerWord and AnsweredAt,
 // with AnswerErr naming each word that could not be sent. ReceiptAt is when a settling session
 // answered received, before its done; it is nil for any other frame, and where that received could
-// not be sent.
+// not be sent. ReceivedAt is when the session's client had the frame, however long the session then
+// took to answer it. EventID is the event id of the envelope that the frame itself carried, "" where
+// its body names none that is text.
 type FrameTranscript struct {
 	SessionID        string
 	ListenerInstance string
@@ -157,6 +162,7 @@ type FrameTranscript struct {
 	Subject          string
 	StreamSeq        uint64
 	StreamID         string
+	EventID          string
 	Delivered        int
 	StoredAt         time.Time
 	ReceivedAt       time.Time
@@ -168,6 +174,7 @@ type FrameTranscript struct {
 }
 
 // RegistrationTranscript is one registration a session sent and the listener's answer to it.
+// DeliveryEpoch is the delivery epoch that it named.
 type RegistrationTranscript struct {
 	SessionID        string
 	ListenerInstance string
@@ -185,6 +192,7 @@ type RegistrationTranscript struct {
 	Plugin           string
 	PluginVersion    string
 	ClientInstanceID string
+	DeliveryEpoch    string
 	ResumePresent    bool
 	KeepAlive        bool    `json:",omitempty"`
 	KeepAliveLagMS   float64 `json:",omitempty"`
@@ -237,6 +245,8 @@ type Sessions interface {
 // SessionConnections changes a connection without deregistering its durable
 // session or discarding its resume point. DisconnectSession is idempotent and
 // lets reconnect_all close every connection before opening any of them.
+// MoveSession answers a registration that the system refused as a RefusedRegistration. Moves of
+// different sessions run at the same time.
 // Drivers that support move events implement this optional extension.
 type SessionConnections interface {
 	DisconnectSession(context.Context, string) error
@@ -244,6 +254,12 @@ type SessionConnections interface {
 	MoveSession(context.Context, string, string) error
 	RegisterListener(instanceID, address, previousInstanceID string) error
 }
+
+// RefusedRegistration is a move's registration that the system refused. The session is open at its
+// new listener and registers there again when a refused registration's retry is due.
+type RefusedRegistration struct{ error }
+
+func (r *RefusedRegistration) Unwrap() error { return r.error }
 
 // LatencySummary is a set of times in milliseconds: their count and their p50, p99 and max by
 // nearest rank, each nil with no sample (results-v1.schema.json, latency_summary).
@@ -266,20 +282,36 @@ type StorageToReceiptSummary struct {
 	DeliveredTwice   int            `json:"delivered_twice"`
 	Lost             int            `json:"lost"`
 	Absent           int            `json:"absent"`
+	Undecided        int            `json:"undecided"`
 	Gaps             int            `json:"gaps"`
 	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
 }
 
+// DeliveryOutcome is what a count found of one delivery (CountStorageToReceipt).
+type DeliveryOutcome int
+
+// The outcomes of a delivery. Each has its count in StorageToReceiptSummary.
+const (
+	DeliveryReceived DeliveryOutcome = iota
+	DeliveryLost
+	DeliveryAbsent
+	DeliveryUndecided
+)
+
 // DeliveryAccounting counts a phase's deliveries. Registrations are the sessions' registration
-// answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
-// each delivery the count finds lost, as it counts it: a step's own count sets it to keep the lost
-// identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
+// answers, whose gap the client reads beside each frame's Envoy-Gap. Away gives when each session
+// that no longer reads went away: the run made it absent or revoked its credential. OnTheWay is the
+// longest a delivery may take, the run's settle bound. Each, nil for none, takes each delivery with
+// its outcome, as it is counted: a step's own count sets it to keep identities in its phase record,
+// and the settle's polls, which count only to wait, leave it nil.
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
-	OnLost        func(LostDelivery)
+	Away          map[string]time.Time
+	OnTheWay      time.Duration
+	Each          func(DeliveryOutcome, LostDelivery)
 }
 
-// LostDelivery is one delivery CountStorageToReceipt counted lost: the recipient's session, and the
+// LostDelivery is one delivery CountStorageToReceipt counted, lost or not: the recipient's session, and the
 // stored message's stream sequence, subject and storage time from the harness's own record of what
 // the stream stored (StoredMessage). That record holds no stream id, so neither does this.
 type LostDelivery struct {
@@ -290,11 +322,21 @@ type LostDelivery struct {
 }
 
 // CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger
-// gives it, against the frames of the transcripts. A delivery with no frame is lost, never left
-// out, and goes to OnLost where it is set, unless its recipient is in absentSessions, when it
-// counts as absent; a second frame of the same message to the same recipient makes the delivery
-// delivered twice and adds no delivery.
-func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger *RecipientLedger, frames []FrameTranscript, absentSessions map[string]bool) StorageToReceiptSummary {
+// gives it, against the frames of the transcripts. A delivery with a frame is delivered, whatever
+// its recipient did later; a second frame of the same message to the same recipient makes the
+// delivery delivered twice and adds no delivery. A delivery with no frame is lost, never left out,
+// with three exceptions. It is undecided where the recipient is Unsure. The other two are for a
+// recipient in Away. It is absent where the message was stored once
+// the recipient had gone. It is undecided where the message was stored within OnTheWay before the
+// recipient went and the recipient received no later message, since a session receives its messages
+// in stream order: the message can still have been on its way. A role message whose role moved is
+// received where its first holder or the holder of a later forward has it, and the last forward's
+// session is then its recipient in Away.
+func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger *RecipientLedger, frames []FrameTranscript) StorageToReceiptSummary {
+	return a.count(stored, func(m StoredMessage) []Recipient { return ledger.EligibleRecipients(m).Recipients }, frames)
+}
+
+func (a DeliveryAccounting) count(stored []StoredMessage, owedTo func(StoredMessage) []Recipient, frames []FrameTranscript) StorageToReceiptSummary {
 	type delivery struct {
 		session string
 		seq     uint64
@@ -304,7 +346,11 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 		first  time.Time
 	}
 	receipts := make(map[delivery]receipt, len(frames))
+	latest := make(map[string]uint64, len(a.Away))
 	for _, f := range frames {
+		if _, away := a.Away[f.SessionID]; away {
+			latest[f.SessionID] = max(latest[f.SessionID], f.StreamSeq)
+		}
 		d := delivery{f.SessionID, f.StreamSeq}
 		r := receipts[d]
 		if r.frames == 0 || f.ReceivedAt.Before(r.first) {
@@ -316,22 +362,20 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 	s := StorageToReceiptSummary{Stored: len(stored)}
 	var latencies []float64
 	for _, m := range stored {
-		for _, recipient := range ledger.EligibleRecipients(m).Recipients {
+		for _, recipient := range owedTo(m) {
 			session, ok := receivingSession(recipient)
 			if !ok {
 				continue
 			}
 			s.Eligible++
-			if absentSessions[session] {
-				s.Absent++
-				continue
-			}
+			carrier := m.StreamSeq
 			r, received := receipts[delivery{session, m.StreamSeq}]
+			owner := session
+			if m.RoleForwards != nil {
+				owner, carrier = m.RoleForwards.SessionID, m.RoleForwards.StreamSeq
+			}
 			for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
-				if forward.SessionID != session {
-					continue
-				}
-				next, ok := receipts[delivery{session, forward.StreamSeq}]
+				next, ok := receipts[delivery{forward.SessionID, forward.StreamSeq}]
 				if !ok {
 					continue
 				}
@@ -341,14 +385,28 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 				r.frames += next.frames
 				received = true
 			}
+			outcome, count := DeliveryReceived, &s.Delivered
 			if !received {
-				s.Lost++
-				if a.OnLost != nil {
-					a.OnLost(LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt})
+				outcome, count = DeliveryLost, &s.Lost
+				if recipient.Unsure {
+					outcome, count = DeliveryUndecided, &s.Undecided
 				}
+				if wentAt, away := a.Away[owner]; away {
+					switch {
+					case !m.StoredAt.Before(wentAt):
+						outcome, count = DeliveryAbsent, &s.Absent
+					case wentAt.Sub(m.StoredAt) <= a.OnTheWay && latest[owner] < carrier:
+						outcome, count = DeliveryUndecided, &s.Undecided
+					}
+				}
+			}
+			*count++
+			if a.Each != nil {
+				a.Each(outcome, LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt})
+			}
+			if !received {
 				continue
 			}
-			s.Delivered++
 			if r.frames > 1 {
 				s.DeliveredTwice++
 			}

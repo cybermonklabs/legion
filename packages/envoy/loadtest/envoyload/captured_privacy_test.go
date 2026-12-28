@@ -18,10 +18,12 @@ import (
 var dottedNumbers = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)*`)
 
 // TestNoCapturedFileNamesABucketOrAHost verifies every committed captured fixture under
-// testdata/captured/ is free of private bucket URLs (gs://), private internal or tailnet host
-// names (.internal, ts.net), private IPv4 addresses (RFC 1918) written as dotted numbers, and
-// non-public Kubernetes label or annotation domains, and that every non-documentation fixture is
-// accounted for in scrub-manifest.json with its exact size and SHA-256.
+// testdata/captured/ still passes each rule by which the capture scrub refuses a file: it holds no
+// credential and names no private bucket URL (gs://), internal or tailnet host (.internal, ts.net),
+// Kubernetes label or annotation domain that is not public, or account, session or queue other than
+// a placeholder, in the file, in its JSON escapes or in an encoded field. It names no private IPv4
+// address (RFC 1918) written as dotted numbers, and every non-documentation fixture is accounted
+// for in scrub-manifest.json with its exact size and SHA-256.
 func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 	t.Parallel()
 
@@ -51,15 +53,7 @@ func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 		listed[f.Path] = f
 	}
 
-	forbidden := []struct {
-		name string
-		re   *regexp.Regexp
-	}{
-		{"a gs:// bucket URL", regexp.MustCompile(`(?i)gs://`)},
-		{"a .internal host", regexp.MustCompile(`(?i)[a-z0-9-]+\.internal\b`)},
-		{"a ts.net host", regexp.MustCompile(`(?i)[a-z0-9-]+\.ts\.net\b`)},
-	}
-
+	scrub := newScrubber(nil)
 	seen := make(map[string]bool)
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -98,22 +92,10 @@ func TestNoCapturedFileNamesABucketOrAHost(t *testing.T) {
 				return err
 			}
 		}
+		for _, f := range scrub.residue(rel, data, "") {
+			t.Errorf("%s:%d: %s", f.file, f.line, f.reason)
+		}
 		lower := bytes.ToLower(data)
-		for _, rule := range forbidden {
-			if loc := rule.re.FindIndex(lower); loc != nil {
-				line := 1 + bytes.Count(lower[:loc[0]], []byte("\n"))
-				t.Errorf("%s:%d names %s", rel, line, rule.name)
-			}
-		}
-		for _, re := range labelKeyRules {
-			for _, m := range re.FindAllSubmatchIndex(lower, -1) {
-				domain := string(lower[m[2]:m[3]])
-				if !publicLabelDomain(domain) {
-					line := 1 + bytes.Count(lower[:m[2]], []byte("\n"))
-					t.Errorf("%s:%d names a label or annotation key under non-public domain %q", rel, line, domain)
-				}
-			}
-		}
 		for _, loc := range dottedNumbers.FindAllIndex(lower, -1) {
 			run := lower[loc[0]:loc[1]]
 			if bytes.Count(run, []byte(".")) != 3 {

@@ -8,8 +8,8 @@ import (
 	"slices"
 )
 
-// The sides of the checks (README "The checks of side A", and side B's COUNTERS.md). A clause's
-// side is the side whose judge gives its verdict; a check of both sides holds clauses of each.
+// The sides of the checks (README "The checks of side A"). A clause's side is the side whose judge
+// gives its verdict; a check of both sides holds clauses of each.
 const (
 	SideA  = "A"
 	SideB  = "B"
@@ -19,6 +19,14 @@ const (
 // VariantUnrelayedPlant is the variant of h-v-events' never-relayed plant control and its three
 // copies: the normal clauses and events.unrelayed-population, which no other run requires.
 const VariantUnrelayedPlant = "unrelayed_plant"
+
+// The variants of h-v-api-audit's two controls that must pass with advisories held in the receive
+// path: the normal clauses and one that passes only where the record shows the hold, since a hold
+// that planted nothing passes every normal clause too.
+const (
+	VariantHoldEachAdvisory   = "hold_each_advisory"
+	VariantHoldLastAdvisories = "hold_last_advisories"
+)
 
 // The case variants of the split checks h-v-counters and h-v-traffic: each is a run file of its
 // own, the repair or gauge case whose record alone can pass the clauses that name it, so a normal
@@ -39,6 +47,8 @@ const (
 var variantKinds = map[string]variantKind{
 	VariantInvalidBuild:       caseVariant,
 	VariantUnrelayedPlant:     additionVariant,
+	VariantHoldEachAdvisory:   additionVariant,
+	VariantHoldLastAdvisories: additionVariant,
 	VariantRepairWindow:       caseVariant,
 	VariantGaugeTwoProcess:    caseVariant,
 	VariantGaugeBindingExpiry: caseVariant,
@@ -77,7 +87,7 @@ func checkVariantKinds(manifests []CheckManifest, kinds map[string]variantKind) 
 }
 
 // ManifestClause is one clause of a check. Shared says that the registry itself judges it
-// (refusalsVerdict), whichever side holds the check's other clauses.
+// (sharedVerdict), whichever side holds the check's other clauses.
 type ManifestClause struct {
 	Shared               bool
 	ID                   string
@@ -87,10 +97,13 @@ type ManifestClause struct {
 }
 
 // CheckManifest is one check of the Verification document: every clause of the complete check,
-// listed before any judge registers, and the aggregate clauses' dependencies.
+// listed before any judge registers, and the aggregate clauses' dependencies. MergeCommit says
+// that the check is judged against the merge commit that GitHub gives, so no judgement of it
+// begins without one.
 type CheckManifest struct {
 	Check         string
 	Side          string
+	MergeCommit   bool
 	Clauses       []ManifestClause
 	AggregateDeps map[string][]string
 }
@@ -187,11 +200,20 @@ func clauseIDs(side, prefix string, names ...string) []ManifestClause {
 
 func sideAEventClauses() []ManifestClause {
 	return append(clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
-		"no-loss", "drop", "count-at-send", "drive-faults"), refusals(SideA, "events"))
+		"no-loss", "drop", "count-at-send", "drive-faults"), shared(SideA, "events")...)
 }
 
-func refusals(side, prefix string) ManifestClause {
-	return ManifestClause{ID: prefix + ".refusals", Side: side, Shared: true}
+const (
+	notServedClause = "not-served"
+	refusalsClause  = "refusals"
+)
+
+func shared(side, prefix string) []ManifestClause {
+	return []ManifestClause{notServed(side, prefix), {ID: prefix + "." + refusalsClause, Side: side, Shared: true}}
+}
+
+func notServed(side, prefix string) ManifestClause {
+	return ManifestClause{ID: prefix + "." + notServedClause, Side: side, Shared: true}
 }
 
 func withBaselineNotAvailable(clauses []ManifestClause, ids ...string) []ManifestClause {
@@ -215,17 +237,17 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-job",
 		Side:  SideA,
-		Clauses: append(
-			clauseIDs(SideA, "job", "cluster", "replicas", "harness-identity", "target-identity", "not-served", "durable-results", "profile", "chart-once"),
-			refusals(SideA, "job"),
-			ManifestClause{ID: "job.invalid-build", Side: SideA, Only: []string{VariantInvalidBuild}},
+		Clauses: slices.Concat(
+			clauseIDs(SideA, "job", "cluster", "replicas", "harness-identity", "target-identity", "durable-results", "profile", "chart-once"),
+			shared(SideA, "job"),
+			[]ManifestClause{{ID: "job.invalid-build", Side: SideA, Only: []string{VariantInvalidBuild}}},
 		),
 	},
 	{
 		Check: "h-v-profiles",
 		Side:  SideA,
 		Clauses: append(clauseIDs(SideA, "profiles", "axes", "burst", "question-map", "compare", "ten-times",
-			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"), refusals(SideA, "profiles")),
+			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"), shared(SideA, "profiles")...),
 	},
 	{
 		Check:   "h-v-event-faults",
@@ -247,24 +269,28 @@ var checkManifests = []CheckManifest{
 	{
 		Check:   "h-v-memory",
 		Side:    SideA,
-		Clauses: clauseIDs(SideA, "memory", "points", "complete", "window", "heap-default", "memstats", "no-audit", "latencies"),
+		Clauses: append(clauseIDs(SideA, "memory", "points", "complete", "window", "heap-default", "memstats", "raft-groups", "no-audit", "latencies"), notServed(SideA, "memory")),
 	},
 	{
 		Check: "h-v-api-audit",
 		Side:  SideA,
-		Clauses: clauseIDs(SideA, "audit", "same-schedule", "readiness", "pinned", "quiet", "drain", "marker", "dimensions",
+		Clauses: append(clauseIDs(SideA, "audit", "same-schedule", "readiness", "pinned", "quiet", "drain", "marker", "dimensions",
 			"programs", "no-next", "step-volume", "step-total", "whole-total", "no-drop", "cost-reads"),
+			notServed(SideA, "audit"),
+			ManifestClause{ID: "audit.hold-each", Side: SideA, Only: []string{VariantHoldEachAdvisory}},
+			ManifestClause{ID: "audit.hold-last", Side: SideA, Only: []string{VariantHoldLastAdvisories}},
+		),
 	},
 	{
 		Check:   "h-v-replay",
 		Side:    SideA,
-		Clauses: append(clauseIDs(SideA, "replay", "corpus", "answers", "rate", "public-input", "signature"), refusals(SideA, "replay")),
+		Clauses: append(clauseIDs(SideA, "replay", "corpus", "answers", "rate", "public-input", "signature"), shared(SideA, "replay")...),
 	},
 	{
 		Check: "h-v-drive-events",
 		Side:  SideA,
 		Clauses: append(clauseIDs(SideA, "drives", "registration", "first-delivery", "role-kill", "handback", "refused-role",
-			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists"), refusals(SideA, "drives")),
+			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists"), shared(SideA, "drives")...),
 	},
 	{
 		Check: "h-v-counters",
@@ -277,7 +303,7 @@ var checkManifests = []CheckManifest{
 					"alert-refusal", "alert-missing", "alert-restart", "series", "lost-window"),
 				[]ManifestClause{{ID: "counters.repair-window", Side: SideB, Only: []string{VariantRepairWindow}}},
 				clauseIDs(SideB, "counters", "api-source-proof"),
-				[]ManifestClause{refusals(SideB, "counters")},
+				shared(SideB, "counters"),
 			),
 			prefixed("counters", "delivered", "handover", "open")...,
 		),
@@ -291,12 +317,12 @@ var checkManifests = []CheckManifest{
 		Check: "h-v-recipients",
 		Side:  SideB,
 		Clauses: append(clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other", "completion",
-			"api-source-proof"), refusals(SideB, "recipients")),
+			"api-source-proof"), shared(SideB, "recipients")...),
 	},
 	{
 		Check:   "h-v-api-accounting",
 		Side:    SideB,
-		Clauses: clauseIDs(SideB, "api-accounting", "head", "cases", "native-exact", "completeness", "controls", "artifacts"),
+		Clauses: append(clauseIDs(SideB, "api-accounting", "head", "cases", "native-exact", "completeness", "controls", "artifacts"), notServed(SideB, "api-accounting")),
 	},
 	{
 		Check: "h-v-traffic",
@@ -311,7 +337,7 @@ var checkManifests = []CheckManifest{
 				{ID: "traffic.binding-freshness", Side: SideB, Only: []string{VariantGaugeBindingExpiry}},
 			},
 			clauseIDs(SideB, "traffic", "series"),
-			[]ManifestClause{refusals(SideB, "traffic")},
+			shared(SideB, "traffic"),
 		),
 		AggregateDeps: map[string][]string{
 			"traffic.api-interval":   {"traffic.api-coherent"},
@@ -326,7 +352,7 @@ var checkManifests = []CheckManifest{
 		Clauses: withBaselineNotAvailable(
 			append(clauseIDs(SideB, "probe", "intervals", "delivery-each-15s", "late-no-alert", "role-stop-alert", "both-stop-alert",
 				"send-stop-alert", "process-stop-alert", "normal-no-alert", "last-send", "oldest", "overdue", "histogram", "series",
-				"receipts", "handover", "open", "moves", "api-source-proof"), refusals(SideB, "probe")),
+				"receipts", "handover", "open", "moves", "api-source-proof"), shared(SideB, "probe")...),
 			prefixed("probe", "receipts", "handover", "open", "moves")...,
 		),
 		AggregateDeps: map[string][]string{
@@ -338,11 +364,12 @@ var checkManifests = []CheckManifest{
 		Check: "hb-v-production",
 		Side:  SideB,
 		Clauses: append(clauseIDs(SideB, "hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
-			"counters-complete", "counters-tolerance"), refusals(SideB, "hb-production")),
+			"counters-complete", "counters-tolerance"), shared(SideB, "hb-production")...),
 	},
 	{
-		Check:   "h-v-production",
-		Side:    SideA,
-		Clauses: append(clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"), refusals(SideA, "production")),
+		Check:       "h-v-production",
+		Side:        SideA,
+		MergeCommit: true,
+		Clauses:     append(clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"), shared(SideA, "production")...),
 	},
 }

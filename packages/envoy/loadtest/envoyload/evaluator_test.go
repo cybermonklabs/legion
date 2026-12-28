@@ -492,9 +492,19 @@ func editedAnswer(t *testing.T, answer []byte, edit func(data map[string]any)) [
 // not_served, and a listener that answers /metrics with 404 serves none of its series.
 func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 	t.Parallel()
-	probe, err := os.ReadFile(filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt"))
+	listed, err := os.ReadFile(filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var probe []byte
+	for line := range strings.Lines(string(listed)) {
+		family := strings.Fields(line)
+		probe = append(probe, line...)
+		if name := family[2]; family[3] == "histogram" {
+			probe = fmt.Appendf(probe, "%s_bucket{le=\"+Inf\"} 0\n%s_sum 0\n%s_count 0\n", name, name, name)
+		} else {
+			probe = fmt.Appendf(probe, "%s 0\n", name)
+		}
 	}
 	dispatch := capturedBytes(t, "9c715778/dispatch.prom")
 	listenerRules := map[string][]string{
@@ -652,14 +662,27 @@ func TestTheEvaluatorReportsARuleOfAnOlderBuildAsNotServed(t *testing.T) {
 				t.Errorf("%s reads %v; want %v", row.expr, got, row.want)
 			}
 		}
-		histogram := []byte("# TYPE envoy_delivery_duration_seconds histogram\n")
-		served, err := servedSeriesOf(histogram)
-		if err != nil {
-			t.Fatal(err)
+	})
+
+	t.Run("a series is served by a sample that its own program answers", func(t *testing.T) {
+		t.Parallel()
+		head := capturedBytes(t, "evaluator-head.metrics")
+		const gauge = "envoy_sessions_without_consumer"
+		var declared, elsewhere []byte
+		for line := range bytes.Lines(head) {
+			if !bytes.HasPrefix(line, []byte(gauge)) {
+				declared = append(declared, line...)
+			}
+			if bytes.Contains(line, []byte(gauge)) {
+				elsewhere = append(elsewhere, line...)
+			}
 		}
-		if status, missing := ruleStatus([]string{"envoy_delivery_duration_seconds_bucket", "envoy_delivery_duration_seconds_count"}, served); status != ruleServed {
-			t.Errorf("a histogram's family serves %v; want its _bucket and _count series", missing)
+		if len(declared) == len(head) || !bytes.Contains(declared, []byte("# TYPE "+gauge+" ")) {
+			t.Fatalf("evaluator-head.metrics serves no sample of %s to take from its # TYPE line", gauge)
 		}
+		notServed := map[string][]string{"envoy_session_without_consumer": {gauge}}
+		requireStatuses(t, started(t, declared, probe).Record(), notServed, nil)
+		requireStatuses(t, started(t, declared, append(slices.Clone(probe), elsewhere...)).Record(), notServed, nil)
 	})
 }
 

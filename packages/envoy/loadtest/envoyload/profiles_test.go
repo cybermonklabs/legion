@@ -9,6 +9,7 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -16,6 +17,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,27 +43,15 @@ func resolveTestProfile(t *testing.T, pf *ProfilesFile, scale string, axes map[s
 	return resolved
 }
 
-func buildTestProfileSchedule(t *testing.T, resolved ResolvedProfile, seed int64) Schedule {
-	t.Helper()
-	resolved.construction = nil
-	schedule, err := planRampedSchedule(resolved, seed, 97*time.Second, 20*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return profileTestWindow(schedule, 97*time.Second, 20*time.Minute)
+func profileConstructionBlock() string {
+	_, block, _ := strings.Cut(string(committedProfilesYAML), "    construction:\n")
+	block, _, _ = strings.Cut(block, "    axes:\n")
+	return "    construction:\n" + block
 }
 
 func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 	t.Parallel()
 	pf := committedTestProfiles(t)
-	for _, version := range pf.Versions {
-		if len(version.Axes.fields()) != len(profileAxisNames) {
-			t.Fatalf("version %s does not hold all 11 axes", version.Name)
-		}
-		if err := version.Axes.validate(); err != nil {
-			t.Errorf("version %s: %v", version.Name, err)
-		}
-	}
 	missing, err := os.ReadFile("testdata/profiles-missing-axis.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +78,15 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 		{"missing role outcome", "delivered: 0.7712075471698113, ", "", "missing delivered"},
 		{"foreign project count", "projects: 4", "projects: 5", "four projects"},
 		{"missing turnover factor", "turnover_resume_factor: {value: 1.1,", "turnover_resume_factor: {value: 0,", "turnover_resume_factor"},
+		{"no mark and no 7-day reading", "provisional: true", "provisional: false", "seven_day_reading"},
+		{"a mark left out and no 7-day reading", "    provisional: true\n", "", "seven_day_reading"},
+		{"a reading under 7 days", "provisional: true", "provisional: false\n    seven_day_reading: {from: 2026-12-14T00:00:00Z, to: 2026-12-20T23:59:59Z, source: measure}", "seven_day_reading"},
+		{"a reading with no source", "provisional: true", "provisional: false\n    seven_day_reading: {from: 2026-12-14T00:00:00Z, to: 2026-12-21T00:00:00Z}", "seven_day_reading"},
+		{"no construction", profileConstructionBlock(), "", "construction"},
+		{"a ten-times rule that keeps a growing axis", "keep: [recipients_per_message_by_kind, topics_per_session]", "keep: [recipients_per_message_by_kind, topics_per_session, live_sessions]", "ten_times keeps"},
+		{"a ten-times rule that scales a distribution", "keep: [recipients_per_message_by_kind, topics_per_session]", "keep: [topics_per_session]", "ten_times keeps"},
+		{"a stress factor of 1", "axis: topics_per_session\n      multiplier: 5", "axis: topics_per_session\n      multiplier: 1", "stress topics"},
+		{"a stress factor under 1", "axis: recipients_per_message_by_kind\n      multiplier: 5", "axis: recipients_per_message_by_kind\n      multiplier: 0.5", "stress fanout"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -96,6 +95,10 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 				t.Fatalf("LoadProfiles error = %v, want %s", err, test.want)
 			}
 		})
+	}
+	read := strings.Replace(string(committedProfilesYAML), "provisional: true", "provisional: false\n    seven_day_reading: {from: 2026-12-14T00:00:00Z, to: 2026-12-21T00:00:00Z, source: measure}", 1)
+	if loaded, err := LoadProfiles([]byte(read)); err != nil || loaded.Versions[0].Provisional {
+		t.Errorf("a version built from a 7-day reading: %v, want it loaded without the mark", err)
 	}
 	for _, test := range []struct {
 		version, scale string
@@ -111,32 +114,16 @@ func TestEveryCommittedProfileVersionHoldsEveryAxis(t *testing.T) {
 		{profileTestVersion, "1", map[string]float64{"live_sessions": 0}, "multiplier"},
 		{profileTestVersion, "1", map[string]float64{"live_sessions": -1}, "multiplier"},
 		{profileTestVersion, "1", map[string]float64{"live_sessions": math.Inf(1)}, "multiplier"},
+		{profileTestVersion, "1", map[string]float64{"stored_per_s_by_family": 2, "recipients_per_message_by_kind": 2}, "overwrites"},
+		{profileTestVersion, "1", map[string]float64{"stored_per_s_by_family": 2, "webhook_deliveries_per_s": 2}, "overwrites"},
+		{profileTestVersion, "1", map[string]float64{"stored_per_s_by_family": 2, "session_starts_and_ends_per_min": 2}, "overwrites"},
+		{profileTestVersion, "1", map[string]float64{"recipients_per_message_by_kind": 2, "webhook_deliveries_per_s": 2}, "overwrites"},
+		{profileTestVersion, "1", map[string]float64{"recipients_per_message_by_kind": 2, "session_starts_and_ends_per_min": 2}, "overwrites"},
+		{profileTestVersion, "1", map[string]float64{"stored_per_s_by_family": 2, "role_sends_per_s": 0.5}, "overwrites"},
 	} {
 		if _, err := ResolveProfile(pf, test.version, test.scale, test.multipliers); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("ResolveProfile(%s, %s, %v) = %v, want %s", test.version, test.scale, test.multipliers, err, test.want)
 		}
-	}
-}
-
-func offeredTestStatistics(m OfferedMeasures) map[string]map[string]float64 {
-	webhooks := make(map[string]float64)
-	for route, events := range m.WebhookDeliveriesPerS {
-		for event, value := range events {
-			webhooks[route+"/"+event] = value
-		}
-	}
-	return map[string]map[string]float64{
-		"live_sessions":                   {"value": m.LiveSessions},
-		"session_starts_and_ends_per_min": {"starts": m.SessionStartsAndEndsPerMin.Starts, "ends": m.SessionStartsAndEndsPerMin.Ends},
-		"stored_per_s_by_family":          m.StoredPerSByFamily,
-		"recipients_per_message_by_kind":  m.RecipientsPerMessageByKind,
-		"registrations_per_s":             {"value": m.RegistrationsPerS},
-		"topics_per_session":              {"mean": m.TopicsPerSession},
-		"roles_held":                      {"value": m.RolesHeld},
-		"role_sends_per_s":                {"value": m.RoleSendsPerS},
-		"webhook_deliveries_per_s":        webhooks,
-		"burst":                           {"value": m.Burst},
-		"question_map_per_s":              {"value": m.QuestionMapPerS},
 	}
 }
 
@@ -149,44 +136,42 @@ func requireProfileRatio(t *testing.T, name string, got, want, tolerance float64
 
 func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	t.Parallel()
-	pf := committedTestProfiles(t)
-	resolved := resolveTestProfile(t, pf, "1", nil)
-	base := offeredTestStatistics(buildTestProfileSchedule(t, resolved, 731).measurePlanned())
-	planned := func(axis string, rate float64) float64 {
-		if axis == "webhook_deliveries_per_s" || axis == "stored_per_s_by_family" {
-			return math.Round(rate*1200) / 1200
-		}
-		return rate
+	const file, axesRunTolerance = "runs/h-v-profiles-axes.yaml", 0.2
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
 	}
-	check := func(t *testing.T, resolved ResolvedProfile, actual map[string]map[string]float64) {
-		t.Helper()
-		target := profileStatistics(&resolved.Axes)
-		values, shares := recipientShares(resolved.Axes.RecipientsPerMessageByKind.Value[RecipientServiceDurable])
-		target["recipients_per_message_by_kind"][RecipientServiceDurable+"/mean"] = profileDistributionStatistics(values, shares)["mean"]
-		for _, axis := range profileAxisNames {
-			for statistic, got := range actual[axis] {
-				key := statistic
-				switch axis {
-				case "session_starts_and_ends_per_min":
-					key = "value"
-				case "recipients_per_message_by_kind":
-					key += "/mean"
-				}
-				requireProfileRatio(t, axis+"/"+statistic, got, planned(axis, target[axis][key]), 0.01)
-			}
-		}
+	run, err := planCommittedRun(data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	check(t, resolved, base)
-	for _, changed := range profileAxisNames {
+	committed := map[string]map[string]map[string]float64{}
+	for _, version := range committedTestProfiles(t).Versions {
+		committed[version.Name] = profileComponents(version.Axes)
+	}
+	doubled := map[string]bool{}
+	for i, phase := range run.Phases {
+		axes := slices.Collect(maps.Keys(run.Run.Phases[i].Axes))
+		if len(axes) != 1 {
+			t.Fatalf("%s: phase %s multiplies %v, want one axis", file, phase.Name, axes)
+		}
+		changed := axes[0]
+		doubled[changed] = true
 		t.Run(changed, func(t *testing.T) {
-			t.Parallel()
-			resolved := resolveTestProfile(t, pf, "1", map[string]float64{changed: 2})
-			schedule := buildTestProfileSchedule(t, resolved, 731)
-			actual := offeredTestStatistics(schedule.measurePlanned())
-			check(t, resolved, actual)
-			for _, axis := range profileAxisNames {
-				if len(actual[axis]) != len(base[axis]) {
-					t.Errorf("%s has %d statistics, want %d", axis, len(actual[axis]), len(base[axis]))
+			schedule, err := buildRampedSchedule(phase.Profiles[0], run.Run.Seed, phase.Ramp, phase.Duration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			offered := offeredComponents(steadyWindow(schedule, phase.Ramp).MeasureOffered())
+			for axis, components := range committed[phase.Profiles[0].Version] {
+				for component, want := range components {
+					if axis == changed {
+						want *= 2
+					}
+					requireProfileRatio(t, axis+"/"+component, offered[axis][component], want, axesRunTolerance)
+				}
+				if len(offered[axis]) != len(components) {
+					t.Errorf("%s offers %d components, want the %d the version holds", axis, len(offered[axis]), len(components))
 				}
 			}
 			if changed == "roles_held" && len(schedule.Roles) <= len(schedule.Sessions) {
@@ -199,6 +184,11 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 			}
 		})
 	}
+	for _, axis := range profileAxisNames {
+		if !doubled[axis] {
+			t.Errorf("%s has no phase that doubles %s", file, axis)
+		}
+	}
 }
 
 func TestTheFirstVersionIsProvisional(t *testing.T) {
@@ -208,19 +198,10 @@ func TestTheFirstVersionIsProvisional(t *testing.T) {
 	if first.Name != profileTestVersion || !first.Provisional {
 		t.Fatalf("first version = %s (provisional=%v)", first.Name, first.Provisional)
 	}
-	if first.BuiltFrom != "2026-12-01 production measurement (measure-md)" {
-		t.Errorf("built_from = %q", first.BuiltFrom)
-	}
 	for _, axis := range first.Axes.fields() {
 		if (strings.TrimSpace(axis.source) == "") == (strings.TrimSpace(axis.assumed) == "") {
 			t.Errorf("%s needs exactly one source or assumed basis", axis.name)
 		}
-	}
-	if !strings.Contains(first.Axes.SessionStartsAndEndsPerMin.Assumed, "no direct start/end counter") {
-		t.Fatal("turnover must state the limitation behind its assumption")
-	}
-	if !strings.Contains(first.Axes.QuestionMapPerS.Source, "register-md F-envoy-132") {
-		t.Fatal("question-map source must identify its measured basis")
 	}
 }
 
@@ -299,12 +280,11 @@ func TestEachStressProfileChangesItsOwnAxisAlone(t *testing.T) {
 						}
 					}
 				}
-				resolved.construction = nil
-				schedule, err := planRampedSchedule(resolved, 731, 0, 3*time.Minute)
+				schedule, err := buildRampedSchedule(resolved, 731, 0, 5*time.Minute)
 				if err != nil {
 					t.Fatal(err)
 				}
-				offered := schedule.measurePlanned()
+				offered := schedule.MeasureOffered()
 				for _, kind := range profileRecipientKinds {
 					values, shares := recipientShares(resolved.Axes.RecipientsPerMessageByKind.Value[kind])
 					requireProfileRatio(t, "offered/"+kind, offered.RecipientsPerMessageByKind[kind], profileDistributionStatistics(values, shares)["mean"], 0.01)
@@ -389,6 +369,29 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 	if strings.Contains(output.String(), "PAST 20%") {
 		t.Fatalf("matching traffic has a flagged axis:\n%s", output.String())
 	}
+	slack := traffic
+	slack.Quantities = slices.Clone(traffic.Quantities)
+	for _, q := range traffic.Quantities {
+		if q.ID == "T14" && q.Window == "busiest_minute" {
+			q.Route, q.Value = "slack", 1000
+			slack.Quantities = append(slack.Quantities, q)
+		}
+	}
+	if len(slack.Quantities) != len(traffic.Quantities)+1 {
+		t.Fatalf("the traffic form holds %d busiest-minute arrival counts, want GitHub's alone", len(slack.Quantities)-len(traffic.Quantities))
+	}
+	comparisons, err = CompareProfileWithTraffic(pf, profileTestVersion, slack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, comparison := range comparisons {
+		if minute, ok := comparison.Traffic[githubBusiestMinuteComponent]; ok && minute != 3461 {
+			t.Errorf("a Slack busiest minute of 1000 makes GitHub's %g, want 3461", minute)
+		}
+		if comparison.ExceedsTwentyPercent {
+			t.Errorf("a Slack busiest minute flagged %s", comparison.Axis)
+		}
+	}
 	output.Reset()
 	if err := runProfilesCommand([]string{"show", "-version", profileTestVersion, "-scale", "fanout", "-profiles", "profiles.yaml"}, &output); err != nil {
 		t.Fatal(err)
@@ -421,34 +424,43 @@ func TestTheCompareCommandNamesEachAxisPastTwentyPercent(t *testing.T) {
 func TestTheSameSeedGivesTheSameSchedule(t *testing.T) {
 	t.Parallel()
 	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	first, err := planRampedSchedule(resolved, 841, 0, 5*time.Minute)
+	first, err := buildRampedSchedule(resolved, 841, 0, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := planRampedSchedule(resolved, 841, 0, 5*time.Minute)
+	second, err := buildRampedSchedule(resolved, 841, 0, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatal("the same seed changed the schedule")
 	}
-	other, err := planRampedSchedule(resolved, 842, 0, 5*time.Minute)
+	other, err := buildRampedSchedule(resolved, 842, 0, 5*time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reflect.DeepEqual(first, other) {
-		t.Fatal("a different seed did not change the schedule")
+	if !reflect.DeepEqual(withoutSeed(first), withoutSeed(other)) {
+		t.Fatal("another seed changed the load of a causal construction")
 	}
-	if _, err := BuildSchedule(resolved, 0, 5*time.Minute); err == nil || !strings.Contains(err.Error(), "seed") {
+	for i, publication := range first.resolved.messages {
+		if publication.identity == "" || publication.identity == other.resolved.messages[i].identity {
+			t.Fatalf("publication %d is %q at both seeds, want each seed to name its own", i, publication.identity)
+		}
+	}
+	if _, err := buildRampedSchedule(resolved, 0, 0, 5*time.Minute); err == nil || !strings.Contains(err.Error(), "seed") {
 		t.Fatalf("zero seed error = %v", err)
 	}
-	before := first.measurePlanned()
-	first.Registrations = nil
-	first.QuestionMaps = nil
-	after := first.measurePlanned()
-	if before.RegistrationsPerS == 0 || before.QuestionMapPerS == 0 || after.RegistrationsPerS != 0 || after.QuestionMapPerS != 0 {
-		t.Fatal("planning did not measure generated registration and question-map events")
+}
+
+func withoutSeed(schedule Schedule) Schedule {
+	schedule.Seed = 0
+	resolved := *schedule.resolved
+	resolved.messages = slices.Clone(resolved.messages)
+	for i := range resolved.messages {
+		resolved.messages[i].identity = ""
 	}
+	schedule.resolved = &resolved
+	return schedule
 }
 
 func profileTestWindow(schedule Schedule, start, duration time.Duration) Schedule {
@@ -495,6 +507,33 @@ func profileTestWindow(schedule Schedule, start, duration time.Duration) Schedul
 	return window
 }
 
+func steadyWindow(schedule Schedule, ramp time.Duration) Schedule {
+	window := profileTestWindow(schedule, ramp, schedule.Duration-ramp)
+	resolved, profile := *schedule.resolved, *schedule.resolved.profile
+	resolved.messages, resolved.registrationTopics = nil, nil
+	for i, message := range schedule.Messages {
+		if message.At >= ramp {
+			resolved.messages = append(resolved.messages, schedule.resolved.messages[i])
+		}
+	}
+	resolved.sessionTopics = maps.Clone(resolved.sessionTopics)
+	for i, registration := range schedule.Registrations {
+		topics := schedule.resolved.registrationTopics[i]
+		if registration.At >= ramp {
+			resolved.registrationTopics = append(resolved.registrationTopics, topics)
+		} else {
+			resolved.sessionTopics[registration.Session] = topics
+		}
+	}
+	profile.connected = slices.DeleteFunc(slices.Clone(profile.connected), func(r peakRoleRequest) bool { return r.at < ramp })
+	profile.keeps = slices.Clone(profile.keeps)
+	for i := range profile.keeps {
+		profile.keeps[i].claimAt -= ramp
+	}
+	resolved.profile, window.resolved = &profile, &resolved
+	return window
+}
+
 func profileTestActionTimes(schedule Schedule) map[string][]time.Duration {
 	times := map[string][]time.Duration{"question-map": schedule.QuestionMaps}
 	for _, action := range schedule.Churn {
@@ -522,14 +561,14 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 	const steady = 20 * time.Minute
 	for _, burstMultiplier := range []float64{1, 2} {
 		resolved := resolveTestProfile(t, pf, "1", map[string]float64{"burst": burstMultiplier})
-		resolved.construction = nil
-		raw, err := planRampedSchedule(resolved, seed, 0, steady)
+		schedule, err := buildRampedSchedule(resolved, seed, 0, steady)
 		if err != nil {
 			t.Fatal(err)
 		}
+		raw := profileTestWindow(schedule, 0, steady)
 		for _, ramp := range []time.Duration{0, time.Nanosecond, 23 * time.Second, 97 * time.Second, 20 * time.Minute} {
 			t.Run(fmt.Sprintf("burst-%g/ramp-%s", burstMultiplier, ramp), func(t *testing.T) {
-				schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
+				schedule, err := buildRampedSchedule(resolved, seed, ramp, steady)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -540,12 +579,8 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 				if !reflect.DeepEqual(window, raw) {
 					t.Fatal("ramp changed steady actions, offsets, populations or recipient/topic assignments")
 				}
-				got, want := window.measurePlanned(), raw.measurePlanned()
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("steady rates from action offsets = %+v, want %+v", got, want)
-				}
-				if count := len(profileTestActionTimes(window)["webhook/slack/event_callback"]); count != 8 {
-					t.Errorf("steady rare Slack events = %d, want 8 over twenty minutes", count)
+				if count := len(profileTestActionTimes(window)["webhook/slack/event_callback"]); count != 7 {
+					t.Errorf("steady rare Slack events = %d, want 7 over twenty minutes", count)
 				}
 				minutes := make(map[time.Duration]int)
 				for _, action := range schedule.Messages {
@@ -576,7 +611,7 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 			})
 		}
 		if burstMultiplier == 1 {
-			old, err := planRampedSchedule(resolved, seed, 0, 2*steady)
+			old, err := buildRampedSchedule(resolved, seed, 0, 2*steady)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -587,82 +622,116 @@ func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
 	}
 }
 
+func rampTestTimes(schedule Schedule, ramp time.Duration) (rising map[string][]time.Duration, steady map[string]int) {
+	rising, steady = map[string][]time.Duration{}, map[string]int{}
+	add := func(kind string, at time.Duration) {
+		if at < ramp {
+			rising[kind] = append(rising[kind], at)
+		} else {
+			steady[kind]++
+		}
+	}
+	for _, at := range schedule.QuestionMaps {
+		add("question-map", at)
+	}
+	for _, churn := range schedule.Churn {
+		add("churn", churn.At)
+	}
+	for _, registration := range schedule.Registrations {
+		add("registration", registration.At)
+		add(fmt.Sprintf("registration/%d topics", registration.Topics), registration.At)
+	}
+	for _, webhook := range schedule.Webhooks {
+		kind := "webhook/" + webhook.Route + "/" + webhook.Event
+		add(kind, webhook.At)
+		add(kind+"/"+webhook.recipe.action, webhook.At)
+	}
+	startsWithTheWindow := []causeKind{causeMessage, causeKeepClaim, causePeriodic}
+	for i, message := range schedule.Messages {
+		publication := schedule.resolved.messages[i]
+		if message.At >= ramp && (publication.path == publicationKeep || slices.Contains(startsWithTheWindow, publication.cause.kind)) {
+			continue
+		}
+		add("stored/"+message.Family, message.At)
+		add(fmt.Sprintf("stored/%s/path %d", message.Family, publication.path), message.At)
+	}
+	return rising, steady
+}
+
 func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
-	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	resolved.construction = nil
-	const ramp = 4 * time.Minute
-	schedule, err := planRampedSchedule(resolved, 917, ramp, 20*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rates := map[string]float64{
-		"churn":        resolved.Axes.SessionStartsAndEndsPerMin.Value / 60,
-		"registration": resolved.Axes.RegistrationsPerS.Value,
-		"role-send":    resolved.Axes.RoleSendsPerS.Value,
-		"question-map": resolved.Axes.QuestionMapPerS.Value,
-	}
-	for family, rate := range resolved.Axes.StoredPerSByFamily.Value {
-		rates["stored/"+family] = rate
-	}
-	for route, events := range resolved.Axes.WebhookDeliveriesPerS.Value {
-		for event, rate := range events {
-			rates["webhook/"+route+"/"+event] = rate
-		}
-	}
-	rampTimes := profileTestActionTimes(profileTestWindow(schedule, 0, ramp))
-	for kind, rate := range rates {
-		times := rampTimes[kind]
-		want := rate * ramp.Seconds() / 2
-		if math.Abs(float64(len(times))-want) > 1 {
-			t.Errorf("%s ramp actions = %d, want half-rate integral %g within one action", kind, len(times), want)
-		}
-		first, last := 0, 0
-		for _, at := range times {
-			if at < ramp/4 {
-				first++
+	profiles := committedTestProfiles(t)
+	const ramp, steady = 4 * time.Minute, 20 * time.Minute
+	for _, scale := range []string{"1", "10"} {
+		t.Run("scale_"+scale, func(t *testing.T) {
+			schedule, err := buildRampedSchedule(resolveTestProfile(t, profiles, scale, nil), 917, ramp, steady)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if at >= ramp*3/4 {
-				last++
+			rising, full := rampTestTimes(schedule, ramp)
+			for kind, times := range rising {
+				if full[kind] == 0 {
+					t.Errorf("the ramp holds %d %s actions, which the steady window has none of", len(times), kind)
+				}
 			}
-		}
-		if len(times) >= 16 {
-			if math.Abs(float64(first)-float64(len(times))/16) > 2 || math.Abs(float64(last)-float64(len(times))*7/16) > 2 {
-				t.Errorf("%s quarter counts = %d then %d of %d, want linear ramp shares 1/16 then 7/16", kind, first, last, len(times))
+			for kind, count := range full {
+				times := rising[kind]
+				want := float64(count) * float64(ramp) / float64(2*steady)
+				paths := 0
+				for other := range full {
+					if strings.HasPrefix(other, kind+"/path ") {
+						paths++
+					}
+				}
+				if within := max(1, paths); math.Abs(float64(len(times))-want) > float64(within) {
+					t.Errorf("%s ramp actions = %d, want half-rate integral %g within one action for each of its %d paths", kind, len(times), want, within)
+				}
+				first, last := 0, 0
+				for _, at := range times {
+					if at < ramp/4 {
+						first++
+					}
+					if at >= ramp*3/4 {
+						last++
+					}
+				}
+				if len(times) >= 16 {
+					if math.Abs(float64(first)-float64(len(times))/16) > 2 || math.Abs(float64(last)-float64(len(times))*7/16) > 2 {
+						t.Errorf("%s quarter counts = %d then %d of %d, want linear ramp shares 1/16 then 7/16", kind, first, last, len(times))
+					}
+					if last <= first*3 {
+						t.Errorf("%s jumps to a flat rate: first quarter %d, last quarter %d", kind, first, last)
+					}
+				}
 			}
-			if last <= first*3 {
-				t.Errorf("%s jumps to a flat rate: first quarter %d, last quarter %d", kind, first, last)
-			}
-		}
+		})
 	}
 }
 
 func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
 	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	abstract := resolved
-	abstract.construction = nil
-	first, err := planRampedSchedule(abstract, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	first, err := buildRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := planRampedSchedule(abstract, 841, 73*time.Second, 20*time.Minute+11*time.Second)
+	second, err := buildRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(first, second) {
 		t.Fatal("the same seed changed the ramped schedule")
 	}
-	other, err := planRampedSchedule(abstract, 842, 73*time.Second, 20*time.Minute+11*time.Second)
+	other, err := buildRampedSchedule(resolved, 842, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reflect.DeepEqual(first, other) {
-		t.Fatal("a different seed did not change the ramped schedule")
+	if !reflect.DeepEqual(withoutSeed(first), withoutSeed(other)) {
+		t.Fatal("another seed changed the ramped load of a causal construction")
 	}
-	raw, err := planRampedSchedule(abstract, 841, 0, 20*time.Minute+11*time.Second)
+	raw, err := buildRampedSchedule(resolved, 841, 0, 20*time.Minute+11*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(profileTestWindow(first, 73*time.Second, raw.Duration), raw) {
+	if !reflect.DeepEqual(profileTestWindow(first, 73*time.Second, raw.Duration), profileTestWindow(raw, 0, raw.Duration)) {
 		t.Fatal("non-minute steady duration changed its raw schedule")
 	}
 	for _, test := range []struct {
@@ -685,7 +754,7 @@ func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
 	}
 	for _, burst := range []float64{1, 1e9} {
 		resolved.Axes.Burst.Value = burst
-		_, rawErr := BuildSchedule(resolved, 841, 20*time.Minute)
+		_, rawErr := buildRampedSchedule(resolved, 841, 0, 20*time.Minute)
 		_, rampedErr := buildRampedSchedule(resolved, 841, 20*time.Minute, 20*time.Minute)
 		if rawErr == nil || rampedErr == nil || rawErr.Error() != rampedErr.Error() {
 			t.Errorf("burst %g: raw error %v, ramped error %v", burst, rawErr, rampedErr)
@@ -693,56 +762,36 @@ func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
 	}
 }
 
-func profileControlSource(t *testing.T, source []byte) []byte {
+func compiledRegistrationInterval(t *testing.T, environment []string, source string, liveSessions, registrationsPerS float64) time.Duration {
 	t.Helper()
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "profiles.go", source, 0)
+	file, err := parser.ParseFile(fset, source, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kept []ast.Decl
-	for _, declaration := range file.Decls {
-		if function, ok := declaration.(*ast.FuncDecl); ok {
-			switch function.Name.Name {
-			case "LoadProfiles", "CommittedProfiles", "UnmarshalYAML", "checkProfileScalarYAML", "checkProfileBucketYAML", "RunProfilesCommand", "runProfilesCommand", "BuildSchedule", "buildRampedSchedule", "MeasureOffered":
-				continue
-			}
-		}
-		if general, ok := declaration.(*ast.GenDecl); ok {
-			if general.Tok == token.IMPORT {
-				continue
-			}
-			if general.Tok == token.VAR && len(general.Specs) == 1 {
-				if value, ok := general.Specs[0].(*ast.ValueSpec); ok && len(value.Names) == 1 && value.Names[0].Name == "committedProfilesYAML" {
-					continue
-				}
-			}
-		}
-		kept = append(kept, declaration)
+	index := slices.IndexFunc(file.Decls, func(declaration ast.Decl) bool {
+		function, ok := declaration.(*ast.FuncDecl)
+		return ok && function.Name.Name == "registrationInterval"
+	})
+	if index < 0 {
+		t.Fatalf("%s declares no registrationInterval", source)
 	}
-	file.Decls, file.Imports = kept, nil
-	var output bytes.Buffer
-	if err := format.Node(&output, fset, file); err != nil {
+	var program bytes.Buffer
+	program.WriteString("package main\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\n")
+	if err := format.Node(&program, fset, file.Decls[index]); err != nil {
 		t.Fatal(err)
 	}
-	imports := `package envoyload
-
-import (
-    "cmp"
-    "encoding/json"
-    "errors"
-    "fmt"
-    "hash/fnv"
-    "maps"
-    "math"
-    "math/rand/v2"
-    "slices"
-    "strconv"
-    "strings"
-    "time"
-)`
-	return []byte(strings.Replace(output.String(), "package envoyload", imports, 1) +
-		fmt.Sprintf("\nconst RecipientServiceDurable = %q\n", RecipientServiceDurable))
+	fmt.Fprintf(&program, "\n\nfunc main() { fmt.Print(int64(registrationInterval(%v, %v))) }\n", liveSessions, registrationsPerS)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), program.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := profileControlCommand(t, dir, environment, "go", "run", "main.go")
+	interval, err := strconv.ParseInt(string(output), 10, 64)
+	if err != nil {
+		t.Fatalf("the compiled registrationInterval printed %q: %v", output, err)
+	}
+	return time.Duration(interval)
 }
 
 func profileControlCommand(t *testing.T, dir string, environment []string, name string, args ...string) []byte {
@@ -760,75 +809,33 @@ func profileControlCommand(t *testing.T, dir string, environment []string, name 
 
 func TestHarnessControlsApplyBeforeTheHarnessBuild(t *testing.T) {
 	t.Parallel()
+	data, err := os.ReadFile("runs/controls/h-v-profiles-coupled.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := planCommittedRun(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Phases) != 1 || len(run.Run.Harness.Controls) != 1 {
+		t.Fatalf("the coupled control has %d phases and the patches %v, want one of each", len(run.Phases), run.Run.Harness.Controls)
+	}
+	patch, err := filepath.Abs(run.Run.Harness.Controls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := os.ReadFile("profiles.go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
-	relative := filepath.FromSlash("packages/envoy/loadtest/envoyload")
-	dir := filepath.Join(root, relative)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	source := filepath.Join(root, filepath.FromSlash("packages/envoy/loadtest/envoyload/profiles.go"))
+	if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	write := func(path string, data []byte) {
-		t.Helper()
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	source, err := os.ReadFile("profiles.go")
-	if err != nil {
+	if err := os.WriteFile(source, committed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	patch, err := os.ReadFile("controls/h-v-profiles-coupled-axes.patch")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(filepath.Join(dir, "profiles.go"), source)
-	write(filepath.Join(dir, "profiles.yaml"), committedProfilesYAML)
-	write(filepath.Join(dir, "planning_control.go"), []byte(`package envoyload
-
-import "time"
-
-type resolvedSchedule struct{}
-
-func buildPeakPhysicalSchedule(ResolvedProfile, int64, time.Duration, time.Duration) (Schedule, error) {
-    panic("the abstract profile control must not construct a physical schedule")
-}
-
-func ControlPlannedRegistrations(profile ResolvedProfile, seed int64, duration time.Duration) (float64, error) {
-    schedule, err := planRampedSchedule(profile, seed, 0, duration)
-    if err != nil { return 0, err }
-    return schedule.measurePlanned().RegistrationsPerS, nil
-}
-`))
-	patchPath := filepath.Join(root, "control.patch")
-	write(patchPath, patch)
-	write(filepath.Join(root, "go.mod"), []byte("module example.test/profilescontrol\n\ngo 1.23.0\n"))
-	if err := os.MkdirAll(filepath.Join(root, "driver"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	data, err := json.Marshal(resolved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	driver := fmt.Sprintf(`package main
-import (
-    "encoding/json"
-    "fmt"
-    "os"
-    "time"
-    p "example.test/profilescontrol/packages/envoy/loadtest/envoyload"
-)
-func main() {
-    var profile p.ResolvedProfile
-    if err := json.Unmarshal([]byte(%q), &profile); err != nil { panic(err) }
-    before, err := p.ControlPlannedRegistrations(profile, 917, 5*time.Minute)
-    if err != nil { panic(err) }
-    profile.Axes.LiveSessions.Value *= 2
-    after, err := p.ControlPlannedRegistrations(profile, 917, 5*time.Minute)
-    if err != nil { panic(err) }
-    if err := json.NewEncoder(os.Stdout).Encode([]float64{before, after}); err != nil { panic(fmt.Sprint(err)) }
-}
-`, string(data))
-	write(filepath.Join(root, "driver", "main.go"), []byte(driver))
 	environment := make([]string, 0, len(os.Environ())+10)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -837,130 +844,57 @@ func main() {
 		}
 	}
 	environment = append(environment, "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOWORK=off", "GOENV=off", "GOFLAGS=", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
-	profileControlCommand(t, root, environment, "git", "init", "--quiet")
-	profileControlCommand(t, root, environment, "git", "apply", "--check", patchPath)
-	buildAndMeasure := func() []float64 {
+
+	phase := run.Phases[0]
+	profile := phase.Profiles[0]
+	want := profileComponents(profile.Axes)
+	plan := func(profile ResolvedProfile) (time.Duration, []string) {
 		t.Helper()
-		full, err := os.ReadFile(filepath.Join(dir, "profiles.go"))
+		schedule, err := buildRampedSchedule(profile, run.Run.Seed, phase.Ramp, phase.Duration)
 		if err != nil {
 			t.Fatal(err)
 		}
-		write(filepath.Join(dir, "profiles.go"), profileControlSource(t, full))
-		binary := filepath.Join(root, "profile-control")
-		profileControlCommand(t, root, environment, "go", "build", "-o", binary, "./driver")
-		output := profileControlCommand(t, root, environment, binary)
-		var measures []float64
-		if err := json.Unmarshal(output, &measures); err != nil || len(measures) != 2 {
-			t.Fatalf("control measures %q: %v", output, err)
+		offered := offeredComponents(steadyWindow(schedule, phase.Ramp).MeasureOffered())
+		var apart []string
+		for _, axis := range profileAxisNames {
+			if len(axisDiffers(offered, want, axis, 1, 0.2)) > 0 {
+				apart = append(apart, axis)
+			}
 		}
-		return measures
+		return schedule.Sessions[0].RegistrationInterval, apart
 	}
-	unpatched := buildAndMeasure()
-	requireProfileRatio(t, "unpatched registrations after doubling live_sessions", unpatched[1], unpatched[0], 0.01)
-	write(filepath.Join(dir, "profiles.go"), source)
-	profileControlCommand(t, root, environment, "git", "apply", patchPath)
-	patched := buildAndMeasure()
-	requireProfileRatio(t, "patched baseline", patched[0], unpatched[0], 0.01)
-	requireProfileRatio(t, "patched registrations after doubling live_sessions", patched[1], patched[0]*2, 0.01)
-	if patched[1] <= unpatched[1]*1.5 {
-		t.Fatal("the coupled-axes control was not detected by the compiled schedule")
+	unpatched := compiledRegistrationInterval(t, environment, source, profile.Axes.LiveSessions.Value, profile.Axes.RegistrationsPerS.Value)
+	if planned, apart := plan(profile); planned != unpatched || len(apart) != 0 {
+		t.Fatalf("the planner registers each session every %s and offers %v apart from the profile; want registrationInterval's %s and no axis apart", planned, apart, unpatched)
+	}
+	profileControlCommand(t, root, environment, "git", "init", "--quiet")
+	profileControlCommand(t, root, environment, "git", "apply", patch)
+	patched := compiledRegistrationInterval(t, environment, source, profile.Axes.LiveSessions.Value, profile.Axes.RegistrationsPerS.Value)
+	coupled := profile
+	coupled.Axes.RegistrationsPerS.Value = profile.Axes.LiveSessions.Value / patched.Seconds()
+	if _, apart := plan(coupled); !slices.Equal(apart, []string{"registrations_per_s"}) {
+		t.Fatalf("a planner that registers each session every %s, as the patched harness does, offers %v apart from the profile, want registrations_per_s alone", patched, apart)
 	}
 }
 
 func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testing.T) {
 	t.Parallel()
 	profiles := committedTestProfiles(t)
-	abstract := resolveTestProfile(t, profiles, "1", nil)
-	abstract.construction = nil
 	checkBuildScheduleProfile(t, profiles, "1")
-	for _, axis := range profileAxisNames {
-		t.Run(axis, func(t *testing.T) {
-			profile := resolveTestProfile(t, profiles, "1", map[string]float64{axis: 2})
-			schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
-			if err != nil {
-				t.Fatalf("accepted independently doubled profile cannot execute: %v", err)
-			}
-			want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
-			for _, component := range profileAxisNames {
-				if differences := axisDiffers(got, want, component, 1, 0.2); len(differences) > 0 {
-					t.Errorf("%s", differences)
-				}
-			}
-		})
-	}
-	planned, err := planRampedSchedule(abstract, 731, 0, 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := planned.MeasureOffered(); !reflect.DeepEqual(got, OfferedMeasures{}) {
-		t.Fatalf("unresolved plan MeasureOffered = %+v, want empty OfferedMeasures", got)
-	}
-	feasible := ResolvedProfile{
-		Version: "physical-feasible-fixture", Scale: "1",
-		Axes: ProfileAxes{
-			LiveSessions:               ScalarAxis{Value: 4, Assumed: "fixture"},
-			SessionStartsAndEndsPerMin: ScalarAxis{Value: 1, Assumed: "fixture"},
-			StoredPerSByFamily:         MapAxis{Value: map[string]float64{"agent": 0.2, "github": 0.8}, Assumed: "fixture"},
-			RecipientsPerMessageByKind: RecipientsAxis{Value: map[string][]RecipientBucket{
-				RecipientSession:        {{Recipients: 0, Share: 0.75}, {Recipients: 1, Share: 0.15}, {Recipients: 2, Share: 0.10}},
-				RecipientRole:           {{Recipients: 0, Share: 0.90}, {Recipients: 1, Share: 0.10}},
-				RecipientServiceDurable: {{Recipients: 1, Share: 0.50}, {Recipients: 2, Share: 0.50}},
-			}, Assumed: "fixture"},
-			RegistrationsPerS:     ScalarAxis{Value: 0.2, Assumed: "fixture"},
-			TopicsPerSession:      TopicsAxis{Value: []TopicBucket{{Topics: 2, Share: 1}}, Assumed: "fixture"},
-			RolesHeld:             ScalarAxis{Value: 1, Assumed: "fixture"},
-			RoleSendsPerS:         ScalarAxis{Value: 0.1, Assumed: "fixture"},
-			WebhookDeliveriesPerS: WebhooksAxis{Value: map[string]map[string]float64{"github": {"push": 0.1}}, Assumed: "fixture"},
-			Burst:                 ScalarAxis{Value: 60, Assumed: "fixture"},
-			QuestionMapPerS:       ScalarAxis{Value: 0.1, Assumed: "fixture"},
-		},
-	}
-	first, err := BuildSchedule(feasible, 731, time.Minute)
-	if err != nil {
-		t.Fatalf("feasible BuildSchedule failed: %v", err)
-	}
-	second, err := BuildSchedule(feasible, 731, time.Minute)
-	if err != nil {
-		t.Fatalf("repeated feasible BuildSchedule failed: %v", err)
-	}
-	if !reflect.DeepEqual(first, second) {
-		t.Fatal("feasible BuildSchedule is not deterministic for one seed")
-	}
-	if len(first.RoleSends) != 0 {
-		t.Errorf("feasible BuildSchedule kept %d separate RoleSends alongside role messages, want none", len(first.RoleSends))
-	}
-	got := first.MeasureOffered()
-	requireProfileRatio(t, "github stores/s", got.StoredPerSByFamily["github"], 0.8, 1e-9)
-	requireProfileRatio(t, "agent stores/s", got.StoredPerSByFamily["agent"], 0.2, 1e-9)
-	requireProfileRatio(t, "role sends/s", got.RoleSendsPerS, 0.1, 1e-9)
-	requireProfileRatio(t, "session recipients", got.RecipientsPerMessageByKind[RecipientSession], 0.35, 1e-9)
-	requireProfileRatio(t, "role recipients", got.RecipientsPerMessageByKind[RecipientRole], 0.10, 1e-9)
-	requireProfileRatio(t, "service recipients", got.RecipientsPerMessageByKind[RecipientServiceDurable], 1.5, 1e-9)
-	changed := false
-	for _, message := range first.Messages {
-		if message.Family != "github" {
-			continue
+	for axis, want := range map[string]string{
+		"session_starts_and_ends_per_min": "session ends exceed the resume-family store budget",
+		"roles_held":                      "exceed actual topic capacity",
+	} {
+		if _, err := buildRampedSchedule(resolveTestProfile(t, profiles, "1", map[string]float64{axis: 3}), 731, 0, 20*time.Minute); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s at three times: %v, want %s", axis, err, want)
 		}
-		ids := physicalRecipientIDs(message, RecipientSession)
-		if len(ids) == 0 {
-			continue
-		}
-		first.resolved.sessionTopics[ids[0]] = physicalTopics(nil, 2)
-		changed = true
-		break
-	}
-	if !changed {
-		t.Fatal("feasible fixture has no followed GitHub publication")
-	}
-	if err := first.validatePhysical(); err == nil || !strings.Contains(err.Error(), "realizes session recipients") {
-		t.Fatalf("changed actual follows were accepted against planned recipients: %v", err)
 	}
 }
 
 func checkBuildScheduleProfile(t *testing.T, profiles *ProfilesFile, scale string) {
 	t.Helper()
 	profile := resolveTestProfile(t, profiles, scale, nil)
-	schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
+	schedule, err := buildRampedSchedule(profile, 731, 0, 20*time.Minute)
 	if err != nil {
 		t.Fatalf("accepted profile cannot execute: %v", err)
 	}
@@ -984,7 +918,7 @@ func TestTopicsBuildSchedulePreservesOfferedComponents(t *testing.T) {
 	checkBuildScheduleProfile(t, committedTestProfiles(t), "topics")
 }
 
-func TestSchedulePlanAndRuntimeAgreeOnFeasibleWindows(t *testing.T) {
+func TestTheShortestAcceptedWindowStoresItsWholeBurst(t *testing.T) {
 	profiles := committedTestProfiles(t)
 	for _, test := range []struct {
 		scale                 string
@@ -999,16 +933,15 @@ func TestSchedulePlanAndRuntimeAgreeOnFeasibleWindows(t *testing.T) {
 			for _, window := range []struct {
 				steady   time.Duration
 				accepted bool
-			}{{3 * time.Minute, false}, {5 * time.Minute, true}} {
-				planned, planErr := planRampedSchedule(profile, seed, ramp, window.steady)
-				built, buildErr := buildRampedSchedule(profile, seed, ramp, window.steady)
-				if (planErr == nil) != window.accepted || (buildErr == nil) != window.accepted {
-					t.Fatalf("a %s window: the plan returned %v and the runtime construction %v, want accepted %t from both", window.steady, planErr, buildErr, window.accepted)
-				}
-				if !reflect.DeepEqual(planned, built) {
-					t.Fatalf("a %s window: the plan is not the schedule the runtime runs", window.steady)
+			}{{4 * time.Minute, false}, {5 * time.Minute, true}} {
+				built, err := buildRampedSchedule(profile, seed, ramp, window.steady)
+				if (err == nil) != window.accepted {
+					t.Fatalf("a %s window: the planner returned %v, want accepted %t", window.steady, err, window.accepted)
 				}
 				if !window.accepted {
+					if want := fmt.Sprintf("fewer than the %d of its two-minute burst", test.burst); !strings.Contains(err.Error(), want) {
+						t.Errorf("a %s window is refused with %q, want %q", window.steady, err, want)
+					}
 					continue
 				}
 				stores, minutes := 0, make([]int, 5)

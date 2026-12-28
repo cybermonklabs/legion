@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -35,7 +36,7 @@ type profileTransitionRig struct {
 	profile ResolvedProfile
 }
 
-func newProfileTransitionRig(t *testing.T) profileTransitionRig {
+func newProfileTransitionRig(t *testing.T, shape ...func(*EffectiveRun)) profileTransitionRig {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", ".."), Target: "./cmd/dispatch"})
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
@@ -59,6 +60,9 @@ func newProfileTransitionRig(t *testing.T) profileTransitionRig {
 	}}}
 	run.effective.Run.Programs = []RunProgram{listener, dispatch}
 	run.effective.Run.Sessions = []SessionShare{{MachineID: listener.MachineID, Share: 1}}
+	for _, change := range shape {
+		change(run.effective)
+	}
 	w, _ := startWorkloadTestListeners(ctx, t, run, "profile-transition", listener)
 	database := storetest.Open(t)
 	w.dsn = database.Pool.Config().ConnString()
@@ -86,6 +90,9 @@ func newProfileTransitionRig(t *testing.T) profileTransitionRig {
 		}
 		t.Fatalf("start real Dispatch: %v\n%s", err, output)
 	}
+	if w.questionURL != "" {
+		t.Fatalf("a Dispatch whose routes no probe has read is asked for a question map at %s", w.questionURL)
+	}
 	return profileTransitionRig{ctx: ctx, work: w, run: run, phase: phase, profile: profile}
 }
 
@@ -98,7 +105,7 @@ func profileTransitionSchedule(ids []int, roles []ProfileRole) Schedule {
 			serviceReaders: map[int]peakServiceReader{0: {role: 0, replica: 0}},
 		},
 	}
-	schedule := Schedule{Version: "causal-transition-fixture", Scale: "1", Seed: 731, Duration: time.Second, Roles: roles, resolved: resolved}
+	schedule := Schedule{Version: "causal-transition-fixture", Scale: "1", Seed: 731, Duration: 3 * time.Second, Roles: roles, resolved: resolved}
 	for _, id := range ids {
 		topics := []string{contracts.LegacyAgentSubject(scheduleSessionID(id)), "notifications.load.transition-unused"}
 		for _, role := range roles {
@@ -198,7 +205,7 @@ func TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSession
 		t.Fatal("the first causal window did not retain both owned release operations")
 	}
 	for _, span := range rig.work.sessions.driverLedger().Roles {
-		if span.To == nil || span.To.Before(rig.work.phases[0]["comparison_cut_at"].(time.Time)) {
+		if span.To == nil || span.To.Before(rig.work.phases[0].ComparisonCutAt) {
 			t.Fatalf("role ownership ended before the original comparison was frozen: %+v", span)
 		}
 	}
@@ -208,7 +215,7 @@ func TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSession
 	if err := rig.step(t, second, true); err != nil {
 		t.Fatal(err)
 	}
-	if counts := rig.work.phases[1]["counts"].(StorageToReceiptSummary); counts.Eligible != len(second.Roles) || counts.Lost != 0 {
+	if counts := rig.work.phases[1].Counts; counts.Eligible != len(second.Roles) || counts.Lost != 0 {
 		t.Fatalf("the successor did not deliver its own role publications: %+v", counts)
 	}
 	if got := rig.work.profileState.committed(); got != 3 {
@@ -246,13 +253,22 @@ func TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSession
 			t.Fatalf("carried session %d retained old follows: %v", id, spec.Topics)
 		}
 	}
-	stops := rig.work.phases[1]["session_stops"].([]StopTranscript)
+	stops := rig.work.phases[1].Stops
 	if len(stops) != 1 || stops[0].SessionID != scheduleSessionID(3) || len(stops[0].RoleHandBacks) != 0 {
 		t.Fatalf("handover stopped shared sessions or repeated role hand-back: %+v", stops)
 	}
 }
 
+// The release of a kept role's claim lets the next step drop the role. Where the system refused the
+// kept send, the claim that depended on it is not made and is on record with the send's status and
+// the send as its cause, and the step, its cleanup and the next step go on to their ends.
 func TestCausalProfileTransitionAllowsAnOwnedRoleDrop(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept send refused %t", refused), func(t *testing.T) { testCausalProfileKeptRoleDrop(t, refused) })
+	}
+}
+
+func testCausalProfileKeptRoleDrop(t *testing.T, refused bool) {
 	rig := newProfileTransitionRig(t)
 	first := profileTransitionSchedule([]int{0, 1, 2}, []ProfileRole{{ID: 0, Session: 1}, {ID: 1, Session: 2}})
 	first.Duration = 3 * time.Second
@@ -265,8 +281,47 @@ func TestCausalProfileTransitionAllowsAnOwnedRoleDrop(t *testing.T) {
 	first.Messages = append(first.Messages, ProfileMessage{At: 50 * time.Millisecond, Family: "envoy_kept"})
 	first.resolved.messages = append(first.resolved.messages, resolvedPublication{path: publicationKeep,
 		subject: bus.KeptRoleSubject(scheduleRoleID(2)), sender: scheduleSessionID(1), target: scheduleRoleID(2), identity: "transition-kept"})
+	if refused {
+		rig.work.opts.HTTP = &http.Client{Transport: replayTestTransport(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path != "/v1/messages/publish" {
+				return http.DefaultTransport.RoundTrip(req)
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"error":"the message bus did not answer"}`)), Request: req}, nil
+		})}
+	}
 	if err := rig.step(t, first, false); err != nil {
 		t.Fatal(err)
+	}
+	load := rig.work.phases[0].Load
+	if refused != (load.RefusedActions[actionMessage].Unexplained["503"] == 1) || refused != (load.RefusedActions[actionKeepClaim].Unexplained["503"] == 1) || !refused && len(load.RefusedActions) != 0 {
+		t.Errorf("the step records %+v refused, want the kept send and its claim: %t", load.RefusedActions, refused)
+	}
+	if got := load.Steady["live_sessions"]; got != (LoadCounts{Planned: 3, Sent: 3, Accepted: 3}) {
+		t.Errorf("the listener's rows give the step %+v live sessions, want the schedule's 3", got)
+	}
+	if got := load.Steady["roles_held"]; got.Accepted < 2 || math.Abs(got.Accepted-got.Sent) > 0.5 {
+		t.Errorf("the listener's rows give the step %+v held roles, want the two the harness claimed first and the kept one from its claim on", got)
+	}
+	var parts []string
+	for _, part := range rig.work.oc.Recorder.eventParts {
+		parts = append(parts, part.Object)
+	}
+	claims := 0
+	for _, line := range timingTestLines(t, rig.run.store, parts) {
+		var failed LoadError
+		if line.Kind != "load_error" || json.Unmarshal(line.Value, &failed) != nil || failed.Action != actionKeepClaim {
+			continue
+		}
+		claims++
+		if err := eventPartLineSchemaError(resultsSchema(t, "#/$defs/event_part_line"), line); err != nil {
+			t.Errorf("the claim's line %s violates its schema: %v", line.Value, err)
+		}
+		if failed.Cause == nil || failed.Cause.Action != actionMessage || !failed.Cause.EndedAt.Before(failed.StartedAt) {
+			t.Errorf("the claim not made is on record as %s, want the refused send as its cause", line.Value)
+		}
+	}
+	if (claims == 1) != refused {
+		t.Errorf("the record holds %d claims that were not made, want one: %t", claims, refused)
 	}
 	if claim := rig.claim(t, 2); claim.Found {
 		t.Fatalf("fresh kept role was not released: %+v", claim)
@@ -311,16 +366,16 @@ func TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut(t *testi
 		t.Fatal(disconnectErr)
 	}
 	phase := rig.work.phases[0]
-	counts := phase["counts"].(StorageToReceiptSummary)
-	lost := phase["lost_deliveries"].([]LostDelivery)
+	counts := *phase.Counts
+	lost := phase.LostDeliveries
 	if counts.Eligible != 1 || counts.Lost != 1 || len(lost) != 1 || lost[0].SessionID != scheduleSessionID(1) ||
-		lost[0].StreamSeq == 0 || phase["settled_at"].(*time.Time) == nil {
-		t.Fatalf("transition erased the original settle-timeout evidence: counts=%+v lost=%+v settled=%v", counts, lost, phase["settled_at"])
+		lost[0].StreamSeq == 0 || phase.SettledAt == nil {
+		t.Fatalf("transition erased the original settle-timeout evidence: counts=%+v lost=%+v settled=%v", counts, lost, phase.SettledAt)
 	}
 	if claim := rig.claim(t, 0); claim.Found {
 		t.Fatalf("settle timeout prevented the separate role release: %+v", claim)
 	}
-	if got := phase["counts"].(StorageToReceiptSummary); got.Lost != 1 {
+	if got := phase.Counts; got.Lost != 1 {
 		t.Fatalf("vacancy changed the frozen comparison: %+v", got)
 	}
 }

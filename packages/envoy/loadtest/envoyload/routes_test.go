@@ -2,11 +2,13 @@ package envoyload
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -67,7 +69,9 @@ func TestADispatchBuildThatServesEitherQuestionMapRouteLacksNone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			var asked atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
 				if !slices.Contains(row.served, r.URL.Path) {
 					http.NotFound(w, r)
 				}
@@ -78,7 +82,7 @@ func TestADispatchBuildThatServesEitherQuestionMapRouteLacksNone(t *testing.T) {
 				Run: &EffectiveRun{Run: RunFile{Programs: []RunProgram{dispatch}}}}
 			w := newLoadWorkload(run, WorkloadRuntimeOptions{HTTP: server.Client()})
 			w.children = map[string]*ProcessSpool{"dispatch-a": {}}
-			w.beforeCounters = map[string]bool{programDispatch: row.beforeCounters}
+			w.beforeCounters, w.dispatchURL = map[string]bool{programDispatch: row.beforeCounters}, server.URL
 			if err := w.probeRoutes(t.Context()); (err != nil) != row.refused {
 				t.Fatalf("the route probe: %v, want it refused: %t", err, row.refused)
 			}
@@ -88,6 +92,13 @@ func TestADispatchBuildThatServesEitherQuestionMapRouteLacksNone(t *testing.T) {
 			}
 			if w.questionURL != want {
 				t.Errorf("the question map is read at %q, want %q", w.questionURL, want)
+			}
+			probes := asked.Load()
+			if err := w.questionMap(t.Context()); (err == nil) != (row.use != "") || row.beforeCounters != errors.Is(err, errRouteNotServed) {
+				t.Errorf("a question-map request ended with %v, want it sent only where a route is served", err)
+			}
+			if sent := asked.Load() - probes; (sent == 1) != (row.use != "") {
+				t.Errorf("the harness sent Dispatch %d question-map requests, want one only where a route is served", sent)
 			}
 			var lacks []string
 			for _, n := range w.notRun {

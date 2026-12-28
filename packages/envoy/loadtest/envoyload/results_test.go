@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -349,7 +350,7 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 		return ExternalTestSpec{
 			SourceCommit:      testHarnessCommit,
 			Argv:              []string{"/bin/sh", "-c", script},
-			Env:               map[string]string{"OUT": "$RUN/out/result.txt", "DSN": "$LEGION_TEST_PG_DSN", "KEEP": "$HOME/$RUNNER ${RUN}x"},
+			Env:               map[string]string{"OUT": "$RUN/out/result.txt", "DSN": "$LEGION_TEST_PG_DSN", "KEEP": "$HOME/$RUNNER ${RUN}x", "LEGION_TEST_PG_DSN": "postgres://another.invalid/shared"},
 			MaxDurationS:      60,
 			ExpectedArtifacts: []string{"out/result.txt"},
 			Mode:              mode,
@@ -579,7 +580,7 @@ func loadTestSections(t *testing.T) LoadSections {
 		}),
 		Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
 		NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
-		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0))}),
+		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0)), Streams: map[string]R3StreamReads{}}),
 		Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
 	}
 }
@@ -878,5 +879,100 @@ func TestShutdownEvidenceRefreshesLoadBeforeFinalizersWithoutReopeningTheRecorde
 				t.Errorf("stored shutdown evidence differs: %+v", stored)
 			}
 		})
+	}
+}
+
+// The one bound of an attempt's end counts from the workload cut, whatever ran between the cut and
+// the finalization's start: the shutdown evidence and the end's upload both get that deadline, and
+// an end whose stop used it up admits no finalizer and says so.
+func TestTheFinalizationsDeadlineCountsFromTheWorkloadCut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		since  time.Duration
+		status string
+	}{
+		{"part of the bound is spent", 50 * time.Second, StatusComplete},
+		{"the whole bound is spent", DefaultFinalizationBound + time.Second, StatusIncomplete},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				memory := newMemoryStore()
+				rec := startedRecorder(t, memory, "cut-deadline", "pod-1", time.Now().UTC(), ExecutorLoad)
+				var published time.Time
+				rec.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+					published, _ = ctx.Deadline()
+					return memory.InsertOnce(ctx, object, contentType, data)
+				})
+				ran := 0
+				rec.Finalizers = []Finalizer{{Name: "counted", Observer: ObserverCore, Run: func(context.Context, *FinalizationInput) (FinalizerResult, error) {
+					ran++
+					return FinalizerResult{Verdict: VerdictPass}, nil
+				}}}
+				cut := time.Now().Add(-row.since)
+				var evidence time.Time
+				end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{WorkloadCutAt: cut, LoadOffered: true,
+					ShutdownEvidence: func(ctx context.Context, _ []ProcessOutput, _ *ExecutionRecord, _ *LoadSections) []FailureRecord {
+						evidence, _ = ctx.Deadline()
+						return nil
+					}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := cut.Add(DefaultFinalizationBound)
+				if !evidence.Equal(want) {
+					t.Errorf("the shutdown evidence has the deadline %v, want %v: the bound from the cut", evidence, want)
+				}
+				spent := row.status == StatusIncomplete
+				if end.Status != row.status || end.Finalization.TimedOut != spent || (ran == 0) != spent {
+					t.Errorf("status %s, timed out %t, %d finalizers ran; want %s", end.Status, end.Finalization.TimedOut, ran, row.status)
+				}
+				if spent {
+					want = cut.Add(DeadlineReserve)
+				}
+				if !published.Equal(want) {
+					t.Errorf("the end's upload has the deadline %v, want %v", published, want)
+				}
+			})
+		})
+	}
+}
+
+// A child's output that storage never takes ends with the finalization's bound, as every other
+// upload does: the upload is ended, and the end says that the output is incomplete.
+func TestTheFinalizationEndsAChildsStalledUpload(t *testing.T) {
+	t.Parallel()
+	memory := newMemoryStore()
+	rec := testRecorder(memory, "stalled-output", "pod-1", time.Now().UTC(), ExecutorLoad)
+	uploads := make(chan context.Context, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	rec.Store = finalizationStoreFunc(func(ctx context.Context, object, contentType string, data []byte) (ObjectRef, error) {
+		if !strings.HasPrefix(object, "output/") {
+			return memory.InsertOnce(ctx, object, contentType, data)
+		}
+		uploads <- ctx
+		select {
+		case <-ctx.Done():
+			return ObjectRef{}, ctx.Err()
+		case <-release:
+			return ObjectRef{}, errors.New("the upload outlived its attempt")
+		}
+	})
+	if _, err := rec.WriteStarted(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	startHelperChild(t, rec, "stalled", `printf 'last words\n'`)
+	upload := testwait.Receive(t, "the child's output to reach storage", uploads)
+	end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{Bound: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upload.Err() == nil {
+		t.Error("the child's upload still waits on storage after the attempt's end")
+	}
+	if end.Status != StatusIncomplete || !slices.Contains(failureKinds(end.Failures), "process_output") || end.ProcessOutput[0].Streams[0].Flushed {
+		t.Errorf("status %s, failures %v, output %+v; want an incomplete attempt whose output was not flushed", end.Status, end.Failures, end.ProcessOutput)
 	}
 }
