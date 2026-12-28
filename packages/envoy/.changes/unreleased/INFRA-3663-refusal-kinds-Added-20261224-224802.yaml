@@ -47,8 +47,11 @@ body: |-
   the daemon's rate readings use holds an installation by the same rule's reading of each 4xx, with
   no classifier of its own: until the latest of its `Retry-After` and, with no request remaining,
   its reset (any 4xx but a 401, a permission's refusal among them); the wait of a secondary limit,
-  of a 429 the rule cannot classify and of a primary limit with no reset; and a minute for a 403 or
-  422 the rule cannot classify whose message mentions a rate limit. No answer holds for less than
+  of a 429 the rule cannot classify and of a primary limit with no reset; the wait of a 403 or 422
+  whose body mentions "rate limit", "secondary rate-limit" or "abuse detection mechanism"
+  anywhere; and a minute for a 403, 422 or 429 with no request remaining and no readable reset, or
+  with a `Retry-After` that is neither seconds nor a date. The last two hold whatever class the
+  rule gives the answer, a permission's refusal among them, so no answer holds for less than
   before. A hold that ends at a reset is published with cause `primary_limit` and holds no rate
   reading; any other is `secondary_limit` and holds the readings too. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's

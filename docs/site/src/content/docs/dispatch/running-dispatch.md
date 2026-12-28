@@ -886,10 +886,14 @@ refusal whose hold ends at no reset, the server sends that installation's readin
 hold ends. The hold is the one the shared refusal rule reads for each answer (githubrate's
 `HoldOf`): the latest of the `Retry-After` of any 4xx but a 401, a permission's refusal among them;
 the wait of a secondary limit, of a 429 the rule cannot classify and of a primary limit with no
-`x-ratelimit-reset` (`Retry-After`, else one minute); and one minute for a 403 or a 422 the rule
-cannot classify whose message mentions a rate limit. A hold that ends at the reset of an answer
-with no requests remaining is the primary limit's and holds no reading. The line carries the hold
-as its `error`. While `github_rate_limits` keeps a hold
+`x-ratelimit-reset` (`Retry-After`, else one minute); the wait of a 403 or a 422 whose body
+mentions "rate limit", "secondary rate-limit" or "abuse detection mechanism" anywhere, in any case
+(`Retry-After`, else its reset, else one minute); and one minute for a 403, a 422 or a 429 with no
+requests remaining and no readable `x-ratelimit-reset`, or with a `Retry-After` that is neither
+seconds nor a date. The last two hold whatever the rule reads the answer as, a permission's refusal
+among them. A hold that ends at the reset of an answer with no requests remaining is the primary
+limit's and holds no reading. The line carries the hold as its `error`. While `github_rate_limits`
+keeps a hold
 on every transport of the installation, the reading sends nothing with the installation's token
 either, and its line carries that hold as its `error`: a secondary limit another server met, or a
 limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
