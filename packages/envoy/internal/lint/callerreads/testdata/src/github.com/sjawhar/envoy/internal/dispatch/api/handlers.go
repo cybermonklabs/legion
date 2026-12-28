@@ -74,6 +74,14 @@ func (s *server) forgetCachedToken(id string) {
 	s.deps.IdentityCache.ForgetToken(id)
 }
 
+func (s *server) forgetCachedLogin(login string) {
+	s.deps.IdentityCache.ForgetLogin(login)
+}
+
+func (s *server) getCachedSession(login string) (int64, bool) {
+	return s.deps.IdentityCache.Session(login) // want `server\.getCachedSession resolves the request's caller \(reads Deps\.IdentityCache, a verifier of the request's credential\)`
+}
+
 func (s *server) vouchedLogin(r *http.Request) string {
 	login, _ := s.signInLogin(r) // want `server\.vouchedLogin resolves the request's caller \(calls server\.signInLogin\), which names it as a caller, and neither callerreads\.Allowed nor callerreads\.Exempt names it`
 	return login

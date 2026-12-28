@@ -72,6 +72,7 @@ type AppContext struct {
 	Store                          *store.Store
 	SignIn                         *oidc.CodeFlow
 	SignInRule                     identity.SignInRule
+	Passkeys                       *identity.Passkeys
 	GitHubLink                     GitHubLink
 	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
@@ -106,6 +107,8 @@ type AppContextOptions struct {
 	IdentityCache                *identity.Cache
 	SignIn                       *oidc.CodeFlow
 	SignInRule                   identity.SignInRule
+	Passkeys                     *identity.Passkeys
+	PasskeyLinksAvailable        bool
 	GitHubLink                   GitHubLink
 	Store                        *store.Store
 	AgentTokens                  *auth.SharedAgentTokens
@@ -247,6 +250,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
+		WorkspaceAddress:             func(email string) bool { return identity.WorkspaceAddress(opts.SignInRule, email) },
+		PasskeyLinksAvailable:        opts.PasskeyLinksAvailable,
 		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
@@ -359,6 +364,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:             opts.Store,
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
+		Passkeys:          opts.Passkeys,
 		GitHubLink:        opts.GitHubLink,
 		gitHubFacts:       opts.GitHubFacts,
 		principals:        principals,
@@ -425,25 +431,29 @@ func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
-	ctx           *AppContext
-	noRooms       bool
-	retainedHeld  *semaphore.Weighted
-	assets        *assetCache
-	eventHead     func(context.Context) (int64, error)
-	pagePolicies  pagePolicies
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
-	cspReportRate *rate.Limiter
-	apiV1Ending   apiV1Ending
+	ctx             *AppContext
+	noRooms         bool
+	retainedHeld    *semaphore.Weighted
+	assets          *assetCache
+	eventHead       func(context.Context) (int64, error)
+	pagePolicies    pagePolicies
+	pageLogin       func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	cspReportRate   *rate.Limiter
+	passkeyBegins   *passkeyLimiter
+	passkeyFinishes *passkeyLimiter
+	apiV1Ending     apiV1Ending
 }
 
 func newRouter(ctx *AppContext) *router {
 	return &router{
-		ctx:           ctx,
-		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:        newAssetCache(maxCachedAssetBytes),
-		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
-		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
-		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
+		ctx:             ctx,
+		retainedHeld:    semaphore.NewWeighted(maxRetainedBytesHeld),
+		assets:          newAssetCache(maxCachedAssetBytes),
+		pagePolicies:    pagePolicies{byTag: make(map[string]string)},
+		cspReportRate:   rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		passkeyBegins:   newPasskeyLimiter(),
+		passkeyFinishes: newPasskeyLimiter(),
+		apiV1Ending:     newAPIV1Ending(ctx.apiV1End),
 	}
 }
 
@@ -512,6 +522,7 @@ func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Backg
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	r.mountPasskeys(mux, shares)
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
 	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
@@ -1126,6 +1137,10 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isPasskeyCeremony(req) {
+			next.ServeHTTP(w, req)
+			return
+		}
 		docSocket := opensDocumentSocket(req)
 		if docSocket && r.noRooms {
 			next.ServeHTTP(w, req)
@@ -1146,16 +1161,19 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		if origin := req.Header.Get("Origin"); origin != "" && origin == r.ctx.hosts.publicOrigin(req) {
-			next.ServeHTTP(w, req)
+		if !r.sameBrowserOrigin(req) {
+			writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
 			return
 		}
-		if req.Header.Get("Origin") == "" && req.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			next.ServeHTTP(w, req)
-			return
-		}
-		writeAPIRefusal(w, req, apicode.OriginRefused, "invalid request origin")
+		next.ServeHTTP(w, req)
 	})
+}
+
+func (r *router) sameBrowserOrigin(req *http.Request) bool {
+	if origin := req.Header.Get("Origin"); origin != "" {
+		return origin == r.ctx.hosts.publicOrigin(req)
+	}
+	return req.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 func takesCSPReport(req *http.Request) bool {

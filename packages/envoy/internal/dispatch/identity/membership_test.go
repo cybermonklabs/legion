@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -460,5 +461,29 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	}
 	if membership, _ := rig.people.get(memberEmail); membership.Subject != "google-subject-B" || membership.RefreshToken != "refresh-B" {
 		t.Fatalf("the row after the old account's failure: %#v, want google-subject-B with refresh-B", membership)
+	}
+}
+
+type passkeysConfirmed struct{}
+
+func (passkeysConfirmed) Confirm(context.Context, string) error { return nil }
+
+// A passkey holder has no refresh token, so a confirmation that reads freshness from the Google
+// confirmation alone sends them back to sign in while their passkey is still current.
+func TestConfirmCurrentKeepsAPasskeyHolderWithNoRefreshToken(t *testing.T) {
+	rig := newDomainMembershipRig(t)
+	rig.membership.Passkeys = passkeysConfirmed{}
+	read := func(membership auth.PersonMembership) func(context.Context, string) (auth.PersonMembership, bool, error) {
+		return func(context.Context, string) (auth.PersonMembership, bool, error) {
+			return membership, true, nil
+		}
+	}
+	current := auth.PersonMembership{PasskeyConfirmed: true, PasskeyConfirmedAge: time.Minute}
+	if err := rig.membership.ConfirmCurrent(context.Background(), memberEmail, read(current)); err != nil {
+		t.Fatalf("a passkey confirmed a minute ago: err = %v, want the sign-in to stand", err)
+	}
+	stale := auth.PersonMembership{PasskeyConfirmed: true, PasskeyConfirmedAge: MembershipMaxAge + time.Minute}
+	if err := rig.membership.ConfirmCurrent(context.Background(), memberEmail, read(stale)); !errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("a passkey older than the maximum age: err = %v, want ErrNoIdentity", err)
 	}
 }

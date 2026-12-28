@@ -675,11 +675,12 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 }
 
 var callerUnadmitted = map[string]string{
-	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/session-moves":           callerNoBoxSession,
-	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"POST /api/v1/artifacts/{id}/restores":       callerNoRestore,
+	"POST /api/v2/artifacts/{id}/restores":       callerNoRestore,
+	"POST /api/v2/members/{email}/passkey-links": "the enrollment hold answers a listed email with 409 RESTRICTED_MEMBER_UNAVAILABLE even for an administrator",
+	"POST /api/v2/session-moves":                 callerNoBoxSession,
+	"POST /api/v2/session-moves/consume":         callerNoBoxSession,
+	"POST /api/v2/session-moves/assign":          "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
 }
 
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"

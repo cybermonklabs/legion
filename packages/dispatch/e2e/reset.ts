@@ -200,6 +200,10 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "passkey_accounts",
+  "passkey_ceremonies",
+  "passkey_links",
+  "passkeys",
   "writing_check_events",
   "word_questions",
   "ask_rewrites",

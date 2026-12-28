@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -43,7 +44,11 @@ func (state *startupState) startLateBackgroundLoops() {
 	}
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
-		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+		var recheck func(context.Context) error
+		if state.passkeys != nil {
+			recheck = state.passkeys.SweepUninvited
+		}
+		api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep], recheck)
 	})
 	runner.startJob(jobDeliveryResume, func() {
 		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)

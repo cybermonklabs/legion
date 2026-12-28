@@ -166,6 +166,8 @@ type callerAnswers struct {
 }
 
 type callerMountAnswers struct {
+	// A route added after the table capture names the commit that first supplied its answers.
+	BaseCommit       string            `json:"base_commit,omitempty"`
 	Method           string            `json:"method"`
 	Pattern          string            `json:"pattern"`
 	Hooks            string            `json:"hooks"`

@@ -281,6 +281,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
+		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
@@ -596,7 +599,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var project bool
-	var admitted []string
+	var admitted, removedMembers []string
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
@@ -608,8 +611,10 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		select exists (select 1 from target),
 			case when not exists (select 1 from removed) then '{}'::text[]
 				when $2 = 'person' then array[$3::text]
-				else `+groupFullMembersSQL("$3")+` end
-	`, key, kind, name).Scan(&project, &admitted); err != nil {
+				else `+groupFullMembersSQL("$3")+` end,
+			case when $2 = 'group' and exists (select 1 from removed)
+				then `+groupMembersSQL("$3")+` else '{}'::text[] end
+	`, key, kind, name).Scan(&project, &admitted, &removedMembers); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
 	if !project {
@@ -618,6 +623,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	change := model.AccessPersonRemoved
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
+	} else {
+		removedMembers = admitted
+	}
+	if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
 	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, change, name, by)
 	if err != nil {
@@ -627,6 +637,11 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
+}
+
+// Passkey invitations also reach people who have yet to sign in and restricted members.
+func groupMembersSQL(nameExpr string) string {
+	return `array(select person from access_group_members where group_name = ` + nameExpr + `)`
 }
 
 // groupFullMembersSQL is the members of the group nameExpr names that it admits to a project, as
@@ -917,10 +932,9 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	`, name, ownerLogin).Scan(&created); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
-	// The members the write takes out of the group, each a full member it admitted to every
-	// project whose list names it, and those projects, which accessrule.RecordReachedProjects keeps on
-	// the sessions of each such member who no longer sees one.
-	var gone, listing []string
+	// A removed member can have an invitation before they can read a project. Only the full
+	// members need the record of projects their sessions reached through this group.
+	var gone, listing, removedMembers []string
 	if err := tx.QueryRow(ctx, `
 		with gone as (
 			delete from access_group_members where group_name = $1 and person <> all($2)
@@ -932,9 +946,15 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		)
 		select array(select gone.person from gone
 				join people full_member on full_member.email = gone.person and full_member.member_kind = 'full'),
-			array(select project_key from project_access where principal_kind = 'group' and principal = $1)
-	`, name, people).Scan(&gone, &listing); err != nil {
+			array(select project_key from project_access where principal_kind = 'group' and principal = $1),
+			array(select person from gone)
+	`, name, people).Scan(&gone, &listing, &removedMembers); err != nil {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write the members of group %s: %w", name, err)
+	}
+	if len(listing) > 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+			return model.AccessGroup{}, model.Event{}, err
+		}
 	}
 	group, err := ReadGroup(ctx, tx, name)
 	if err != nil {
@@ -998,8 +1018,8 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
-	var admitted []string
-	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1"), name).Scan(&admitted); err != nil {
+	var admitted, removedMembers []string
+	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1")+`, `+groupMembersSQL("$1"), name).Scan(&admitted, &removedMembers); err != nil {
 		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)
@@ -1026,6 +1046,11 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
+	}
+	if len(projects) > 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, removedMembers...); err != nil {
+			return nil, err
+		}
 	}
 	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
 	visibilities := make(map[string]string, len(projects))

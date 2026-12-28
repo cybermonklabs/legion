@@ -6,10 +6,12 @@ import (
 )
 
 type PersonMembership struct {
-	RefreshToken string
-	Confirmed    bool
-	ConfirmedAge time.Duration
-	Subject      string
+	RefreshToken        string
+	Confirmed           bool
+	ConfirmedAge        time.Duration
+	PasskeyConfirmed    bool
+	PasskeyConfirmedAge time.Duration
+	Subject             string
 }
 
 type PeopleStore interface {
