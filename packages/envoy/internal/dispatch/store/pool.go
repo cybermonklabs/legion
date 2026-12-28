@@ -558,6 +558,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	}
 	conn, err := listen.Acquire(ctx)
 	if err != nil {
+		// A dial goes on after its caller has given up, and the pool would keep the connection it
+		// opens for the next caller.
+		listen.Reset()
 		return nil, err
 	}
 	return conn.Hijack(), nil

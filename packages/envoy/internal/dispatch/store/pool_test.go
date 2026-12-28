@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -428,6 +429,62 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		if err := listener.Close(waitCtx); err != nil {
 			t.Fatalf("round %d: close: %v", round, err)
 		}
+	}
+}
+
+// A dial goes on after its caller has given up. The connection it opens is closed, and the next
+// caller gets one of its own login.
+func TestListenerHandsOutNoConnectionOfACallerThatGaveUp(t *testing.T) {
+	t.Parallel()
+	abandoned, release := make(chan uint32, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	var hold atomic.Bool
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if hold.CompareAndSwap(true, false) {
+				abandoned <- conn.PgConn().PID()
+				<-release
+			}
+			if connected == nil {
+				return nil
+			}
+			return connected(ctx, conn)
+		}
+	})
+	listen, err := database.Pool.listenerPool()
+	if err != nil {
+		t.Fatalf("open the listener pool: %v", err)
+	}
+
+	hold.Store(true)
+	ctx, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Listener(ctx)
+		ended <- err
+	}()
+	pid := testwait.Receive(t, "the first dial to log in", abandoned)
+	giveUp()
+	if err := testwait.Receive(t, "Listener to end once its caller gave up", ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Listener whose caller gave up: %v, want context.Canceled", err)
+	}
+	letGo()
+	testwait.Until(t, "the abandoned dial to end", func() (int32, bool) {
+		stat := listen.Stat()
+		dialing := stat.ConstructingConns() + stat.AcquiredConns()
+		return dialing, dialing == 0
+	})
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller gave up: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got == pid {
+		t.Fatalf("Listener handed out backend %d, which a caller that gave up had dialled, want a new one", got)
 	}
 }
 
