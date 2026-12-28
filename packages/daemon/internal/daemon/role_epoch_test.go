@@ -154,6 +154,43 @@ func anOwedRecordAfterAHigherEpoch(t *testing.T) {
 	}
 }
 
+func anAnswerRepeatedAfterARefusalNamedALaterHolder(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]uint64{"a later holder": 7, "control: the same epoch": 6} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			taken := serviceDelivers("ses_former", 6)
+			taken.unheard = true
+			r := rowNamed(t, "an architect's notice").served(t, taken)
+			seenEpoch(t, r.runner, r.role, 5)
+			r.run(t, 0)
+			if got := epochOf(t, r.runner, claim.Token(r.role)); !r.waits(t) || got != 5 {
+				t.Fatalf("UNKNOWN: the notice waits: %t, and the highest epoch is %d; want it taken with its answer lost, and 5", r.waits(t), got)
+			}
+			lapsed := serviceLapsed
+			lapsed.answer.Epoch = refused
+			r.service.answers(lapsed)
+			if _, err := r.runner.notices.Publish(t.Context(), r.topic, "another notice", "another notice", "another notice"); !errors.Is(err, notify.ErrHolderUnresponsive) {
+				t.Fatalf("UNKNOWN: another notice = %v, want it refused for an unresponsive holder", err)
+			}
+			seen := watched(r)
+			r.run(t, 10*time.Minute)
+			keys := r.service.keys()
+			if len(keys) != 3 || keys[0] != keys[2] || r.waits(t) {
+				t.Fatalf("the sends have the keys %v, and the notice waits: %t; want it sent again under its own key and finished", keys, r.waits(t))
+			}
+			var sessions []string
+			for _, event := range seen.events {
+				sessions = append(sessions, event.Session)
+			}
+			want := map[uint64][]string{6: {"ses_former"}}[refused]
+			if lines := loggedLines(t, seen.logs.String(), "superseded"); !slices.Equal(sessions, want) || (len(lines) == 0) != (refused == 6) {
+				t.Fatalf("after a refusal at epoch %d the repeated answer at 6 is recorded for %v with the superseded lines %v, want %v and a line only at 7", refused, sessions, lines, want)
+			}
+		})
+	}
+}
+
 func anEpochThatIsNotKept(t *testing.T) {
 	t.Parallel()
 	r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 7))
