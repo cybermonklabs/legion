@@ -706,14 +706,13 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 	defer roll.logActions(t)
 	head := roll.startHead(t)
 	awaitReleaseOnePublisher(t, head, "release 1")
-	s := releaseOneSessionID()
-	target := "session:" + s
+	s, elsewhere := releaseOneSessionID(), releaseOneSessionID()
 	post := releaseOneStoredMessage(t, roll.database, "", s, "Look at the third log.")
-	other := releaseOneStoredMessage(t, roll.database, "", s, "Look at the fourth log.")
+	other := releaseOneStoredMessage(t, roll.database, "", elsewhere, "Look at the fourth log.")
 
 	resume := roll.listener.failSends(func(sender, _ string) bool { return sender == releaseOneHeadSender })
-	for _, retried := range []string{post, other} {
-		if number := releaseOneRetry(t, head, retried, target, "aside"); number != 2 {
+	for retried, session := range map[string]string{post: s, other: elsewhere} {
+		if number := releaseOneRetry(t, head, retried, "session:"+session, "aside"); number != 2 {
 			t.Errorf("release 1 numbered its Retry of %s %d, want 2", retried, number)
 		}
 	}
@@ -746,7 +745,7 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 		t.Errorf("the base numbered its Retry of the attempt that waits %d, want 2", number)
 	}
 	requireWaiting("after the base's Retry")
-	requireReleaseOneOtherModeGoesOut(t, roll, base, other, s, "of an attempt release 1 tried")
+	requireReleaseOneOtherModeGoesOut(t, roll, base, other, elsewhere, "of an attempt release 1 tried")
 	ageReleaseOneAttempts(t, roll.database, post)
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over the attempt it took over")
 	requireWaiting("after the base's sweeps")
