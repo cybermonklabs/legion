@@ -335,9 +335,9 @@ create table attested (id bigint primary key, issue text not null references iss
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r := seededTable(t, unmet, "bars"); r.Rows != 2 || r.Short || !slices.Equal(r.Dropped, []string{"bars_check", "bars_id_check"}) ||
-		!strings.Contains(strings.Join(unmet.Gaps, "\n"), "public.bars takes its rows without bars_check, bars_id_check") {
-		t.Errorf("bars, neither of whose checks a row the fill makes meets, is %+v with the gaps %q; want it filled without them, and so named", r, unmet.Gaps)
+	if r := seededTable(t, unmet, "bars"); r.Rows != 2 || r.Short || !slices.Equal(r.Dropped, []string{"bars_check"}) ||
+		!strings.Contains(strings.Join(unmet.Gaps, "\n"), "public.bars takes its rows without bars_check") {
+		t.Errorf("bars, one of whose checks no row the fill makes meets and the other the first two do, is %+v with the gaps %q; want those two without the first, and it alone named", r, unmet.Gaps)
 	}
 	if r := seededTable(t, unmet, "marks"); r.Rows != 1 || r.Short || !r.Rewritten {
 		t.Errorf("marks, whose key takes one short row, is %+v; want it brought to its 1.5 MiB by rewriting that row", r)
@@ -358,13 +358,14 @@ func TestTheNeighbourSeedGivesRowsProductionsWidthAndIssues(t *testing.T) {
 	const tables = `create table issues (key text primary key, generation bigint not null, body text not null);
 create table issue_plans (issue text not null, generation bigint not null, version integer not null, primary key (issue, generation, version));
 create table holds (issue text not null, generation bigint not null, primary key (issue, generation));
-create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null);
+create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null,
+  moved boolean not null default false, known boolean not null default true);
 create index starts_kind on starts (kind);
 create index starts_wait on starts ((wait ->> 'id')) where (wait is not null);
 create table logs (id bigint primary key, note text not null, spare text not null);
 create table beats (id bigint primary key, task text not null);
 create table tasks (issue text not null, generation bigint not null, version integer not null, task text not null, primary key (issue, generation, task),
-  foreign key (issue, generation, version) references issue_plans (issue, generation, version));
+  constraint tasks_unmet check (version <> version), foreign key (issue, generation, version) references issue_plans (issue, generation, version));
 create table notes (id bigint primary key, body text, decision jsonb, record jsonb, reason text not null);
 create table files (id bigint primary key, doc jsonb not null, raw bytea not null);`
 	admin := shapeTestAdmin(t)
@@ -401,27 +402,28 @@ create table files (id bigint primary key, doc jsonb not null, raw bytea not nul
 	}
 	defer conn.Close(ctx)
 	for query, want := range map[string]int64{
-		"select count(*) from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation":                            900,
-		"select count(*) from holds join issues on key = issue":                                                                          450,
-		"select count(*) - (select count(*) from issues) from holds join issues on key = issue and issues.generation = holds.generation": 0,
-		"select count(*) from starts join issues on key = issue where expires_at > now()":                                                600,
-		"select count(*) from starts where octet_length(kind) > 100 or pg_column_size(record) > 100":                                     0,
-		"select count(*) from beats where octet_length(task) > 100":                                                                      0,
-		"select (sum(octet_length(task)) > 3 * (1 << 20))::int from starts":                                                              1,
-		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                     1,
-		"select (sum(octet_length(task)) > 1.5 * sum(pg_column_size(task)))::int from starts":                                            1,
-		"select (sum(octet_length(doc::text)) > 1.5 * sum(pg_column_size(doc)))::int from files":                                         1,
-		"select (sum(octet_length(raw)) > 1.5 * sum(pg_column_size(raw)))::int from files":                                               1,
-		"select (pg_table_size('files') between 0.95 * 6 * (1 << 20) and 1.1 * 6 * (1 << 20))::int":                                      1,
-		"select count(distinct issue) from issue_plans":                                                                                  200,
-		"select count(distinct issue) from tasks":                                                                                        200,
-		"select count(*) from (select kind from starts group by kind having bool_and(active) or not bool_or(active)) of_one":             0,
-		"select (count(wait) between 1 and 6)::int from starts":                                                                          1,
-		"select count(*) from logs where octet_length(note) > 100":                                                                       0,
-		"select (sum(octet_length(spare)) > 1.5 * (1 << 20))::int from logs":                                                             1,
-		"select count(*) from tasks t where t.version = (select max(version) from issue_plans p where p.issue = t.issue)":                200,
-		"select (pg_table_size('notes') between 0.95 * 3 * (1 << 20) and 1.15 * 3 * (1 << 20))::int":                                     1,
-		"select (pg_relation_size('beats') > 3 * (1 << 20) and pg_table_size('beats') < 5 * (1 << 20))::int":                             1,
+		"select count(*) from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation":                             900,
+		"select count(*) from holds join issues on key = issue":                                                                           450,
+		"select count(*) - (select count(*) from issues) from holds join issues on key = issue and issues.generation = holds.generation":  0,
+		"select count(*) from starts join issues on key = issue where expires_at > now()":                                                 600,
+		"select count(*) from starts where octet_length(kind) > 100 or pg_column_size(record) > 100":                                      0,
+		"select count(*) from beats where octet_length(task) > 100":                                                                       0,
+		"select (sum(octet_length(task)) > 3 * (1 << 20))::int from starts":                                                               1,
+		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                      1,
+		"select (sum(octet_length(task)) > 1.5 * sum(pg_column_size(task)))::int from starts":                                             1,
+		"select (sum(octet_length(doc::text)) > 1.5 * sum(pg_column_size(doc)))::int from files":                                          1,
+		"select (sum(octet_length(raw)) > 1.5 * sum(pg_column_size(raw)))::int from files":                                                1,
+		"select (pg_table_size('files') between 0.95 * 6 * (1 << 20) and 1.1 * 6 * (1 << 20))::int":                                       1,
+		"select count(distinct issue) from issue_plans":                                                                                   200,
+		"select count(distinct issue) from tasks":                                                                                         200,
+		"select count(*) from (select kind from starts group by kind having bool_and(active) or not bool_or(active)) of_one":              0,
+		"select (count(wait) between 1 and 6)::int from starts":                                                                           1,
+		"select (count(*) filter (where moved) between 1 and 12 and count(*) filter (where not known) between 1 and 12)::int from starts": 1,
+		"select count(*) from logs where octet_length(note) > 100":                                                                        0,
+		"select (sum(octet_length(spare)) > 1.5 * (1 << 20))::int from logs":                                                              1,
+		"select count(*) from tasks t where t.version = (select max(version) from issue_plans p where p.issue = t.issue)":                 200,
+		"select (pg_table_size('notes') between 0.95 * 3 * (1 << 20) and 1.15 * 3 * (1 << 20))::int":                                      1,
+		"select (pg_relation_size('beats') > 3 * (1 << 20) and pg_table_size('beats') < 5 * (1 << 20))::int":                              1,
 	} {
 		var got int64
 		if err := conn.QueryRow(ctx, query).Scan(&got); err != nil {

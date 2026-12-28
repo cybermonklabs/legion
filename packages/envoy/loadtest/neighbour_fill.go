@@ -1,8 +1,8 @@
 package main
 
 import (
-	"encoding/hex"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -37,7 +37,8 @@ const (
 	// and its page. A statement of fewer blocks a row reads none of it.
 	neighbourWideBlocks = 2
 	// neighbourRareBytes is the bytes a table's row takes of an index on a column's rows that are not
-	// null under which few rows have the column, and neighbourRareRows is how many rows hold one that does.
+	// null under which few rows have the column. neighbourRareRows is how many rows hold one that does,
+	// and how many hold one whose flag is not its default: nobody reads how many of production's are.
 	neighbourRareBytes = 32
 	neighbourRareRows  = 200
 )
@@ -75,6 +76,7 @@ type fillColumn struct {
 	typOID    uint32
 	notNull   bool
 	hasDef    bool
+	def       string
 	generated bool
 	identity  bool
 	unique    bool
@@ -339,14 +341,14 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 		oids = append(oids, t.oid)
 	}
 	rows, err = f.conn.Query(ctx, `select a.attrelid, a.attname, a.atttypid, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.atthasdef,
-		a.attgenerated <> '', a.attidentity <> ''
-		from pg_attribute a where a.attrelid = any($1) and a.attnum > 0 and not a.attisdropped order by a.attrelid, a.attnum`, oids)
+		a.attgenerated <> '', a.attidentity <> '', coalesce(pg_get_expr(d.adbin, d.adrelid), '')
+		from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where a.attrelid = any($1) and a.attnum > 0 and not a.attisdropped order by a.attrelid, a.attnum`, oids)
 	if err != nil {
 		return nil, fmt.Errorf("list the columns: %w", err)
 	}
 	var rel uint32
 	var c fillColumn
-	if _, err := pgx.ForEachRow(rows, []any{&rel, &c.name, &c.typOID, &c.typ, &c.notNull, &c.hasDef, &c.generated, &c.identity}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&rel, &c.name, &c.typOID, &c.typ, &c.notNull, &c.hasDef, &c.generated, &c.identity, &c.def}, func() error {
 		nc := c
 		t := byOID[rel]
 		nc.prime = []int64{7919, 104729, 1299709, 15485863, 179424673, 2147483647}[len(t.cols)%6]
@@ -677,7 +679,7 @@ func (f *neighbourFill) markWide(t *fillTable) int64 {
 
 // neighbourPadRepeats is how many times neighbourPadFixed follows each 32 bytes of a pad that no
 // compression takes away. Nobody reads production's rows, so how well they compress is an assumption.
-const neighbourPadRepeats = 1
+const neighbourPadRepeats = 4
 
 const neighbourPadFixed = `{"state":"done","by":"session"},`
 
@@ -918,6 +920,9 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 					}
 				}
 				expr, ok = f.valueExpr(t, c, x)
+				if ok && (c.def == "true" || c.def == "false") {
+					expr = fmt.Sprintf("((((g * %d) / 7) %% %d = 0) <> %s)", c.prime, neighbourRareRows, c.def)
+				}
 				if ok && c.wide && t.pad > 0 {
 					expr = f.padded(c, expr, t.pad)
 				}
@@ -1026,13 +1031,16 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 	}
 	more := func() bool { return t.unfilled == "" && (most == 0 || t.rows < most) }
 	kept, empty := 1.0, 0
+	// insert makes up to n rows of the candidates past at, and returns how many it made and the last
+	// candidate it took. Once it drops a check that no row met, kept, the share of candidates that
+	// become rows, starts again, and so do the candidates where the table has no row yet.
 	insert := func(n, at int64) (int64, int64, error) {
-		candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
 		for range neighbourFillTries {
+			candidates := min(f.batchRows, max(1, int64(math.Ceil(float64(n)/kept))))
 			sql, from, why := f.insertSQL(t)
 			if why != "" {
 				t.unfilled = why
-				return 0, 0, nil
+				return 0, at, nil
 			}
 			if _, err := f.conn.Exec(ctx, "savepoint fill"); err != nil {
 				return 0, 0, err
@@ -1062,13 +1070,16 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 							}
 						}
 						if empty = 0; len(unmet) > 0 {
+							if kept = 1; t.rows == 0 {
+								at = 0
+							}
 							continue
 						}
-						return 0, 0, nil
+						return 0, at, nil
 					}
 				}
 				kept = max(0.01, float64(tag.RowsAffected())/float64(candidates))
-				return tag.RowsAffected(), candidates, nil
+				return tag.RowsAffected(), at + candidates, nil
 			}
 			if _, rbErr := f.conn.Exec(ctx, "rollback to savepoint fill"); rbErr != nil {
 				return 0, 0, rbErr
@@ -1081,11 +1092,11 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			}
 			if !t.repair(err) {
 				t.unfilled = truncText(err.Error(), 300)
-				return 0, 0, nil
+				return 0, at, nil
 			}
 		}
 		t.unfilled = "the fill's repairs of its constraints did not make a row it could write"
-		return 0, 0, nil
+		return 0, at, nil
 	}
 	live := func(n int64) error {
 		if !more() {
@@ -1094,14 +1105,14 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		if most > 0 {
 			n = min(n, most-t.rows)
 		}
-		rows, candidates, err := insert(n, t.next)
+		rows, next, err := insert(n, t.next)
 		if err != nil || t.unfilled != "" {
 			return err
 		}
 		if _, err := f.conn.Exec(ctx, "release savepoint fill"); err != nil {
 			return err
 		}
-		t.next, t.rows = t.next+candidates, t.rows+rows
+		t.next, t.rows = next, t.rows+rows
 		return nil
 	}
 	if _, err := f.conn.Exec(ctx, "begin"); err != nil {
@@ -1220,12 +1231,12 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 			for have < until && !full() && !taken {
 				before, sent := have, int64(1)
 				if err := step(func() error {
-					made, candidates, err := insert((until-have)/deadRow+1, dead)
+					made, next, err := insert((until-have)/deadRow+1, dead)
 					if err != nil || t.unfilled != "" {
 						return err
 					}
 					taken = made == 0
-					dead, sent = dead+candidates, max(1, candidates)
+					dead, sent = next, max(1, next-dead)
 					_, err = f.conn.Exec(ctx, "rollback to savepoint fill")
 					return err
 				}); err != nil {
