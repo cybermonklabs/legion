@@ -3,6 +3,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:build_tags bazel
+# gazelle:build_tags testhooks
 # gazelle:exclude loopseed_db_test.go
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
@@ -282,6 +283,7 @@ go_test(
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "probe_test.go",
+        "replay_anchor_hooks_test.go",
         "replay_bundle_requests_test.go",
         "replay_check_test.go",
         "replay_record_linux_test.go",
@@ -353,6 +355,8 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
