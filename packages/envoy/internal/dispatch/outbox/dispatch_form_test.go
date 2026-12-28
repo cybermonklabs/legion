@@ -43,10 +43,10 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 			routed: []model.WriteRecipient{session("s1")}},
 		{subject: dispatchForm(t, "TT", "s1"), key: s1, recorded: s1, node: "session s1",
 			routed: []model.WriteRecipient{session("s1")}},
-		{subject: contracts.AgentSubject("TT", "s1"), key: contracts.AgentSubject("TT", "s1"), recorded: contracts.AgentSubject("TT", "s1"),
-			node: "session TT.s1", routed: []model.WriteRecipient{session("TT.s1")}},
-		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: contracts.AgentSubject(contracts.NoProject, "s1"),
-			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session _.s1", routed: []model.WriteRecipient{session("_.s1")}},
+		{subject: contracts.AgentSubject("TT", "s1"), key: s1, recorded: contracts.AgentSubject("TT", "s1"),
+			node: "session s1", routed: []model.WriteRecipient{session("s1")}},
+		{subject: contracts.AgentSubject(contracts.NoProject, "s1"), key: s1,
+			recorded: contracts.AgentSubject(contracts.NoProject, "s1"), node: "session s1", routed: []model.WriteRecipient{session("s1")}},
 		{subject: contracts.LegacyAgentSubject(subagent), key: contracts.LegacyAgentSubject(subagent), recorded: contracts.LegacyAgentSubject(subagent),
 			node: "session " + subagent, routed: []model.WriteRecipient{session(subagent)}},
 		{subject: contracts.AgentTopicPrefix, key: contracts.AgentTopicPrefix, recorded: contracts.AgentTopicPrefix},
@@ -214,7 +214,7 @@ func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 		{subject: contracts.LegacyAgentSubject("s1"), want: skipped},
 		{subject: dispatchForm(t, contracts.NoProject, "s1"), want: skipped},
 		{subject: dispatchForm(t, "TT", "s1"), want: skipped},
-		{subject: contracts.AgentSubject("TT", "s1"), want: unsent},
+		{subject: contracts.AgentSubject("TT", "s1"), want: skipped},
 	} {
 		t.Run(row.subject, func(t *testing.T) {
 			send := &chainSend{dest: destination{subject: row.subject, postIntentComment: comment, postIntentTargets: []string{"session:s1"}}}
