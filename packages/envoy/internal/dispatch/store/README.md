@@ -273,6 +273,9 @@ The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, 
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
+After the build the runner reads its index again, and records the version only where the index is valid.
+Another session's build of the same index can end unfinished while the runner's statement waits for the table; `IF NOT EXISTS` then skips over the INVALID index that build leaves, and Postgres reports no error.
+The migrate run, or a step-off boot, fails with an error naming the index, and the next one drops that leftover and builds the index.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
 Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
@@ -283,6 +286,9 @@ A concurrent build waits for every older transaction of the database, and the mi
 An ordinary build stops the table's writes until it ends, so it is the last statement of its file and `lock_timeout` is 500 ms before it.
 A table whose writers would wait more than about 1 s keeps the concurrent build.
 `going_request_posts` has both its indexes in one file ([`20261227030004`](migrations/20261227030004_going_request_posts_quoted.up.sql)).
+Writers queue behind a build that waits for its lock, so the wait is short, and the runner tries again after one that runs out.
+Put no two tables in one file, or the writers of the first wait for the build on the second too.
+[`small_table_indexes.go`](small_table_indexes.go) renders such files for tables that hold less than 16 MB in production.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -373,6 +379,7 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, so a fresh database and a deployed one end with the same access and no grants Job runs after them.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` also deletes the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
+For the same reason, a rollback that runs the down file of `20261226234600_pull_request_item_claims` also deletes the row of `20261227125900_dispatch_reader_item_columns`, which grants the columns of the three `pull_request_item` tables.
 The message-ID companion grants its seven nonsecret columns only when `dispatch_reader` exists.
 The companion's private `event_message_ids.message_id_value` is never granted.
 
@@ -542,6 +549,7 @@ In four load runs with one seed, one request mix and a 10-minute window, that co
 The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+All three run as the tables' owner, as the functions that keep `issue_folds` and `issues_never_appended` do (`20261227153001_issue_list_maintenance`): a writer may not see an issue's newest event, and an id kept as the writer would be too low.
 No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
 No production statement updates `events.issue_key` or deletes an event.
 The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
@@ -917,6 +925,7 @@ The search index build's lock watch, which reads what a build waits for from 12 
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 Where the system pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
+A migration's concurrent build or drop that applied gives its connection back to the pool instead, reset as after a transactional migration (`unlockSessionKey`), because a new session would read the catalog again for the next migration.
 Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
@@ -1092,6 +1101,7 @@ Dispatch's own login may run it, since it owns the table.
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+The fill `events_source_rule` gives the events that copy a row about a GitHub repository their source rule, in a walk of its own over `events`: an earlier release can have ended the walk that gives the events their other keys.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
@@ -1142,14 +1152,20 @@ To run the fill on an existing database, as the tables' owner:
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
-3. Start the key fill with `update key_fill_control set paused = false;`.
-   The first batch can start up to five and a half minutes later, when the job next reads the row.
+3. Read `select now() - min(at) as oldest from delivery_changes;` and wait until it answers less than 25 hours.
+   Each pass of the delivery reconcile, every five minutes, deletes changes older than 24 hours for up to half a minute, so a log that went unpruned takes several passes.
+   Until then the fill also writes keys into changes that the reconcile deletes afterwards.
+   A server without a GitHub App key runs no such pass and prunes nothing.
 
-4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+4. Start the key fill with `update key_fill_control set paused = false;`.
+   The first batch can start up to five and a half minutes later, when the job next reads the row.
+   Pause it before you roll back to an older release, and start it again only once the newer release serves: the older server can take rows for not filled whose keys the newer triggers write, and then it writes them again without end.
+
+5. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
    To pause the fill, run `update key_fill_control set paused = true;`.
    Set `paused = false` to go on from the last committed batch.
 
-5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
+6. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
 ## Row security switch
 

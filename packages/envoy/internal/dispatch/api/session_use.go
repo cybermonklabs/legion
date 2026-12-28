@@ -42,6 +42,7 @@ func (s *server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 }
 
 func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
+	noteNamedAgent(ctx, session)
 	if _, past := asof.CutFrom(ctx); past || credentialProvesSession(caller) {
 		return nil
 	}
@@ -96,12 +97,8 @@ func (s *server) recordSessionUse(ctx context.Context, use store.SessionUse, nam
 
 func (s *server) finishSessionUse(ctx context.Context, use store.SessionUse, state sessionUseState) error {
 	if state.marked {
-		ctx, cancel := boundedTransaction(ctx)
-		defer cancel()
-		if !s.knownPublic(ctx, s.deps.System.Pool) {
-			if err := s.drainSessionTuples(ctx, use.Session); err != nil {
-				return err
-			}
+		if err := s.followSessionTuples(ctx, use.Session); err != nil {
+			return err
 		}
 	}
 	if state.settled {
@@ -118,6 +115,15 @@ func sessionTuplesMarked(ctx context.Context, q store.Queryer, session string) (
 		return q.QueryRow(ctx, sessionTuplesMarkedQuery, session).Scan(&marked)
 	})
 	return marked, err
+}
+
+func (s *server) followSessionTuples(ctx context.Context, session string) error {
+	ctx, cancel := boundedTransaction(ctx)
+	defer cancel()
+	if s.knownPublic(ctx, s.deps.System.Pool) {
+		return nil
+	}
+	return s.drainSessionTuples(ctx, session)
 }
 
 func (s *server) drainSessionTuples(ctx context.Context, session string) error {

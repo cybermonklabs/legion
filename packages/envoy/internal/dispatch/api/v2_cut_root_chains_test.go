@@ -282,7 +282,6 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 		{"/api/v2/issues", func(storedIssueMeta) bool { return true }},
 		{"/api/v2/projects/SEEN/issues", func(m storedIssueMeta) bool { return m.Project == "SEEN" }},
 	}
-	names := v2TextNames()
 	logins := make([]string, len(readers))
 	for index, reader := range readers {
 		logins[index] = reader.login
@@ -324,7 +323,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 						}
 						for _, side := range sides {
 							served.prioritySide = side
-							got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.stored, side == prioritySideDrop)
+							got := readCutChainKeys(t, handler, trace, reader.login, target, phase.stored, side == prioritySideDrop)
 							answered[reader.login+" "+target] = got
 							if !slices.Equal(got, want) {
 								t.Errorf("%s as %s on side %d answered %d issues, want %d: missing %v, extra %v", target, reader.name, side, len(got), len(want),
@@ -407,9 +406,8 @@ func TestAStoredPriorityReadTestsTheSmallerSideOfTheStoredRows(t *testing.T) {
 	}
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	names := v2TextNames()
 	for index, read := range reads {
-		readCutChainKeys(t, handler, trace, names, cutChainWholeReader, "/api/v2/issues?"+read.query, true, wants[index])
+		readCutChainKeys(t, handler, trace, cutChainWholeReader, "/api/v2/issues?"+read.query, true, wants[index])
 	}
 }
 
@@ -533,8 +531,10 @@ func cutChainLess(from, keys []string) []string {
 	return slices.DeleteFunc(slices.Clone(from), func(key string) bool { return slices.Contains(keys, key) })
 }
 
-func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, names map[string]string, login, target string, stored, drops bool) []string {
+func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, login, target string, stored, drops bool) []string {
 	t.Helper()
+	seesEveryIssue := login == cutChainWholeReader
+	names := v2TextNamesBySight()[seesEveryIssue]
 	send := func(target string) *httptest.ResponseRecorder {
 		trace.take()
 		request := newDispatchRequest(t, http.MethodGet, target, nil, login)
@@ -551,6 +551,7 @@ func readCutChainKeys(t *testing.T, handler http.Handler, trace *speedTrace, nam
 		}
 		var texts []string
 		for _, statement := range sent {
+			holdV2TextToReader(t, "GET "+target+" as "+login, statement.sql, seesEveryIssue)
 			if name, ok := names[statement.sql]; ok && !slices.Contains(summaries, name) {
 				texts = append(texts, name)
 			}

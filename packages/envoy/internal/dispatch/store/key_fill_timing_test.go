@@ -74,6 +74,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
 		TestKeyFillsFinishBlocksAndDearestRowsProject8,
+		TestKeyFillsFinishBlocksAndDearestRowsProject9,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -190,6 +191,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject9(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -223,17 +227,15 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 }
 
-// timedAsRepairOrCopy is whether TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck has the fill in its schedule in
-// place of the roots here: a fill with a run of its own, and every fill of the tables whose rows take keys from the
-// reference graph, from a repository's pull requests or from an undelivered event.
-func timedAsRepairOrCopy(fill keyFill) bool {
-	surface := RowSecurityClasses[fill.table].Surface
-	return fill.run != nil || surface == "relationships" || surface == "live"
-}
-
+// scheduledKeyFills are the fills of the content surface and of each other table that belongs to a project.
+// TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck times the dearest of the rest, and the fills that copy or
+// repair protection after them.
 func scheduledKeyFills(t *testing.T) []keyFill {
 	t.Helper()
-	fills := slices.DeleteFunc(rowSecurityKeyFills(), timedAsRepairOrCopy)
+	fills := slices.DeleteFunc(RowSecurityClasses.keyFills(), func(fill keyFill) bool {
+		class := RowSecurityClasses[fill.table]
+		return class.Surface == "relationships" && class.Class != RowSecurityProject
+	})
 	seen := map[string]bool{}
 	for index := range fills {
 		fill := &fills[index]

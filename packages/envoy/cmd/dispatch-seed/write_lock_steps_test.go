@@ -83,19 +83,18 @@ func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {
 					waited.Kind, waited.ID, name)
 			}
 			running := seedLockStatement(t, f.database, pid)
-			locked := seedLockTables(t, f.database, pid)
+			locked, written := seedLockTables(t, f.database, pid), lockstep.TablesWrittenBy(t, ctx, f.database, pid)
 			t.Logf("held at %s, the batch waits on: %s", name, running)
-			t.Logf("held at %s, the batch holds locks on: %v", name, locked)
+			t.Logf("held at %s, the batch holds locks on: %v, and has written: %v", name, locked, written)
 			if !strings.Contains(running, seedNodeStatement) {
 				t.Errorf("the batch held at node %s waits on %q, which is not its graph_nodes write (%q)", name, running, seedNodeStatement)
 			}
 			if slices.Contains(locked, "graph_tuples") {
-				t.Errorf("the batch held at node %s already holds a lock on graph_tuples, a table of a later step (it holds %v): it ran that step before it took its node rows",
+				t.Errorf("the batch held at node %s already holds a lock on graph_tuples (it holds %v): it appended its tuples before it took its node rows",
 					name, locked)
 			}
-			// The batch first takes share locks on the rows that its nodes' keys come from, a comment's own row among them.
-			if written := lockstep.TablesWrittenBy(t, ctx, f.database, pid); slices.Contains(written, "comments") {
-				t.Errorf("the batch held at node %s has already written comments, a table of a later step (it has written %v): it ran that step before it took its node rows",
+			if slices.Contains(written, "comments") {
+				t.Errorf("the batch held at node %s has already written comments (it has written %v): it wrote its rows before it took its node rows",
 					name, written)
 			}
 			step.release()

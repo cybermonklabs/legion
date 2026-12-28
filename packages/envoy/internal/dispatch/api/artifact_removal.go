@@ -157,7 +157,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			removedAt = artifact.CreatedAt.Add(time.Microsecond)
 		}
 		if held {
-			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
+			// A document made later under this title is the same node, so a mark that stays would name it as the work of
+			// a run that never changed it. The remover may not read each run, so the owner reads the marks.
+			if err := store.AsOwnerIn(ctx, tx, store.OwnerStatesDerivedGraph, func(q store.Queryer) error {
+				marks, err = graphstore.CurrentOut(ctx, q, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun})
+				return err
+			}); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -209,6 +214,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, retractions)
+		for index := range goneNode.Tuples {
+			goneNode.Tuples[index].Unmarks = true
+		}
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, goneNode)
 			return nil

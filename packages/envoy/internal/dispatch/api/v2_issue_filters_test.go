@@ -2277,9 +2277,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 				}
 			}()
-			run, wait := sideBySide(t)
-			defer wait()
-			for _, cred := range rowCreds {
+			readAs := func(run func(string, func(*testing.T)), cred accessCred) {
 				run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
 						resp := cred.send(row.target)
@@ -2399,6 +2397,20 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						hold(target, got, total, kept)
 					}
 				})
+			}
+			// A sent statement does not say whose it is, so the readers of each form of a text go apart from the others.
+			for _, seesPB := range []bool{true, false} {
+				before := sent.StatementCount()
+				run, wait := sideBySide(t)
+				for _, cred := range rowCreds {
+					if cred.seesPB == seesPB {
+						readAs(run, cred)
+					}
+				}
+				wait()
+				for _, st := range sent.StatementsSince(before) {
+					holdV2TextToReader(t, row.target, st.SQL, seesPB)
+				}
 			}
 		})
 	}

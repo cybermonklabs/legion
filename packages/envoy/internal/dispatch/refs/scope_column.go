@@ -36,12 +36,8 @@ func (visible scopeVisibility) and(kind, address string) string {
 
 func askScopeFrom(id string, visible scopeVisibility) string {
 	return `from asks k ` + askScopeJoin + `
-			left join lateral (
-				select s.id, s.ref_key
-				from (select ` + askScope + ` as id offset 0) scope_key
-				join artifacts s on s.id = scope_key.id
-				offset 0
-			) s on true
+			cross join lateral (select ` + askScope + ` as id offset 0) scope_key
+			left join artifacts s on s.id = scope_key.id
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
@@ -51,12 +47,8 @@ func messageScopeFrom(id string, visible scopeVisibility) string {
 }
 
 var commentStepJoins = commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join lateral (
-			select own.id, own.ref_key
-			from (select ` + commentOwnScope + ` as id offset 0) own_key
-			join artifacts own on own.id = own_key.id
-			offset 0
-		) own on true`
+		cross join lateral (select ` + commentOwnScope + ` as id offset 0) own_key
+		left join artifacts own on own.id = own_key.id`
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
 	return visible.of("artifact", `own.ref_key`), visible.of("artifact", `cs.ref_key`), visible.and("comment", `c.id::text`)

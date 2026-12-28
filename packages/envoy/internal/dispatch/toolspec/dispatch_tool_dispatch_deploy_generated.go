@@ -9,7 +9,7 @@ var tool_dispatch_deploy = dispatchToolEntry{
 	next: &tool_dispatch_deploys,
 	tool: DispatchTool{
 		Name:        "dispatch_deploy",
-		Description: "Record a deployed program's build. Use a credential without a project restriction. Dispatch records the writer from that credential. For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. Recording the current commit again leaves the deployment and its time unchanged. DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time.",
+		Description: "Record a deployed program's build. Use a credential without a project restriction. Dispatch records the writer from that credential. For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. Recording the current commit again leaves the deployment and its time unchanged. DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time. If you cannot read the repository's records or every deploy of the program, DEPLOY_NOT_NEWEST names no build. Dispatch gives that refusal before it compares stored deploys or reads GitHub, even for a repeat, and records nothing. The configured recorder for this repository and program is exempt from it.",
 		Arguments: []ToolField{
 			{Name: "repo", Kind: ToolFieldString, Required: true, Description: "The deployed repository, owner/repo."},
 			{Name: "program", Kind: ToolFieldString, Required: true, Description: "The deployed program, 1 to 64 lowercase letters, digits or hyphens."},

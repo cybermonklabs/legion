@@ -5,6 +5,7 @@ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_tree_build")  # keep
+load(":content_cutover_builds.bzl", "content_cutover_builds", "content_cutover_test")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -1077,6 +1078,41 @@ dispatch_build_inner(
     gotags = _BASEBUILD_GOTAGS,
 )
 
+# keep
+content_cutover_builds(
+    name = "content_cutover_builds",
+    testonly = True,
+    srcs = [
+        "//:all_files",
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    tags = ["manual"],
+)
+
+# keep
+[
+    content_cutover_test(
+        name = name,
+        builds = ":content_cutover_builds",
+        data = [
+            ":all_files",
+            ":content_cutover_basebuild_test.go",
+            "//packages/envoy/internal/dispatch/api:go_files",
+            "//packages/envoy/internal/dispatch/api:test_files",
+            "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        ],
+        fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+        inner = ":dispatch_basebuild_inner",
+        test = test,
+    )
+    for name, test in {
+        "dispatch_content_cutover_release_day_test": "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
+        "dispatch_content_cutover_test": "TestTheContentCutoverMatchesTheMainBuild",
+    }.items()
+]
+
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
 # keep
@@ -1224,13 +1260,31 @@ dispatch_build_test(
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
-    data = _CURRENT_DATA,
+    data = _CURRENT_DATA + [
+        "testdata/merge-bot-runtime/jobs.json",
+        "//packages/envoy-client:dispatch_cli_bundle",
+        "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        "//packages/envoy/cmd/merge-window",
+    ],
     deadline = 120,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_MERGE_BOT_RUNTIME_CHECKER = "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        DISPATCH_MERGE_BOT_RUNTIME_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        DISPATCH_MERGE_BOT_RUNTIME_WORKER = "$(rlocationpath //packages/envoy/cmd/merge-window)",
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswers",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart2",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart3",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart4",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart5",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart6",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart7",
+            "TestAServerOfTheReleaseBeforeKeepsItsAnswersPart8",
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
@@ -1240,14 +1294,17 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 24,
+    shard_count = 33,
     tag = "twobuild",
     tags = [
         "cpu:5",
         "release-comparison",
         "x86_64",
     ],
-    tools = ["bun"],
+    tools = [
+        "bun",
+        "git",
+    ],
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"

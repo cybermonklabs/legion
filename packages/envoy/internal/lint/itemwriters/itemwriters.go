@@ -219,10 +219,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"repairUndeliveredMark": "the stored summary issue's owner through TryLockOwners before the message row, revalidated before source attachment",
 	},
 	"internal/dispatch/store/row_security_copy_refresh.go": {
-		"refreshCopiedRowsWithOwners": "the target message's canonical owners before its row lock, acquired by lockCopiedMessageOwners or checked by the caller-held owner entry point",
+		"refreshRowSecurityWithOwners": "the target item's canonical owners before its row lock, acquired by lockCopiedItemOwners or checked by the caller-held owner entry point",
 	},
 	"internal/dispatch/store/row_security_live_fill.go": {
-		"fillUndeliveredIdentities": "the captured messages' canonical owners through lockCopiedMessageOwners before source identity attachment",
+		"fillUndeliveredIdentities": "the captured messages' canonical owners through lockCopiedItemOwners before source identity attachment",
 	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
@@ -234,15 +234,15 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/storetest/release_states.go": {
 		"TakeKeysAway": "none, and none to take: storetest puts a test's own database back as the release before left it, never a serving database",
 	},
-	"internal/dispatch/store/storetest/request_rows.go": {
-		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
-	},
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": {
 		"writeBoard": issueListSeedException,
 	},
 	"internal/dispatch/store/storetest/listseed/listseed.go": {
 		"Seed":       listSeedException,
 		"seedPerson": listSeedException,
+	},
+	"internal/dispatch/store/storetest/request_rows.go": {
+		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",
 	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,

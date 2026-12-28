@@ -55,7 +55,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	}
 	defer conn.Release()
 	oldVisibility := VisibleKind("comment_block", `r.from_node`, backlinkSeen)
-	newVisibility := issueCommentBlockVisibility()
+	newVisibility := issueItemBlocksVisibility(ItemComment)
 	if strings.Count(statement, newVisibility) != 1 {
 		t.Fatal("the statement does not contain exactly one set visibility test")
 	}
@@ -105,10 +105,10 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	}
 	blocks, plan := planBuffers(t, ctx, conn, database.Pool, "custom", "comment_cost", statement, nil, nil, args...)
 	const sourceRestriction = `and hidden.id = any(array(select from_node from links))`
-	if strings.Count(statement, sourceRestriction) != 1 {
+	if strings.Count(newVisibility, sourceRestriction) != 1 {
 		t.Fatal("the hidden-node source restriction is missing")
 	}
-	unkeyed := strings.Replace(statement, sourceRestriction, "", 1)
+	unkeyed := strings.Replace(statement, newVisibility, strings.Replace(newVisibility, sourceRestriction, "", 1), 1)
 	var unkeyedPlan []byte
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		_, unkeyedPlan = planBuffers(t, ctx, tx, tx, "custom", "comment_cost_unkeyed", unkeyed, nil, nil, args...)

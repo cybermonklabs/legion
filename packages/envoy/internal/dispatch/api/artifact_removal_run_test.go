@@ -17,6 +17,7 @@ type runDocumentRig struct {
 	database *store.Store
 	issue    string
 	run      string
+	author   model.Actor
 }
 
 var runDocumentAuthor = model.Actor{Kind: "user", ID: "alice"}
@@ -29,19 +30,19 @@ func newRunDocumentRig(t *testing.T, project string) runDocumentRig {
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
-	return runDocumentRig{handler: handler, database: database, issue: issue, run: run.ID}
+	return runDocumentRig{handler: handler, database: database, issue: issue, run: run.ID, author: runDocumentAuthor}
 }
 
 func (r runDocumentRig) intoRun(t *testing.T, what string) []string {
 	t.Helper()
 	ctx := context.Background()
-	edges, err := refs.Edges(ctx, r.database.Pool, recordedReader(t, r.database.Pool, runDocumentAuthor), refs.Query{Direction: "in", Kind: graphstore.KindInteraction, ID: r.run})
+	edges, err := refs.Edges(ctx, r.database.Pool, recordedReader(t, r.database.Pool, r.author), refs.Query{Direction: "in", Kind: graphstore.KindInteraction, ID: r.run})
 	if err != nil {
-		t.Fatalf("%s: read alice's ?to= of her run: %v", what, err)
+		t.Fatalf("%s: read the author's ?to= of the run: %v", what, err)
 	}
-	counts, err := refs.BacklinkCounts(ctx, r.database.Pool, runDocumentAuthor, graphstore.KindInteraction, []string{r.run}, nil)
+	counts, err := refs.BacklinkCounts(ctx, r.database.Pool, r.author, graphstore.KindInteraction, []string{r.run}, nil)
 	if err != nil {
-		t.Fatalf("%s: count the run's backlinks as alice: %v", what, err)
+		t.Fatalf("%s: count the run's backlinks as its author: %v", what, err)
 	}
 	var from []string
 	for _, edge := range edges {
@@ -125,6 +126,47 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 			again.RefKey, state, changed)
 	}
 	requireTheCensusAgreesOver(t, rig.database, "after the title was made again", graphstore.KindInteraction)
+}
+
+func TestARunThatTheRemoverMayNotReadKeepsNoMarkOnTheDocument(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "RUNOPEN")
+	f.project(t, "RUNHIDE")
+	author := model.Actor{Kind: "user", ID: accessOwner}
+	run, err := directServer(f.deps).recordGoingRequest(store.WithSystemWork(t.Context()), author, "RUNHIDE", "Make a notes document on the issue.")
+	if err != nil {
+		t.Fatalf("record the run of the hidden project: %v", err)
+	}
+	rig := runDocumentRig{handler: f.handler, database: f.database, issue: issue, run: run.ID, author: author}
+	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	response := requestForRun(t, f.handler, http.MethodPost, artifacts, map[string]any{"name": "notes.md"}, accessOwner, run.ID)
+	requireTaken(t, "make the document under the run's header", response, http.StatusCreated)
+	document := decodeBody[uploadedArtifact](t, response).Artifact
+	f.makePrivate(t, "RUNHIDE")
+	const marks = `select count(*) from graph_tuples where kind = 'changed_by_run' and to_id = $1`
+	if member, remover := f.countAs(t, accessOwner, marks, run.ID), f.countAs(t, accessFull, marks, run.ID); member != 1 || remover != 0 {
+		t.Fatalf("the run's member reads %d marks and the remover %d, want 1 and 0: the removal below proves nothing else", member, remover)
+	}
+
+	removed := f.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, accessFull)
+	requireTaken(t, "remove the document as a member who may not read the run", removed, http.StatusNoContent)
+	if removed.Body.Len() != 0 {
+		t.Errorf("the removal answers %s, want no body", removed.Body)
+	}
+	made := f.send(t, http.MethodPost, artifacts, map[string]any{"name": "notes.md"}, accessFull)
+	requireTaken(t, "make the title again", made, http.StatusCreated)
+	again := decodeBody[uploadedArtifact](t, made).Artifact
+	if again.RefKey != document.RefKey || again.ID == document.ID {
+		t.Fatalf("the document made again is %s at %s, want a new document at the removed one's %s, so it is the same node",
+			again.ID, again.RefKey, document.RefKey)
+	}
+	if listed := rig.intoRun(t, "after the title was made again"); len(listed) != 0 {
+		t.Errorf("a member of the run's project reads that the run changed %v, want nothing: it changed only the removed document", listed)
+	}
+	if state, changed := rig.storedNode(t, "after the title was made again", again.RefKey); state != graphstore.StateLive || len(changed) != 0 {
+		t.Errorf("the node of %s is %s and states the changed_by_run %+v, want it live and stating none", again.RefKey, state, changed)
+	}
 }
 
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.T) {

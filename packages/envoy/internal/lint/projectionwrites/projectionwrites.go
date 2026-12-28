@@ -114,9 +114,10 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
-	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshCopiedRowsWithOwners"}, Verb: "update", Table: "name"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_private.go", "store.emptyMeaningVectorPartition"}, Verb: "delete from", Table: "partition"},
+	// It sets the keys that row security copies, which no tuple projects.
+	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshRowSecurityWithOwners"}, Verb: "update", Table: "name"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},

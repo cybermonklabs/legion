@@ -31,9 +31,7 @@ func newUnreadRemovalRig(t *testing.T) *unreadRemovalRig {
 
 func (r *unreadRemovalRig) drain(t *testing.T) {
 	t.Helper()
-	if err := r.database.SettleItemClaimMarks(r.ctx, ""); err != nil {
-		t.Fatal(err)
-	}
+	r.settle(t)
 }
 
 func (r *unreadRemovalRig) storeHead(t *testing.T, issue *string, source string, complete bool) {
@@ -68,7 +66,9 @@ func (r *unreadRemovalRig) serve(t *testing.T, pull *firstSourcePull, beforeComm
 	t.Helper()
 	fake := newFakeGitHub(t)
 	serveFirstSourcePullWith(t, fake, unreadRemovalNumber, pull, beforeCommits)
-	return NewReconcile(r.pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile := NewReconcile(r.pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile.readsEveryWord = true
+	return reconcile
 }
 
 func (r *unreadRemovalRig) read(reconcile *Reconcile) error {
@@ -102,6 +102,18 @@ func (r *unreadRemovalRig) requireStoredHidden(t *testing.T, when string, want b
 		if hidden != want {
 			t.Errorf("%s, the checks run requires %q, want it hidden from the outsider: %t", when, targets, want)
 		}
+	}
+}
+
+// requireRunRead is what the outsider reads of the checks run, whether its keys or its unread words decide it.
+func (r *unreadRemovalRig) requireRunRead(t *testing.T, when string, want bool) {
+	t.Helper()
+	var runs int
+	if err := r.requests.QueryRow(r.outsider, `select count(*) from delivery_runs where repo = $1 and pr_number = $2`, gadgetsRepo, unreadRemovalNumber).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if (runs != 0) != want {
+		t.Errorf("%s, the outsider reads %d checks runs, want them read: %t", when, runs, want)
 	}
 }
 
@@ -213,11 +225,11 @@ func TestARemovalIsUnreadUnlessItsWordsWereRead(t *testing.T) {
 		name     string
 		erased   bool
 		complete bool
-		want     bool
+		unread   bool
 	}{
 		{"a link of another repository's issue erased its attribution", true, true, true},
 		{"its commits were not read", false, false, true},
-		{"every word was read and names nobody", false, true, false},
+		{"its complete attribution names nobody", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -230,10 +242,12 @@ func TestARemovalIsUnreadUnlessItsWordsWereRead(t *testing.T) {
 			if tc.erased {
 				rig.unlink(t, rig.away)
 			}
-			rig.requireLiveHidden(t, "with the removal's mark open", tc.want)
+			// A head row holds no words of the body, so they stay unread whatever its attribution says.
+			rig.requireLiveHidden(t, "with the removal's mark open", true)
 			rig.drain(t)
-			rig.requireHidden(t, "with the removal settled", tc.want)
-			rig.requireUnread(t, "with the removal settled", tc.want)
+			rig.requireLiveHidden(t, "with the removal settled", true)
+			rig.requireStoredHidden(t, "with the removal settled", tc.unread)
+			rig.requireUnread(t, "with the removal settled", tc.unread)
 		})
 	}
 }
@@ -436,7 +450,8 @@ func TestAResponseOnlyReadLeavesTheRemovalUnread(t *testing.T) {
 		mustEncode(t, w, []any{firstSourcePullJSON(unreadRemovalNumber, pull)})
 	})
 	before := rig.state(t)
-	pulls, err := NewAttributor().ReadCommitPulls(rig.outsider, rig.requests, fake.newTestClient(), &CommitMessageReads{},
+	requestCtx := store.WithOwnerRules(rig.outsider, t.Name(), []store.OwnerRule{store.OwnerStoresPullRequestHeads})
+	pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
 		gadgetsRepo, firstSourceHead(unreadRemovalNumber), firstSourceMerged.Add(time.Hour))
 	if err != nil || len(pulls.Heads) != 1 {
 		t.Fatalf("read the response-only head: %+v, %v; want one head", pulls, err)

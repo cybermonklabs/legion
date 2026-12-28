@@ -31,7 +31,7 @@ func TestPullRequestItemAdmissionUsesOnlyTheBoundRawViewer(t *testing.T) {
 			{TargetProjectKeys: []string{"GDGT"}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
-			{},
+			{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			{GitHubItemUse: GitHubItemUse{Hidden: true}},
@@ -88,20 +88,33 @@ func TestPullRequestItemAdmissionUsesOnlyTheBoundRawViewer(t *testing.T) {
 func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	var stable, definer, pinned, public, request, reader, rawRequest, rawReader bool
-	if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
-		coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
-		exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
-		has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
-		has_function_privilege('dispatch_reader', p.oid, 'EXECUTE'),
-		has_function_privilege('dispatch_app', 'public.pull_request_item_claims(text,integer)', 'EXECUTE'),
-		has_function_privilege('dispatch_reader', 'public.pull_request_item_claims(text,integer)', 'EXECUTE')
-		from pg_proc p where p.oid = 'public.pull_request_item_admission(text,integer)'::regprocedure`).Scan(
-		&stable, &definer, &pinned, &public, &request, &reader, &rawRequest, &rawReader); err != nil {
-		t.Fatal(err)
+	for _, function := range []string{"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])"} {
+		var stable, definer, pinned, request, other bool
+		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
+			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
+			has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
+			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+				where a.grantee not in (p.proowner, 'dispatch_app'::regrole::oid, 'dispatch_open'::regrole::oid))
+			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &request, &other); err != nil {
+			t.Fatal(err)
+		}
+		if !stable || !definer || !pinned || !request || other {
+			t.Errorf("%s stable=%t definer=%t pinned=%t request=%t other=%t", function, stable, definer, pinned, request, other)
+		}
 	}
-	if !stable || !definer || !pinned || public || !request || reader || rawRequest || rawReader {
-		t.Errorf("admission authority stable=%t definer=%t pinned=%t public=%t request=%t reader=%t rawRequest=%t rawReader=%t", stable, definer, pinned, public, request, reader, rawRequest, rawReader)
+	for _, raw := range []string{
+		"public.pull_request_item_claims(text,integer)", "public.pull_request_item_current_claims(text,integer)",
+		"public.pull_request_repository_named_unseen(text,text[])",
+	} {
+		var other bool
+		if err := rig.pool.QueryRow(rig.ctx, `select exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+				where a.grantee <> p.proowner)
+			from pg_proc p where p.oid = $1::text::regprocedure`, raw).Scan(&other); err != nil {
+			t.Fatal(err)
+		}
+		if other {
+			t.Errorf("%s names issues and projects, and a role other than its owner may call it", raw)
+		}
 	}
 	ctx := store.WithViewer(rig.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true})
 	var role string
@@ -167,12 +180,14 @@ func TestSharedPullRequestItemChoosesTheFirstAdmittedAssociation(t *testing.T) {
 		if _, err := rig.pool.Exec(rig.ctx, `insert into pull_request_former_heads(repo,number,head_sha,event_at) values($1,$2,$3,$4)`, gadgetsRepo, number, from, firstSourceMerged); err != nil {
 			t.Fatal(err)
 		}
-		rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
+		if number == 911 {
+			rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
+		}
 	}
 	q := &itemUseQueryCounter{Queryer: rig.requests}
-	got, found, err := NewAttributor().SharedPullRequestItem(rig.outsider, q, rig.own, from, to)
-	if err != nil || !found || got.Head.RowRepo() != gadgetsRepo || got.Head.Number != 912 || !slices.Equal(got.TargetProjectKeys, []string{"GDGT"}) {
-		t.Fatalf("shared admitted association=%+v found=%t err=%v, want #912/GDGT after hidden #911", got, found, err)
+	got, targets, found, err := NewAttributor().SharedPullRequestItem(rig.outsider, q, rig.own, from, to)
+	if err != nil || !found || got.RowRepo() != gadgetsRepo || got.Number != 912 || !slices.Equal(targets, []string{"GDGT"}) {
+		t.Fatalf("shared admitted association=%+v targets=%v found=%t err=%v, want #912/GDGT after hidden #911", got, targets, found, err)
 	}
 	if q.queries != 1 {
 		t.Errorf("shared association issued %d SQL reads, want one", q.queries)
@@ -273,7 +288,6 @@ func seedAdmissionItems(t *testing.T, rig *itemProtectionRig) {
 		}
 		rig.link(t, rig.own, firstSourceURL(number))
 	}
-	rig.link(t, hiddenIssue, firstSourceURL(901)+"/files")
 	rig.link(t, hiddenIssue, firstSourceURL(902)+"/files")
 	rig.link(t, hiddenIssue, "https://github.com/acme/gadgets/issues/61")
 	rig.link(t, rig.own, firstSourceURL(903))
@@ -304,12 +318,12 @@ func TestFullMemberWithoutPrivateProjectsInvokesNoItemAdmission(t *testing.T) {
 	}
 	if _, err := rig.pool.Exec(rig.ctx, `do $install$
 		begin
-			execute format('create or replace function public.pull_request_item_admission(%s)
-				returns table (admitted boolean, target_project_keys text[])
+			execute format('create or replace function public.pull_request_items_admission(%s)
+				returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 				language plpgsql stable security definer
 				set search_path = pg_catalog, public, pg_temp as $trap$
 				begin raise exception ''the no-private read invoked item admission''; end $trap$',
-				pg_get_function_identity_arguments('public.pull_request_item_admission(text,integer)'::regprocedure));
+				pg_get_function_identity_arguments('public.pull_request_items_admission(text[],integer[])'::regprocedure));
 		end $install$`); err != nil {
 		t.Fatal(err)
 	}

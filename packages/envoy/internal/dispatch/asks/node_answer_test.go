@@ -81,11 +81,7 @@ func TestTheRequestRoleProbesAnAsksNodeByItsID(t *testing.T) {
 		if found := probes(read.sql, read.args); slices.ContainsFunc(found, withoutID) {
 			t.Errorf("%s reads graph_tuples by %q, want every read keyed by the ask's id", read.name, found)
 		}
-		control := strings.NewReplacer(
-			probeKey(read.id), read.id,
-			probeKey("address.id"), "address.id",
-			nodeAddress("a"), strings.Replace(nodeAddress("a"), " offset 0", "", 1),
-		).Replace(read.sql)
+		control := strings.ReplaceAll(read.sql, probeKey(read.id), read.id)
 		if found := probes(control, read.args); !slices.ContainsFunc(found, withoutID) {
 			t.Errorf("%s, the control, casts the id in the comparison and still reads graph_tuples by %q, so this check cannot tell a lost key", read.name, found)
 		}

@@ -34,9 +34,9 @@ func init() { graphcensus.ImportedDrives = importedDrives }
 // send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
 // session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
+// wrote. The comment path's drives name the sites the path runs in turn: the path itself, which
+// writes the comment's node before its row (queueCommentRow) and its tuples under its event
+// (queueCommentCreated).
 //
 // The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
 // order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
@@ -49,9 +49,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
 	ctx := context.Background()
-	comment := func(name string, sites ...string) []string {
-		return append([]string{name}, sites...)
-	}
 	// What the drives of a run's writes and of the reasoning kinds leave for the drives after them:
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
 	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
@@ -100,7 +97,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: newBlockCounted,
 	}, {
 		Name: "api/comment_create.go#queueCommentRow, on an issue", Database: r.database,
-		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
+		Sites: []string{"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark on the issue."}, "alice", http.StatusCreated)
@@ -120,7 +117,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// listener holds that send, so what the comment's create appends is read before its settle
 		// runs.
 		Name: "api/comment_create.go#queueCommentRow, anchored to a document, mentioning a session", Database: r.database,
-		Sites: comment("api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"),
+		Sites: []string{"api/comment_create.go#queueCommentRow", "api/comment_create.go#queueCommentCreated"},
 		Drive: func(t *testing.T) {
 			r.mentioned = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Does this ship, @" + heldSession + "?", "mentions": []map[string]any{{"target": "session:" + heldSession}},
@@ -149,8 +146,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// The reply answers an attempt the listener refused, which the answer flips to sent: a
 		// delivery its session is owed a node for, and the one write that states it delivered.
 		Name: "api/comment_delivery.go#answerCommentDelivery", Database: r.database,
-		Sites: comment("api/comment_delivery.go#answerCommentDelivery",
-			"api/comment_delivery.go#queueAnsweredDelivery"),
+		Sites: []string{"api/comment_delivery.go#answerCommentDelivery", "api/comment_delivery.go#queueAnsweredDelivery"},
 		Ready: func(t *testing.T) {
 			refused := decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments", map[string]any{
 				"body": "Can you take this, @" + refusedSession + "?", "mentions": []map[string]any{{"target": "session:" + refusedSession}},

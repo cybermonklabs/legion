@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -123,6 +124,11 @@ func TestMain(m *testing.M) {
 	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
+		code = max(code, 1)
+	}
+	if lost := askedWithNoReader(); len(lost) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: this run built answers with no reader (viewerFrom), so a lost reader would read as one who sees nothing:\n\t%s\n",
+			strings.Join(lost, "\n\t"))
 		code = max(code, 1)
 	}
 	if late := snapshotsOnceBegan(); len(late) > 0 {
@@ -308,6 +314,7 @@ type testServerOptions struct {
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
 	notices                      *pglisten.Hub
+	privacyAnswer                *privacyanswer.Guard
 	outboxPublisher              outbox.Publisher
 	ciRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
@@ -615,6 +622,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		notices = newNoticeHub(database)
 	}
 	deps.Notices = options.notices
+	deps.PrivacyAnswer = options.privacyAnswer
 	if options.pageWaits != nil {
 		deps.Attributor.WithPageWaits(options.pageWaits)
 	}

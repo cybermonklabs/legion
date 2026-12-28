@@ -13,9 +13,6 @@ var (
 	MigrateThrough               = migrateThrough
 )
 
-// MatchContentMigration compares a migration with what its sources render, or writes it.
-var MatchContentMigration = matchContentMigration
-
 // RankRevisionDatabaseForTest is a database with stored rank revisions of readable, hidden and missing subjects.
 func RankRevisionDatabaseForTest(t *testing.T) *Store {
 	t.Helper()

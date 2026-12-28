@@ -376,7 +376,7 @@ func TestRankRevisionDispatchFollowsTheRightToCallItsReader(t *testing.T) {
 
 func TestRankRevisionMigrationHandlesOptionalReaderRole(t *testing.T) {
 	t.Parallel()
-	database := openContentReaderGrantStore(t)
+	database := openContentReaderGrantStore(t, 20261225163050)
 	migration, err := migrationFiles.ReadFile("migrations/20261226100200_rank_revision_readers.up.sql")
 	if err != nil {
 		t.Fatal(err)

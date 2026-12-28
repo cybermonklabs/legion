@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,6 +37,46 @@ const lockKey = `hashtext('dispatch-privacy-answer'), 0`
 type Guard struct {
 	Client *bus.Client
 	Clock  clock.Clock
+
+	mu         sync.Mutex
+	open       bool
+	openSince  time.Time
+	restricted []func()
+}
+
+// HeldOpen reports whether a check found nothing restricted within the last ListenerLifetime, counted from its start. No
+// restriction made through Restrict can have committed while it does, since the first one waits RestrictWait
+// after it stores its own answer.
+func (g *Guard) HeldOpen() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.open && g.clock().Now().Sub(g.openSince) < ListenerLifetime
+}
+
+// OnRestricted registers f to run when a restriction ends an answer held open. f must not block.
+func (g *Guard) OnRestricted(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.restricted = append(g.restricted, f)
+}
+
+func (g *Guard) holdOpen(began time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.open, g.openSince = true, began
+}
+
+func (g *Guard) endOpen() {
+	g.mu.Lock()
+	held, restricted := g.open, slices.Clone(g.restricted)
+	g.open = false
+	g.mu.Unlock()
+	if !held {
+		return
+	}
+	for _, f := range restricted {
+		f()
+	}
 }
 
 func (g *Guard) clock() clock.Clock {
@@ -45,7 +87,7 @@ func (g *Guard) clock() clock.Clock {
 }
 
 func (g *Guard) connected() error {
-	if g.Client == nil || g.Client.ConnectedConn() == nil {
+	if g.Client == nil || !g.Client.Connected() {
 		return errors.New("the privacy answer requires a connected NATS client")
 	}
 	return nil
@@ -63,17 +105,26 @@ func (g *Guard) write(ctx context.Context, value string, previous *uint64) error
 	return nil
 }
 
-// Restrict takes the transaction's first mutation lock, stores a new restricted answer, and waits for open answers to expire.
+// Restrict takes the transaction's first mutation lock, stores a new restricted answer, and waits for open answers to
+// expire where no restriction stands yet.
 // The caller must retain tx until its restrictive write commits.
 func (g *Guard) Restrict(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+lockKey+`)`); err != nil {
 		return fmt.Errorf("lock the privacy answer before restricting access: %w", err)
 	}
+	// Under the lock, so that no check that still stores open can hold it open again.
+	g.endOpen()
 	if err := g.write(bus.WithLockHeld(ctx), bus.PrivacyAnswerRestricted, nil); err != nil {
 		return err
 	}
-	if err := g.clock().Sleep(ctx, RestrictWait); err != nil {
-		return fmt.Errorf("wait for open privacy answers to expire: %w", err)
+	stands, err := restrictionStands(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !stands {
+		if err := g.clock().Sleep(ctx, RestrictWait); err != nil {
+			return fmt.Errorf("wait for open privacy answers to expire: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -102,50 +153,88 @@ func holdsLock(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// Check refreshes the stored answer without waiting for a restrictive transaction's lock.
+// Check refreshes the stored answer without waiting for a restrictive transaction's lock. Where the database does not
+// answer, an open answer that the hub holds keeps the sockets open, as it keeps a listener delivering: the first
+// restriction stores its own answer before its wait.
 func (g *Guard) Check(ctx context.Context, db *store.Store) error {
-	if err := g.connected(); err != nil {
-		return err
+	unanswered, unstored := g.checkDatabase(ctx, db)
+	if unanswered == nil {
+		return unstored
 	}
+	asked := g.clock().Now()
+	if open, err := g.storedOpen(ctx); err == nil && open {
+		g.holdOpen(asked)
+	}
+	return unanswered
+}
+
+// checkDatabase answers the failure of the database apart from the failure to store its answer.
+func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered, unstored error) {
+	began := g.clock().Now()
 	ctx, cancel := g.clock().WithTimeout(store.WithSystemWork(ctx), checkTimeout)
 	defer cancel()
 	required, err := Required(ctx, db.Pool)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	if required {
-		return g.write(ctx, bus.PrivacyAnswerRestricted, nil)
+		g.endOpen()
+		return nil, g.write(ctx, bus.PrivacyAnswerRestricted, nil)
 	}
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin the privacy answer check: %w", err)
+		return fmt.Errorf("begin the privacy answer check: %w", err), nil
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var locked bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+lockKey+`)`).Scan(&locked); err != nil {
-		return fmt.Errorf("try the privacy answer lock: %w", err)
+		return fmt.Errorf("try the privacy answer lock: %w", err), nil
 	}
 	if !locked {
-		return nil
+		return nil, nil
 	}
 	ctx = bus.WithLockHeld(ctx)
-	readCtx, stopRead := g.clock().WithTimeout(ctx, hubTimeout)
-	answer, err := bus.ReadPrivacyAnswer(readCtx, g.Client)
-	stopRead()
-	if err != nil {
-		return fmt.Errorf("read the privacy answer revision: %w", err)
-	}
+	revision, unread := g.revision(ctx)
 	required, err = Required(ctx, tx)
 	if err != nil {
-		return err
+		return err, nil
 	}
 	if required {
-		return g.write(ctx, bus.PrivacyAnswerRestricted, nil)
+		g.endOpen()
+		return nil, g.write(ctx, bus.PrivacyAnswerRestricted, nil)
 	}
 	if err := holdsLock(ctx, tx); err != nil {
-		return err
+		return err, nil
 	}
-	return g.write(ctx, bus.PrivacyAnswerOpen, &answer.Revision)
+	// Restrict takes this same lock before its wait, so the mark needs nothing of the hub: a missing bucket or an
+	// outage must not close the sockets.
+	g.holdOpen(began)
+	if unread != nil {
+		return nil, unread
+	}
+	return nil, g.write(ctx, bus.PrivacyAnswerOpen, &revision)
+}
+
+func (g *Guard) storedOpen(ctx context.Context) (bool, error) {
+	answer, err := g.read(ctx)
+	return answer.Kind == bus.LeaderPut && string(answer.Value) == bus.PrivacyAnswerOpen, err
+}
+
+func (g *Guard) revision(ctx context.Context) (uint64, error) {
+	answer, err := g.read(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read the privacy answer revision: %w", err)
+	}
+	return answer.Revision, nil
+}
+
+func (g *Guard) read(ctx context.Context) (bus.LeaderEntry, error) {
+	if err := g.connected(); err != nil {
+		return bus.LeaderEntry{}, err
+	}
+	ctx, cancel := g.clock().WithTimeout(ctx, hubTimeout)
+	defer cancel()
+	return bus.ReadPrivacyAnswer(ctx, g.Client)
 }
 
 // Run checks each RefreshEvery until ctx ends. Startup calls Check before serving.

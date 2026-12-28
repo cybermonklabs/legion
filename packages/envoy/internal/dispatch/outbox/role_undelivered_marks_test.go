@@ -55,11 +55,13 @@ func TestKeptExpiryPassRepairsALegacySummaryAfterItsLateMark(t *testing.T) {
 	var role string
 	var ids []int64
 	var projects, parties []string
-	var owned bool
-	if err := rig.database.Pool.QueryRow(ctx, `select undelivered_role, undelivered_event_ids, target_project_keys, target_owner_required, target_parties
-		from messages where id = $1`, message).Scan(&role, &ids, &projects, &owned, &parties); err != nil ||
-		role != "reviewer" || !slices.Equal(ids, []int64{event}) || !slices.Equal(projects, []string{"HOME", "SOURCE"}) || !owned || !slices.Equal(parties, []string{"person:carol"}) {
-		t.Fatalf("quiet pass repaired role=%s ids=%v projects=%v owner required=%t parties=%v (%v)", role, ids, projects, owned, parties, err)
+	var ownerRequired bool
+	if err := rig.database.Pool.QueryRow(ctx, `select undelivered_role, undelivered_event_ids, target_project_keys,
+		coalesce(target_owner_required, false), target_parties from messages where id = $1`, message).
+		Scan(&role, &ids, &projects, &ownerRequired, &parties); err != nil ||
+		role != "reviewer" || !slices.Equal(ids, []int64{event}) || !slices.Equal(projects, []string{"HOME", "SOURCE"}) ||
+		!ownerRequired || !slices.Equal(parties, []string{"person:carol"}) {
+		t.Fatalf("quiet pass repaired role=%s ids=%v projects=%v owner required=%t parties=%v (%v)", role, ids, projects, ownerRequired, parties, err)
 	}
 	if messages := systemMessages(t, rig.database, "HOME-1"); len(messages) != 1 || messages[0].id != message {
 		t.Fatalf("quiet pass reposted the legacy summary: %+v", messages)

@@ -115,13 +115,6 @@ const (
 		where id=$1::uuid returning id::text`
 )
 
-// keepCarriedItemTargets holds a carried result to the projects that claim the pull request it was carried through. Its
-// stamp copies the protection of the earlier passes alone.
-func keepCarriedItemTargets(ctx context.Context, q store.Queryer, id string, targets []string) error {
-	var written string
-	return q.QueryRow(ctx, keepCheckResultProtection, id, targets, false, []string(nil)).Scan(&written)
-}
-
 func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id string, protection goingCopyProtection) error {
 	projects, err := protection.existingProjects(ctx, q)
 	if err != nil {

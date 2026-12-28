@@ -353,12 +353,14 @@ func (f *sharedCatalogueFixture) rawExcluded(t *testing.T) {
 
 // sharedCatalogueCensus gives each relation of the row-security registry one outcome. A table that can hold a row of the
 // deployment, or a relation that ends at one, is a subtest: it plants such a row and reads it under the request role as a
-// limited and as a full member. A table that stores no owner fails as unproved besides, since no row planted in it can say
-// whose it is. A project table gets a row of a project the member cannot see, so a view that reads it can name that proof.
-// A partition is read by its own name, under its own policy. A table that is closed to requests refuses both members, or
-// shows neither a row where a request keeps the right to read it. A view holds no row and shows those of its tables, so it
-// is proved only where it reads them as its caller and each of them is. The other tables can hold no such row by their
-// class and are logged by name. One node of each other kind follows.
+// limited and as a full member. A row about a repository has no owner, and the issues that claim its pull requests decide
+// who reads it, so such a table gets a row for each way that a limited member must not read it. Any other table that
+// stores no owner fails as unproved, since no row planted in it can say whose it is. A project table gets a row of a
+// project the member cannot see, so a view that reads it can name that proof. A partition is read by its own name, under
+// its own policy. A table that is closed to requests refuses both members, or shows neither a row where a request keeps the
+// right to read it. A view holds no row and shows those of its tables, so it is proved only where it reads them as its
+// caller and each of them is. The other tables can hold no such row by their class and are logged by name. One node of
+// each other kind follows.
 //
 // The rows are synthetic: they hold stored keys alone, in a database of the census's own whose constraints and triggers
 // are off, so the census shows what a policy answers for the keys and not that a writer stores them.
@@ -378,6 +380,12 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	}
 	defer tx.Rollback(context.WithoutCancel(t.Context()))
 	if _, err := graphstore.AddLensKind(t.Context(), tx, graphstore.LensKind{ID: "census", Words: "Census", Source: "Its source", Reference: "Its reference"}, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	// The policy of a Going request's posts asks for the request too, so a post is planted under one that both members read.
+	var request string
+	if err := tx.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"alice"}', 'CATALOGUE', 'Census', now()) returning quote_literal(id::text)`).Scan(&request); err != nil {
 		t.Fatal(err)
 	}
 
@@ -437,6 +445,9 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				if table.restricted {
 					stored["name"] = "'item'"
 				}
+				if _, named := stored["request_id"]; !named && name == "going_request_posts" {
+					stored["request_id"] = request
+				}
 				maps.DeleteFunc(stored, func(column, _ string) bool { return !holds(column) })
 				if limited, full := sharedCatalogueSeen(t, tx, name, stored); limited != hidden || full != want {
 					t.Errorf("%s in %s (row security %t): a limited member reads %s and a full member %s, want %s and %s", what, name, table.secured, limited, full, hidden, want)
@@ -451,6 +462,18 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				plant("a row that the deployment owns", want, sharedCatalogueOwned(entry))
 			case owned && table.shuts:
 				plant("a row of any owner", want, sharedCatalogueOwned(entry))
+			case entry.SourceRule && holds("source_rule_required"):
+				about := func(projects, ruled, unread string) map[string]string {
+					return map[string]string{
+						"repo": "'census/unmapped'", "target_project_keys": projects, "target_owner_required": "false", "target_parties": "'{}'",
+						"source_rule_required": ruled, "words_unread": unread,
+					}
+				}
+				plant("a row about a repository whose words name no issue", want, about("'{}'", "true", "false"))
+				plant("a row about a repository whose words are not read", want, about("'{}'", "true", "true"))
+				plant("a row about a repository whose words name an issue of no project", want, about("'{}'", "false", "false"))
+				plant("a row about a repository that a project the member cannot see claims", want, about("'{CATPRIVATE}'", "false", "false"))
+				plant("a row about a repository that is not filled", want, about("null", "null", "null"))
 			case owned:
 				t.Errorf("unproved ownership: %s can hold a row of the deployment and stores no owner", name)
 			case entry.Class == store.RowSecurityProject:
@@ -465,6 +488,11 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 					t.Fatalf("unproved ownership: %s can hold a relation that ends at a row of the deployment and stores no target owner", name)
 				}
 				plant("a relation that ends at a row of the deployment", want, sharedCatalogueRelated(entry))
+			}
+			if name == "going_request_posts" {
+				orphan := sharedCatalogueOwned(entry)
+				orphan["request_id"] = "gen_random_uuid()"
+				plant("a post whose request nobody reads", "0", orphan)
 			}
 			if table.restricted {
 				// Until a record of a Going request stores the protection of the item that it quotes, only a full member who

@@ -52,6 +52,21 @@ const OwnerReversesOwnRun OwnerRule = "undo the visible effects of the caller's 
 // Caller-role item checks need denied identities too, but no identity or payload leaves that decision.
 const OwnerReadsGoingReplayEvidence OwnerRule = "enumerate an admitted Going run's retained replay evidence"
 
+// OwnerReadsCoveredRepositories lists the repository names of every stored pull request head and
+// project default for a caller that proves a service alone. The CI intake must keep the evidence of
+// repositories that only private projects use, which such a caller does not see.
+const OwnerReadsCoveredRepositories OwnerRule = "list every covered repository for a verified service"
+
+// OwnerRecordsConfiguredDeploy compares and records a deploy, and appends its event on each project
+// that uses the repository, for the configured recorder of that repository and program alone. A
+// recorder sees neither a private project nor the deploys of a repository that only such projects use.
+const OwnerRecordsConfiguredDeploy OwnerRule = "record a deploy of the configured recorder's repository and program"
+
+// OwnerAppendsDeployWritten appends the event of a deploy that was just recorded on each project
+// that uses its repository. The writer may not see one of them, and that project's readers must
+// learn of the deploy all the same. The writer's answer names none of these projects.
+const OwnerAppendsDeployWritten OwnerRule = "append a recorded deploy's event on each project that uses its repository"
+
 // OwnerFillsCopiedSources writes the keys of a row that a Going run copies words from, and of the rows that it takes
 // them from, before the key fill has reached them. A copy kept without them would stay readable after the project of
 // its source became private.

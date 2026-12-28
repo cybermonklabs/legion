@@ -52,8 +52,24 @@ func (h *repositoryHold) wait() {
 	<-h.released
 }
 
+// awaited returns once the member's read waits on h. A read that answers without that wait ends the test there, and not
+// at the test binary's deadline.
+func (h *repositoryHold) awaited(t *testing.T, on string, served <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the wait on "+on, "the member's read", served, func() (struct{}, bool) {
+		select {
+		case <-h.entered:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+}
+
 type repositoryGitHub struct {
 	uninstalled, suspended, unminted, absent bool
+	// pulls are the numbers that GitHub's issue path answers as pull requests.
+	pulls []int
 
 	mu            sync.Mutex
 	installations map[string]int
@@ -118,7 +134,14 @@ func (g *repositoryGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(path, "/actions/runs"):
 		fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"check_suite_id":2,"event":"push","path":".github/workflows/ci.yml"}]}`)
 	default:
-		fmt.Fprintf(w, `{"state":"open","title":%q}`, "GitHub's "+path)
+		item := map[string]any{"state": "open", "title": "GitHub's " + path}
+		address := strings.TrimPrefix(strings.Replace(path, "/pulls/", "/pull/", 1), "/repos")
+		if slices.ContainsFunc(g.pulls, func(number int) bool { return strings.HasSuffix(path, fmt.Sprintf("/issues/%d", number)) }) {
+			address = strings.Replace(address, "/issues/", "/pull/", 1)
+			item["pull_request"] = map[string]string{"html_url": "https://github.com" + address}
+		}
+		item["html_url"] = "https://github.com" + address
+		_ = json.NewEncoder(w).Encode(item)
 	}
 }
 
@@ -304,10 +327,13 @@ func (r *repositoryRig) wantHidden(t *testing.T, what, target string) {
 	}
 }
 
+// withheldRuns is in the answer for a withheld commit's workflow runs, which is a 200 as GitHub's own is.
+const withheldRuns = `"total_count":0`
+
 func (r *repositoryRig) wantRead(t *testing.T, what, person, target string) string {
 	t.Helper()
 	got := r.read(person, target)
-	if got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub {
+	if got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub || strings.Contains(got.Body.String(), withheldRuns) {
 		t.Errorf("%s: GET %s as %s answered %d %v %s, want GitHub's 200", what, target, person, got.Code, got.Header(), got.Body.String())
 	}
 	return got.Body.String()
@@ -368,9 +394,9 @@ func repositoryAttributed(number int, issue, source, branchNames string) string 
 		number, repositoryHeadSHA(number), strings.ToLower(branchNames), issue, source)
 }
 
-// A merged pull request's delivery row is the one place that stores all its own words as read: every
-// input is set, and an empty one says that it names nothing. So nothing here is unread, and only the
-// issue the branch names and the GitHub issues the body cites can hold the pull request.
+// A merged pull request's delivery row stores all its own words as read: every input is set, and an empty one says
+// that it names nothing. So nothing here is unread, and only its attribution, its links, the issue the branch names and
+// the GitHub issues the body cites can hold the pull request.
 func repositoryMerged(number int, issue, source, branchNames string, cites ...int) string {
 	cited := make([]string, len(cites))
 	for index, githubIssue := range cites {
@@ -390,14 +416,31 @@ func repositoryMerged(number int, issue, source, branchNames string, cites ...in
 
 // Attribution takes an issue's link to the pull request before it asks for the commit messages, so
 // an issue that only a commit names can go unread. Dispatch's own refresh writes this row, and the
-// two paths that could bring the messages are counted: the row holds what the commits name exactly
-// where one of them was asked for.
+// row holds what the commits name exactly where the refresh asked for them.
 func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames string) {
 	t.Helper()
+	read := r.refresh(t, number, commitNames+": the hidden work")
+	var holds bool
+	if err := r.database.Pool.QueryRow(t.Context(), `
+		select num_nonnulls(commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version) > 0
+		from pull_request_heads
+		where repo = 'Acme/Shared' and number = $1 and issue_key = 'PUBLIC-1' and attribution_source = 'external_link'
+			and attribution_complete and read_inputs_digest <> ''`, number).Scan(&holds); err != nil {
+		t.Fatalf("read #%d as a complete read that a link decided: %v", number, err)
+	}
+	if holds != read {
+		t.Fatalf("the refresh read the commits: %t, and the row holds what they name: %t", read, holds)
+	}
+}
+
+// refresh has Dispatch read an open pull request with one commit from GitHub, and reports whether it asked for the
+// commits by either of the two paths that could bring them.
+func (r *repositoryRig) refresh(t *testing.T, number int, message string) bool {
+	t.Helper()
 	installed := &repositoryGitHub{installations: map[string]int{}}
-	commits := fmt.Sprintf(`[{"sha":"%s","commit":{"message":"%s: the hidden work","author":{"date":"2026-12-01T00:00:00Z"}}}]`, repositoryHeadSHA(number), commitNames)
+	commits := fmt.Sprintf(`[{"sha":"%s","commit":{"message":%q,"author":{"date":"2026-12-01T00:00:00Z"}}}]`, repositoryHeadSHA(number), message)
 	pull := fmt.Sprintf("/repos/Acme/Shared/pulls/%d", number)
-	var listed, compared atomic.Int32
+	var asked atomic.Bool
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		switch path := req.URL.Path; {
 		case path == pull:
@@ -405,10 +448,10 @@ func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames 
 				"state":"open","merged":false,"updated_at":"2026-12-01T00:00:00Z","head":{"ref":"work","sha":"%[2]s","repo":{"full_name":"Acme/Shared"}},
 				"base":{"ref":"main","repo":{"full_name":"Acme/Shared"}}}`, number, repositoryHeadSHA(number))
 		case path == pull+"/commits":
-			listed.Add(1)
+			asked.Store(true)
 			fmt.Fprint(w, commits)
 		case strings.Contains(path, "/compare/"):
-			compared.Add(1)
+			asked.Store(true)
 			fmt.Fprintf(w, `{"total_commits":1,"commits":%s}`, commits)
 		default:
 			installed.serve(w, req)
@@ -422,17 +465,7 @@ func (r *repositoryRig) refreshCommitOnly(t *testing.T, number int, commitNames 
 	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.database.Pool, client, nil, nil, "Acme/Shared", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
-	var holds bool
-	if err := r.database.Pool.QueryRow(t.Context(), `
-		select num_nonnulls(commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version) > 0
-		from pull_request_heads
-		where repo = 'Acme/Shared' and number = $1 and issue_key = 'PUBLIC-1' and attribution_source = 'external_link'
-			and attribution_complete and read_inputs_digest <> ''`, number).Scan(&holds); err != nil {
-		t.Fatalf("read #%d as a complete read that a link decided: %v", number, err)
-	}
-	if read := listed.Load()+compared.Load() > 0; holds != read {
-		t.Fatalf("the refresh listed the commits %d times and compared them %d, and the row holds what they name: %t", listed.Load(), compared.Load(), holds)
-	}
+	return asked.Load()
 }
 
 func repositoryLending(repository, lower, lender string) string {
@@ -479,6 +512,7 @@ func repositoryResult(repository, checkIssue, recordedFrom string) string {
 func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	t.Parallel()
 	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{70}
 
 	t.Run("every path the proxy serves", func(t *testing.T) {
 		rig.privateDefault(t, "HPATHS", "acme/by-path")
@@ -486,88 +520,96 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	})
 
 	// HAPART is private and lists nobody, so where one of its issues names a repository beside another
-	// project's issue, that project's readers see the repository through their own issue alone.
+	// project's issue, that project's readers see the repository through their own issue alone. An unread
+	// pull request of such a repository stays hidden from them (besideHidden), so they read its checks.
 	rig.project(t, "HAPART", "private")
 	rig.exec(t, repositoryIssue("HAPART", 1, ""))
-	for _, named := range []struct{ by, project, requested, link string }{
+	for _, named := range []struct {
+		by, project, requested, link string
+		besideHidden                 bool
+	}{
 		{"the default of a project with no issue", "HDEFAULT", "Acme/By-Default",
-			`update projects set default_repo = 'acme/by-default' where key = 'HDEFAULT'`},
+			`update projects set default_repo = 'acme/by-default' where key = 'HDEFAULT'`, false},
 		{"an architecture source", "HARCH", "acme/by-architecture",
 			`insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-				values ('HARCH', 'Acme/By-Architecture.git', 'main', 1, ` + repositoryActor + `)`},
+				values ('HARCH', 'Acme/By-Architecture.git', 'main', 1, ` + repositoryActor + `)`, false},
 		{"a disabled architecture source", "HARCHOFF", "acme/by-disabled-architecture",
 			`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-				values ('HARCHOFF', 'acme/by-disabled-architecture', 'main', false, 1, ` + repositoryActor + `)`},
+				values ('HARCHOFF', 'acme/by-disabled-architecture', 'main', false, 1, ` + repositoryActor + `)`, false},
 		{"a spec source", "HSPEC", "ACME/by-spec.git",
-			`insert into spec_sources (project_key, repo, branch, created_by) values ('HSPEC', 'acme/by-spec', 'main', ` + repositoryActor + `)`},
+			`insert into spec_sources (project_key, repo, branch, created_by) values ('HSPEC', 'acme/by-spec', 'main', ` + repositoryActor + `)`, false},
 		{"a disabled spec source", "HSPECOFF", "acme/by-disabled-spec",
 			`insert into spec_sources (project_key, repo, branch, enabled, created_by)
-				values ('HSPECOFF', 'acme/by-disabled-spec', 'main', false, ` + repositoryActor + `)`},
-		{"an open issue", "HOPEN", "acme/By-Issue", repositoryIssue("HOPEN", 1, "acme/by-issue")},
+				values ('HSPECOFF', 'acme/by-disabled-spec', 'main', false, ` + repositoryActor + `)`, false},
+		{"an open issue", "HOPEN", "acme/By-Issue", repositoryIssue("HOPEN", 1, "acme/by-issue"), false},
 		{"a closed issue", "HCLOSED", "acme/by-closed-issue", repositoryIssue("HCLOSED", 1, "Acme/By-Closed-Issue") +
-			`update issues set status = 'done', closed_at = now() where key = 'HCLOSED-1'`},
+			`update issues set status = 'done', closed_at = now() where key = 'HCLOSED-1'`, false},
 		{"an open pull request attributed to an issue", "HPROPEN", "acme/by-open-head",
-			repositoryIssue("HPROPEN", 1, "") + repositoryHead("Acme/By-Open-Head", 5, "open", "HPROPEN-1", "")},
+			repositoryIssue("HPROPEN", 1, "") + repositoryHead("Acme/By-Open-Head", 5, "open", "HPROPEN-1", ""), false},
 		{"a closed pull request attributed to an issue", "HPRCLOSED", "acme/by-closed-head",
-			repositoryIssue("HPRCLOSED", 1, "") + repositoryHead("Acme/By-Closed-Head", 5, "closed", "HPRCLOSED-1", "")},
+			repositoryIssue("HPRCLOSED", 1, "") + repositoryHead("Acme/By-Closed-Head", 5, "closed", "HPRCLOSED-1", ""), false},
 		{"a merged pull request attributed to an issue", "HPRMERGED", "acme/by-merged-head",
-			repositoryIssue("HPRMERGED", 1, "") + repositoryHead("Acme/By-Merged-Head", 5, "merged", "HPRMERGED-1", "")},
+			repositoryIssue("HPRMERGED", 1, "") + repositoryHead("Acme/By-Merged-Head", 5, "merged", "HPRMERGED-1", ""), false},
 		{"a parent's pull request read through a fork", "HUPSTREAM", "upstream/by-parent",
-			repositoryIssue("HUPSTREAM", 1, "") + repositoryHead("Upstream/By-Parent", 5, "open", "HUPSTREAM-1", "acme/another-fork")},
+			repositoryIssue("HUPSTREAM", 1, "") + repositoryHead("Upstream/By-Parent", 5, "open", "HUPSTREAM-1", "acme/another-fork"), false},
 		{"the fork a parent's pull request was read through", "HFORK", "acme/by-fork",
-			repositoryIssue("HFORK", 1, "") + repositoryHead("Upstream/Another-Parent", 5, "closed", "HFORK-1", "Acme/By-Fork")},
+			repositoryIssue("HFORK", 1, "") + repositoryHead("Upstream/Another-Parent", 5, "closed", "HFORK-1", "Acme/By-Fork"), false},
 		{"a delivery pull request with no stored head", "HMERGED", "acme/by-merged",
-			repositoryIssue("HMERGED", 1, "") + repositoryDelivery("Acme/By-Merged", 6, "HMERGED-1")},
+			repositoryIssue("HMERGED", 1, "") + repositoryDelivery("Acme/By-Merged", 6, "HMERGED-1"), false},
 		{"a delivery pull request whose head's attribution is incomplete and names nobody", "HBESIDE", "acme/by-delivery-beside-head",
 			repositoryIssue("HBESIDE", 1, "") + repositoryDelivery("Acme/By-Delivery-Beside-Head", 6, "HBESIDE-1") +
 				repositoryHead("Acme/By-Delivery-Beside-Head", 6, "open", "", "") +
-				`update pull_request_heads set attribution_complete = false where repo = 'Acme/By-Delivery-Beside-Head'`},
+				`update pull_request_heads set attribution_complete = false where repo = 'Acme/By-Delivery-Beside-Head'`, false},
 		{"a pull request an issue links", "HLINK", "acme/by-link",
 			repositoryIssue("HLINK", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HLINK-1', 'https://GitHub.com/Acme/By-Link/pull/8', 'url')`},
+				values ('HLINK-1', 'https://GitHub.com/Acme/By-Link/pull/8', 'url')`, false},
 		{"the GitHub issue an issue was imported from", "HIMPORT", "acme/by-import",
 			repositoryIssue("HIMPORT", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HIMPORT-1', 'https://github.com/acme/by-import/issues/8', 'github_issue')`},
+				values ('HIMPORT-1', 'https://github.com/acme/by-import/issues/8', 'github_issue')`, false},
 		// A later write of the issue's links that names no kind stores the same link as a url.
 		{"a GitHub issue linked under no kind of its own", "HISSUEURL", "acme/by-issue-url",
 			repositoryIssue("HISSUEURL", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HISSUEURL-1', 'https://GitHub.com/Acme/By-Issue-Url/issues/8', 'url')`},
+				values ('HISSUEURL-1', 'https://GitHub.com/Acme/By-Issue-Url/issues/8', 'url')`, false},
 		{"a link to its home page", "HHOME", "acme/by-home",
 			repositoryIssue("HHOME", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HHOME-1', 'https://GitHub.com/Acme/By-Home', 'url')`},
+				values ('HHOME-1', 'https://GitHub.com/Acme/By-Home', 'url')`, false},
 		{"a link to one of its commits", "HCOMMIT", "acme/by-commit",
 			repositoryIssue("HCOMMIT", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HCOMMIT-1', 'https://github.com/acme/by-commit/commit/` + repositoryCommit + `', 'url')`},
+				values ('HCOMMIT-1', 'https://github.com/acme/by-commit/commit/` + repositoryCommit + `', 'url')`, false},
 		{"a link to one of its branches", "HTREE", "acme/by-branch",
 			repositoryIssue("HTREE", 1, "") + `insert into issue_external_links (issue_key, url, kind)
-				values ('HTREE-1', 'https://github.com/acme/by-branch/tree/main', 'url')`},
+				values ('HTREE-1', 'https://github.com/acme/by-branch/tree/main', 'url')`, false},
 		{"the lower layer of a stack lending", "HLOWER", "acme/by-lower",
-			repositoryIssue("HLOWER", 1, "") + repositoryLending("Acme/By-Lower", "HLOWER-1", "HAPART-1")},
+			repositoryIssue("HLOWER", 1, "") + repositoryLending("Acme/By-Lower", "HLOWER-1", "HAPART-1"), true},
 		{"the lender of a stack lending", "HLENDER", "acme/by-lender",
-			repositoryIssue("HLENDER", 1, "") + repositoryLending("Acme/By-Lender", "HAPART-1", "HLENDER-1")},
+			repositoryIssue("HLENDER", 1, "") + repositoryLending("Acme/By-Lender", "HAPART-1", "HLENDER-1"), true},
 		{"a departure its issue was not told of", "HLEFT", "acme/by-departure",
-			repositoryIssue("HLEFT", 1, "") + repositoryDeparture("Acme/By-Departure", "HLEFT-1")},
+			repositoryIssue("HLEFT", 1, "") + repositoryDeparture("Acme/By-Departure", "HLEFT-1"), false},
 		{"an untold member of a staging with an unknown verdict", "HUNKNOWN", "acme/by-unknown",
-			repositoryIssue("HUNKNOWN", 1, "") + repositoryStaging("Acme/By-Unknown", "unknown", `{"issue_key":"HUNKNOWN-1"}`)},
+			repositoryIssue("HUNKNOWN", 1, "") + repositoryStaging("Acme/By-Unknown", "unknown", `{"issue_key":"HUNKNOWN-1"}`), false},
 		{"an untold member of a stalled staging", "HSTALLED", "acme/by-stalled",
-			repositoryIssue("HSTALLED", 1, "") + repositoryStaging("Acme/By-Stalled", "stalled", `{"issue_key":"HSTALLED-1"}`)},
+			repositoryIssue("HSTALLED", 1, "") + repositoryStaging("Acme/By-Stalled", "stalled", `{"issue_key":"HSTALLED-1"}`), false},
 		{"an unfinished close of a pull request attributed to nobody", "HCLOSE", "acme/by-close",
-			repositoryIssue("HCLOSE", 1, "") + repositoryHead("Acme/By-Close", 5, "open", "", "") + repositoryClose("Acme/By-Close", "HCLOSE-1")},
+			repositoryIssue("HCLOSE", 1, "") + repositoryHead("Acme/By-Close", 5, "open", "", "") + repositoryClose("Acme/By-Close", "HCLOSE-1"), false},
 		{"an unfinished close of a pull request since attributed to another project's issue", "HRECLOSE", "acme/by-moved-close",
-			repositoryIssue("HRECLOSE", 1, "") + repositoryHead("Acme/By-Moved-Close", 5, "open", "HAPART-1", "") + repositoryClose("Acme/By-Moved-Close", "HRECLOSE-1")},
+			repositoryIssue("HRECLOSE", 1, "") + repositoryHead("Acme/By-Moved-Close", 5, "open", "HAPART-1", "") + repositoryClose("Acme/By-Moved-Close", "HRECLOSE-1"), true},
 		{"a refused close, which is tried again", "HREFUSED", "acme/by-refused-close",
 			repositoryIssue("HREFUSED", 1, "") + repositoryHead("Acme/By-Refused-Close", 5, "open", "", "") + repositoryClose("Acme/By-Refused-Close", "HREFUSED-1") +
-				`update pull_request_closes set refused_at = now() where repo = 'Acme/By-Refused-Close'`},
+				`update pull_request_closes set refused_at = now() where repo = 'Acme/By-Refused-Close'`, false},
 		{"the commit of a check's result, recorded from another project's issue", "HRESULT", "acme/by-result",
-			repositoryIssue("HRESULT", 1, "") + repositoryResult("Acme/By-Result", "HRESULT-1", "HAPART-1")},
+			repositoryIssue("HRESULT", 1, "") + repositoryResult("Acme/By-Result", "HRESULT-1", "HAPART-1"), false},
 		{"the commit of a retracted check result", "HRETRACT", "acme/by-retracted-result",
 			repositoryIssue("HRETRACT", 1, "") + repositoryResult("Acme/By-Retracted-Result", "HRETRACT-1", "HRETRACT-1") +
 				`insert into check_result_retractions (result_id, reason, actor)
-					select id, 'The run was wrong.', actor from check_results where commit_repo = 'Acme/By-Retracted-Result'`},
+					select id, 'The run was wrong.', actor from check_results where commit_repo = 'Acme/By-Retracted-Result'`, false},
 	} {
 		t.Run("named by "+named.by, func(t *testing.T) {
 			rig.project(t, named.project, "private", repositoryMember)
 			rig.exec(t, named.link)
+			if named.besideHidden {
+				rig.wantOnlyTheMemberAnswered(t, "repos/"+named.requested+"/commits/"+repositoryCommit+"/check-runs?per_page=100")
+				return
+			}
 			rig.wantOnlyTheMemberAnswered(t, repositoryPull(named.requested))
 		})
 	}
@@ -674,7 +716,15 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 		rig.exec(t, `update projects set default_repo = 'acme/shared-private' where key = 'OUTSIDER'`)
 		rig.privateDefault(t, "HSHARED2", "acme/shared-private")
 		for _, repository := range []string{"acme/shared", "Acme/Shared-Private"} {
-			for _, target := range repositoryReads(repository) {
+			items := []string{"repos/" + repository + "/pulls/70", "repos/" + repository + "/issues/70"}
+			for _, target := range items {
+				got := rig.read(repositoryOutsider, target)
+				if got.Code != http.StatusNotFound || got.Header().Get(githubapi.SourceHeader) != githubapi.SourceGitHub {
+					t.Errorf("an unread pull request of a shared repository: GET %s answered %d %v, want GitHub's own 404", target, got.Code, got.Header())
+				}
+			}
+			rig.exec(t, strings.NewReplacer("Acme/Shared", repository, "acme/shared", strings.ToLower(repository)).Replace(repositoryMerged(70, "", "none", "")))
+			for _, target := range append(items, repositoryReads(repository)[2:]...) {
 				rig.wantRead(t, "a shared repository", repositoryOutsider, target)
 			}
 		}
@@ -748,16 +798,16 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		update projects set default_repo = 'acme/away' where key = 'AWAY';`+
 		repositoryIssue("PUBLIC", 1, "")+repositoryIssue("PUBLIC", 2, "")+repositoryIssue("AWAY", 1, "")+
 		repositoryIssue("HITEMS", 1, "")+repositoryIssue("HITEMS", 2, "acme/shared")+
-		repositoryAttributed(7, "PUBLIC-1", "branch", "PUBLIC-1")+
-		repositoryHead("Acme/Shared", 8, "open", "", "")+
-		repositoryAttributed(10, "HITEMS-1", "branch", "HITEMS-1")+
+		repositoryMerged(7, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryMerged(8, "", "none", "")+
+		repositoryMerged(10, "HITEMS-1", "branch", "HITEMS-1")+
 		repositoryDelivery("Acme/Shared", 11, "HITEMS-1")+
-		repositoryAttributed(14, "HITEMS-1", "branch", "HITEMS-1")+
-		repositoryAttributed(15, "PUBLIC-1", "branch", "PUBLIC-1")+
-		repositoryAttributed(17, "PUBLIC-1", "branch", "PUBLIC-1")+
-		strings.Replace(repositoryAttributed(18, "HITEMS-1", "branch", "HITEMS-1"), repositoryHeadSHA(18), repositoryHeadSHA(17), 1)+
-		repositoryHead("Acme/Shared", 21, "open", "", "")+
-		repositoryHead("Acme/Shared", 23, "open", "", "")+
+		repositoryMerged(14, "HITEMS-1", "branch", "HITEMS-1")+
+		repositoryMerged(15, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryMerged(17, "PUBLIC-1", "branch", "PUBLIC-1")+
+		strings.ReplaceAll(repositoryMerged(18, "HITEMS-1", "branch", "HITEMS-1"), repositoryHeadSHA(18), repositoryHeadSHA(17))+
+		repositoryMerged(21, "", "none", "")+
+		repositoryMerged(23, "", "none", "")+
 		repositoryMerged(24, "", "none", "")+
 		// H is HITEMS-2, an issue of the shared repository, which is what lets a branch or a cited GitHub
 		// issue choose it. The links that move these seven away from it are of issues the reader sees.
@@ -841,6 +891,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		}},
 		{"a head a push replaced", ofCommit(former)},
 		{"an attributed pull request an issue the reader sees links too", everyPath(14)},
+		{"a pull request of an issue the reader sees that a hidden issue links", everyPath(15)},
 		{"a commit that heads a hidden and a visible pull request", ofCommit(repositoryHeadSHA(17))},
 		{"a delivery pull request with no stored head", numbered(11)},
 		{"a linked pull request with no stored head", numbered(12)},
@@ -885,7 +936,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 					if strings.Contains(target, "/issues/") {
 						from = githubapi.SourceGitHub
 					}
-					if got := read(server.handler, repositoryMember, target, server.source); got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != from {
+					if got := read(server.handler, repositoryMember, target, server.source); got.Code != http.StatusOK || got.Header().Get(githubapi.SourceHeader) != from || strings.Contains(got.Body.String(), withheldRuns) {
 						t.Errorf("the member's GET %s, of %s, answered %d %v %s, want the %s 200", target, server.answers, got.Code, got.Header(), got.Body.String(), from)
 					}
 					hidden("after a member's read")
@@ -899,10 +950,10 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 			what    string
 			targets []string
 		}{
-			{"an item of an issue the reader sees", everyPath(7)},
+			{"a pull request of an issue the reader sees", everyPath(7)},
 			{"a pull request attributed to nobody and linked by nobody", everyPath(8)},
-			{"an item no issue names", everyPath(9)},
-			{"a pull request of an issue the reader sees that a hidden issue links", everyPath(15)},
+			{"a GitHub issue that Dispatch does not know", numbered(9)[1:]},
+			{"a commit that heads no pull request Dispatch knows", ofCommit(repositoryHeadSHA(9))},
 			{"a pull request of an issue the reader sees, whose commit also heads a hidden one", numbered(17)},
 			{"a pull request attributed to nobody that two issues the reader sees link", everyPath(24)},
 		} {
@@ -951,7 +1002,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 		t.Run("access that ends during the wait for "+wait.on, func(t *testing.T) {
 			project, number := fmt.Sprintf("HWAIT%d", index), 31+index
 			rig.project(t, project, "private", repositoryMember)
-			rig.exec(t, repositoryIssue(project, 1, "")+repositoryAttributed(number, project+"-1", "branch", project+"-1"))
+			rig.exec(t, repositoryIssue(project, 1, "")+repositoryMerged(number, project+"-1", "branch", project+"-1"))
 			github := &repositoryGitHub{installations: map[string]int{}}
 			var waited githubapi.Facts
 			var hold *repositoryHold
@@ -967,7 +1018,7 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 			target := numbered(number)[0]
 			served := make(chan *httptest.ResponseRecorder, 1)
 			go func() { served <- readRepository(handler, http.MethodGet, repositoryMember, target) }()
-			testwait.Receive(t, "the member's read to wait on "+wait.on, hold.entered)
+			hold.awaited(t, wait.on, served)
 			rig.exec(t, `delete from project_access where project_key = $1 and principal = $2`, project, repositoryMember)
 			release()
 			wantAbsent(t, "the member removed during the wait", testwait.Receive(t, "the removed member's answer", served), target)
@@ -978,6 +1029,62 @@ func TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository(t *testing.T) {
 				t.Errorf("the owner's read after the removed member's refusal answered %d %s, want 200", got.Code, got.Body.String())
 			}
 		})
+	}
+}
+
+// A pull request that Dispatch stores without its words, or does not store, may name a hidden issue, and nobody knows
+// it yet. So it answers as missing where a project hidden from the reader names the repository, until Dispatch has read
+// its words. While every project is public, no reader is refused for it.
+func TestGitHubProxyWithholdsUnreadPullRequestsOnlyWhereAHiddenProjectNamesTheRepository(t *testing.T) {
+	t.Parallel()
+	const unread, unattributed, unstored = 7, 8, 26
+	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{unread, unattributed, unstored}
+	absent := rig.router(t, &repositoryGitHub{absent: true, installations: map[string]int{}}, nil)
+	rig.project(t, "PUBLIC", "public")
+	rig.project(t, "OTHER", "public", repositoryMember)
+	rig.exec(t, `update projects set default_repo = 'acme/shared' where key in ('PUBLIC', 'OTHER');`+
+		repositoryIssue("PUBLIC", 1, "")+
+		repositoryAttributed(unread, "PUBLIC-1", "branch", "PUBLIC-1")+
+		repositoryHead("Acme/Shared", unattributed, "open", "", ""))
+	paths := func(number int) []string {
+		return []string{fmt.Sprintf("repos/acme/shared/pulls/%d", number), fmt.Sprintf("repos/acme/shared/issues/%d", number)}
+	}
+	stored := func(number int) []string {
+		sha := repositoryHeadSHA(number)
+		return append(paths(number), "repos/acme/shared/commits/"+sha+"/check-runs", "repos/acme/shared/actions/runs?head_sha="+sha)
+	}
+	everyItem := slices.Concat(stored(unread), stored(unattributed), paths(unstored))
+	wantAbsent := func(t *testing.T, what, target string, wantAsked int) {
+		t.Helper()
+		content := len(rig.github.content())
+		rig.wantSame(t, what, rig.read(repositoryOutsider, target), readRepository(absent, http.MethodGet, repositoryOwner, target), target)
+		if asked := rig.github.content()[content:]; len(asked) != wantAsked {
+			t.Errorf("%s: GET %s asked GitHub %q, want %d reads", what, target, asked, wantAsked)
+		}
+	}
+
+	for _, target := range everyItem {
+		for _, person := range []string{repositoryOutsider, repositoryMember} {
+			rig.wantRead(t, "while every project is public", person, target)
+		}
+	}
+	rig.exec(t, `update projects set visibility = 'private' where key = 'OTHER'`)
+	for _, target := range slices.Concat(stored(unread), stored(unattributed), paths(unstored)[:1]) {
+		wantAbsent(t, "a pull request whose words are unread", target, 0)
+	}
+	// GitHub alone can tell whether a number that Dispatch does not know is a pull request, so one read asks it. From
+	// then on Dispatch knows, and asks nothing for a reader whom it refuses.
+	wantAbsent(t, "a pull request that Dispatch does not store", paths(unstored)[1], 1)
+	wantAbsent(t, "a pull request that Dispatch has seen and not read", paths(unstored)[1], 0)
+	for _, target := range everyItem {
+		rig.wantRead(t, "with a private project that the reader sees", repositoryMember, target)
+	}
+	if !rig.refresh(t, unstored, "the work") {
+		t.Fatal("the refresh read no commits, so the words are still unread")
+	}
+	for _, target := range stored(unstored) {
+		rig.wantRead(t, "once Dispatch has read its words", repositoryOutsider, target)
 	}
 }
 
@@ -1007,7 +1114,7 @@ func TestGitHubProxyRechecksViewerRepositoriesAfterItsWaits(t *testing.T) {
 			defer release()
 			served := make(chan *httptest.ResponseRecorder, 1)
 			go func() { served <- readRepository(wait.handler, http.MethodGet, repositoryMember, target) }()
-			testwait.Receive(t, "the member's read to wait on "+wait.name, hold.entered)
+			hold.awaited(t, wait.name, served)
 			rig.exec(t, `delete from project_access where project_key = $1 and principal = $2`, wait.project, repositoryMember)
 			release()
 			rig.wantMissing(t, "the member removed during the wait", testwait.Receive(t, "the removed member's answer", served), target)

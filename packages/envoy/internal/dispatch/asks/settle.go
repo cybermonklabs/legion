@@ -429,10 +429,6 @@ func NodeAnswerTuplesIn(table, id string) string {
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(id)+` and t.kind in (`+answerKindsList+`)`)
 }
 
-func probeKey(id string) string {
-	return `(select ` + id + ` offset 0)`
-}
-
 var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`
 
 type NodeAnswer struct {

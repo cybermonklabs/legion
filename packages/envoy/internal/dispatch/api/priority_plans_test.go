@@ -194,6 +194,9 @@ func (e *explainedStatements) take(t *testing.T) []explainedStatement {
 	return statements
 }
 
+// explainingConnection answers a store of one connection, and that connection's backend, whose statements report their
+// plans to plans. A request pool opened beside the store reports them too: it copies the hook, which runs as the login
+// and not as the role of requests, since only a superuser may load auto_explain.
 func explainingConnection(t *testing.T, database *store.Store, plans *explainedStatements, settings ...string) (*store.Store, uint32) {
 	t.Helper()
 	ctx := context.Background()

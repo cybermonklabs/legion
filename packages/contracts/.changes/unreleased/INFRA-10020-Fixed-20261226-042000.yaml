@@ -7,6 +7,8 @@ body: |-
   replays its first mark and unread count, and when that replay is withheld.
   Changed-reference metadata distinguishes a recorded project, a projectless target
   and older entries whose placement requires a current-item visibility check.
+  Deploy command and API descriptions include the neutral conflict for a program
+  with a deploy the caller cannot see, and the configured recorder's exemption.
 time: 2026-12-26T04:20:00Z
 custom:
   Issue: INFRA-10020

@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -59,8 +57,8 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	}, nil)
 	notified := make(chan struct{}, 1)
 	notices.hub.Handle(store.AccessChangedChannel, func(string) { signalOnce(notified) })
-	notices.run(t)
 	createTestProject(t, rig.handler, priorProject)
+	notices.run(t)
 	client := rig.dialBuild(t, "dev", asUser(login))
 	client.subscribeAgent(t, "agent", plannerSessionID)
 
@@ -83,9 +81,6 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	if !slices.Contains(fresh.Sees, priorProject) || !slices.Contains(fresh.Sees, addedProject) || fresh.AnyPrivate {
 		t.Fatalf("public project fixture: %s sees %v (any private: %t), want both %s and %s public", login, fresh.Sees, fresh.AnyPrivate, priorProject, addedProject)
 	}
-	accessWrite(t, database, "announce the new public project", func(tx pgx.Tx) error {
-		return store.AnnounceAccessChange(t.Context(), tx)
-	})
 	testwait.Receive(t, "the access notice to reach the socket server", notified)
 	select {
 	case <-epoch:

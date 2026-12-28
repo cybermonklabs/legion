@@ -113,7 +113,7 @@ func (s *server) repositoryItemUse(ctx context.Context, caller model.Actor, repo
 	}
 	var use RepositoryItemUse
 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
-		got, err := delivery.ReadGitHubItemUse(ctx, q, repository, string(item.Kind), item.ID, viewer.Sees, viewer.EveryProject)
+		got, err := delivery.ReadGitHubItemUse(ctx, q, repository, string(item.Kind), item.ID, viewer.Sees, viewer.EveryProject, viewer.Open)
 		if err != nil {
 			return err
 		}
@@ -152,7 +152,7 @@ func BrowserObservedPullRequestQueuer(deps Deps) func(string) ObservedPullReques
 
 func (s *server) browserRepositoryContext(ctx context.Context, login string) context.Context {
 	ctx = withRequestViewer(s.requestContext(ctx), model.BrowserActor(login))
-	return store.WithOwnerRules(ctx, "the GitHub proxy", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsRepositoryReferences, store.OwnerReadsCILaneEvidence, store.OwnerReadsGitHubFactSettings, store.OwnerReadsGitHubFactIntegrity})
+	return store.WithOwnerRules(ctx, "the GitHub proxy", []store.OwnerRule{store.OwnerReadsAccess, store.OwnerReadsRepositoryReferences, store.OwnerReadsGitHubFactSettings, store.OwnerReadsGitHubFactIntegrity, store.OwnerReadsCILaneEvidence})
 }
 
 // BrowserRepositoryReadContext returns ctx carrying the person signed in as login and the owner rules

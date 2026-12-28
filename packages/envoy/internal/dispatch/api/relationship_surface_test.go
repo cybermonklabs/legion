@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -118,7 +119,9 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 					}
 				}
 			}
-			if route.Method != http.MethodGet || relationshipServiceOnly(route) {
+			// These two refuse every person: the sight walk reads them as the run's signed worker.
+			readsRunReport := name == latestReportReadRow || name == receiptReportReadRow
+			if route.Method != http.MethodGet || relationshipServiceOnly(route) || readsRunReport {
 				return
 			}
 			positive := requireKnownGlobalSightPositive(t, route)
@@ -540,6 +543,8 @@ func relationshipRouteWriteGenerated(route apiRoute) []string {
 		"PUT /api/v1/issues/{key}/steps/{id}/commit-set", "PUT /api/v2/issues/{key}/steps/{id}/commit-set",
 		"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v2/issues/{key}/plans/{id}":
 		return []string{"made_at", "changed_at"}
+	case "PUT /api/v2/issues/{key}/runs/{run}/report":
+		return []string{"id", "handoff_id"}
 	case "PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 		"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
 		return []string{"written_at"}
@@ -630,8 +635,13 @@ func relationshipWriteComparisonControls(t *testing.T) {
 
 func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 	t.Parallel()
-	tour, ask, issue, hiddenIssue := relationshipCountFixture(t)
+	tour, ask, issue, besideIssue, hiddenIssue := relationshipCountFixture(t)
 	ownerReads := relationshipDeclaredOwnerReads(t, tour.database)
+	const limited = "count-limited@example.com"
+	readers := []struct {
+		login string
+		want  int
+	}{{"alice", 3}, {"bob", 1}, {limited, 1}}
 	for _, consumer := range []struct{ name, path, pattern string }{
 		{"ask", "/api/v2/asks/" + ask, "/api/v2/asks/{id}"},
 		{"issue asks", "/api/v1/issues/" + issue + "/asks", "/api/v1/issues/{key}/asks"},
@@ -653,10 +663,7 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 			if route.Pattern == "" {
 				t.Fatalf("no mounted route for %s", consumer.path)
 			}
-			for _, reader := range []struct {
-				login string
-				want  int
-			}{{"alice", 3}, {"bob", 1}, {"count-limited@example.com", 1}} {
+			for _, reader := range readers {
 				observation := &relationshipSQLObservation{}
 				response := tour.serve(relationshipObservedRequest(newDispatchRequest(t, http.MethodGet, consumer.path, nil, reader.login), observation))
 				observation.requireDeclared(t, route, ownerReads, reader.login, false)
@@ -693,9 +700,82 @@ func TestBacklinkCountsRespectEveryReader(t *testing.T) {
 			}
 		})
 	}
+
+	// The graph counts the issue's own document as a source, and whoever reads the issue sees it. The issue's /references
+	// leave out what the issue links to itself.
+	type place struct {
+		path, member string
+		document     int
+	}
+	listed := "/api/v2/references?to=" + url.QueryEscape("dispatch://"+issue)
+	counts := []place{
+		{"/api/v1/issues/" + issue, "referenced_by_count", 1},
+		{"/api/v2/issues/" + issue + "?include=referenced_by_count", "referenced_by_count", 1},
+	}
+	every := append(slices.Clone(counts),
+		place{"/api/v1/issues/" + issue + "/references?counts=only", "referenced_by_count", 0},
+		place{"/api/v2/issues/" + issue + "/references?relation=linked_from", "total", 0},
+		place{listed, "total", 1},
+	)
+	requireIssueCounts := func(when string, places []place, want map[string]int) {
+		t.Run("the issue's own count "+when, func(t *testing.T) {
+			for _, place := range places {
+				for _, reader := range readers {
+					response := dispatchRequest(t, tour.handler, http.MethodGet, place.path, nil, reader.login)
+					var answer map[string]json.RawMessage
+					var count *int
+					if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil ||
+						json.Unmarshal(answer[place.member], &count) != nil || count == nil {
+						t.Fatalf("%s as %s gives no %s: %d %s", place.path, reader.login, place.member, response.Code, response.Body.String())
+					}
+					if want := want[reader.login] + place.document; *count != want {
+						t.Errorf("%s as %s gives %s %d, want %d", place.path, reader.login, place.member, *count, want)
+					}
+				}
+			}
+		})
+	}
+	document, beside, hidden := "attached_to dispatch://"+issue+"/spec", "mentions dispatch://"+besideIssue, "mentions dispatch://"+hiddenIssue
+	requireSources := func(when string, want map[string][]string) {
+		t.Run("the issue's sources by name "+when, func(t *testing.T) {
+			for _, reader := range readers {
+				response := dispatchRequest(t, tour.handler, http.MethodGet, listed, nil, reader.login)
+				requireTaken(t, listed+" as "+reader.login, response, http.StatusOK)
+				var sources []string
+				for _, edge := range decodeBody[struct {
+					Items []struct {
+						Kind string          `json:"kind"`
+						Node model.GraphNode `json:"node"`
+					} `json:"items"`
+				}](t, response).Items {
+					source, _, _ := strings.Cut(edge.Node.Ref, "/comment/")
+					sources = append(sources, edge.Kind+" "+source)
+				}
+				slices.Sort(sources)
+				if !slices.Equal(sources, want[reader.login]) {
+					t.Errorf("%s as %s lists %q, want %q", listed, reader.login, sources, want[reader.login])
+				}
+			}
+		})
+	}
+	requireIssueCounts("while a source is private", every, map[string]int{"alice": 2, "bob": 1, limited: 1})
+	requireSources("while a source is private", map[string][]string{
+		"alice": {document, beside, hidden}, "bob": {document, beside}, limited: {document, beside},
+	})
+	seedExec(t, tour.database, "public count source", `update projects set visibility = 'public' where key = 'COUNTSEC'`)
+	requireIssueCounts("while every source is public", every, map[string]int{"alice": 2, "bob": 2, limited: 1})
+	requireSources("while every source is public", map[string][]string{
+		"alice": {document, beside, hidden}, "bob": {document, beside, hidden}, limited: {document, beside},
+	})
+	seedExec(t, tour.database, "private count source", `update projects set visibility = 'private' where key = 'COUNTSEC'`)
+	for _, table := range []string{"refs", "comment_block_refs", "comment_blocks"} {
+		seedExec(t, tour.database, "take the policies off "+table, `alter table `+table+` disable row level security`)
+	}
+	// The other places write the policy's rule into their own statements too, so they stay closed without it.
+	requireIssueCounts("without the policies", counts, map[string]int{"alice": 2, "bob": 2, limited: 2})
 }
 
-func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string) {
+func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string, string) {
 	t.Helper()
 	tour := newRouteTour(t)
 	createTestProject(t, tour.handler, "COUNT")
@@ -707,10 +787,15 @@ func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string)
 		t.Fatalf("open the counted ask: %d %s", opened.Code, opened.Body.String())
 	}
 	ask := decodeBody[writtenRecord](t, opened).ID
-	for _, source := range []string{issue, hidden} {
-		response := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+source+"/comments", map[string]any{"body": "See dispatch://" + issue + "/ask/" + ask}, "alice")
+	beside := createdIssue(t, "create visible count source", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "COUNT", "title": "Visible count source"}, "alice")).Key
+	toIssue := "dispatch://" + issue
+	toAsk := toIssue + "/ask/" + ask
+	for _, source := range []struct{ issue, body string }{
+		{issue, "See " + toAsk}, {beside, "See " + toIssue}, {hidden, "See " + toAsk + " on " + toIssue},
+	} {
+		response := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+source.issue+"/comments", map[string]any{"body": source.body}, "alice")
 		if response.Code != http.StatusCreated {
-			t.Fatalf("cite counted ask: %d %s", response.Code, response.Body.String())
+			t.Fatalf("comment on %s: %d %s", source.issue, response.Code, response.Body.String())
 		}
 	}
 	privateComment := seedAuthorOnlyComment(t, tour.database, issue, model.Actor{Kind: "user", ID: "alice"}, "Author-only count source")
@@ -724,11 +809,11 @@ func relationshipCountFixture(t *testing.T) (*routeTour, string, string, string)
 			t.Fatal(err)
 		}
 		if !worked {
-			return tour, ask, issue, hidden
+			return tour, ask, issue, beside, hidden
 		}
 	}
 	t.Fatal("the counted references were still owed after 500 units of the kept-count worker")
-	return tour, ask, issue, hidden
+	return tour, ask, issue, beside, hidden
 }
 
 func relationshipBindTour(source, target *routeTour) {
@@ -760,22 +845,36 @@ func relationshipGraphArmProofs(t *testing.T) {
 	consumers := relationshipConsumers(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
-			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.FromKind, arm.FromID, false)
+			if arm.Table == "refs" {
+				// The shared arm cites the issue that its own comment stands on, which a project hides together with the comment.
+				arm.FromID = uuid.NewString()
+				seedExec(t, tour.database, "a comment on another issue than the one it cites", `insert into comments (id, issue_key, author, body)
+					values ($1::uuid, 'CORE-4', '{"kind":"user","id":"alice"}', 'A comment that cites another issue')`, arm.FromID)
+				relationshipInsertMention(t, tour, arm, arm.ToKind, arm.ToID, false)
+				relationshipNode(t, tour, arm.FromKind, arm.FromID, false)
+			}
+			alice := recordedReader(t, tour.database.Pool, model.Actor{Kind: "user", ID: "alice"})
+			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, alice, arm.FromKind, arm.FromID, false)
 			if err != nil || !sourceFound {
 				t.Fatalf("shared source endpoint is not resolvable: %+v %v", arm, err)
 			}
-			targetNode, targetFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.ToKind, arm.ToID, true)
+			targetNode, targetFound, err := refs.Node(t.Context(), tour.database.Pool, alice, arm.ToKind, arm.ToID, true)
 			if err != nil || !targetFound {
 				t.Fatalf("shared target endpoint is not resolvable: %+v %v", arm, err)
 			}
-			for _, end := range []string{"source", "target"} {
+			ends := []string{"source", "target"}
+			// A document's node names the document's own issue, and a project hides the two together.
+			if arm.OnItsOwnItem() || arm.Table == "artifacts" {
+				ends = []string{"both"}
+			}
+			for _, end := range ends {
 				t.Run(end, func(t *testing.T) {
-					kind, id := arm.FromKind, arm.FromID
-					if end == "target" {
-						kind, id = arm.ToKind, arm.ToID
+					if end != "target" {
+						defer relationshipHideEndpoint(t, tour.database, arm.FromKind, arm.FromID)()
 					}
-					restore := relationshipHideEndpoint(t, tour.database, kind, id)
-					defer restore()
+					if end != "source" {
+						defer relationshipHideEndpoint(t, tour.database, arm.ToKind, arm.ToID)()
+					}
 					for _, reader := range []struct {
 						name       string
 						open, want bool
@@ -861,10 +960,10 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 	}
 	for _, direction := range []string{"in", "out"} {
 		queried, other, parameter := target, source, "to"
-		queriedHidden := hiddenEnd == "target"
+		queriedHidden := hiddenEnd != "source"
 		if direction == "out" {
 			queried, other, parameter = source, target, "from"
-			queriedHidden = hiddenEnd == "source"
+			queriedHidden = hiddenEnd != "target"
 		}
 		if queried.Ref == "" {
 			if queried.Kind != "session" {
@@ -887,7 +986,7 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 					parent = strings.TrimPrefix(target.Ref, "dispatch://")
 					missingParent = "MISSING-1999999999/spec"
 				}
-				if _, found, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.ToKind, missingParent, true); err != nil || found {
+				if _, found, err := refs.Node(t.Context(), tour.database.Pool, recordedReader(t, tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}), arm.ToKind, missingParent, true); err != nil || found {
 					t.Fatalf("structural missing-parent control %s/%s exists or cannot be read: found=%t error=%v", arm.ToKind, missingParent, found, err)
 				}
 				missingRef := strings.Replace(queried.Ref, parent, missingParent, 1)
@@ -949,7 +1048,7 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 	for _, endpoint := range []struct {
 		node   model.GraphNode
 		hidden bool
-	}{{source, hiddenEnd == "source"}, {target, hiddenEnd == "target"}} {
+	}{{source, hiddenEnd != "target"}, {target, hiddenEnd != "source"}} {
 		if endpoint.node.Ref == "" {
 			continue
 		}
@@ -1375,6 +1474,10 @@ func relationshipStoredGenerated(test relationshipSurfaceCase, table string, row
 			paths = append(paths, "payload.claim.at")
 		case "result.recorded":
 			paths = append(paths, "payload.result_id")
+		case "handoff.recorded":
+			paths = append(paths, "payload.handoff_id")
+		case report.Event:
+			paths = append(paths, "payload.receipt")
 		case "settings.architecture_source.updated":
 			paths = append(paths, "payload.source.created_at")
 		}
@@ -1385,6 +1488,8 @@ func relationshipStoredGenerated(test relationshipSurfaceCase, table string, row
 		return []string{"made_at"}
 	case "graph_tuples", "workflow_tuples", "priority_tuples":
 		return []string{"at"}
+	case "workflow_run_reports":
+		return []string{"id", "handoff_id"}
 	case "comment_block_refs", "refs":
 		return []string{"created_at"}
 	case "delivery_changes":

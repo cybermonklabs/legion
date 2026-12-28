@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storedrowstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -209,7 +210,9 @@ var (
 	nameLiteral = regexp.MustCompile(`'[a-z_][a-z0-9_]*(?:\([a-z0-9_, \[\]]*\))?'`)
 )
 
-var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
+var viewerFunctions = []string{
+	"dispatch_privacy_active", "dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories", "dispatch_viewer_projects",
+}
 
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
@@ -353,8 +356,8 @@ const (
 	catalogueMessageID       = "ca7a0000-0000-4000-8000-000000000005"
 	catalogueDirectMessageID = "ca7a0000-0000-4000-8000-000000000006"
 	catalogueGoingRequestID  = "ca7a0000-0000-4000-8000-000000000007"
-	catalogueHandoffID       = "ca7a0000-0000-4000-8000-000000000008"
-	catalogueResultID        = "ca7a0000-0000-4000-8000-000000000009"
+	catalogueResultID        = "ca7a0000-0000-4000-8000-000000000008"
+	catalogueHandoffID       = "ca7a0000-0000-4000-8000-000000000009"
 
 	catalogueProject = `insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`
 	catalogueSession = `insert into public.agent_sessions (id, project_key, placed_by_broker, person) values ('cat-session', 'CAT', true, 'a') on conflict do nothing`
@@ -364,15 +367,25 @@ const (
 	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
 		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
-	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
-	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
+	catalogueIssueResolved   = `insert into public.issue_resolved (issue_key, repo_too_deep) values ('CAT-1', false) on conflict do nothing`
+	catalogueIssueNode       = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
+	cataloguePriority = `insert into public.priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+		values ('priority', 'cat-priority', 'priority', 'project', 'live', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, 'CAT') on conflict do nothing`
+	cataloguePriorityTuple = `insert into public.priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('issue', 'CAT-1', 'advances', 'priority', 'cat-priority', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`
+	cataloguePriorityMember = `insert into public.priority_members (priority_id, issue_key, own, inherited) values ('cat-priority', 'CAT-1', true, false) on conflict do nothing`
+	catalogueExternalLink   = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
+	catalogueComponents     = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
 	catalogueComponentDepends = `insert into public.component_depends (project_key, from_id, to_id) values ('CAT', 'cat-child', 'cat-target') on conflict do nothing`
 	catalogueComponentMembers = `insert into public.issue_component_members (issue_key, project_key, component_id) values ('CAT-1', 'CAT', 'cat-child') on conflict do nothing`
-	catalogueArtifact         = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
+	catalogueResult           = `insert into public.check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ('` + catalogueResultID + `', 'CAT-1', 'CAT-1', '` + catalogueArtifactID + `', 'b1', 1, '', '', repeat('0', 40), 'fail', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueHandoff = `insert into public.handoffs (id, issue_key, phase, version, body, author)
+		values ('` + catalogueHandoffID + `', 'CAT-1', 'plan', 1, 'catalogue', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueArtifact = `insert into public.artifacts (id, slug, name, kind, created_by, project_key)
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
-	catalogueAddressedArtifact = `insert into public.artifacts (id, slug, name, kind, created_by, project_key, issue_key, ref_key)
-		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT', 'CAT-1', 'CAT-1/catalogue') on conflict do nothing`
 	catalogueArtifactDeletion = `insert into public.artifact_deletions (artifact_id) values ('` + catalogueArtifactID + `') on conflict do nothing`
 	catalogueDocumentSearch   = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
@@ -386,39 +399,7 @@ const (
 	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
 		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
 		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
-	catalogueHandoff = `insert into public.handoffs (id, issue_key, phase, version, body, author)
-		values ('` + catalogueHandoffID + `', 'CAT-1', 'plan', 1, 'catalogue', '{"kind":"user","id":"a"}') on conflict do nothing`
-	catalogueResult = `insert into public.check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, commit_sha, role, verdict, actor)
-		values ('` + catalogueResultID + `', 'CAT-1', 'CAT-1', '` + catalogueArtifactID + `', 'b1', 1, '', repeat('a', 40), '', 'pass', '{"kind":"user","id":"a"}') on conflict do nothing`
-	catalogueIssueNode = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('issue', 'CAT-1', 'issue', 'project', 'active', now(), '{"kind":"user","id":"a"}', 1) on conflict do nothing`
-	catalogueDeployedNodes = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, attributes,
-			owner, subject_parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
-		select node.kind, node.id, node.kind, 'project', 'active', now(), '{"kind":"system","id":"dispatch"}', 1, node.attributes::jsonb,
-			'deployment', '{}', '{}', false, '{}', false
-		from (values ('supertag', 'cat-type', '{}'), ('attribute', 'cat-type/cat-link', '{"name":"cat-link","targets":["requirement"]}'),
-			('lens_kind', 'cat-lens', '{}'), ('constraint', 'cat-rule', '{}')) node(kind, id, attributes) on conflict do nothing`
-	catalogueDeployedTuples = `insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
-			owner, parties, target_project_keys, copied_project_keys, copied_owner_required)
-		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, now(), '{"kind":"system","id":"dispatch"}', 1, true,
-			'deployment', '{}', '{}', '{}', false
-		from (values ('attribute', 'cat-type/cat-link', 'attribute_of', 'supertag', 'cat-type'),
-			('lens_kind', 'cat-lens', 'constrained_by', 'constraint', 'cat-rule'),
-			('lens_kind', 'cat-lens', 'purpose', 'value', 'catalogue')) held(from_kind, from_id, kind, to_kind, to_id)`
-	cataloguePriority = `insert into public.priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('priority', 'cat-priority', 'priority', 'project', 'live', timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
-	cataloguePriorityTuples = `insert into public.priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, timestamptz '2001-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, true
-		from (values ('priority', 'cat-priority', 'state', 'value', 'live'),
-			('issue', 'CAT-1', 'advances', 'priority', 'cat-priority')) held(from_kind, from_id, kind, to_kind, to_id)`
-	cataloguePriorityMember = `insert into public.priority_members (priority_id, issue_key, own, inherited, project_key)
-		values ('cat-priority', 'CAT-1', true, false, 'CAT') on conflict do nothing`
-	catalogueIssueResolved   = `insert into public.issue_resolved (issue_key, repo_too_deep) values ('CAT-1', false) on conflict do nothing`
-	cataloguePullRequestLink = `insert into public.issue_external_links (issue_key, url, kind)
-		values ('CAT-1', 'https://github.com/cat/catalogue/pull/1', 'pull') on conflict do nothing`
-	cataloguePullRequestItem = `insert into public.pull_request_items (repo, number, own_issue_keys) values ('cat/catalogue', 1, '{CAT-1}') on conflict do nothing`
-	catalogueItemClaimMark   = `insert into public.pull_request_item_claim_marks (repo, number, own_issue_keys) values ('cat/catalogue', 1, '{CAT-1}')`
-	catalogueTextVersion     = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
 	catalogueSearchItems = `insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
 		select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
@@ -462,101 +443,46 @@ const (
 	catalogueNothingPrepared = `update public.project_privacy_preparations set state = 'cancelled'`
 	catalogueLimitedViewer   = `select set_config('dispatch.viewer_open', 'false', true)`
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
+	catalogueHushUnseen      = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'HUSH'), true)`
+	catalogueSharedNodes     = `insert into public.graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+			owner, subject_parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select kind, id, kind, 'project', 'live', attributes::jsonb, timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, 'deployment', '{}', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', '{}'), ('constraint', 'cat-constraint', '{}'), ('supertag', 'cat-supertag', '{}'),
+			('attribute', 'cat-supertag/points', '{"name":"points","targets":["issue"]}')) named(kind, id, attributes) on conflict do nothing`
+	catalogueSharedTuples = `insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
+			owner, parties, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select from_kind, from_id, kind, to_kind, to_id, timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1, true, 'deployment', '{}', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', 'constrained_by', 'constraint', 'cat-constraint'), ('lens_kind', 'cat-lens', 'title', 'value', 'catalogue'),
+			('attribute', 'cat-supertag/points', 'attribute_of', 'supertag', 'cat-supertag')) named(from_kind, from_id, kind, to_kind, to_id)`
 
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
 
 var (
 	catalogueSearched = []string{
-		catalogueProject, catalogueIssues, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch, catalogueAsk,
-		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms, catalogueIssueNode,
+		catalogueProject, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueArtifactDeletion, catalogueDocumentSearch, catalogueAsk,
+		catalogueComments, catalogueMessages, catalogueSearchItems, catalogueSearchItemTerms,
 	}
 	catalogueSearchedTables = []string{
 		"artifact_deletions", "artifacts", "asks", "comments", "document_search", "issues", "messages", "projects", "search_items",
 	}
-)
-
-// cataloguePendingLinks store one pending change of each kind that reaches an ask, and one kept count that no change
-// reaches. No row of kind everything may stand, because the function answers nothing then: the seed's rows of that kind
-// are changed and not deleted, so that the table keeps enough rows for the proof. The planner's statistics of the
-// migrations' own tuples go, since none of those is at a block or an ask, and by them the planner searches for the kind
-// alone. The kept counts have an empty storage identity, which is what the function computes while the check has the
-// marking triggers off.
-var cataloguePendingLinks = []string{
-	`update public.backlink_pending set kind = 'graph_node', key = 'issue:CAT-' || id where kind = 'everything'`,
-	`insert into public.backlink_pending (id, kind, key) overriding system value
-			select 1000 + row_number() over (), arm.kind, arm.key from (values
-				('graph_node', 'issue:CAT-1'),
-				('graph_node', 'block:lens/cat#b1'),
-				('graph_node', 'block:CAT-1/spec#b1'),
-				('document_block', 'CAT-1/spec#b1'),
-				('document_block', 'CAT-1/spec#b2'),
-				('graph_node', 'artifact:CAT-1/spec'),
-				('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-				('graph_node', 'comment:cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
-				('graph_node', 'comment_block:comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1'),
-				('comment_block_row', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc/b1'),
-				('graph_node', 'message:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
-				('graph_node', 'message_block:message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1'),
-				('message_block_row', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/b1'),
-				('graph_node', 'ask:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'),
-				('graph_node', 'ask_block:ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1'),
-				('ask_block_row', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/b1'),
-				('ask_block_target', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question')
-			) arm (kind, key)`,
-	`insert into public.artifacts (id, project_key, slug, name, kind, created_by, ref_key)
-			values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CAT', 'spec', 'spec', 'doc', '{"kind":"user","id":"a"}', 'CAT-1/spec')`,
-	`insert into public.refs (from_kind, from_id, to_kind, to_id) values
-			('issue', 'CAT-1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-			('lens_block', 'lens/cat#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-			('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-	`insert into public.block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types) values
-			('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b1', 'CAT-1/spec#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 1, null),
-			('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b3', 'CAT-1/spec#b3', 'ask_block', 'CAT-1/spec#b2', 1, '{decision}')`,
-	`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
-			('block', 'CAT-1/spec#b1', 'mentions', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1),
-			('block', 'CAT-1/spec#b3', 'mentions', 'ask_block', 'CAT-1/spec#b2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`,
-	`select pg_clear_attribute_stats('public', 'graph_tuples', named, false) from unnest(array['from_kind', 'to_kind']) named`,
-	`insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
-			values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'b1', 'comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-	`insert into public.message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-			values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'b1', 'message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-	`insert into public.ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
-			values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'b1', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-	`insert into public.ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
-			values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'question', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question', 'paragraph', '', '', 1, timestamptz '2026-01-01 00:00:00+00', 0)`,
-	`insert into public.backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted) values
-			('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false),
-			('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false)`,
-	`insert into public.backlink_marks (id, target_kind, target_id) overriding system value values (1001, 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4')`,
-}
-
-var (
-	catalogueSourceKinds = []string{
-		"session", "artifact", "artifact", "ask", "comment", "message", "component", "handoff", "result", "issue",
-		"block", "ask_block", "comment_block", "message_block",
-	}
-	catalogueSourceIDs = []string{
-		"cat-session", "CAT-1/catalogue", catalogueArtifactID, catalogueAskID, catalogueCommentID, catalogueMessageID, "CAT/cat-child",
-		catalogueHandoffID, catalogueResultID, "CAT-1",
-		"CAT-1/catalogue#b1", "ask/" + catalogueAskID + "#b1", "comment/" + catalogueCommentID + "#b1", "message/" + catalogueMessageID + "#b1",
+	// The rows are those of storedrowstest, whose project HUSH alone names a repository by each kind of link. The rule
+	// asks for the kinds in turn and stops at the first, so only such a repository reaches the later ones.
+	cataloguePullRequestCalls = func(admission string) []OwnerFunctionCall {
+		const (
+			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
+			asked  = `grant select on listed to dispatch_app`
+		)
+		// The harness plants marks by their ids from 1 on and leaves the sequence behind them, so these take ids below 0.
+		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
+			select -row_number() over (), repo, number from listed`
+		return []OwnerFunctionCall{
+			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked, marked}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
+		}
 	}
 )
-
-// lockSourcesCall locks the catalogue's sources as one kind of graph or reference row names them: $1 are their kinds and
-// $2 their addresses. The function has 24 arguments, and before and after count the empty ones on each side of inputs.
-func lockSourcesCall(before int, inputs string, after int) OwnerFunctionCall {
-	arguments := slices.Concat(slices.Repeat([]string{`'{}'`}, before), []string{inputs}, slices.Repeat([]string{`'{}'`}, after))
-	return OwnerFunctionCall{
-		SQL:  `select public.dispatch_lock_graph_inputs(` + strings.Join(arguments, ", ") + `)`,
-		Args: []any{catalogueSourceKinds, catalogueSourceIDs},
-	}
-}
-
-// blockSourcesInput names every source of the catalogue as the target of a reference that the blocks of item hold.
-func blockSourcesInput(item string) string {
-	return `array_fill('` + item + `'::uuid, array[cardinality($1::text[])]), $1::text[], $2::text[]`
-}
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
 	calls := make([]OwnerFunctionCall, len(statements))
@@ -616,8 +542,25 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
 	},
 	"dispatch_block_type_pointer_targets": {
-		Rows:  []string{catalogueDeployedNodes, catalogueDeployedTuples},
-		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets('cat-type', 'cat-link')`),
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_block_type_pointer_targets('cat-supertag', 'points')`),
+	},
+	"dispatch_ci_receipts_current": {
+		Rows: []string{
+			`insert into public.ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, raw_stream)
+				values ('acme/catalogue', 1, 'cat-head', 'check', 1, '', 1, 'cat-delivery', 1, 5, now(), 'ENVOY_NOTIFICATIONS')`,
+			`insert into public.applied_deliveries (delivery_id, effect) values ('cat-delivery', 'ci_check')`,
+			`insert into public.ci_event_held (delivery_id, effect) values ('cat-delivery', 'ci_check')`,
+			`insert into public.ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+				values (999999, 'activate', 'cat-lane', '', now(), 1, 1, '', '{}')`,
+			`insert into public.ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (999999, 'acme/catalogue', 'cat-head', now(), '')`,
+		},
+		Calls: ownerCalls(`select public.dispatch_ci_receipts_current('acme/catalogue', 'cat-head')`),
+	},
+	"dispatch_ci_repository_id": {
+		Rows: []string{`insert into public.ci_check_runs (check_run_id, repo, repository_id, head_sha, stub, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values (900000001, 'acme/catalogue', 1, 'cat-head', true, now(), now(), 1, 1, '')`},
+		Calls: ownerCalls(`select public.dispatch_ci_repository_id('acme/catalogue')`),
 	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
@@ -671,16 +614,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueExternalLink},
 		Calls: ownerCalls(`select * from public.dispatch_external_link_keys(array['https://example.test/catalogue'])`),
 	},
-	"dispatch_graph_node_recorded": {
-		Rows:  []string{catalogueIssueNode},
-		Calls: ownerCalls(`select public.dispatch_graph_node_recorded('issue', 'CAT-1')`),
-	},
 	"dispatch_issue_blocker_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_blocker_event_keys('CAT-1', '2002-01-01 00:00:00+00')`),
 	},
 	"dispatch_issue_inherited_values": {
-		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents, cataloguePriority, cataloguePriorityTuples},
+		Rows: []string{catalogueProject, catalogueIssues, catalogueEvents, cataloguePriority, cataloguePriorityTuple},
 		Calls: ownerCalls(
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
@@ -690,21 +629,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_parent_event_keys(array['CAT-1'], '2002-01-01 00:00:00+00')`),
 	},
+	"dispatch_issue_priorities_at": {
+		Rows:  []string{catalogueProject, catalogueIssues, catalogueEvents},
+		Calls: ownerCalls(`select * from public.dispatch_issue_priorities_at(array['CAT-2'], '2002-01-01 00:00:00+00')`),
+	},
 	"dispatch_issue_search_keys": {
 		Rows:  []string{catalogueProject, catalogueSearchedIssue},
 		Calls: ownerCalls(`select * from public.dispatch_issue_search_keys('catalogueword'::tsquery, null, 10)`),
-	},
-	"dispatch_kept_ask_counts_v1": {
-		Rows: cataloguePendingLinks,
-		Calls: []OwnerFunctionCall{
-			{
-				SQL: `select * from public.dispatch_kept_ask_counts_v1($1, $2, $3)`,
-				Args: []any{
-					[]string{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"},
-					"catalogue", `{"author":{"kind":"person","id":"a"}}`,
-				},
-			},
-		},
 	},
 	"dispatch_lock_going_inputs": {
 		Rows: []string{catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},
@@ -714,18 +645,16 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_lock_graph_inputs": {
 		Rows: []string{
-			catalogueProject, catalogueIssues, catalogueSession, catalogueAddressedArtifact, catalogueAsk, catalogueComments, catalogueMessages,
-			catalogueComponents, catalogueHandoff, catalogueResult, catalogueIssueNode,
+			catalogueSession, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			catalogueComponents, catalogueResult, catalogueHandoff,
 		},
-		Calls: []OwnerFunctionCall{
-			lockSourcesCall(0, `$1::text[], $2::text[], array_fill(null::text, array[cardinality($1::text[])])`, 21),
-			lockSourcesCall(3, `$1::text[], $2::text[], array_fill('mentions'::text, array[cardinality($1::text[])]), $1::text[], $2::text[]`, 16),
-			lockSourcesCall(8, `$1::text[], $2::text[], $1::text[], $2::text[]`, 12),
-			lockSourcesCall(12, blockSourcesInput(catalogueArtifactID), 9),
-			lockSourcesCall(15, blockSourcesInput(catalogueAskID), 6),
-			lockSourcesCall(18, blockSourcesInput(catalogueCommentID), 3),
-			lockSourcesCall(21, blockSourcesInput(catalogueMessageID), 0),
-		},
+		Calls: ownerCalls(`select public.dispatch_lock_graph_inputs(
+			array['artifact', 'ask', 'comment', 'component', 'handoff', 'message', 'result'],
+			array['` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', 'CAT/cat-child',
+				'` + catalogueHandoffID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
+			array_fill(''::text, array[7]),
+			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'],
+			null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)`),
 	},
 	"dispatch_message_search_keys": {
 		Rows:  []string{catalogueProject, catalogueMessages},
@@ -749,6 +678,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{SQL: `select public.dispatch_privacy_active()`},
 			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_privacy_active()`},
 		},
+	},
+	"dispatch_priority_members_for_viewer": {
+		Rows:  []string{catalogueProject, catalogueIssues, cataloguePriority, cataloguePriorityTuple},
+		Calls: ownerCalls(`select * from public.dispatch_priority_members_for_viewer(array['cat-priority'])`),
 	},
 	"dispatch_hidden_projects": {
 		Rows: []string{catalogueProject},
@@ -822,8 +755,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_role_for_build": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
-			{SQL: `select public.dispatch_role_for_build(2)`},
-			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
+			{SQL: `select public.dispatch_role_for_build(3)`},
+			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(3)`},
 		},
 	},
 	"dispatch_search_coverage_facts": {
@@ -857,6 +790,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueAsk},
 		Calls: ownerCalls(`select * from public.dispatch_session_ask_keys(array['cat-session'])`),
 	},
+	"dispatch_shared_catalogue": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue()`),
+	},
+	"dispatch_shared_catalogue_tuples": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue_tuples()`),
+	},
 	"dispatch_session_failed_delivery_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_failed_delivery_event_keys('cat-session', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
@@ -868,14 +809,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_session_write_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_write_event_keys('CAT-1', 'cat-session', 0, '{}', 10)`),
-	},
-	"dispatch_shared_catalogue": {
-		Rows:  []string{catalogueDeployedNodes, catalogueDeployedTuples},
-		Calls: ownerCalls(`select public.dispatch_shared_catalogue()`),
-	},
-	"dispatch_shared_catalogue_tuples": {
-		Rows:  []string{catalogueDeployedNodes, catalogueDeployedTuples},
-		Calls: ownerCalls(`select public.dispatch_shared_catalogue_tuples()`),
 	},
 	"dispatch_status_comments": {
 		Rows:  []string{catalogueComments},
@@ -892,6 +825,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_title_writer_keys('{"kind":"session","id":"cat-session"}'::jsonb, null, null, false, null, null, 'credential')`,
 		),
 	},
+	"dispatch_viewer_closed_repositories": {
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_closed_repositories()`}},
+	},
+	"dispatch_viewer_hidden_named_repositories": {
+		Calls: []OwnerFunctionCall{{Setup: []string{catalogueHushUnseen}, SQL: `select public.dispatch_viewer_hidden_named_repositories()`}},
+	},
 	"dispatch_viewer_projects": {
 		Rows: []string{catalogueProject},
 		Calls: []OwnerFunctionCall{
@@ -901,6 +840,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_viewer_sees_every_project": {
 		Calls: ownerCalls(`select public.dispatch_viewer_sees_every_project()`),
+	},
+	"dispatch_window_file_list_current": {
+		Rows:  []string{`insert into public.merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at) values ('acme/catalogue', 'main', now(), now())`},
+		Calls: ownerCalls(`select public.dispatch_window_file_list_current('acme/catalogue', 'main', now() - interval '1 day')`),
 	},
 	"dispatch_writer_keys": {
 		Rows: []string{catalogueProject, catalogueSession},
@@ -914,12 +857,15 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
 	},
 	"priority_members_recompute": {
-		Rows:  []string{catalogueIssues, cataloguePriorityTuples, cataloguePriorityMember},
+		Rows:  []string{catalogueIssues, cataloguePriorityTuple, cataloguePriorityMember},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
 	},
 	"pull_request_item_admission": {
-		Rows:  []string{catalogueProject, catalogueIssues, cataloguePullRequestLink, cataloguePullRequestItem, catalogueItemClaimMark},
-		Calls: ownerCalls(`select admitted from public.pull_request_item_admission('cat/catalogue', 1)`),
+		Calls: cataloguePullRequestCalls(`select a.* from listed l cross join lateral public.pull_request_item_admission(l.repo, l.number) a`),
+	},
+	"pull_request_items_admission": {
+		Calls: cataloguePullRequestCalls(`select a.* from (select array_agg(repo) as repos, array_agg(number) as numbers from listed) l
+			cross join lateral public.pull_request_items_admission(l.repos, l.numbers) a`),
 	},
 	"session_clause_visible": {
 		Rows: []string{
@@ -950,6 +896,84 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{SQL: `select * from public.session_title_readable($1, $2::jsonb)`, Args: []any{"cat-session", `{"open":true,"sees":["CAT"],"person":"a"}`}},
 		},
 	},
+	"dispatch_graph_node_recorded": {
+		Rows: []string{catalogueIssueNode},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_graph_node_recorded($1, $2)`, Args: []any{"issue", "CAT-1"}},
+		},
+	},
+	"dispatch_kept_ask_counts_v1": {
+		Rows: []string{
+			// The function answers nothing while a row of this kind stands. Deleting them all would leave the table with
+			// too few rows to prove anything.
+			`update public.backlink_pending set kind = 'graph_node', key = 'issue:CAT-' || id where kind = 'everything'`,
+			`insert into public.backlink_pending (id, kind, key) overriding system value
+				select 1000 + row_number() over (), arm.kind, arm.key from (values
+					('graph_node', 'issue:CAT-1'),
+					('graph_node', 'block:lens/cat#b1'),
+					('graph_node', 'block:CAT-1/spec#b1'),
+					('document_block', 'CAT-1/spec#b1'),
+					('document_block', 'CAT-1/spec#b2'),
+					('graph_node', 'artifact:CAT-1/spec'),
+					('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+					('graph_node', 'comment:cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
+					('graph_node', 'comment_block:comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1'),
+					('comment_block_row', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc/b1'),
+					('graph_node', 'message:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+					('graph_node', 'message_block:message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1'),
+					('message_block_row', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/b1'),
+					('graph_node', 'ask:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'),
+					('graph_node', 'ask_block:ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1'),
+					('ask_block_row', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/b1'),
+					('ask_block_target', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question')
+				) arm (kind, key)`,
+			`insert into public.artifacts (id, project_key, slug, name, kind, created_by, ref_key)
+				values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CAT', 'spec', 'spec', 'doc', '{"kind":"user","id":"a"}', 'CAT-1/spec')`,
+			`insert into public.refs (from_kind, from_id, to_kind, to_id) values
+				('issue', 'CAT-1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
+				('lens_block', 'lens/cat#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
+				('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types) values
+				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b1', 'CAT-1/spec#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 1, null),
+				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b3', 'CAT-1/spec#b3', 'ask_block', 'CAT-1/spec#b2', 1, '{decision}')`,
+			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+				('block', 'CAT-1/spec#b1', 'mentions', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1),
+				('block', 'CAT-1/spec#b3', 'mentions', 'ask_block', 'CAT-1/spec#b2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`,
+			// These statistics are of the migrations' own tuples, none of which is at a block or an ask. By them the planner
+			// searches for the kind alone, and the call would not show the search for the id.
+			`select pg_clear_attribute_stats('public', 'graph_tuples', named, false) from unnest(array['from_kind', 'to_kind']) named`,
+			`insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
+				values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'b1', 'comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+				values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'b1', 'message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
+				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'b1', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
+			`insert into public.ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
+				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'question', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question', 'paragraph', '', '', 1, timestamptz '2026-01-01 00:00:00+00', 0)`,
+			// The check turns the marking triggers off, so the storage identity that the function compares is empty.
+			`insert into public.backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted) values
+				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false),
+				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false)`,
+			`insert into public.backlink_marks (id, target_kind, target_id) overriding system value values (1001, 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4')`,
+		},
+		Calls: []OwnerFunctionCall{
+			{
+				SQL: `select * from public.dispatch_kept_ask_counts_v1($1, $2, $3)`,
+				Args: []any{
+					[]string{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"},
+					"catalogue", `{"author":{"kind":"person","id":"a"}}`,
+				},
+			},
+		},
+	},
+}
+
+func numberedAddresses(prefix string, count int) []string {
+	addresses := make([]string, count)
+	for index := range addresses {
+		addresses[index] = fmt.Sprint(prefix, index+1)
+	}
+	return addresses
 }
 
 func lookupOwnerProof(proofs map[string]OwnerFunctionProof, key string) (OwnerFunctionProof, bool) {
@@ -976,12 +1000,15 @@ func unionSorted(a, b []string) []string {
 // in every reached protected table without reading any protected table or index whole. A whole read
 // that indexExceptions names by its table and its function is no fault.
 //
-// The two functions by which every policy asks what the viewer sees are judged by their own calls, and a function that
-// asks them by its other reads. A table named only in a string literal counts as reached where the function builds SQL,
-// and one named only in a comment never does.
+// The viewerFunctions, by which every policy, or every policy of the source rule, asks what the viewer sees, are judged
+// by their own calls, and a function that asks them by its other reads. A table named only in a string literal counts as
+// reached where the function builds SQL, and one named only in a comment never does.
 func ProveOwnerFunctionIndexes(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	if _, err := storedrowstest.Seed(ctx, database.Pool, storedrowstest.ClosedRepositories); err != nil {
+		t.Fatalf("storetest: seed the rows of repositories: %v", err)
+	}
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("storetest: acquire connection for owner-function index proof: %v", err)

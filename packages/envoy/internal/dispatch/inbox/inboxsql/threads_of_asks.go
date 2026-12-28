@@ -110,17 +110,23 @@ func StoppedRewrite(alias, bound string) string {
 		alias, RewriteHeartbeatLapse/time.Second, bound)
 }
 
+// EventsOfAsks is the test that an event aliased e opened, answered, resolved or edited one of the asks whose
+// ids the SQL ids holds (text[]). It finds the events by id: a row policy takes events_ask_payload_id away from
+// a test of payload->>'id', and the function that reads that index runs as its owner. The function is called
+// once for a statement, so ids names every ask of the read and no column of a row.
+func EventsOfAsks(ids string) string {
+	return `e.id = any(array(select found.id from public.dispatch_ask_event_keys(` + ids + `) found))`
+}
+
 // AskRewrites reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
 // and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// in a materialized step of their own by the event ids that dispatch_ask_event_keys gives for the
-// whole page, which searches events_ask_payload_id once: a policy keeps a request's own test of
-// payload->>'id' out of that index.
+// in a materialized step of their own, as the other present ask reads do, by the event ids of the
+// whole page (EventsOfAsks).
 var AskRewrites = `
 	with edits as materialized (
 		select e.id, e.created_at, e.payload
 		from events e
-		where e.type = 'ask.edited'
-		  and e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::uuid[]::text[]) found))
+		where e.type = 'ask.edited' and ` + EventsOfAsks(`$1::uuid[]::text[]`) + `
 	),
 	newest as (
 		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload
@@ -138,13 +144,12 @@ var AskRewrites = `
 // AskEventsSource is where a read of the edits or the answers of the asks whose ids $1 holds
 // (text[]) reads their events, aliased e: from is the from item, and filter the test of its events
 // that it needs, which the read joins to its own tests with `and`. At the present it is `events e`
-// and the test of the event ids that dispatch_ask_event_keys finds for all of those asks through
-// events_ask_payload_id. At the cut that ctx carries it is asof.AskEventsAtCut, which holds those
-// asks' events alone, and true. Only a read at a cut may take events_ask_state (migration
-// 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
+// and the test that finds the events of those asks (EventsOfAsks). At the cut that ctx carries it is
+// asof.AskEventsAtCut, which holds those asks' events alone, and true. Only a read at a cut may take
+// events_ask_state (migration 20261120004316, TestPresentAskReadsDoNotUseEventsAskState).
 func AskEventsSource(ctx context.Context) (from, filter string) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	return `events e`, `e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))`
+	return `events e`, EventsOfAsks(`$1::text[]`)
 }

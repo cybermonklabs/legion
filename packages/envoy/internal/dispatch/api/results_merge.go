@@ -106,20 +106,20 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 }
 
 func (s *server) readRefreshedItemMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) (delivery.MergedPullRequest, bool, error) {
-	if fills.items == nil || !fills.items.captureItemIdentities {
+	if fills.items == nil {
 		return delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
 	}
-	var pull delivery.MergedPullRequest
-	var found bool
-	_, err := fills.items.readItemMerges(ctx, func(ctx context.Context, q store.Queryer) ([]delivery.MergedPullRequest, error) {
-		var err error
-		pull, found, err = delivery.MergedPullRequestOf(ctx, q, repo, number, *fills.answers)
+	pulls, err := fills.items.readItemMerges(ctx, func(ctx context.Context, q store.Queryer) ([]delivery.MergedPullRequest, error) {
+		pull, found, err := delivery.MergedPullRequestOf(ctx, q, repo, number, *fills.answers)
 		if err != nil || !found {
 			return nil, err
 		}
 		return []delivery.MergedPullRequest{pull}, nil
 	})
-	return pull, found, err
+	if err != nil || len(pulls) == 0 {
+		return delivery.MergedPullRequest{}, false, err
+	}
+	return pulls[0], true, nil
 }
 
 func (c *comparisonReader) rememberItemMerge(pull delivery.MergedPullRequest, hidden bool) {
@@ -144,8 +144,11 @@ func (c *comparisonReader) itemMergeHidden(pull delivery.MergedPullRequest) bool
 }
 
 func (c *comparisonReader) readItemMerges(ctx context.Context, read func(context.Context, store.Queryer) ([]delivery.MergedPullRequest, error)) ([]delivery.MergedPullRequest, error) {
+	judged := func(ctx context.Context, q store.Queryer) ([]delivery.MergedPullRequest, error) {
+		return c.facts.merges(ctx, q, func(q store.Queryer) ([]delivery.MergedPullRequest, error) { return read(ctx, q) })
+	}
 	if !c.captureItemIdentities {
-		return read(ctx, c.server.deps.Store.Pool)
+		return judged(ctx, c.server.deps.Store.Pool)
 	}
 	ctx, tx, viewer, err := c.server.beginItemRead(ctx)
 	if err != nil {
@@ -153,7 +156,7 @@ func (c *comparisonReader) readItemMerges(ctx context.Context, read func(context
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	pulls, err := read(ctx, tx)
+	pulls, err := judged(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +503,13 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	if answer, memoized := c.holdAnswers[key]; memoized {
 		return answer
 	}
-	answer := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
+	answer, err := c.facts.commitHolds(ctx, c.server.deps.Store.Pool, repo, commit, merge)
+	if err != nil {
+		slog.Warn("dispatch: read whether a compared commit holds a merge", "repo", repo, "commit", commit, "merge", merge, "error", err)
+	}
+	if answer == delivery.HoldUnknown {
+		answer = c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), repo, commit, merge, c.server.resultsNow(), c.readOnly)
+	}
 	c.holdAnswers[key] = answer
 	return answer
 }

@@ -190,7 +190,7 @@ func followsAt(ids, commentOfThem, cut string) string {
 						or ev.type = 'ask.handed_back' and ev.actor->>'kind' = 'session')
 				union all
 				select c.ask_id::text, e.payload->'author'->>'id', true, e.id, e.created_at
-				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + `) c
+				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + ` offset 0) c
 				join (` + commentCreations(`array(select c.id::text from public.comments c where `+commentOfThem+`)`, cut) + `) e on e.payload->>'id' = c.id
 				where e.payload->'author'->>'kind' = 'session'
 				union all
@@ -224,10 +224,9 @@ func FollowerActorSQL(follower string) string {
 	return FollowerActorAtSQL(follower, "9223372036854775807")
 }
 
-// FollowerActorAtSQL stops at the event through names, so a session that joined or left after
-// that event does not change who added a recipient the event already copied. It finds the events of
-// the ask, of its follows and of its comments by the functions that search their indexes for a
-// request, each in one call for the follower's ask.
+// FollowerActorAtSQL stops at the event through names, so a session that joined or left after that event does not
+// change who added a recipient the event already copied. It finds the events of the ask, of its follows and of its
+// comments by the functions that search their indexes for a request, each in one call for the follower's ask.
 func FollowerActorAtSQL(follower, through string) string {
 	followed := `events e
 			where e.id = any(array(select found.id from public.dispatch_ask_follower_event_keys(` + itemID(follower+".ask_id") + `) found))

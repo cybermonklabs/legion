@@ -61,6 +61,10 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
+	// readsEveryWord lets a pass ask GitHub for the commits of a pull request whose issue a link or its own title, body or
+	// branch decides, which no attribution reads. Until many pull requests are read in one request, the passes leave it off:
+	// the Apps share one hourly budget.
+	readsEveryWord bool
 }
 
 type reconcileClock interface {
@@ -174,7 +178,8 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. Last it resolves at most 25 stored
+// closer (PullRequestCloses.ClosePass) under the same lease, and after the CI repairs it prunes the
+// change log (PruneChanges). Last it resolves at most 25 stored
 // repository names, within 100 REST transport attempts, retaining identity evidence without granting
 // access or selecting a current name. These steps need no delivery settings or deploy repository
 // permission check. The remaining deployment-timeline work needs both (runOnce).
@@ -221,6 +226,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch delivery: prune the change log", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -316,9 +324,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
-	}
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch: delivery prune changes failed", "error", err)
 	}
 }
 

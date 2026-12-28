@@ -5,28 +5,45 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.DeliverySettings) (delivery.DeliverySettings, error) {
-	if !viewerHidesRows(ctx) {
-		return settings, nil
-	}
-	texts := []*string{
-		&settings.DeployRepo, &settings.DeployWorkflowPath, &settings.PRChecksWorkflowPath,
-		&settings.UpdatedBy.ID,
-	}
-	for _, list := range []*[]string{&settings.ProductionJobNames, &settings.PopulationAuthors, &settings.ExcludedRepos} {
-		*list = slices.Clone(*list)
-		for i := range *list {
-			texts = append(texts, &(*list)[i])
+const scopedDeliveryFreshnessError = "delivery reconcile failed"
+
+func hideDeliveryFreshness(views ...*delivery.DeliveryFreshnessView) {
+	for _, view := range views {
+		view.LastEventAt = nil
+		if view.LastError != nil {
+			view.LastError = new(scopedDeliveryFreshnessError)
 		}
 	}
-	for _, field := range []**string{
-		&settings.ProductionApplyStepName, &settings.StagingE2EJobName,
-		&settings.StagingApplyJobName, &settings.PRChecksRollupJobName, &settings.LastError,
-		&settings.UpdatedBy.Owner, &settings.UpdatedBy.Service, &settings.UpdatedBy.Project,
-	} {
+}
+
+// projectDeliverySettings leaves the configured names as they were typed: the settings page saves the
+// whole form that it read, so a name without its hidden key would replace the stored one.
+func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.DeliverySettings) (delivery.DeliverySettings, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return delivery.DeliverySettings{}, err
+	}
+	if access.SeesEveryRow(viewer) {
+		return settings, nil
+	}
+	every, err := seesEveryProject(ctx, s.deps.Store.Pool, viewer)
+	if err != nil {
+		return delivery.DeliverySettings{}, err
+	}
+	if every {
+		return settings, nil
+	}
+	freshness := delivery.DeliveryFreshnessView{LastEventAt: settings.LastEventAt, LastError: settings.LastError}
+	hideDeliveryFreshness(&freshness)
+	settings.LastEventAt, settings.LastError = freshness.LastEventAt, freshness.LastError
+	texts := []*string{&settings.UpdatedBy.ID}
+	for _, field := range []**string{&settings.UpdatedBy.Owner, &settings.UpdatedBy.Service, &settings.UpdatedBy.Project} {
 		if *field != nil {
 			*field = new(**field)
 			texts = append(texts, *field)
@@ -127,8 +144,21 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		}
 	}
 	answer.SessionGroups = slices.Clone(answer.SessionGroups)
+	var by []model.Actor
 	for i := range answer.SessionGroups {
 		texts = append(texts, &answer.SessionGroups[i].Name)
+		by = append(by, answer.SessionGroups[i].CreatedBy, answer.SessionGroups[i].UpdatedBy)
+	}
+	hides, err := hiddenActorsOf(ctx, s.deps.Store.Pool, by...)
+	if err != nil {
+		return deliveryTimelineWithMeasures{}, err
+	}
+	for i := range answer.SessionGroups {
+		for _, actor := range [...]*model.Actor{&answer.SessionGroups[i].CreatedBy, &answer.SessionGroups[i].UpdatedBy} {
+			if hides(*actor) {
+				*actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+		}
 	}
 	answer.SessionTitles = maps.Clone(answer.SessionTitles)
 	titles := make(map[string]*string, len(answer.SessionTitles))

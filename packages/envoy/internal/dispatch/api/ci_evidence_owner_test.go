@@ -3,10 +3,41 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// TestEachRouteThatReadsTheCIRecordDeclaresItsRules takes the routes that judge whether checks stand, and those that take
+// a result, which prove that its CI job is absent. The store refuses the CI record's read on a route without either of its
+// rules, and the judgement of rows hidden from the caller on a route without the third.
+func TestEachRouteThatReadsTheCIRecordDeclaresItsRules(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	judging, recording := 0, 0
+	for _, route := range served.routes() {
+		judges := slices.Contains(route.OwnerRules, store.OwnerJudgesCheckStanding)
+		records := route.Method == http.MethodPost && (strings.HasSuffix(route.Pattern, "/issues/{key}/results") || strings.HasSuffix(route.Pattern, "/issues/{key}/results/dry-run"))
+		if !judges && !records {
+			continue
+		}
+		if records {
+			recording++
+		} else {
+			judging++
+		}
+		for _, rule := range []store.OwnerRule{store.OwnerJudgesCheckStanding, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps} {
+			if !slices.Contains(route.OwnerRules, rule) {
+				t.Errorf("%s %s judges by the CI record and does not declare %q", route.Method, route.Pattern, rule)
+			}
+		}
+	}
+	if judging == 0 || recording != 4 {
+		t.Errorf("the table holds %d routes that judge checks and %d that take a result, want some and 4", judging, recording)
+	}
+}
 
 func TestCloseChecksNeedEachNarrowCIEvidenceRule(t *testing.T) {
 	t.Parallel()

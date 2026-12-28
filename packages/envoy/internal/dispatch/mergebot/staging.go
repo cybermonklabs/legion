@@ -323,7 +323,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+				notReady := stagingLeft(s, m, LeftNotReady, 0, string(left.Reason))
+				notReady.Named = []int{}
+				held = append(held, notReady)
 			}
 		}
 		if len(held) > 0 {
@@ -563,7 +565,9 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	}
 	for _, m := range s.Members {
 		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
-			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			above := stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower))
+			above.Named = []int{m.Lower}
+			left = append(left, above)
 			departed[m.Number] = true
 		}
 	}

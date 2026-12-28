@@ -103,7 +103,7 @@ func (s *server) ownAgentMarkKey(r *http.Request, held heldRequestKey) bool {
 }
 
 func (s *server) answerAgentMarkControl(w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute) bool {
-	if !s.ownAgentMarkKey(r, held) {
+	if !s.ownAgentMarkKey(r, held) || !s.callerMissesRows(r) {
 		return false
 	}
 	switch state {
@@ -115,6 +115,12 @@ func (s *server) answerAgentMarkControl(w http.ResponseWriter, r *http.Request, 
 		s.writeKeyInFlight(w, r, route, key, nil)
 	case keyCommitted:
 		s.writeKeyCommitted(w, r, route, key, held)
+	case keyAnswered:
+		// A stored count without evidence cannot say which messages it counted.
+		if *held.status != http.StatusOK || held.recovery != nil {
+			return false
+		}
+		s.writeKeyCommitted(w, r, route, key, held)
 	default:
 		return false
 	}
@@ -122,7 +128,7 @@ func (s *server) answerAgentMarkControl(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *server) answerUndigestedAgentMark(w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, found bool, route keyedRoute) bool {
-	if !ownAgentMarkRoute(r) {
+	if !ownAgentMarkRoute(r) || !s.callerMissesRows(r) {
 		return false
 	}
 	if !found || !s.ownAgentMarkKey(r, held) {
@@ -217,7 +223,8 @@ func agentMarkProtectionSQL(alias string, columns []string) string {
 
 func (s *server) captureAgentMark(r *http.Request, actor model.Actor) (markV2, error) {
 	claim, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim)
-	if !keyed || !ownAgentMarkRoute(r) {
+	// The mark is already stored, and a message that the key fill has not reached can give no evidence.
+	if !keyed || !ownAgentMarkRoute(r) || !s.callerMissesRows(r) {
 		return s.markOf(r.Context(), actor, "agent", r.PathValue("id"))
 	}
 	columns, metadata, err := agentMarkProtectionColumns()
@@ -439,11 +446,15 @@ func agentMarkObservationValid(observation *agentMarkObservation, login, id stri
 
 func (s *server) agentMarkAnswerVisible(r *http.Request, held heldRequestKey) (handled, visible bool, err error) {
 	newFormat := held.sourceRelation == agentMarkRecoverySource
-	if !newFormat && !s.ownAgentMarkKey(r, held) {
+	own := s.ownAgentMarkKey(r, held)
+	if !newFormat && !own {
 		return false, false, nil
 	}
-	if !s.ownAgentMarkKey(r, held) {
-		return newFormat, false, nil
+	if !s.callerMissesRows(r) {
+		return true, true, nil
+	}
+	if !own {
+		return true, false, nil
 	}
 	if !newFormat {
 		if held.recovery != nil {
@@ -509,14 +520,16 @@ func (s *server) agentMarkAnswerVisible(r *http.Request, held heldRequestKey) (h
 		return true, false, err
 	}
 	var admissible bool
+	// A policy keeps a search by m.id::text out of its index, so each message is found by its uuid.
 	err = tx.QueryRow(ctx, `with evidence as materialized (
-		select * from jsonb_to_recordset($1::jsonb) as d(id uuid, parent text, author_kind text, author_id text, target text, issue_key text, created_at timestamptz, protection jsonb)
+		select d.*, `+store.CastableUUID("d.id")+` as message
+		from jsonb_to_recordset($1::jsonb) as d(id text, parent text, author_kind text, author_id text, target text, issue_key text, created_at timestamptz, protection jsonb)
 	)
 	select not exists (
 		select 1 from evidence e
 		where not exists (
 			select 1 from messages m
-			where m.id=e.id and m.in_reply_to::text is not distinct from e.parent
+			where m.id=e.message and m.id::text=e.id and m.in_reply_to::text is not distinct from e.parent
 			  and m.author->>'kind'=e.author_kind and m.author->>'id'=e.author_id and m.target is not distinct from e.target
 			  and m.issue_key is not distinct from e.issue_key and m.created_at=e.created_at
 			  and `+agentMarkProtectionSQL("m", columns)+` = e.protection

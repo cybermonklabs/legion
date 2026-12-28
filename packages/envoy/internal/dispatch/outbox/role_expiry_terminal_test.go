@@ -68,7 +68,7 @@ func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	late := rig.laterEvent(t, "T-1", model.Actor{Kind: "user", ID: "alice"}).ID
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		select $1, role, issue_key, 'comment.created', 3, 'expired', window_opened_at
+		select $1, role, issue_key, event_type, 3, 'expired', window_opened_at
 		from outbox_role_undelivered_notes where event_id = $2 and role = $3
 	`, late, event.ID, role); err != nil {
 		t.Fatalf("add a late note to the posted window: %v", err)

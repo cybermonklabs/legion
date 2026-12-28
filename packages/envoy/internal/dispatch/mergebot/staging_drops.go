@@ -8,57 +8,65 @@ import (
 	"github.com/google/uuid"
 )
 
+// StagingDrop is a member that a half of its split was consumed without. Named is each other pull
+// request that Cause may name, and nil where that is not known (StagingLeft.Named).
 type StagingDrop struct {
 	Member Member
 	Cause  string
+	Named  []int
+}
+
+// ownDrop drops m for a cause that names no pull request but m.
+func ownDrop(m Member, cause string) StagingDrop {
+	return StagingDrop{Member: m, Cause: cause, Named: []int{}}
 }
 
 func (d StagingDrop) Left(repo string, split uuid.UUID) StagingLeft {
-	return StagingLeft{Repo: repo, Staging: split, Number: d.Member.Number, Head: d.Member.Head, IssueKey: d.Member.Rank.IssueKey, Reason: LeftNotReady, Test: d.Cause}
+	return StagingLeft{Repo: repo, Staging: split, Number: d.Member.Number, Head: d.Member.Head, IssueKey: d.Member.Rank.IssueKey, Reason: LeftNotReady, Test: d.Cause, Named: d.Named}
 }
 
 func movedCause(old, now string) string { return fmt.Sprintf("its head moved from %s to %s", old, now) }
 
-func leftOutCause(l LeftOut) string {
+func leftOutDrop(m Member, l LeftOut) StagingDrop {
 	switch {
 	case l.Check != "":
-		return string(l.Reason) + ": " + l.Check
+		return ownDrop(m, string(l.Reason)+": "+l.Check)
 	case l.Fact != "":
-		return string(l.Reason) + ": " + l.Fact
+		return ownDrop(m, string(l.Reason)+": "+l.Fact)
 	case l.Behind != 0:
-		return fmt.Sprintf("%s: #%d", l.Reason, l.Behind)
+		return StagingDrop{Member: m, Cause: fmt.Sprintf("%s: #%d", l.Reason, l.Behind), Named: []int{l.Behind}}
 	}
-	return string(l.Reason)
+	return ownDrop(m, string(l.Reason))
 }
 
-func omittedCause(group Group, m Member) string {
+func omittedDrop(group Group, m Member) StagingDrop {
 	if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Head == m.Head }); i >= 0 {
-		return leftOutCause(group.LeftOut[i])
+		return leftOutDrop(m, group.LeftOut[i])
 	}
 	if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == m.Number && l.Head != "" }); i >= 0 {
-		return movedCause(m.Head, group.LeftOut[i].Head)
+		return ownDrop(m, movedCause(m.Head, group.LeftOut[i].Head))
 	}
 	if i := slices.IndexFunc(group.Verdicts, func(v WindowVerdict) bool { return v.Number == m.Number && v.Head == m.Head }); i >= 0 {
-		return evidenceCause(group, group.Verdicts[i])
+		return evidenceDrop(group, m, group.Verdicts[i])
 	}
 	if i := slices.IndexFunc(group.Verdicts, func(v WindowVerdict) bool { return v.Number == m.Number }); i >= 0 {
-		return movedCause(m.Head, group.Verdicts[i].Head)
+		return ownDrop(m, movedCause(m.Head, group.Verdicts[i].Head))
 	}
-	return fmt.Sprintf("the merge window's read behind group %s did not include #%d", group.ID, m.Number)
+	return ownDrop(m, fmt.Sprintf("the merge window's read behind group %s did not include #%d", group.ID, m.Number))
 }
 
-func evidenceCause(group Group, v WindowVerdict) string {
+func evidenceDrop(group Group, m Member, v WindowVerdict) StagingDrop {
 	switch v.Fact {
 	case "":
-		return v.Line
+		return StagingDrop{Member: m, Cause: v.Line, Named: v.Named}
 	case WindowFactDraft:
-		return fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number)
+		return ownDrop(m, fmt.Sprintf("the merge window did not judge #%d: it is a draft", v.Number))
 	case WindowFactOtherTrunk:
-		return fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch)
+		return ownDrop(m, fmt.Sprintf("the merge window did not judge #%d: it lands on %s, not %s", v.Number, v.Trunk, v.DefaultBranch))
 	case WindowFactUnjudged:
-		return fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number)
+		return ownDrop(m, fmt.Sprintf("the merge window's read behind group %s held #%d but gave it no verdict", group.ID, v.Number))
 	}
-	return fmt.Sprintf("the merge window's evidence for #%d names a fact this bot does not know: %s", v.Number, v.Fact)
+	return ownDrop(m, fmt.Sprintf("the merge window's evidence for #%d names a fact this bot does not know: %s", v.Number, v.Fact))
 }
 
 func holdCause(h StagingMemberHold, base string) string {
@@ -83,7 +91,7 @@ func RetiredStagingHalfDrops(members []Member, facts []StagingPullFact) []Stagin
 			continue
 		}
 		if f := facts[i]; f.Known && !f.State.Closed && !f.State.Merged && f.State.Head != "" && f.State.Head != m.Head {
-			drops = append(drops, StagingDrop{Member: m, Cause: movedCause(m.Head, f.State.Head)})
+			drops = append(drops, ownDrop(m, movedCause(m.Head, f.State.Head)))
 		}
 	}
 	return drops
@@ -92,11 +100,11 @@ func RetiredStagingHalfDrops(members []Member, facts []StagingPullFact) []Stagin
 func freshHeadDrop(m Member, current StagingPullFact, err error) (StagingDrop, bool) {
 	switch {
 	case err != nil:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot could not read #%d", m.Number)}, true
+		return ownDrop(m, fmt.Sprintf("the merge bot could not read #%d", m.Number)), true
 	case !current.Known:
-		return StagingDrop{Member: m, Cause: fmt.Sprintf("the merge bot's read of #%d found no head", m.Number)}, true
+		return ownDrop(m, fmt.Sprintf("the merge bot's read of #%d found no head", m.Number)), true
 	case current.State.Closed || current.State.Merged:
 		return StagingDrop{}, false
 	}
-	return StagingDrop{Member: m, Cause: movedCause(m.Head, current.State.Head)}, true
+	return ownDrop(m, movedCause(m.Head, current.State.Head)), true
 }

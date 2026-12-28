@@ -2060,9 +2060,11 @@ var workerAloneWork = []workerAloneRow{
 		"TestAPausedKeyFillWritesNothingUntilItIsStarted",
 	}},
 	{job: jobSessionTuples, unitTests: []string{"TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate"}},
-	{job: jobItemClaimMarks, after: (*workerAloneRig).seedItemClaimMark, check: workerAloneSQL(`select
-		not exists (select from pull_request_item_claim_marks where repo = 'acme/alone-marks')
-		and exists (select from pull_request_item_heads where repo = 'acme/alone-marks' and number = 7 and head_sha = 'marked-head')`),
+	{job: jobItemClaimMarks, seed: (*workerAloneRig).seedItemClaimMarks, after: (*workerAloneRig).seedLateItemClaimMark,
+		check: workerAloneSQL(`select
+			exists (select from pull_request_heads where repo = 'acme/alone' and number = 41 and item_claims_unread is false)
+			and exists (select from pull_request_item_heads where repo = 'acme/alone-marks' and number = 7 and head_sha = 'marked-head')
+			and not exists (select from pull_request_item_claim_marks where repo in ('acme/alone', 'acme/alone-marks'))`),
 		unitTests: []string{"TestItemClaimMarksWorkerDrainsACrashedWritersMarksAtBoot"}},
 	{job: jobMeaningVectorsFill, seed: (*workerAloneRig).seedMeaningVectorsFill, check: workerAloneSQL(`select done from meaning_vectors_fill`)},
 	{job: jobMeaningVectorIndexBuild, unitTests: []string{
@@ -2721,11 +2723,15 @@ func (r *workerAloneRig) checkRefsForms() {
 	r.waitSQL(`select not exists (select from refs_forms_owed where kind = 'artifact' and id = $1)`, r.refsForms)
 }
 
-func (r *workerAloneRig) seedItemClaimMark() {
+func (r *workerAloneRig) seedItemClaimMarks() {
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+		values ('acme/alone', 41, repeat('4', 40), 'open', 'ACME-1', now())`)
+}
+
+func (r *workerAloneRig) seedLateItemClaimMark() {
 	r.exec(`insert into pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via)
 		values ('acme/alone-marks', 7, 'marked-head', 'marked-branch', 'acme/source')`)
 }
-
 func (r *workerAloneRig) seedKeptCount() {
 	r.scan(`insert into asks (issue_key, author, question) values ('ACME-2', $1, 'Is this ask counted?')
 		returning id::text`, []any{model.Actor{Kind: "session", ID: "worker-alone-asker"}}, &r.keptAsk)

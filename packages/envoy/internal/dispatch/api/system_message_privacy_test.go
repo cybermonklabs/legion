@@ -245,14 +245,13 @@ func TestSystemMessageRefusesIncompleteUndeliveredSources(t *testing.T) {
 	}
 }
 
-func TestSystemMessageCopiesOwnerParties(t *testing.T) {
+func TestSystemMessageCopiesOwnerAndParties(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
-	logins := []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"}
-	seedPeople(t, database, logins...)
+	seedPeople(t, database, "alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com")
 	issue := createTestIssue(t, handler, "PARTY", "Private source parties")
 	ordinary, ordinaryEventID := seedSystemMessageConsumerControl(t, database, issue)
-	for _, login := range logins {
+	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
 		seedMember(t, database, deps, login, "restricted", "PARTY")
 	}
 	var source string
@@ -288,20 +287,20 @@ func TestSystemMessageCopiesOwnerParties(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedSystemMessageConsumerRows(t, database, message)
-	for _, login := range logins {
+	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
 		assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, []model.SystemMessage{message}, login, login == "alice@example.com")
-		ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: []string{"PARTY"}})
 		want := 0
 		if login == "alice@example.com" || login == "bob@example.com" {
 			want = 1
 		}
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: []string{"PARTY"}})
 		for relation, query := range map[string]string{
-			"events":                        `select count(*) from events where id = $1`,
-			"outbox_role_undelivered_notes": `select count(*) from outbox_role_undelivered_notes where event_id = $1`,
+			"events":                        "select count(*) from events where id = $1",
+			"outbox_role_undelivered_notes": "select count(*) from outbox_role_undelivered_notes where event_id = $1",
 		} {
 			var count int
 			if err := served.deps.Store.Pool.QueryRow(ctx, query, eventID).Scan(&count); err != nil || count != want {
-				t.Fatalf("%s reads %d %s rows of the source (%v), want %d", login, count, relation, err, want)
+				t.Fatalf("%s reads %d %s rows (%v), want %d", login, count, relation, err, want)
 			}
 		}
 	}
@@ -327,6 +326,10 @@ func seedSystemMessageConsumerControl(t *testing.T, database *store.Store, issue
 
 func seedSystemMessageConsumerRows(t *testing.T, database *store.Store, message model.SystemMessage) {
 	t.Helper()
+	seedExec(t, database, "the session that the message was delivered to, in the message's project", `insert into agent_sessions
+		(id, project_key, placed_by_broker, target_project_keys)
+		select 'summary-reader-session', i.project_key, true, array[i.project_key] from issues i where i.key = $1
+		on conflict do nothing`, message.IssueKey)
 	seedExec(t, database, "the message's recorded delivery", `insert into message_deliveries
 		(message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'btw', 'summary-reader-session', 'sent')`, message.ID)

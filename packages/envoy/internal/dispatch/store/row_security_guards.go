@@ -101,9 +101,9 @@ func (l RowSecurityList) sourcesReady(parents []RowSecurityParent, copied bool, 
 		if parent.Copy != copied || !l.gives(parent) || !above.Keyed() || len(above.CustomKeyColumns) != 0 {
 			continue
 		}
-		exists := "exists (select from public." + parent.Table + " p where (" + parent.On + ") and (" + l.unfilledRow(parent.Table, "p") + "))"
+		exists := "exists (select from public." + parent.Table + " p where (" + parent.On + ") and (" + l.unfilledKeys(parent.Table, "p") + "))"
 		if read != nil {
-			exists = read.exists(parent, l.unfilledRow(parent.Table, "p"))
+			exists = read.exists(parent, l.unfilledKeys(parent.Table, "p"))
 		}
 		ready = append(ready, "not "+exists)
 	}

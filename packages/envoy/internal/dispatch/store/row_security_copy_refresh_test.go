@@ -82,8 +82,8 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 			jsonb_build_object('id', $1::text), false, 1) returning id`, message).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update messages
-		set copied_project_keys = '{BETA}', copied_owner_required = true, copied_parties = '{person:carol}' where id = $1`, message)
+	changeRow(t, database, `update messages set copied_project_keys = '{BETA}', copied_owner_required = true,
+		copied_parties = '{person:carol}' where id = $1`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -186,9 +186,7 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 			matchColumn := "id"
 			if kind == "message_block_state" {
 				matchColumn = "message_id"
-			}
-			if matchColumn != "id" {
-				changeRow(t, database, "insert into "+kind+" ("+matchColumn+") values ($1) on conflict do nothing", item)
+				changeRow(t, database, "insert into message_block_state (message_id) values ($1) on conflict do nothing", item)
 			}
 			var event int64
 			if kind == "events" {
@@ -237,7 +235,7 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 			if wrote {
 				t.Fatal("copied refresh locked an item row before its advisory owner")
 			}
-			if _, err := holder.Exec(ctx, `select id from messages where id = $1 for no key update nowait`, item); err != nil {
+			if _, err := holder.Exec(ctx, "select id from messages where id = $1 for no key update nowait", item); err != nil {
 				t.Fatalf("copied refresh took the item row before its owner: %v", err)
 			}
 			if matchColumn != "id" {
@@ -250,7 +248,7 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 					t.Fatalf("copied refresh took its event before the copied message owner: %v", err)
 				}
 			}
-			if _, err := holder.Exec(ctx, `update messages set copied_project_keys = '{BETA}' where id = $1`, item); err != nil {
+			if _, err := holder.Exec(ctx, "update messages set copied_project_keys = '{BETA}' where id = $1", item); err != nil {
 				t.Fatal(err)
 			}
 			if matchColumn != "id" {

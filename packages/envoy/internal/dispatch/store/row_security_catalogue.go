@@ -73,7 +73,10 @@ func sharedCataloguePolicies(classes RowSecurityList, name string) ([]RowSecurit
 func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
 	home := table
-	home.Class, home.Targets, home.EachTarget, home.EveryProjectWhen, home.NobodyWhen = RowSecurityOwned, nil, false, "", ""
+	home.Class, home.Targets, home.EachTarget, home.EveryProjectWhen, home.NobodyWhen = RowSecurityProject, nil, false, "", ""
+	if classes.HoldsOwner(name) {
+		home.Class = RowSecurityOwned
+	}
 	alone := maps.Clone(classes)
 	alone[name] = home
 	owned, err := RowSecurityPredicate(alone, name, "", sharedCatalogueViewer)
@@ -136,7 +139,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
   with shared as materialized (
     select named.address, split_part(named.address, '/', 1) as kind, split_part(named.address, '/', 2) as id
-    from unnest(public.dispatch_shared_catalogue()) as named(address)
+    from unnest((select public.dispatch_shared_catalogue())) as named(address)
   ), newest as (
     select word.* from shared
     cross join lateral (
@@ -187,7 +190,7 @@ func SharedCatalogueMigrations() ([]SharedCatalogueMigration, error) {
 		}
 		relation := pgx.Identifier{"public", table}.Sanitize()
 		var up, down strings.Builder
-		fmt.Fprintf(&up, "-- Limited members reach the shared catalogue through %s; this locks no other existing table.\nset local lock_timeout = '500ms';\nlock table only %s in access exclusive mode nowait;\n", table, relation)
+		fmt.Fprintf(&up, "-- Limited members reach the shared catalogue through %s; this locks no other existing table.\nset local lock_timeout = '3s';\n", table)
 		for _, policy := range policies {
 			fmt.Fprintf(&up, "create policy %s on %s for %s to %s using (%s)", policy.Name, relation, policy.Command, strings.Join(policy.Roles, ", "), policy.Using)
 			if policy.WithCheck != "" {

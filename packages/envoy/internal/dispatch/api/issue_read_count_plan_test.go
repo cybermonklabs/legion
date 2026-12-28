@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,13 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
 	ctx := context.Background()
 	requests, asked, backend := served.deps.Store.Pool, asRequest(served), requestBackend(t, served)
+	// A change of role is no statement of the read.
+	taken := func() []explainedStatement {
+		t.Helper()
+		return slices.DeleteFunc(plans.take(t), func(plan explainedStatement) bool {
+			return strings.Contains(plan.text, `set_config('role'`)
+		})
+	}
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)
 		values ($1,'{"kind":"user","id":"alice"}','Cost fixture') returning id::text`, fixture.key).Scan(&comment); err != nil {
@@ -51,7 +60,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	plans.take(t)
+	taken()
 	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
 	noCountReq.Header.Set("Authorization", "Bearer agent-token")
 	noCountResponse := httptest.NewRecorder()
@@ -59,7 +68,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if noCountResponse.Code != http.StatusOK {
 		t.Fatalf("no-count read: status %d: %s", noCountResponse.Code, noCountResponse.Body.String())
 	}
-	noCountPlans := plans.take(t)
+	noCountPlans := taken()
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
@@ -92,7 +101,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 
 	readCount := func(label string, requestContext context.Context) ([]byte, explainedStatement) {
 		t.Helper()
-		plans.take(t)
+		taken()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key, nil)
 		req.Header.Set("Authorization", "Bearer agent-token")
 		if requestContext != nil {
@@ -105,7 +114,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		var count explainedStatement
 		found := false
-		for _, plan := range plans.take(t) {
+		for _, plan := range taken() {
 			if issueCountStatement(plan.text) {
 				if found {
 					t.Fatalf("%s reported more than one issue backlink plan", label)

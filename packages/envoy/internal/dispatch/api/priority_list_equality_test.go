@@ -48,46 +48,55 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	})
 }
 
+// The merge base's text answers the issues of every project, so its caller has to see them all.
 func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
-		t.Fatalf("clear AccessTree's routes: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public'`); err != nil {
-		t.Fatalf("make every project of AccessTree public: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-		t.Fatalf("vacuum and analyze AccessTree: %v", err)
-	}
-	trace := &speedTrace{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
-	generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
-	for _, query := range []string{
-		"advances=access-01",
-		"advances=access-02",
-		"advances=access-03",
-		"advances=access-01&advances=access-03",
-		"advances=any",
-		"advances=none",
-		"advances=access-01&own=true",
-		"advances=any&own=true",
-		"advances=any&priority=1",
-		"advances=any&priority=2",
-		"advances=any&priority=3",
-		"advances=access-01&priority=3&project=PA",
+	for _, sight := range []struct{ name, what, statement string }{
+		{"every project is public", "every project of AccessTree public", `update projects set visibility = 'public'`},
+		{"a private project that alice sees", "alice on the private project's access list", `
+			insert into project_access (project_key, principal_kind, principal, added_by)
+			select key, 'person', 'alice', jsonb_build_object('kind', 'user', 'id', owner) from projects where visibility = 'private'`},
 	} {
-		for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
-			target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
-			if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
-				t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+		t.Run(sight.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+				t.Fatalf("seed AccessTree: %v", err)
 			}
-		}
+			if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
+				t.Fatalf("clear AccessTree's routes: %v", err)
+			}
+			seedExec(t, database, sight.what, sight.statement)
+			if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+				t.Fatalf("vacuum and analyze AccessTree: %v", err)
+			}
+			trace := &speedTrace{}
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+			mergeBase := directServer(Deps{Store: planCacheStore(t, database, "force_custom_plan", 4)})
+			generic := directServer(Deps{Store: planCacheStore(t, database, "force_generic_plan", 4)})
+			for _, query := range []string{
+				"advances=access-01",
+				"advances=access-02",
+				"advances=access-03",
+				"advances=access-01&advances=access-03",
+				"advances=any",
+				"advances=none",
+				"advances=access-01&own=true",
+				"advances=any&own=true",
+				"advances=any&priority=1",
+				"advances=any&priority=2",
+				"advances=any&priority=3",
+				"advances=access-01&priority=3&project=PA",
+			} {
+				for _, paging := range []string{"", "limit=50", "limit=50&offset=50"} {
+					target := "/api/v1/issues?" + strings.Trim(query+"&"+paging, "&")
+					if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic, target); want.total == 0 {
+						t.Errorf("%s answers no issue in the merge base's text, so its comparison proves nothing", target)
+					}
+				}
+			}
+		})
 	}
 }
 

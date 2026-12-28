@@ -434,6 +434,112 @@ func TestPriorityMembershipRequiresAVisiblePriority(t *testing.T) {
 	})
 }
 
+func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t)
+	graphRelationshipExec(t, database.Pool, `
+		insert into projects (key, name, default_assignee, visibility) values
+			('SECRET', 'Hidden ancestors', 'alice@d.example', 'private'), ('SURFACE', 'Visible descendants', 'alice@d.example', 'public');
+		insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
+			('SECRET-1', 'SECRET', 1, 'Hidden ancestor', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('SURFACE-1', 'SURFACE', 1, 'Visible child', 'SECRET-1', '{"kind":"user","id":"alice"}', '00000001'),
+			('SECRET-2', 'SECRET', 2, 'Hidden intermediary', 'SURFACE-1', '{"kind":"user","id":"alice"}', '00000002'),
+			('SURFACE-2', 'SURFACE', 2, 'Visible descendant', 'SECRET-2', '{"kind":"user","id":"alice"}', '00000002'),
+			('SURFACE-3', 'SURFACE', 3, 'Unrelated issue', null, '{"kind":"user","id":"alice"}', '00000003');
+		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', 'target-boundary-proof', 'priority', 'project', 'live', '{}', now(),
+			'{"kind":"user","id":"alice"}', 0);
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+			('issue', 'SECRET-1', 'advances', 'priority', 'target-boundary-proof', now(), '{"kind":"user","id":"alice"}', 0),
+			('issue', 'SURFACE-1', 'advances', 'priority', 'target-boundary-proof', now(), '{"kind":"user","id":"alice"}', 0)
+	`)
+	type membership struct {
+		issue, priority string
+		own, inherited  bool
+	}
+	for _, test := range []relationshipPolicyCase{
+		{name: "visible-project/limited", project: "SURFACE", person: "reader", want: 1},
+		{name: "visible-project/full", project: "SURFACE", person: "reader", open: true, want: 1},
+		{name: "hidden-project/limited", project: "SECRET", person: "reader"},
+		{name: "hidden-project/full", project: "SECRET", person: "reader", open: true},
+		{name: "deployment/full", owner: "deployment", person: "reader", open: true, want: 1},
+		{name: "deployment/limited", owner: "deployment", person: "reader"},
+		{name: "person/party", owner: "person:party", person: "party", want: 1},
+		{name: "person/nonparty", owner: "person:party", person: "reader"},
+		{name: "session/party", owner: "session:priority-boundary", person: "party", want: 1},
+		{name: "session/nonparty", owner: "session:priority-boundary", person: "reader"},
+		{name: "unfilled/full", person: "reader", open: true, want: 1},
+		{name: "unfilled/limited", person: "reader"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stage := relationshipProbeTransaction(t, database)
+			relationshipStageKeys(t, stage, "priority_nodes", test)
+			if err := stage.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tx := graphRelationshipViewerOpen(t, database, "SURFACE", test.open)
+			graphRelationshipExec(t, tx, `select set_config('dispatch.viewer_person', $1, true),
+				set_config('dispatch.viewer_session', 'priority-boundary', true)`, test.person)
+			var role string
+			var visible int
+			if err := tx.QueryRow(ctx, `select current_user::text, count(*) from priority_nodes
+				where kind = 'priority' and id = 'target-boundary-proof'`).Scan(&role, &visible); err != nil {
+				t.Fatal(err)
+			}
+			if role != RequestRole || visible != test.want {
+				t.Fatalf("priority target as %s read %d rows, want %d", role, visible, test.want)
+			}
+			rows, err := tx.Query(ctx, `select issue_key, priority_id, own, inherited
+				from public.dispatch_priority_members_for_viewer(array['target-boundary-proof', 'missing-boundary-priority'])
+				order by issue_key, priority_id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (membership, error) {
+				var member membership
+				err := row.Scan(&member.issue, &member.priority, &member.own, &member.inherited)
+				return member, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []membership
+			if test.want == 1 {
+				want = []membership{
+					{"SURFACE-1", "target-boundary-proof", true, true},
+					{"SURFACE-2", "target-boundary-proof", false, true},
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("priority helper memberships = %+v, want %+v", got, want)
+			}
+		})
+	}
+	for _, request := range []bool{false, true} {
+		name := "unset-viewer/owner"
+		if request {
+			name = "unset-viewer/request"
+		}
+		t.Run(name, func(t *testing.T) {
+			tx := relationshipProbeTransaction(t, database)
+			graphRelationshipExec(t, tx, `select set_config('dispatch.viewer_sees', '', true),
+				set_config('dispatch.viewer_open', '', true), set_config('dispatch.viewer_person', '', true),
+				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`)
+			if request {
+				graphRelationshipExec(t, tx, `set local role dispatch_app`)
+			}
+			var members int
+			if err := tx.QueryRow(ctx, `select count(*)
+				from public.dispatch_priority_members_for_viewer(array['target-boundary-proof'])`).Scan(&members); err != nil {
+				t.Fatal(err)
+			}
+			if members != 0 {
+				t.Errorf("priority helper without viewer returned %d memberships, want 0", members)
+			}
+		})
+	}
+}
+
 func graphRelationshipViewer(t *testing.T, database *Store, projects string) pgx.Tx {
 	t.Helper()
 	return graphRelationshipViewerOpen(t, database, projects, false)

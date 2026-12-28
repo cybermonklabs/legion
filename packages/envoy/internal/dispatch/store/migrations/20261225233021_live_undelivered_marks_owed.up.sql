@@ -2,6 +2,7 @@
 -- Appended ids avoid a unique-message conflict with a drain; no message or progress row is locked.
 -- Unverifiable sources stay queued for a later expiry pass without holding newer marks back.
 -- Rolling back the image leaves the queue intact; no existing content is rewritten here.
+set local lock_timeout = '3s';
 create table public.live_undelivered_marks_owed (
     id bigint generated always as identity primary key,
     message_id uuid not null,
@@ -19,8 +20,8 @@ $$;
 
 alter table only public.live_undelivered_marks_owed enable row level security;
 create policy dispatch_row_security on public.live_undelivered_marks_owed to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.live_undelivered_marks_owed using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.live_undelivered_marks_owed from dispatch_app;
-create policy dispatch_other_roles on public.live_undelivered_marks_owed using (not (select public.dispatch_request_role()));
 
 create function public.live_undelivered_mark_owed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$

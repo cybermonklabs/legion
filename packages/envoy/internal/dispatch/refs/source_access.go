@@ -106,7 +106,8 @@ func blockSourceReadable(id string, _ bool, viewer func() string) string {
 }
 
 func componentSourceReadable(id string, _ bool, viewer func() string) string {
-	return `exists (select 1 from ` + componentKeys(`array[`+id+`]`) + ` source_key
+	return `exists (select 1 from (select split_part(` + id + `, '/', 1) as project_key, substr(` + id + `, strpos(` + id + `, '/') + 1) as id
+				where strpos(` + id + `, '/') > 0 offset 0) source_key
 			join components source_component on source_component.project_key = source_key.project_key and source_component.id = source_key.id
 			where ` + access.ProjectClause("source_component.project_key", viewer()) + ` offset 0)`
 }

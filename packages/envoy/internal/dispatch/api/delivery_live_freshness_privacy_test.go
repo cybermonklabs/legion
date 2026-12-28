@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,7 +65,8 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 			}
 
 			pr := hubPR(1, clock.Now().Add(-time.Hour))
-			pr.IssueKey = &public
+			// A pull request whose words are unread shows only to a reader of every project.
+			pr.IssueKey, pr.Attribution = &public, &delivery.AttributionInputs{BranchKeys: []string{public}, HeadRepo: &pr.Repo}
 			upsertPR(t, database, pr)
 			hub.passQuiet(t)
 			for _, login := range []string{order[1], order[0]} {
@@ -652,6 +654,11 @@ func requireRawLiveJobNames(t *testing.T, jobs []delivery.DeliveryRunJob, want .
 	}
 }
 
+const (
+	sealedIssueTitle  = "Sealed merger plan"
+	sealedIssueStatus = "icebox"
+)
+
 func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -663,6 +670,10 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 	hub := rig.hubOnClock(clock)
 	public := createPlainIssue(t, rig.handler, "OPEN")
 	hidden := createPlainIssue(t, rig.handler, "VAULT")
+	if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+hidden,
+		map[string]any{"title": sealedIssueTitle, "status": sealedIssueStatus}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("title the hidden issue: %d %s", response.Code, response.Body.String())
+	}
 	hideSocketProject(t, rig)
 	title := "Visible " + hidden + " plain marker"
 	if response := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+public,
@@ -671,24 +682,50 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 	}
 	seedHubSettings(t, database)
 	leaves := clock.Now().Add(3 * time.Second)
-	for i, merged := range []time.Time{leaves.Add(-28 * 24 * time.Hour), clock.Now().Add(-time.Hour)} {
-		pr := hubPR(i+1, merged)
-		pr.Title, pr.IssueKey = title, &public
+	const unissued = "VAULT-999"
+	unclaimed := "Visible " + unissued + " plain marker"
+	pulls := []struct {
+		title, key string
+		merged     time.Time
+	}{
+		{unclaimed, unissued, leaves.Add(-28 * 24 * time.Hour)},
+		{unclaimed, unissued, clock.Now().Add(-time.Hour)},
+		{title, hidden, clock.Now().Add(-time.Hour)},
+	}
+	for i, pull := range pulls {
+		pr := hubPR(i+1, pull.merged)
+		pr.Title, pr.IssueKey = pull.title, &public
+		pr.Attribution = &delivery.AttributionInputs{TitleKeys: []string{pull.key}, BranchKeys: []string{public}, HeadRepo: &pr.Repo}
 		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 			Repo: pr.Repo, Number: pr.Number, HeadSHA: strings.Repeat(strconv.Itoa(pr.Number), 40), HeadRef: "legion/" + public,
 			BaseRef: "main", State: "merged", IssueKey: &public, AttributionSource: "branch", AttributionComplete: true,
-			Title: title, URL: pr.URL, EventAt: &merged,
+			Title: pull.title, URL: pr.URL, EventAt: &pull.merged,
 		}); err != nil {
 			t.Fatal(err)
 		}
 		upsertPR(t, database, pr)
+	}
+	// Bob is shown no pull request that names an issue of VAULT, and the others without the key that nobody issued.
+	selected := func(login, query string, expired bool) map[string]string {
+		want := map[string]string{}
+		for i, pull := range pulls {
+			shown := pull.title
+			if login == "bob" {
+				shown = "Visible plain marker"
+			}
+			if i == 0 && expired || login == "bob" && pull.key == hidden || !strings.Contains(shown, query) {
+				continue
+			}
+			want["acme/widgets#"+strconv.Itoa(i+1)] = shown
+		}
+		return want
 	}
 	clients := map[string]*socketClient{}
 	held := map[string]map[string]json.RawMessage{}
 	for _, login := range []string{"bob", "alice"} {
 		clients[login] = rig.dialBuild(t, "dev", asUser(login))
 		held[login] = map[string]json.RawMessage{}
-		for _, query := range []string{hidden, "plain"} {
+		for _, query := range []string{hidden, unissued, "plain"} {
 			for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures} {
 				sub := kind + "-" + query
 				clients[login].send(t, deliverySubscribe(sub, presetView(kind, 28, "q="+query)))
@@ -705,7 +742,7 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 					}
 					break
 				}
-				requireLiveSelectedTitle(t, snapshot.Body, kind, public, title, login == "bob", query == hidden, 2)
+				requireLiveSelectedTitles(t, snapshot.Body, kind, public, title, login == "bob", selected(login, query, false))
 				held[login][sub] = snapshot.Body
 				hub.settleConnected(t)
 				hub.settlePastQuiet(t)
@@ -737,7 +774,7 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 		}
 		for sub, body := range held[login] {
 			kind, query, _ := strings.Cut(sub, "-")
-			requireLiveSelectedTitle(t, body, kind, public, title, login == "bob", query == hidden, 1)
+			requireLiveSelectedTitles(t, body, kind, public, title, login == "bob", selected(login, query, true))
 		}
 	}
 	hub.hub.mu.Lock()
@@ -746,10 +783,10 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 		if view.spec.reader == nil || view.spec.reader.Viewer == nil || view.body == nil {
 			t.Fatalf("an encoded selection view has no reader: %+v", view.spec)
 		}
-		redact := view.spec.reader.Viewer.Person == "bob"
-		requireLiveSelectedTitle(t, view.body.body, view.spec.kind, public, title, redact, view.spec.query.Get("q") == hidden, 1)
+		login := view.spec.reader.Viewer.Person
+		requireLiveSelectedTitles(t, view.body.body, view.spec.kind, public, title, login == "bob", selected(login, view.spec.query.Get("q"), true))
 		for _, pr := range view.pop.prs {
-			if pr.Title != title {
+			if pr.Title != pulls[pr.Number-1].title {
 				t.Fatalf("selection or expiry mutated a raw PR title: %+v", pr)
 			}
 		}
@@ -764,15 +801,16 @@ func TestLiveDeliveryProjectsSelectionAndUnownedTitlesThroughExpiry(t *testing.T
 	}
 }
 
-func requireLiveSelectedTitle(t *testing.T, raw json.RawMessage, kind, public, title string, redact, hiddenQuery bool, available int) {
+// requireLiveSelectedTitles holds a body to the pull requests of want, titles by ID, and to the visible issue's title as
+// it was typed. A title that names a hidden issue may bring an outsider nothing else of that issue.
+func requireLiveSelectedTitles(t *testing.T, raw json.RawMessage, kind, public, title string, outsider bool, want map[string]string) {
 	t.Helper()
-	wantTitle := title
-	if redact {
-		wantTitle = "Visible plain marker"
-	}
-	count := available
-	if redact && hiddenQuery {
-		count = 0
+	if outsider {
+		for _, own := range []string{sealedIssueTitle, sealedIssueStatus, "dispatch://", "/issues/"} {
+			if strings.Contains(string(raw), own) {
+				t.Fatalf("the %s view adds %q of the hidden issue that a title names: %s", kind, own, raw)
+			}
+		}
 	}
 	var measured deliveryMeasuresResponse
 	if kind == deliveryLiveTimeline {
@@ -780,26 +818,28 @@ func requireLiveSelectedTitle(t *testing.T, raw json.RawMessage, kind, public, t
 		if err := json.Unmarshal(raw, &body); err != nil {
 			t.Fatal(err)
 		}
-		if len(body.PRs) != count || body.FacetCounts["repo"]["acme/widgets"] != count {
-			t.Fatalf("selection used hidden raw text: prs=%+v facets=%v, want %d", body.PRs, body.FacetCounts, count)
-		}
+		titles := map[string]string{}
 		for _, pr := range body.PRs {
-			if pr.Title != wantTitle || pr.IssueTitle == nil || *pr.IssueTitle != wantTitle {
-				t.Fatalf("selected display title = %+v, want %q", pr, wantTitle)
+			titles[pr.ID] = pr.Title
+			if pr.IssueTitle == nil || *pr.IssueTitle != title {
+				t.Fatalf("%s has the issue title %q, want %q as typed", pr.ID, deref(pr.IssueTitle), title)
 			}
 		}
-		if body.IssueTitles[public] != wantTitle {
-			t.Fatalf("issue title map = %v, want %q", body.IssueTitles, wantTitle)
+		if !maps.Equal(titles, want) || body.FacetCounts["repo"]["acme/widgets"] != len(want) {
+			t.Fatalf("selected titles = %v with the facets %v, want %v", titles, body.FacetCounts, want)
+		}
+		if body.IssueTitles[public] != title {
+			t.Fatalf("issue title map = %v, want %q as typed", body.IssueTitles, title)
 		}
 		measured = body.Measures
 	} else if err := json.Unmarshal(raw, &measured); err != nil {
 		t.Fatal(err)
 	}
-	if len(measured.UnownedP0) != 1 || measured.UnownedP0[0].Key != public || measured.UnownedP0[0].Title != wantTitle {
-		t.Fatalf("completed unowned P0 title = %+v, want %s %q", measured.UnownedP0, public, wantTitle)
+	if len(measured.UnownedP0) != 1 || measured.UnownedP0[0].Key != public || measured.UnownedP0[0].Title != title {
+		t.Fatalf("completed unowned P0 title = %+v, want %s %q as typed", measured.UnownedP0, public, title)
 	}
 	median := measured.Measures.LeadTime.OpenedToMerge.MedianMinutes
-	if count == 0 && median != nil || count > 0 && (median == nil || *median != 120) {
+	if len(want) == 0 && median != nil || len(want) > 0 && (median == nil || *median != 120) {
 		t.Fatalf("selected lead-time median = %v, want 120 only for a nonempty selection", median)
 	}
 }

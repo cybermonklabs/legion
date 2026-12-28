@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Caller: callerRule{Kind: callerLegionDaemon, Record: "an attestation record"},
-		Sight: sightPath,
+		Sight:      sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerHoldsWorkflowNode},
 		Description: "Write the attestation of {task} by step {place} of {attester} in {generation}, under the " +
 			"attested task's own pull request {owner}/{repo} #{number}. Dispatch stores the repository in lowercase. " +
 			"read_head is the head of that pull request the step attested. Dispatch does not require a stored pull " +

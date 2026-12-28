@@ -20,7 +20,11 @@ import (
 )
 
 func claimHolder(actor model.Actor, liveTitle string) string {
-	if actor.Kind != "session" {
+	switch actor.Kind {
+	case "session":
+	case "system":
+		return "another session"
+	default:
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)
@@ -48,7 +52,12 @@ func (c *claimConflict) Error() string {
 	if c.forcible {
 		alternative = "or a human can force the claim"
 	}
-	if c.claim.Actor.Kind != "session" {
+	switch c.claim.Actor.Kind {
+	case "session":
+	case "system":
+		return fmt.Sprintf("%s claimed this issue at %s; it has to release the claim, %s",
+			claimHolder(c.claim.Actor, ""), at, alternative)
+	default:
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}
@@ -88,7 +97,7 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 			return
 		}
 		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
+			Claim: &named.claim,
 			Code:  code,
 			Error: named.Error(),
 		})

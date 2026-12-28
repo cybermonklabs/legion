@@ -31,7 +31,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 	}()
 	for {
 		accessEpoch := h.server.socketAccess.Epoch()
-		renewed := h.refreshSocketReaders(g, accessEpoch)
+		h.refreshSocketReaders(g)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -39,9 +39,6 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		h.judgeLocked(g, now)
 		next, ok := h.nextWakeLocked(g, now)
 		h.mu.Unlock()
-		if retry := now.Add(deliveryLiveRetry); !renewed && (!ok || retry.Before(next)) {
-			next, ok = retry, true
-		}
 		if timer != nil {
 			timer.Stop()
 			timer = nil
@@ -70,9 +67,17 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 			due, dueAt, cause = view, at, why
 		}
 	}
+	var reader *deliverySub
+	if due != nil {
+		reader = due.presentReader()
+	}
+	if reader != nil {
+		caller := reader.caller
+		due.spec.reader = &caller
+	}
 	h.mu.Unlock()
 	switch {
-	case due == nil:
+	case reader == nil:
 		return false
 	case cause == deliveryCauseExpiry:
 		h.expire(g, due)
@@ -83,7 +88,7 @@ func (h *deliveryHub) runDue(g *hubGeneration) bool {
 }
 
 func (view *deliveryView) dueAt() (time.Time, string, bool) {
-	if view.computing {
+	if view.computing || view.presentReader() == nil {
 		return time.Time{}, "", false
 	}
 	if view.dirty {
@@ -116,6 +121,11 @@ func (h *deliveryHub) nextWakeLocked(g *hubGeneration, now time.Time) (time.Time
 		if at, _, ok := view.dueAt(); ok {
 			consider(at)
 		}
+		for sub := range view.subs {
+			if !sub.rereadAt.IsZero() {
+				consider(sub.rereadAt)
+			}
+		}
 	}
 	if g.known && g.fresh.lastReconcileAt != nil {
 		if crossing := g.fresh.lastReconcileAt.Add(deliveryStaleAfter).Add(time.Nanosecond); crossing.After(now) {
@@ -134,6 +144,7 @@ type deliveryViewRead struct {
 	pipe              pipelinePopulation
 	from, at          time.Time
 	body              deliveryLiveEncoded
+	reader            string
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
@@ -161,6 +172,10 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			err, refused = checkErr, false
 		}
 	}
+	missed := false
+	if err == nil && classes.reads == viewReadsDelivery && spec.shared() {
+		missed, err = h.missedAccessChange(g.readContext(), view, spec)
+	}
 	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
 	now := h.clock.Now()
@@ -178,8 +193,10 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	switch {
 	case g.views[spec.key] != view:
 	case (err == nil || refused) && read.viewer != nil && !spec.answers(*spec.reader, *read.viewer):
-		view.takeReaderLocked(checks)
+		// The reader of this read may not stay on the view. The next one is made for a reader who does (runDue).
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
+	case missed:
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		checked := checkedSubs(checks)
@@ -188,12 +205,13 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				continue
 			}
 			sub.conn.Send(liveRefusal(sub.id, code, message))
-			sub.told, sub.needsSnapshot = true, true
+			sub.told, sub.toldUnread, sub.needsSnapshot = true, false, true
 			sent++
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live recompute failed; retrying", "view", spec.kind, "error", err)
+			sent = view.tellUnreadLocked()
 		}
 		if !view.dirty {
 			view.dirty, view.firstDirty, view.cause = true, now, cause
@@ -205,7 +223,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			read.seq, read.changedAt = 0, nil
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
-		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
+		view.body, view.bodyReader, view.seq, view.changedAt = &read.body, read.reader, read.seq, read.changedAt
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
@@ -254,7 +272,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
-	view.spec.reader = spec.reader
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
@@ -273,7 +290,7 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	now := h.clock.Now()
 	started = time.Now()
-	if ctx, err = h.readerContext(ctx, spec); err != nil {
+	if ctx, read.reader, err = h.readerContext(ctx, spec); err != nil {
 		return read, err
 	}
 	body, err := classes.read(h, ctx, spec, now, &read)
@@ -320,8 +337,8 @@ func (h *deliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 
 func deliveryViewContext(ctx context.Context) context.Context {
 	return store.WithOwnerRules(ctx, liveSocketRoute, []store.OwnerRule{
-		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsIssueInheritance,
-		store.OwnerReadsRepositoryReferences, delivery.OwnerReadsDeliverySettings,
+		store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerReadsRepositoryReferences,
+		store.OwnerReadsIssueInheritance, delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
 	})
 }
 
@@ -413,7 +430,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.clock.Now()
-	ctx, err := h.readerContext(g.readContext(), spec)
+	ctx, reader, err := h.readerContext(g.readContext(), spec)
 	if err == nil && spec.classes().reads == viewReadsDelivery {
 		ctx = deliveryViewContext(ctx)
 	}
@@ -463,6 +480,9 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 		slog.Warn("dispatch: delivery live expiry failed; retrying", "view", spec.kind, "error", err)
 		h.markDirtyLocked(g, view, now, deliveryMarkRetry)
 		view.notBefore = now.Add(deliveryLiveRetry)
+	case reader != view.bodyReader:
+		// The rows that the view keeps were read for another access.
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	default:
 		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
 		sending := time.Now()
@@ -551,11 +571,6 @@ func (h *deliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 }
 
 func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
-	if epochEnded(sub.readerEpoch) {
-		sub.withheld = true
-		signal(g.wakeWork)
-		return false
-	}
 	sent := h.answerBodyLocked(sub)
 	if sub.needsVerdict {
 		sub.needsVerdict = false
@@ -566,9 +581,32 @@ func (h *deliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	return sent
 }
 
+func (view *deliveryView) tellUnreadLocked() int {
+	sent := 0
+	for sub := range view.subs {
+		if sub.tellUnreadLocked() {
+			sent++
+		}
+	}
+	return sent
+}
+
+// tellUnreadLocked tells a page that waits for a snapshot, once, that its view could not be read. A read that fails is
+// tried again for ever, so without this a page whose read never works would wait with no sign of it, and one that was
+// refused before would go on showing a refusal that may no longer hold. The page stays subscribed, and the first read
+// that works sends it the snapshot.
+func (sub *deliverySub) tellUnreadLocked() bool {
+	if !sub.needsSnapshot || sub.toldUnread {
+		return false
+	}
+	sub.conn.Send(liveRefusal(sub.id, apicode.InternalError.V1Name(), unreadLiveViewMessage))
+	sub.told, sub.toldUnread = false, true
+	return true
+}
+
 func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
-	sub.told = false
+	sub.told, sub.toldUnread = false, false
 	if sub.needsSnapshot {
 		h.sendForViewer(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false

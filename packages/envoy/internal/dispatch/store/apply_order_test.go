@@ -927,7 +927,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"repo": "'seed-merge-mark'", "kind": "'tree'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
 		},
 	},
-
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 
@@ -953,7 +952,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
-	"merge_window_queues.entries": {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
+	"merge_bot_queue_reads.entries": {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
+	"merge_window_queues.entries":   {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -983,14 +983,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target": "'seed-target'", "undelivered_role": "null", "undelivered_event_ids": "null"},
 		},
 	},
-	"messages.undelivered_role": {
-		meets:   "ordinary messages carry no undelivered-summary source role",
-		literal: "null",
-	},
-	"messages.undelivered_event_ids": {
-		meets:   "ordinary messages carry no undelivered-summary event ids",
-		literal: "null",
-	},
 	"message_send_request_keys": {
 		meets: "the stamp requires a present message without a foreign key",
 		rows: []map[string]string{
@@ -1011,19 +1003,23 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"outbox_role_undelivered_notes": {
-		meets: "the stamp requires a present source document when the note names one",
+		meets: "the live stamp keeps a note on its source event's issue; outbox_role_undelivered_notes_check, notes not yet posted",
 		rows: []map[string]string{
-			{"artifact_id": "(select id from artifacts order by id limit 1)"},
-			{"artifact_id": "null"},
+			{
+				"event_id":    "(select id from events where issue_key is not null order by id limit 1)",
+				"issue_key":   "(select issue_key from events where issue_key is not null order by id limit 1)",
+				"artifact_id": "null",
+				"message_id":  "null",
+				"posted_at":   "null",
+			},
+			{
+				"event_id":    "(select id from events where issue_key is not null order by id desc limit 1)",
+				"issue_key":   "(select issue_key from events where issue_key is not null order by id desc limit 1)",
+				"artifact_id": "null",
+				"message_id":  "null",
+				"posted_at":   "null",
+			},
 		},
-	},
-	"outbox_role_undelivered_notes.event_id": {
-		meets:   "the live stamp requires an existing source event on the note's issue",
-		literal: "(select min(id) from events where issue_key is not null)",
-	},
-	"outbox_role_undelivered_notes.issue_key": {
-		meets:   "the live stamp requires the note's issue to match its source event",
-		literal: "(select issue_key from events where issue_key is not null order by id limit 1)",
 	},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",

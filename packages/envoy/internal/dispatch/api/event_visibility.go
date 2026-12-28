@@ -5,13 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -85,10 +89,12 @@ func eventFollowersOf(event model.Event) (eventFollowers, error) {
 	return followers, err
 }
 
-type stepPullRequestKey struct {
-	repo   string
-	number int
-}
+const eventPullRequestReadStatement = `
+	select p.repo, p.number
+	from public.pull_request_items_admission($1::text[], $2::integer[]) as p
+	where p.admitted
+	  and (exists (select from public.pull_request_heads h where lower(h.repo) = p.repo and h.number = p.number)
+	    or exists (select from public.delivery_pull_requests d where lower(d.repo) = p.repo and d.number = p.number))`
 
 type eventReader struct {
 	everyRow               bool
@@ -97,7 +103,7 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
-	pullRequests           map[stepPullRequestKey]bool
+	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
 	hides                  func(contracts.DispatchWorkflowActor) bool
 }
@@ -117,8 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
 	var sessions, posts []string
 	var agents []contracts.DispatchWorkflowActor
-	var stepPullRequests []stepPullRequestKey
-	seenStepPRs := map[stepPullRequestKey]bool{}
+	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
 		event := eventAt(index)
 		if projectOwnEvents[event.Type] && !viewer.Open {
@@ -138,19 +143,22 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
 		}
-		if pr, ok, err := stepRecordedPullRequest(event); err != nil {
+		pulls, err := eventPullRequests(event)
+		if err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
-		} else if ok && !seenStepPRs[pr] {
-			seenStepPRs[pr] = true
-			stepPullRequests = append(stepPullRequests, pr)
+		}
+		for _, pull := range pulls {
+			if pull.Repo != "" && pull.Number > 0 && pull.Number <= math.MaxInt32 {
+				pullRequests[pull] = true
+			}
 		}
 	}
 	reader.people = people.byScope
 	if reader.hides, err = hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
-	if len(stepPullRequests) > 0 {
-		if reader.pullRequests, err = s.visibleStepPullRequests(ctx, stepPullRequests); err != nil {
+	if len(pullRequests) > 0 {
+		if reader.pullRequests, err = s.visiblePullRequests(ctx, pullRequests); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -180,55 +188,72 @@ func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Eve
 	return append(agents, named.Named()...), err
 }
 
-func stepRecordedPullRequest(event model.Event) (stepPullRequestKey, bool, error) {
-	if event.Type != model.StepRecordedEventType {
-		return stepPullRequestKey{}, false, nil
+// eventPayloadFor returns the payload of event as receiver reads it, and whether that differs from the stored one. It
+// reads what the payload names as receiver, whoever ctx belongs to, and answers an error where it cannot decide. It
+// does not say whether receiver may read the event at all.
+func (s *server) eventPayloadFor(ctx context.Context, receiver model.Viewer, event model.Event) (json.RawMessage, bool, error) {
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return nil, false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
-	raw, ok := event.Payload.(json.RawMessage)
-	if !ok || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
-		return stepPullRequestKey{}, false, nil
+	ctx = store.WithViewer(ctx, storeViewerOf(receiver))
+	reader, err := s.newEventReader(ctx, receiver, 1, func(int) model.Event { return event })
+	if err != nil {
+		return nil, false, err
 	}
-	var fields struct {
-		Repo        *string `json:"repo"`
-		PullRequest *int    `json:"pull_request"`
+	if _, err := projectEventRelationships(&event, reader); err != nil {
+		return nil, false, err
 	}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return stepPullRequestKey{}, false, err
-	}
-	if fields.Repo == nil || *fields.Repo == "" || fields.PullRequest == nil || *fields.PullRequest <= 0 {
-		return stepPullRequestKey{}, false, nil
-	}
-	return stepPullRequestKey{repo: strings.ToLower(*fields.Repo), number: *fields.PullRequest}, true, nil
+	projected, _ := event.Payload.(json.RawMessage)
+	return projected, !bytes.Equal(projected, stored), nil
 }
 
-func (s *server) visibleStepPullRequests(ctx context.Context, wanted []stepPullRequestKey) (map[stepPullRequestKey]bool, error) {
-	repos := make([]string, len(wanted))
-	numbers := make([]int32, len(wanted))
-	for index, pr := range wanted {
-		repos[index] = pr.repo
-		numbers[index] = int32(pr.number)
+// eventPullRequests are the pull requests that the event's payload names by number, where its projection asks
+// eventReader.pullRequests whether the reader sees them.
+func eventPullRequests(event model.Event) ([]delivery.PullRequestKey, error) {
+	if event.Type != model.CheckStateChangedEventType && event.Type != model.StepRecordedEventType {
+		return nil, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select distinct lower(d.repo), d.number
-		from public.delivery_pull_requests d
-		join unnest($1::text[], $2::int[]) u(repo, number)
-			on d.number = u.number and lower(d.repo) = u.repo
-	`, repos, numbers)
+	raw, _ := event.Payload.(json.RawMessage)
+	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		return nil, nil
+	}
+	var named struct {
+		Repo         string `json:"repo"`
+		PullRequest  int    `json:"pull_request"`
+		PullRequests []int  `json:"pull_requests"`
+	}
+	if err := json.Unmarshal(raw, &named); err != nil {
+		return nil, err
+	}
+	numbers := named.PullRequests
+	if event.Type == model.StepRecordedEventType {
+		numbers = []int{named.PullRequest}
+	}
+	repo := strings.ToLower(named.Repo)
+	pulls := make([]delivery.PullRequestKey, len(numbers))
+	for index, number := range numbers {
+		pulls[index] = delivery.PullRequestKey{Repo: repo, Number: number}
+	}
+	return pulls, nil
+}
+
+func (s *server) visiblePullRequests(ctx context.Context, named map[delivery.PullRequestKey]bool) (map[delivery.PullRequestKey]bool, error) {
+	repos, numbers := make([]string, 0, len(named)), make([]int, 0, len(named))
+	for pull := range named {
+		repos, numbers = append(repos, pull.Repo), append(numbers, pull.Number)
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, eventPullRequestReadStatement, repos, numbers)
 	if err != nil {
-		return nil, fmt.Errorf("read visible step pull requests: %w", err)
+		return nil, fmt.Errorf("read the pull requests events name: %w", err)
 	}
-	defer rows.Close()
-	visible := make(map[stepPullRequestKey]bool, len(wanted))
-	for rows.Next() {
-		var repo string
-		var number int
-		if err := rows.Scan(&repo, &number); err != nil {
-			return nil, fmt.Errorf("scan visible step pull request: %w", err)
-		}
-		visible[stepPullRequestKey{repo: repo, number: number}] = true
+	admitted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests events name: %w", err)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read visible step pull requests: %w", err)
+	visible := make(map[delivery.PullRequestKey]bool, len(admitted))
+	for _, pull := range admitted {
+		visible[pull] = true
 	}
 	return visible, nil
 }
@@ -285,6 +310,14 @@ func eventSessions(event model.Event) ([]string, error) {
 			if session != "" {
 				sessions = append(sessions, session)
 			}
+		}
+		raw, _ := event.Payload.(json.RawMessage)
+		files, err := changedFilesOfAgents(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			sessions = append(sessions, file.id)
 		}
 		return sessions, nil
 	}
@@ -346,7 +379,8 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	controller := event.Type == projectControllerChanged
-	if !projection.NeedsPayload() && !controller && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
+	checkState := event.Type == model.CheckStateChangedEventType
+	if !projection.NeedsPayload() && !controller && !checkState && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return nil, nil
 	}
@@ -362,6 +396,13 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent] {
 		delete(fields, "reply_body")
 		changed = true
+	}
+	if !reader.viewer.Open && contracts.IsDispatchIssueEvent(event.Type) {
+		for field, none := range unreadPriorities {
+			if raw, present := fields[field]; present && string(raw) != none {
+				fields[field], changed = json.RawMessage(none), true
+			}
+		}
 	}
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		var issue string
@@ -395,7 +436,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 							return nil, err
 						}
 					}
-					if repo == "" || !reader.pullRequests[stepPullRequestKey{repo: strings.ToLower(repo), number: *number}] {
+					if repo == "" || !reader.pullRequests[delivery.PullRequestKey{Repo: strings.ToLower(repo), Number: *number}] {
 						fields["pull_request"] = json.RawMessage("null")
 						changed = true
 					}
@@ -419,6 +460,22 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
+	if checkState {
+		pulls, err := eventPullRequests(*event)
+		if err != nil {
+			return nil, err
+		}
+		visible := make([]int, 0, len(pulls))
+		for _, pull := range pulls {
+			if reader.pullRequests[pull] {
+				visible = append(visible, pull.Number)
+			}
+		}
+		if len(visible) != len(pulls) {
+			fields["pull_requests"], _ = json.Marshal(visible)
+			changed = true
+		}
+	}
 	if event.Type == roleHoldersChangedEvent {
 		for _, field := range [...]string{"holders", "previous_holders"} {
 			raw, present := fields[field]
@@ -435,6 +492,11 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
+	blanked, err := reader.hideChangedFiles(event, fields)
+	if err != nil {
+		return nil, err
+	}
+	changed = changed || blanked
 	projected, err := projection.Judged(payload, fields, reader.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err

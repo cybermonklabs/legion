@@ -33,26 +33,13 @@ var dispatchReaderNeverRead = []string{
 	"workflow_run_launches.binding_id",
 }
 
-// dispatchReaderNotGrantedYet names columns that hold no credential and that no migration grants to the read role yet.
-// The migration that grants one takes its name off this list.
-var dispatchReaderNotGrantedYet = []string{
-	"search_word_counts.items",
-	"search_word_counts.project_key",
-	"search_word_counts.word",
-	"search_word_projects.cursor_id",
-	"search_word_projects.cursor_kind",
-	"search_word_projects.items",
-	"search_word_projects.listed",
-	"search_word_projects.project_key",
-	"search_word_projects.relisted_word",
-	"search_word_projects.relists",
-}
-
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
 const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
 
 var readerRunReportColumns = []string{
+	"duty_lease_generations.generation",
+	"duty_lease_generations.name",
 	readerColumnBeforeTheCutover,
 	"search_builtin_ranking.since",
 	"search_builtin_ranking.singleton",
@@ -128,7 +115,7 @@ func readColumnCensus(t *testing.T, q readerQuerier) map[string]bool {
 func unreadColumns(columns map[string]bool) []string {
 	var unread []string
 	for name, readable := range columns {
-		if !readable && !slices.Contains(dispatchReaderNeverRead, name) && !slices.Contains(dispatchReaderNotGrantedYet, name) {
+		if !readable && !slices.Contains(dispatchReaderNeverRead, name) {
 			unread = append(unread, name)
 		}
 	}
@@ -243,10 +230,6 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			tx := readerTx(t, st)
 			wantUnread := append(slices.Clone(readerRunReportColumns),
 				"artifact_version_forms.task_run_starts",
-				"ask_block_refs.owner",
-				"ask_block_refs.parties",
-				"comment_block_refs.owner",
-				"comment_block_refs.parties",
 				"issue_folds.key",
 				"issue_folds.key_folded",
 				"issue_folds.project_key",
@@ -281,9 +264,11 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		{name: "deployed cutover late", open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			if err := migrateSubset(t, t.Context(), st, migrationFiles, func(version int) bool {
+				// The cutover ends every earlier grant, so only what a deployed database can hold before it runs stands here.
 				switch version {
 				case 20261224090108, 20261224115352, 20261224142603, 20261224144057, 20261224163837, 20261224210442,
-					20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946:
+					20261225072844, 20261225110123, 20261225111033, 20261225113000, 20261225134546, 20261225135946,
+					20261226082000:
 					return true
 				default:
 					return false
@@ -319,11 +304,6 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			if got := readableCredentials(columns); len(got) > 0 {
 				t.Errorf("reader can read credentials %v", got)
-			}
-			for _, name := range dispatchReaderNotGrantedYet {
-				if readable, exists := columns[name]; readable || !exists {
-					t.Errorf("dispatchReaderNotGrantedYet names %s, which is readable=%t in a schema that has it=%t: take it off the list", name, readable, exists)
-				}
 			}
 			role := readerProbeRole(t, tx)
 			const query = "select task_run_starts from public.artifact_version_forms limit 1"

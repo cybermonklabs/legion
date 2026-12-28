@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const graphViewTestSource = ` SELECT refs.from_kind,
@@ -52,9 +54,9 @@ func graphViewTestWrapper(body string) string {
 		return `(CURRENT_USER <> 'dispatch_app'::name OR
 			CASE ` + end + `_kind WHEN 'issue'::text THEN EXISTS (
 				SELECT 1 FROM issues source_row WHERE source_row.key = g.` + end + `_id)
-			ELSE true END) AND COALESCE((SELECT true FROM graph_nodes endpoint
+			ELSE true END) AND (CURRENT_USER <> 'dispatch_app'::name OR COALESCE((SELECT true FROM graph_nodes endpoint
 			WHERE endpoint.kind = g.` + end + `_kind AND endpoint.id = g.` + end + `_id),
-			CURRENT_USER <> 'dispatch_app'::name OR NOT dispatch_graph_node_recorded(` + end + `_kind, ` + end + `_id))`
+			NOT dispatch_viewer_graph_node_recorded(` + end + `_kind, ` + end + `_id)))`
 	}
 	return ` SELECT from_kind,
     from_id,
@@ -68,6 +70,11 @@ func graphViewTestWrapper(body string) string {
   WHERE ` + guard("from") + ` AND ` + guard("to") + `;`
 }
 
+func graphViewTestEveryProjectWrapper(body, reader string) string {
+	return strings.ReplaceAll(graphViewTestWrapper(body), "'dispatch_app'::name OR\n\t\t\tCASE ",
+		"'dispatch_app'::name OR ( SELECT "+reader+"() AS "+reader+") OR\n\t\t\tCASE ")
+}
+
 func graphViewTestKeyedWrapper(body string) string {
 	definition := graphViewTestWrapper(body)
 	for _, end := range []string{"from", "to"} {
@@ -77,6 +84,12 @@ func graphViewTestKeyedWrapper(body string) string {
 			JOIN graph_nodes endpoint ON endpoint.kind = endpoint_key.kind AND endpoint.id = endpoint_key.id`, 1)
 	}
 	return definition
+}
+
+func graphViewTestPersonWrapper(body, end string, relations ...string) string {
+	guard := "'dispatch_app'::name OR COALESCE((SELECT true FROM graph_nodes endpoint\n\t\t\tWHERE endpoint.kind = g." + end + "_kind"
+	link := end + "_kind = 'person'::text AND (kind = ANY (ARRAY['" + strings.Join(relations, "'::text, '") + "'::text]))"
+	return strings.Replace(graphViewTestWrapper(body), guard, strings.Replace(guard, "OR ", "OR ("+link+") OR ", 1), 1)
 }
 
 func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
@@ -93,8 +106,10 @@ func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 	for name, definition := range map[string]string{
 		"bare":             graphViewTestSource + ";\n",
 		"wrapped":          graphViewTestWrapper(wrappedBody),
+		"every-project":    graphViewTestEveryProjectWrapper(wrappedBody, "dispatch_viewer_reads_every_project"),
 		"server-rewritten": graphViewTestWrapper(strings.NewReplacer("'issue'::text", "'issue'::text AS text", "'child_of'::text", "'child_of'::text AS text").Replace(wrappedBody)),
 		"keyed":            graphViewTestKeyedWrapper(wrappedBody),
+		"person links":     graphViewTestPersonWrapper(wrappedBody, "to", store.PersonLinkKinds...),
 		"keyed-addresses": strings.NewReplacer(
 			"g.from_kind AS kind", "CASE g.from_kind WHEN 'lens_block'::text THEN 'block'::text ELSE g.from_kind END AS kind",
 			"g.to_kind AS kind", "CASE g.to_kind WHEN 'lens_block'::text THEN 'block'::text ELSE g.to_kind END AS kind",
@@ -128,7 +143,8 @@ func TestGraphViewArmsKeepEveryWrappedSource(t *testing.T) {
 
 func TestGraphViewArmsRejectUnknownShapes(t *testing.T) {
 	t.Parallel()
-	wrapped := graphViewTestWrapper(strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1))
+	wrappedBody := strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1)
+	wrapped := graphViewTestWrapper(wrappedBody)
 	wrapperWhere := strings.LastIndex(wrapped, "\n  WHERE ")
 	for name, definition := range map[string]string{
 		"missing arm column":     strings.Replace(wrapped, "    refs.source_seq,\n", "", 1),
@@ -145,7 +161,13 @@ func TestGraphViewArmsRejectUnknownShapes(t *testing.T) {
 		"extra wrapper source":   strings.Replace(wrapped, ") g\n", ") g, refs extra\n", 1),
 		"missing guards":         wrapped[:wrapperWhere] + ";",
 		"unknown guards":         wrapped[:wrapperWhere] + " WHERE true;",
+		"unknown reader":         graphViewTestEveryProjectWrapper(strings.Replace(graphViewTestSource, "AS dependency_kind", `AS "?column?"`, 1), "dispatch_viewer_open"),
+		"a person link less":     graphViewTestPersonWrapper(wrappedBody, "to", store.PersonLinkKinds[1:]...),
+		"a person link more":     graphViewTestPersonWrapper(wrappedBody, "to", append(slices.Clone(store.PersonLinkKinds), "praised_by")...),
+		"person links of a from": graphViewTestPersonWrapper(wrappedBody, "from", store.PersonLinkKinds...),
 		"wrong guarded endpoint": strings.Replace(wrapped, "endpoint.id = g.to_id", "endpoint.id = g.from_id", 1),
+		"lookup before the role": strings.Replace(wrapped, "CURRENT_USER <> 'dispatch_app'::name OR COALESCE(", "COALESCE(", 1),
+		"no presence probe":      strings.Replace(wrapped, "NOT dispatch_viewer_graph_node_recorded(to_kind, to_id)", "true", 1),
 		"extra wrapper clause":   strings.TrimSuffix(wrapped, ";") + " LIMIT 1;",
 		"extra statement":        wrapped + " SELECT 1;",
 		"unclosed wrapper":       strings.Replace(wrapped, ") g\n", " g\n", 1),

@@ -12,30 +12,28 @@ import (
 
 func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []struct {
-		name   string
-		path   string
-		render func() (string, error)
-	}{
-		{
-			name:   "delivery-operational",
-			path:   "migrations/20261226065701_delivery_operational_row_security.up.sql",
-			render: func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
-		},
-		{
-			name:   "repository-mapping",
-			path:   "migrations/20261226065702_retained_repository_mapping_row_security.up.sql",
-			render: func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
-		},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			rendered, err := stage.render()
-			if err != nil {
-				t.Fatal(err)
-			}
-			matchContentMigration(t, stage.path, rendered)
+	migrations, err := RowSecuritySettledDeliveryMigrations(deliveryMigrationRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range append(migrations, RowSecurityMigration{Name: repositoryMappingRowSecurity, Up: mapping}) {
+		t.Run(migration.Name, func(t *testing.T) {
+			matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 		})
 	}
+}
+
+func settledDeliverySQL() (string, error) {
+	migrations, err := RowSecuritySettledDeliveryMigrations(deliveryMigrationRegistry)
+	var sql strings.Builder
+	for _, migration := range migrations {
+		sql.WriteString(migration.Up)
+	}
+	return sql.String(), err
 }
 
 func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
@@ -51,7 +49,7 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 		{"content", RowSecurityContentSQL},
 		{"graph", RowSecurityGraphSQL},
 		{"live", RowSecurityLiveSQL},
-		{"delivery", func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) }},
+		{"delivery", settledDeliverySQL},
 		{"repository-mapping", func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) }},
 	}
 	render := func() []string {
@@ -76,8 +74,7 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 	}
 }
 
-// laterActivatedRelations get their keys and policies from migrations of their own after the delivery stage, so the
-// delivery registry holds them as activated and the stage's SQL names none of them.
+// laterActivatedRelations get their keys and policies from migrations of their own after the delivery stage.
 var laterActivatedRelations = []string{
 	"issue_folds", "issue_last_event", "issues_never_appended", "search_builtin_ranking", "search_word_counts",
 	"search_word_projects", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports",
@@ -85,7 +82,7 @@ var laterActivatedRelations = []string{
 
 func TestDeliveryRowSecurityRendererActivatesOnlySettledRelations(t *testing.T) {
 	t.Parallel()
-	rendered, err := RowSecuritySettledDeliverySQL(deliveryMigrationRegistry)
+	rendered, err := settledDeliverySQL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,12 +94,7 @@ func TestDeliveryRowSecurityRendererActivatesOnlySettledRelations(t *testing.T) 
 	classes := cloneRowSecurityClasses(deliveryMigrationRegistry)
 	activateDeliveryRowSecurity(classes)
 	for name, table := range classes {
-		if table.Surface == "relationships" {
-			settled := slices.Contains(graphRowSecurityRelations, name) || slices.Contains(deliveryRowSecurityRelations, name) ||
-				slices.Contains(laterActivatedRelations, name)
-			if table.Activated != settled {
-				t.Errorf("%s is activated=%t in the fixed delivery registry, want %t", name, table.Activated, settled)
-			}
+		if slices.Contains(deliveryRowSecurityRelations, name) {
 			continue
 		}
 		if before := deliveryMigrationRegistry[name]; table.Activated != before.Activated || table.Unkeyed != before.Unkeyed {
@@ -154,45 +146,14 @@ func TestDeliveryRowSecurityServerTablesRefuseRequestReadsAndWrites(t *testing.T
 	relationshipSeed(t, database, names)
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			relation := pgx.Identifier{"public", name}.Sanitize()
-			var row []byte
-			var first string
-			var held bool
-			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(t),
-				(select attname::text from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped order by attnum limit 1),
-				has_table_privilege('dispatch_app', $1, 'SELECT, INSERT, UPDATE, DELETE')
-				from `+relation+` t limit 1`, "public."+name).Scan(&row, &first, &held); err != nil {
-				t.Fatal(err)
-			}
-			if held {
-				t.Error("the request role holds a right on a table that is closed to it")
-			}
 			for _, viewer := range []relationshipPolicyCase{
 				{name: "full", person: "reader", open: true},
 				{name: "limited", person: "party"},
 				{name: "unset", unset: true},
 			} {
 				t.Run(viewer.name, func(t *testing.T) {
-					tx := relationshipProbeTransaction(t, database)
-					relationshipGrantRequestRights(t, tx, name)
-					relationshipSetViewer(t, tx, viewer)
-					var count int
-					if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-						t.Fatalf("request read %d rows, want none: %v", count, err)
-					}
-					column := pgx.Identifier{first}.Sanitize()
-					for _, statement := range []string{
-						`update ` + relation + ` set ` + column + ` = ` + column,
-						`delete from ` + relation,
-					} {
-						tag, err := tx.Exec(t.Context(), statement)
-						if err != nil || tag.RowsAffected() != 0 {
-							t.Fatalf("request write affected %d rows, want none: %v", tag.RowsAffected(), err)
-						}
-					}
-					_, err := tx.Exec(t.Context(), `insert into `+relation+` overriding system value select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
-					if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-						t.Fatalf("request insert answered %v, want SQLSTATE 42501", err)
+					for _, fault := range serverTableFaults(t, relationshipProbeTransaction(t, database), name, viewer) {
+						t.Error(fault)
 					}
 				})
 			}
@@ -320,7 +281,6 @@ func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testin
 				}
 				t.Run(name, func(t *testing.T) {
 					tx := relationshipProbeTransaction(t, database)
-					relationshipGrantRequestRights(t, tx, test.destination)
 					if control {
 						graphRelationshipExec(t, tx, `alter function public.`+test.function+`() security invoker`)
 					}
@@ -337,11 +297,13 @@ func TestDeliveryMaintenanceTriggersKeepRequestWritesAndPrivateStorage(t *testin
 					} else if err != nil {
 						t.Fatalf("permitted source write failed: %v", err)
 					}
+					requireClosedToRequest(t, tx, test.destination)
+					graphRelationshipExec(t, tx, `reset role; grant select on public.`+test.destination+` to dispatch_app; set local role dispatch_app`)
 					var role string
 					var rows int
 					if err := tx.QueryRow(t.Context(), `select current_user::text, (select count(*) from public.`+
 						test.destination+`)`).Scan(&role, &rows); err != nil || role != RequestRole || rows != 0 {
-						t.Fatalf("request after maintenance: role=%q rows=%d error=%v", role, rows, err)
+						t.Fatalf("request after maintenance, given the right: role=%q rows=%d error=%v", role, rows, err)
 					}
 					graphRelationshipExec(t, tx, `reset role`)
 					if err := tx.QueryRow(t.Context(), `select count(*) from public.`+test.destination).Scan(&rows); err != nil || rows != before+1 {

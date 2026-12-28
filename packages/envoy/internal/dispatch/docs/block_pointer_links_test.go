@@ -137,9 +137,8 @@ func requireLinksTo(t *testing.T, database *store.Store, stage, nodeID string, w
 					return err
 				}
 				var readErr error
-				edges, readErr = refs.Edges(context.Background(), tx, model.Actor{Kind: "user", ID: "bob",
-					Viewer: &model.Viewer{Person: "bob", Restricted: true, AnyPrivate: true, Sees: []string{"CORE"}}},
-					refs.Query{Direction: "in", Kind: "block", ID: nodeID})
+				bob := model.Actor{Kind: "user", ID: "bob", Viewer: &model.Viewer{Person: "bob", Restricted: true, AnyPrivate: true, Sees: []string{"CORE"}}}
+				edges, readErr = refs.Edges(context.Background(), tx, bob, refs.Query{Direction: "in", Kind: "block", ID: nodeID})
 				return readErr
 			})
 		}

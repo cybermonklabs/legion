@@ -58,15 +58,10 @@ var priorityStoredOriginTerms = `backlog_origins as (
 			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
 	)`
 
-// A reader who may not see every issue counts as parked the work that no issue they see above it carries, which the
-// stored flag, made from the whole tree, does not say.
-var priorityReaderStoredOriginTerms = `members_seed as (
-		select m.issue_key as key, m.priority_id as priority
-		from priority_members m
-		where m.priority_id = any($1::text[]) and m.own
-	), backlog_keys as (
+func priorityBacklogTerms(stated string) string {
+	return `backlog_keys as (
 		select distinct s.key
-		from members_seed s join members i on i.key = s.key and i.priority = s.priority
+		from ` + stated + `
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
 	), backlog_stated as materialized (
@@ -91,6 +86,15 @@ var priorityReaderStoredOriginTerms = `members_seed as (
 		left join backlog_carried c on c.key = r.key and c.priority = r.priority
 		where c.key is null
 	)`
+}
+
+// A reader who may not see every issue counts as parked the work that no issue they see above it carries, which the
+// stored flag, made from the whole tree, does not say.
+var priorityReaderStoredOriginTerms = `members_seed as (
+		select m.issue_key as key, m.priority_id as priority
+		from priority_members m
+		where m.priority_id = any($1::text[]) and m.own
+	), ` + priorityBacklogTerms(`members_seed s join members i on i.key = s.key and i.priority = s.priority`)
 
 var priorityReadQuery, priorityReadReaderQuery = priorityReadQueryOf(priorityStoredOriginTerms, issueAdvancesTerms),
 	priorityReadQueryOf(priorityReaderStoredOriginTerms,

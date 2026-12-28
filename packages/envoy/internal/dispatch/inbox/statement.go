@@ -408,6 +408,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		st.args = b.args
 		return st, nil
 	}
+
 	head += `,
 	       array(select jsonb_array_elements_text(` + viewer + `::jsonb->'sees')),
 	       ` + access.ViewerFlag(viewer, "open") + `,
@@ -563,9 +564,6 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 		replySides = bindFragment(inboxsql.CommentSideTables, pageReplies)
 	}
 	columns := []string{
-		// The asks as listInbox reads them, each with the priority its issue resolves to, climbed
-		// once for the page from the issues of its asks (refs.IssuePriorityTerms), its identity
-		// event and its priority rank.
 		`array(select row(listed.*) from (
 			with recursive subjects as (
 				select distinct i.key from asks a join issues i on i.key = a.issue_key

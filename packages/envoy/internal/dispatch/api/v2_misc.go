@@ -170,7 +170,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
-	if answerNotModified(w, r, sightedTag(r.Context(), referenceTargetsV2ETag(answer))) {
+	if s.bodyNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -427,5 +427,5 @@ func (s *server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(passes, query.pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(ciPassesFor(r.Context(), passes), query.pageQuery))
 }

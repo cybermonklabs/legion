@@ -349,7 +349,8 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{pr.Repo}, []int{pr.Number}); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `
+	var forgotten bool
+	err := tx.QueryRow(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -388,12 +389,27 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 			unfetchable_reason = null,
 			updated_at = now()
 		where delivery_pull_requests.partial or not excluded.partial
+		returning attribution_title_only_keys is null and not attribution_inputs_stale
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
-	)
-	return err
+	).Scan(&forgotten)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Beside a new title, delivery_forget_title_only_keys takes title-only keys equal to the stored ones for keys that the
+	// write did not give. It does not run on a statement that sets no title.
+	if forgotten && pr.Attribution != nil {
+		if _, err := tx.Exec(ctx, `update delivery_pull_requests set attribution_title_only_keys = $3 where repo = $1 and number = $2`,
+			pr.Repo, pr.Number, inputs[6]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func nonNil(list []string) []string {
@@ -483,12 +499,14 @@ func ListPullRequestsWaitingAt(ctx context.Context, q store.Queryer, deployRepo 
 	return waiting, rows.Err()
 }
 
+var pullRequestsWaitingAt = `from delivery_pull_requests pr
+		` + pullRequestShipJoin("pr") + `
+		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)`
+
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
-		from delivery_pull_requests pr
-		` + pullRequestShipJoin("pr") + `
-		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
-			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number") + `)
+		` + pullRequestsWaitingAt + `
+			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number", "select pr.repo, pr.number "+pullRequestsWaitingAt) + `)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
@@ -528,8 +546,9 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 
 func CountUnfetchablePullRequests(ctx context.Context, q store.Queryer) (int, error) {
 	var count int
-	err := q.QueryRow(ctx, `select count(*) from delivery_pull_requests where unfetchable_at is not null
-		and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)`).Scan(&count)
+	const unfetchable = `from delivery_pull_requests where unfetchable_at is not null`
+	err := q.QueryRow(ctx, `select count(*) `+unfetchable+`
+		and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number", "select repo, number "+unfetchable)+`)`).Scan(&count)
 	return count, err
 }
 
@@ -574,7 +593,7 @@ func listPullRequests(ctx context.Context, pool *store.Pool, query string, args 
 
 const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt`
 
-const runCreatedAt = `coalesce(r.created_at, r.started_at)`
+var runCreatedAt = store.FallbackKey("r.created_at", "r.started_at")
 
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
 	return scanRun(row)
@@ -987,10 +1006,12 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
+// applyRunsCreated takes the end from a select of its own, since a policy keeps a comparison with COALESCE out of the index,
+// whatever it is over.
 func applyRunsCreated(start, end string) string {
-	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
+	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= (select coalesce((
 			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
-		), 'infinity')`
+		), 'infinity'))`
 }
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
@@ -1140,15 +1161,17 @@ func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, ki
 
 const maxPullRequestsPerWindow = 50_000
 
-func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
+var pullRequestsInWindowQuery = `
+		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
+		from delivery_pull_requests ` + pullRequestShipJoin("delivery_pull_requests") + `
 		where merged_at >= $1 and merged_at < $2
-			and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number")+`)
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+	"select repo, number from delivery_pull_requests where merged_at >= $1 and merged_at < $2") + `)
 		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
+		limit $3`
+
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
+	rows, err := q.Query(ctx, pullRequestsInWindowQuery, from, to, maxPullRequestsPerWindow)
 	return scanPullRequests(rows, err)
 }
 

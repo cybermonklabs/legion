@@ -12,12 +12,10 @@
 // The package imports the store and no part of the API: its decorator wraps the store's pool
 // (store.Conn), and the store imports no part of it.
 //
-// # Protection at a cut
-//
-// A past-time read gives content as it stood at the cut and keeps the access protection of the
-// present. Shadows preserve the physical row's protection and writer provenance, including NULLs.
-// Verified undelivered source identities are read from the present message row because repairs
-// attach them without a dated content event; an unresolved identity is not a known-empty source.
+// A shadow keeps the protection of the row it stands for as that row has it now, and who wrote it, NULLs included: a
+// past-time answer shows a reader no more than the present one. The sources of an undelivered message that were verified
+// later are read from the present message row, because a repair attaches them without a dated event; a source that is not
+// resolved is not the same as no source.
 //
 // # Omission failures
 //

@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const wholeReadRepo = "acme/widgets"
@@ -153,6 +155,45 @@ func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != head {
 		t.Fatalf("the clear reached the row under %s, which names %q, want %.7s", loser, asked, head)
+	}
+}
+
+func TestAWholeReadIsAskedOfAHeadThatItsAskerMayNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, requests, ctx := database.Pool, storetest.Request(t, database).Pool, t.Context()
+	issue := seedHeadIssue(t, ctx, pool, 7389)
+	limited := store.WithViewer(ctx, store.Viewer{Person: "limited@example.com", Sees: []string{"GDGT"}})
+	declared := []store.OwnerRule{store.OwnerStoresPullRequestHeads}
+	head := sha("f")
+	for index, row := range []struct {
+		name    string
+		rules   []store.OwnerRule
+		ask     func(context.Context, *store.Pool, []CIWholeRead) error
+		refusal error
+		asked   string
+	}{
+		{"a route that declares the rule", declared, RequestCIWholeReads, nil, head},
+		{"a route that does not declare the rule", nil, RequestCIWholeReads, store.ErrOwnerRuleNotDeclared, ""},
+		{"control, the statement as the asker", declared, func(ctx context.Context, requests *store.Pool, reads []CIWholeRead) error {
+			repos, numbers, shas := wholeReadColumns(reads)
+			_, err := requests.Exec(ctx, requestWholeReads, repos, numbers, shas)
+			return err
+		}, nil, ""},
+	} {
+		number := 9 + index
+		storeAttributedHead(t, ctx, pool, wholeReadRepo, number, head, issue, time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
+		asker := store.WithOwnerRules(limited, row.name, row.rules)
+		var seen int
+		if err := requests.QueryRow(asker, `select count(*) from pull_request_heads where number = $1`, number).Scan(&seen); err != nil || seen != 0 {
+			t.Fatalf("%s: the asker reads %d rows of #%d, %v; want none", row.name, seen, number, err)
+		}
+		if err := row.ask(asker, requests, []CIWholeRead{{wholeReadRepo, number, head}}); !errors.Is(err, row.refusal) {
+			t.Errorf("%s: %v, want %v", row.name, err, row.refusal)
+		}
+		if asked, _ := wholeReadRow(t, ctx, pool, wholeReadRepo, number); asked != row.asked {
+			t.Errorf("%s: #%d asks a whole read of %q, want %q", row.name, number, asked, row.asked)
+		}
 	}
 }
 
