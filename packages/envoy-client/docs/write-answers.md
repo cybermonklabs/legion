@@ -145,7 +145,7 @@ After a possible landing it is the unsettled error's `last` and `cause`.
 `writeOutcomeUnknown(error)` says whether a write's error leaves its outcome unknown.
 It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHaveReachedDispatch`, and for Dispatch's own 5xx except `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`.
 A transport failure after an attempt that may have reached Dispatch is wrapped in `DispatchWriteUnsettledError` as well.
-A connection that never opened reached nothing: the host refused it, its name did not resolve, or no route reached the host.
+A connection that never opened reached nothing: the host refused it, its name did not resolve, no route reached the host, or the box had no address to connect from (`EADDRNOTAVAIL`).
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
 So did a TLS handshake that refused the server's certificate, such as `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, since a request goes out only after its handshake.
 `EPROTO` is not one of them: Bun 1.4 also reports it for a TLS session that failed after its request went out.

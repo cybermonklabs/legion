@@ -71,6 +71,7 @@ describe("reachedNothing", () => {
     ["Bun 1.4, refused", bun14("ECONNREFUSED")],
     ["Bun 1.3, refused", bun13("ConnectionRefused")],
     ["Bun 1.3, a name that did not resolve, looked up again", bun13("FailedToOpenSocket")],
+    ["Bun 1.4, no local address to connect from", bun14("EADDRNOTAVAIL")],
     ["Bun 1.4, a self-signed certificate", bun14("DEPTH_ZERO_SELF_SIGNED_CERT")],
     ["Bun 1.4, an unknown authority", bun14("UNABLE_TO_GET_ISSUER_CERT_LOCALLY")],
     ["Bun 1.4, a certificate for another name", bun14("ERR_TLS_CERT_ALTNAME_INVALID")],
