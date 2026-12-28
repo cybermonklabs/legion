@@ -753,6 +753,17 @@ func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, wri
 	if seeded.removed || seeded.head == 0 || seeded.head != seeded.storedHead {
 		t.Fatalf("candidate-created document %s has raw room state %+v, want a present row recording its stored history", artifactID, seeded)
 	}
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for line := range strings.SplitSeq(reader.process.Output.String(), "\n") {
+			if strings.Contains(line, artifactID) {
+				t.Logf("READER-LOG %s", line)
+			}
+		}
+		t.Logf("READER-STATE %+v document %s", readState(), artifactID)
+	})
 	socket := openDocumentSocket(t, reader.process, artifactID, reader.page)
 	socket.askRoomForState(t)
 	socket.awaitRoomAnswer(t)
