@@ -130,7 +130,8 @@ class ExceptionRow:
 
 
 NATIVE_REFILL = "//packages/envoy/scripts:e2e_refill_native"
-NATIVE_REFILL_ROW = ExceptionRow(Budget("small", "eternal", 3600), None)
+NATIVE_REFILL_BUDGET = Budget("small", "eternal", 3600)
+NATIVE_REFILL_APPROVAL = "dispatch://INFRA-8473/ask/babeb8d4-4316-46c1-84b7-4004cdd5516a#b-b6"
 NATIVE_REFILL_ARGS = (
     "3600",
     "$(rootpath //bazel/sh:harness.sh)",
@@ -350,22 +351,16 @@ def compare(head, budgets, before, caps, problems, earlier):
     moved = {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
+        if label == NATIVE_REFILL or (row and native_refill_row_problem(label, row.moved_from)):
+            continue
         old = before.get(label)
         source = label
         if old is None:
             source = row.moved_from
             if source is None:
-                if (
-                    label == NATIVE_REFILL and label not in earlier
-                    and row == NATIVE_REFILL_ROW and budgets.get(label) == row.budget
-                ):
-                    continue
                 problems.append(
                     f"{label}: exception added after the change base; make the test small/short/60 s"
                 )
-                continue
-            if source == NATIVE_REFILL:
-                problems.append(f"{label}: from {source}: native refill budget cannot be transferred")
                 continue
             if source in head:
                 problems.append(
@@ -552,7 +547,7 @@ def native_refill_false(attr):
 
 def native_refill_literals_match(rule):
     """Verify the exact declaration against the inventory and a query that preserves selectors."""
-    budget = NATIVE_REFILL_ROW.budget
+    budget = NATIVE_REFILL_BUDGET
     execution_flags = ("local", "flaky")
     platforms = tuple(platform.lstrip("@") for platform in values(rule.attrs.get("target_compatible_with")))
     if not (
@@ -584,7 +579,6 @@ def native_refill_literals_match(rule):
         and native_refill_literal_attributes(native, names)
         and native_refill_literal_attributes(rule, names)
         and native.attrs.get("data", {}).get("type") == "LABEL_LIST"
-        # Only the named query projects these flags. It must report their false values.
         and all(native_refill_false(native.attrs.get(name, {})) for name in execution_flags)
         and all(name not in rule.attrs or native_refill_false(rule.attrs[name]) for name in execution_flags)
         and all(values(native.attrs.get(name)) == values(rule.attrs.get(name)) for name in attributes)
@@ -605,9 +599,42 @@ def native_refill_problem(rule):
     )
 
 
+def check_native_refill(graph, problems):
+    rule = graph.rules.get(NATIVE_REFILL)
+    if rule is None:
+        return
+    if problem := native_refill_problem(rule):
+        problems.append(problem)
+    else:
+        print(f"{NATIVE_REFILL}: {NATIVE_REFILL_BUDGET.deadline} s native refill budget approved by {NATIVE_REFILL_APPROVAL}")
+
+
+def native_refill_row_problem(label, source):
+    """Refuse ledger rows and transfers that name the native test's report path."""
+    native_path = NATIVE_REFILL.removeprefix("//").replace(":", "/")
+
+    def names_native(label):
+        return label.startswith("//") and label[2:].replace(":", "/").lstrip("/") == native_path
+
+    reserved = names_native(label)
+    if source is not None and (reserved or names_native(source)):
+        return "native refill budget cannot be transferred"
+    if reserved:
+        return "native refill budget has no exception row"
+    return None
+
+
 def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
+    prohibited = set()
+    for label, row in rows.items():
+        if problem := native_refill_row_problem(label, row.moved_from):
+            source = f"from {row.moved_from}: " if row.moved_from else ""
+            problems.append(f"{label}: {source}{problem}")
+            prohibited.add(label)
     expected = set()
     for label, budget in budgets.items():
+        if label == NATIVE_REFILL or label in prohibited:
+            continue
         try:
             shards = shard_count(graph.rules[label])
         except ValueError as error:
@@ -618,11 +645,6 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
         expected.add(label)
         shown = ", ".join(budget.fields())
         row = rows.get(label)
-        if label == NATIVE_REFILL:
-            if row and row.moved_from:
-                problems.append(f"{label}: native refill budget requires an exception row without a from column")
-            elif problem := native_refill_problem(graph.rules[label]):
-                problems.append(problem)
         if row is None:
             if budget.exceptional():
                 deadline_fix = (
@@ -653,7 +675,7 @@ def ledger(graph, budgets, rows, earlier, problems, warnings, inherited):
                 findings.append(
                     f"{label}: exception disagrees with target ({listed} in list, {shown} in graph)"
                 )
-    for label in sorted(rows.keys() - expected):
+    for label in sorted(rows.keys() - expected - prohibited):
         finding = f"{label}: stale exception; no runnable test with an exceptional budget"
         if label not in budgets and (earlier is None or earlier.rows.get(label) == rows[label]):
             warnings.append(finding)
@@ -902,6 +924,7 @@ class CheckResult:
 def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
     """Compare budgets using a rule graph captured at the declared change base if supplied."""
     problems = []
+    check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
     head = caps = None
     summary = None

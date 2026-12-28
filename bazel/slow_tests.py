@@ -660,19 +660,29 @@ def base_graph_at(base, scratch):
 
 def check(graph, base_graph, head=None, base=None):
     """The problems of the tree against the change base. base_graph None: no base to compare."""
-    from size_ratchet import NATIVE_REFILL, native_refill_problem
+    from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
     problems = []
+    check_native_refill(graph, problems)
     try:
         rows = read_rows(head.read(EXCEPTIONS) or "", EXCEPTIONS)
     except ValueError as error:
-        return [str(error)]
+        return [*problems, str(error)]
+    sources, prohibited = {}, set()
+    for (label, case), (_, note) in sorted(rows.items()):
+        source = None
+        if match := MOVED.fullmatch(note):
+            source = match.group(1), TARGET if case == TARGET else match.group(2) or TARGET
+            sources[label, case] = source
+        if problem := native_refill_row_problem(label, source[0] if source else None):
+            problems.append(f"{EXCEPTIONS}: {label} {case}: {problem}")
+            prohibited.add((label, case))
     if base_graph is None or base is None:
-        print("slow tests: comparison UNKNOWN (no change base); read the exceptions file only")
+        print("slow tests: comparison UNKNOWN (no change base). Checked the native declaration and exceptions only.")
         return problems
     if not base_graph.tests():
-        return ["comparison UNKNOWN: the change base's rule graph holds no test"]
+        return [*problems, "comparison UNKNOWN: the change base's rule graph holds no test"]
     base_text = base.read(EXCEPTIONS)
     if base_text is None and base.read("bazel/slow_tests.py") is None:
         print(f"slow tests: the change base has no {EXCEPTIONS}; this change brings it, so its rows are its seed")
@@ -688,6 +698,7 @@ def check(graph, base_graph, head=None, base=None):
                         "or a file it names changed: this check does not compare the --test_timeout of those files; "
                         "set test limits in .bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
+    now.pop(NATIVE_REFILL, None)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
@@ -704,22 +715,20 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: shard_count rose from {old_shards.get(label, 1)} to {count}; each shard "
                             "gets the whole limit, so use no more shards than the change base")
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
-    for (label, case), (seconds, note) in sorted(rows.items()):
+    for (label, case), (seconds, _) in sorted(rows.items()):
+        if (label, case) in prohibited:
+            continue
         if (path_of(label), case) in base_by_path:  # one row however its label is spelled
             old = base_by_path[path_of(label), case][0]
             if seconds is not None and old is not None and seconds > old:
                 problems.append(f"{EXCEPTIONS}: {label} {case}: its limit rose from {old} s to {seconds} s; no "
                                 "change may raise a row's limit")
             continue
-        match = MOVED.fullmatch(note)
-        source = (match.group(1), TARGET if case == TARGET else match.group(2) or TARGET) if match else None
+        source = sources.get((label, case))
         if source is None or (path_of(source[0]), source[1]) in moved:
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
-            continue
-        if path_of(NATIVE_REFILL) in (path_of(label), path_of(source[0])):
-            problems.append(f"{EXCEPTIONS}: {label} {case}: native refill budget cannot be transferred")
             continue
         moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
@@ -739,14 +748,8 @@ def check(graph, base_graph, head=None, base=None):
         elif base_rows[source][0] is None or seconds > base_rows[source][0]:
             problems.append(f"{EXCEPTIONS}: {label} {case} moves with {seconds} s, above the limit of "
                             f"{' '.join(source)}")
-    for label in sorted((now.keys() - before.keys()) | (now.keys() & {NATIVE_REFILL})):
-        if not above(now[label]):
-            continue
-        if label == NATIVE_REFILL:
-            problem = native_refill_problem(graph.rules[label])
-            if problem:
-                problems.append(problem)
-        elif (label, TARGET) not in rows or (label, TARGET) in base_rows:
+    for label in sorted(now.keys() - before.keys()):
+        if above(now[label]) and ((label, TARGET) not in rows or (label, TARGET) in base_rows):
             size, timeout, limit = now[label]
             problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s): make it "
                             f'size = "small" with timeout "short", or move a test\'s limit in {EXCEPTIONS}')

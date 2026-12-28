@@ -118,7 +118,6 @@ def native_refill_rule(**overrides):
     )
     record = json.loads(rule("//packages/envoy/scripts:e2e_refill_native", **(settings | overrides)))
     record["rule"]["attribute"].extend((
-        # The data from the historical harness_test after expanding deadline_test.
         {"name": "data", "type": "LABEL_LIST", "stringListValue": [
             "//bazel/sh:harness.sh",
             "//packages/envoy/scripts:e2e-refill.sh",
@@ -327,6 +326,32 @@ class SizeRatchetTest(unittest.TestCase):
             errors=("exception added after the change base",),
         )
 
+    def test_native_refill_budget_is_approved_without_a_ledger_row(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        approved = native_refill_rule()
+        ordinary = row() + row(SHORT, deadline=30)
+        approval = "native refill budget approved by"
+        native_row = row(native, size="small", timeout="eternal", deadline=3600)
+        with patch("bazel_patterns.query_lines", return_value=[approved]):
+            self.check([*BASE_RULES, approved], ordinary, summary=approval)
+            self.check([*BASE_RULES, approved], ordinary + native_row,
+                       errors=(f"{native}: native refill budget has no exception row",))
+            self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+            self.base_list.write_text(ordinary + native_row)
+            self.check([*BASE_RULES, approved], ordinary, base=[*BASE_RULES, approved], summary=approval)
+            self.check([*BASE_RULES, approved], ordinary + native_row, base=[*BASE_RULES, approved],
+                       errors=(f"{native}: native refill budget has no exception row",))
+
+    def test_retained_native_refill_is_checked_even_when_short_or_an_alias(self):
+        native = "//packages/envoy/scripts:e2e_refill_native"
+        approved = native_refill_rule()
+        ordinary = row() + row(SHORT, deadline=30)
+        for changed in (native_refill_rule(timeout="short", deadline=None), native_refill_rule(kind="alias")):
+            with self.subTest(changed=json.loads(changed)["rule"]["ruleClass"]):
+                with patch("bazel_patterns.query_lines", return_value=[approved]):
+                    self.check([*BASE_RULES, changed], ordinary, base=[*BASE_RULES, approved],
+                               errors=(f"{native}: native refill budget requires",))
+
     def test_native_refill_allowance_does_not_admit_another_target(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
         original = "//packages/envoy/scripts:e2e_refill"
@@ -340,35 +365,27 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_list.write_text(old_row)
         self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
 
-        def entry(label=native, deadline=3600):
-            return row(label, size="small", timeout="eternal", deadline=deadline)
-
-        self.enterContext(patch("bazel_patterns.query_lines", return_value=[native_refill_rule()]))
-        self.check([old_rule, native_refill_rule()], old_row + entry(), base=[old_rule])
-        self.check(
-            [old_rule, native_refill_rule()], old_row, base=[old_rule],
-            errors=("unlisted test budget",),
-        )
-        self.check(
-            [old_rule, native_refill_rule()], old_row + entry(),
-            base=[old_rule, rule(native, size="small")],
-            errors=("exception added after the change base",),
-        )
-        other = "//packages/envoy/scripts:e2e_refill_other"
-        self.check(
-            [old_rule, native_refill_rule(), rule(other, **sanctioned)],
-            old_row + entry() + entry(other), base=[old_rule],
-            errors=(f"{other}: exception added after the change base",),
-        )
+        approved = native_refill_rule()
+        self.enterContext(patch("bazel_patterns.query_lines", return_value=[approved]))
+        self.check([old_rule, approved], old_row, base=[old_rule])
+        self.check([old_rule, approved], old_row, base=[old_rule, approved])
+        for other in ("//packages/envoy/scripts:e2e_refill_other", native + "_shard_0"):
+            with self.subTest(other=other):
+                self.check([old_rule, approved, rule(other, **sanctioned)], old_row, base=[old_rule],
+                           errors=(f"{other}: unlisted test budget",))
+                self.check(
+                    [old_rule, approved, rule(other, **sanctioned)],
+                    old_row + row(other, size="small", timeout="eternal", deadline=3600), base=[old_rule],
+                    errors=(f"{other}: exception added after the change base",),
+                )
         self.check(
             [rule(original, **sanctioned), native_refill_rule()],
-            old_row + entry(), base=[old_rule],
+            old_row, base=[old_rule],
             errors=("timeout rose from short to eternal", "exception disagrees with target"),
         )
         self.check(
             [old_rule, native_refill_rule(deadline=3601)],
-            old_row + entry(deadline=3601), base=[old_rule],
-            errors=("exception added after the change base", "native refill budget requires"),
+            old_row, base=[old_rule], errors=("native refill budget requires",),
         )
         for change in (
             {"tags": ()},
@@ -379,17 +396,17 @@ class SizeRatchetTest(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.check(
-                    [old_rule, native_refill_rule(**change)], old_row + entry(),
+                    [old_rule, native_refill_rule(**change)], old_row,
                     base=[old_rule], errors=("native refill budget requires",),
                 )
         self.check(
-            [old_rule, native_refill_rule(shards=2)], old_row + entry(),
-            base=[old_rule], errors=("native refill budget requires", "shard_count rose"),
+            [old_rule, native_refill_rule(shards=2)], old_row,
+            base=[old_rule], errors=("native refill budget requires",),
         )
 
     def test_native_refill_rejects_agreeing_wrong_declarations(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
-        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        entries = row() + row(SHORT, deadline=30)
         for change in (
             {"platforms": ("@@platforms//os:linux",)},
             {"srcs": ("//pkg:other.sh",)},
@@ -402,7 +419,6 @@ class SizeRatchetTest(unittest.TestCase):
                 self.check([*BASE_RULES, changed], entries, errors=(f"{native}: native refill budget requires",))
 
     def test_native_refill_rejects_substitutions_in_both_query_results(self):
-        native = "//packages/envoy/scripts:e2e_refill_native"
         for first, last, replacement in (
             (1, 2, ("$(rootpath //pkg:other.sh)",)),
             (2, 3, ("packages/envoy/scripts/other.sh",)),
@@ -418,7 +434,7 @@ class SizeRatchetTest(unittest.TestCase):
                 with patch("bazel_patterns.query_lines", return_value=[changed]):
                     self.check(
                         [*BASE_RULES, changed],
-                        row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600),
+                        row() + row(SHORT, deadline=30),
                         errors=("native refill budget requires",),
                     )
 
@@ -442,22 +458,24 @@ class SizeRatchetTest(unittest.TestCase):
             [*BASE_RULES, *wrapped_test(native, "//pkg:native_wrapper"),
              *wrapped_test(ordinary, "//pkg:ordinary_wrapper")],
             row() + row(SHORT, deadline=30),
-            errors=(f"{native}: native refill budget requires", f"{native}: unlisted test budget"),
+            errors=(f"{native}: native refill budget requires",),
         )
 
     def test_native_refill_allowance_cannot_be_transferred(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
         other = "//pkg:replacement"
         original = native_refill_rule()
-        self.base_list.write_text(row(native, size="small", timeout="eternal", deadline=3600))
+        self.base_list.write_text("")
         self.addCleanup(self.base_list.write_text, row() + row(SHORT, deadline=30))
-        self.check(
-            [rule(other, size="small", timeout="eternal", deadline=3600)],
-            row(other, size="small", timeout="eternal", deadline=3600, moved_from=native),
-            base=[original], errors=("native refill budget cannot be transferred",),
-        )
+        for source in (native, "/" + native, "//packages:envoy/scripts/e2e_refill_native"):
+            with self.subTest(source=source):
+                self.check(
+                    [rule(other, size="small", timeout="eternal", deadline=3600)],
+                    row(other, size="small", timeout="eternal", deadline=3600, moved_from=source),
+                    base=[original], errors=("native refill budget cannot be transferred",),
+                )
 
-    def test_native_refill_refuses_a_moved_from_column(self):
+    def test_native_refill_refuses_incoming_move_and_passes_without_a_row(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
         budget = dict(size="small", timeout="eternal", deadline=3600)
         self.base_list.write_text(row(MOVED, **budget))
@@ -465,11 +483,13 @@ class SizeRatchetTest(unittest.TestCase):
         approved = native_refill_rule()
         base = [rule(MOVED, **budget)]
         with patch("bazel_patterns.query_lines", return_value=[approved]):
-            self.check(
-                [approved], row(native, moved_from=MOVED, **budget),
-                base=base, errors=(f"{native}: native refill budget requires",),
-            )
-            self.check([approved], row(native, **budget), base=base)
+            for dest in (native, "/" + native, "//packages:envoy/scripts/e2e_refill_native"):
+                with self.subTest(dest=dest):
+                    self.check(
+                        [approved], row(dest, moved_from=MOVED, **budget),
+                        base=base, errors=(f"{dest}: from {MOVED}: native refill budget cannot be transferred",),
+                    )
+            self.check([approved], base=base)
 
     def test_native_refill_requires_independent_literal_attributes_and_keeps_flat_data(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
@@ -482,7 +502,7 @@ class SizeRatchetTest(unittest.TestCase):
         saved = self.work / "saved-native.rules"
         saved.write_text("\n".join(flat_answer) + "\n")
         self.addCleanup(saved.unlink)
-        self.head_list.write_text(row() + row(native, size="small", timeout="eternal", deadline=3600))
+        self.head_list.write_text(row())
         self.base_graph.return_value = RuleGraph(BASE_RULES)
         for shape, use_saved in (
             ("conditional", True), ("conditional", False), ("duplicate", False),
@@ -538,7 +558,7 @@ class SizeRatchetTest(unittest.TestCase):
 
     def test_native_refill_requires_observed_nonlocal_nonflaky_execution(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
-        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        entries = row() + row(SHORT, deadline=30)
         flattened = json.loads(native_refill_rule())
         flattened["rule"]["attribute"] = [
             attr for attr in flattened["rule"]["attribute"] if attr["name"] not in ("local", "flaky")
@@ -563,16 +583,13 @@ class SizeRatchetTest(unittest.TestCase):
                         self.check([*BASE_RULES, flat_line], entries, errors=(f"{native}: native refill budget requires",))
 
     def test_native_refill_cannot_hide_an_inner_test_it_holds(self):
-        native = "//packages/envoy/scripts:e2e_refill_native"
         borrowed = "//packages/envoy/scripts:e2e_refill_binaries"
         inner = rule(borrowed, size="small", timeout="eternal", tags=("manual", "ci-inner"))
         approved = native_refill_rule()
         entries = row() + row(SHORT, deadline=30)
         with patch("bazel_patterns.query_lines", return_value=[approved]):
             self.check([*BASE_RULES, inner], entries, errors=(f"{borrowed}: unlisted test budget",))
-            self.check([*BASE_RULES, approved, inner],
-                       entries + row(native, size="small", timeout="eternal", deadline=3600),
-                       errors=(f"{borrowed}: unlisted test budget",))
+            self.check([*BASE_RULES, approved, inner], entries, errors=(f"{borrowed}: unlisted test budget",))
 
     def test_native_refill_rejects_a_foreign_flattened_record(self):
         record = json.loads(native_refill_rule())
@@ -584,7 +601,7 @@ class SizeRatchetTest(unittest.TestCase):
 
     def test_native_refill_requires_typed_literal_environment_in_both_queries(self):
         native = "//packages/envoy/scripts:e2e_refill_native"
-        entries = row() + row(SHORT, deadline=30) + row(native, size="small", timeout="eternal", deadline=3600)
+        entries = row() + row(SHORT, deadline=30)
         baseline = native_refill_rule()
         attrs = json.loads(baseline)["rule"]["attribute"]
         env, inherit = attrs[-2:]

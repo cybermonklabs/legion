@@ -798,11 +798,36 @@ class Limits(unittest.TestCase):
                 self.assertEqual(len(problems), 1)
                 self.assertIn("--bazelrc=outer.rc is new or on a changed line, or a file it names changed", problems[0])
 
+    def test_retained_native_refill_must_not_borrow_a_timing_row(self):
+        approved = native_rule()
+        flat = [json.dumps(approved)]
+        rows = LISTED + f"{NATIVE_REFILL}\t*\t3600\tlegacy fixture\n"
+        problems = self.check_native(flat, flat, exact=[approved], head_files={ROWS_FILE: rows},
+                                     base_files={ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("native refill budget has no exception row", problems[0])
+
+    def test_retained_native_refill_is_checked_even_when_short_or_an_alias(self):
+        approved = native_rule()
+        old = [rule("//pkg:keep_test", "small"), json.dumps(approved)]
+        for kind in ("sh_test", "alias"):
+            changed = native_rule(tags=("manual",))
+            changed["rule"]["ruleClass"] = kind
+            timeout = next(attr for attr in changed["rule"]["attribute"] if attr["name"] == "timeout")
+            timeout["stringValue"] = "short"
+            defaults = {".bazelrc": ""}
+            with self.subTest(kind=kind):
+                findings = self.check_native([old[0], json.dumps(changed)], old, exact=[approved],
+                                             head_files=defaults, base_files=defaults)
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn(f"{NATIVE_REFILL}: native refill budget requires", findings[0])
+
     def test_native_refill_accepts_literal_new_and_retained_rules(self):
         base = [rule("//pkg:keep_test", "small")]
         head = [*base, json.dumps(native_rule())]
-        for retained, before in ((False, base), (True, head)):
-            with self.subTest(retained=retained):
+        short = [*base, rule(NATIVE_REFILL, "small", "short", tags=("manual",))]
+        for history, before in (("new", base), ("previously short", short), ("retained", head)):
+            with self.subTest(history=history):
                 self.assertEqual(self.check_native(head, before, exact=[native_rule()]), [])
 
     def test_native_refill_rejects_a_selector_visible_only_in_the_exact_query(self):
@@ -893,10 +918,11 @@ class Limits(unittest.TestCase):
 
     def test_a_matching_slow_ledger_row_cannot_be_added_for_native_refill(self):
         flat = [json.dumps(native_rule())]
-        rows = LISTED + f"{NATIVE_REFILL}\t*\t3600\tnative refill\n"
-        problems = self.check_native(flat, flat, exact=[native_rule()], head_files={ROWS_FILE: rows})
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn(f"{NATIVE_REFILL} * is a row added after the change base", problems[0])
+        for label in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy:scripts:e2e_refill_native"):
+            with self.subTest(label=label):
+                rows = LISTED + f"{label}\t*\t3600\tnative refill\n"
+                problems = self.check_native(flat, flat, exact=[native_rule()], head_files={ROWS_FILE: rows})
+                self.assertEqual(problems, [f"{ROWS_FILE}: {label} *: native refill budget has no exception row"])
 
     def test_the_slow_ledger_cannot_transfer_the_native_refill_target_limit(self):
         native = json.dumps(native_rule())
@@ -913,21 +939,44 @@ class Limits(unittest.TestCase):
                 prefix = f"{ROWS_FILE}: {dest} -: native refill budget cannot be transferred"
                 self.assertTrue(problems[0].startswith(prefix), problems)
 
+    def test_the_slow_ledger_reserves_the_native_report_path_even_without_a_native_test(self):
+        keep = rule("//control:existing_test", "small", "short")
+        source = "//pkg:old_slow"
+        base = [keep, rule(source, "small", "eternal")]
+        for dest in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy/scripts/e2e_refill_native"):
+            with self.subTest(dest=dest):
+                rows = LISTED + f"{dest}\t-\t-\tmoved from {source}\n"
+                problems = self.check([keep], base, head_files={ROWS_FILE: rows})
+                self.assertEqual(problems, [f"{ROWS_FILE}: {dest} -: native refill budget cannot be transferred"])
+        ordinary = LISTED + f"//pkg:sub/second\t-\t-\tmoved from {source}\n"
+        self.assertEqual(self.check([keep], base, head_files={ROWS_FILE: ordinary}), [])
+
     def test_a_slow_time_row_cannot_transfer_to_or_from_native_refill(self):
         other = "//pkg:ordinary_test"
         flat = [json.dumps(native_rule()), rule(other, "small")]
-        for source, dest in ((other, NATIVE_REFILL), (NATIVE_REFILL, other)):
-            for case in ("*", "TestSlow"):
-                with self.subTest(source=source, dest=dest, case=case):
-                    base_rows = LISTED + f"{source}\t{case}\t3600\tlong test\n"
-                    head_rows = LISTED + f"{dest}\t{case}\t3600\tmoved from {source} {case}\n"
-                    problems = self.check_native(
-                        flat, flat, exact=[native_rule()],
-                        head_files={ROWS_FILE: head_rows}, base_files={ROWS_FILE: base_rows},
-                    )
-                    self.assertEqual(len(problems), 1, problems)
-                    prefix = f"{ROWS_FILE}: {dest} {case}: native refill budget cannot be transferred"
-                    self.assertTrue(problems[0].startswith(prefix), problems)
+        for native in (NATIVE_REFILL, "/" + NATIVE_REFILL, "//packages:envoy:scripts:e2e_refill_native"):
+            for source, dest in ((other, native), (native, other)):
+                for case in ("*", "TestSlow"):
+                    with self.subTest(source=source, dest=dest, case=case):
+                        base_rows = LISTED
+                        if source != NATIVE_REFILL:
+                            base_rows += f"{source}\t{case}\t3600\tlong test\n"
+                        head_rows = LISTED + f"{dest}\t{case}\t3600\tmoved from {source} {case}\n"
+                        problems = self.check_native(
+                            flat, flat, exact=[native_rule()],
+                            head_files={ROWS_FILE: head_rows}, base_files={ROWS_FILE: base_rows},
+                        )
+                        expected = f"{ROWS_FILE}: {dest} {case}: native refill budget cannot be transferred"
+                        self.assertEqual(problems, [expected])
+
+    def test_a_suffix_label_cannot_use_the_native_refill_budget(self):
+        other = NATIVE_REFILL + "_shard_0"
+        base = [rule("//pkg:keep_test", "small")]
+        defaults = {".bazelrc": ""}
+        with mock.patch("bazel_patterns.query_lines", side_effect=AssertionError("unexpected native query")):
+            findings = self.check([*base, json.dumps(native_rule(other))], base, defaults, defaults)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn(f"{other}: a new test above 60 s", findings[0])
 
 
 if __name__ == "__main__":
