@@ -57,6 +57,11 @@ func Release(release string) Option {
 	}
 }
 
+// WithoutContractDeclaration keeps a probe from updating the running daemon's contract lease.
+func WithoutContractDeclaration() Option {
+	return func(c *HTTPClient) { c.contract = "" }
+}
+
 func Logs(log *slog.Logger) Option {
 	return func(c *HTTPClient) {
 		if log != nil {
@@ -1236,7 +1241,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
-	request.Header.Set(DaemonContractHeader, c.contract)
+	if c.contract != "" {
+		request.Header.Set(DaemonContractHeader, c.contract)
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

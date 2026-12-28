@@ -55,6 +55,34 @@ A change that adds one of them applies it first, and fails here at once until it
 volume "<volume>", which runtime.kubernetes.pod.volumes gives it from ConfigMap "<name>": …`), as the daemon's boot would;
 a change that removes or renames one the pod still names passes here and fails at the restart.
 
+## Check the daemon's credentials before removing its shared bearer
+
+Run `legion probe-credentials --config <legion.yaml>` in an isolated candidate pod with the replacement daemon's image, configuration, ServiceAccount, environment and mounts.
+Keep the incumbent daemon running.
+The command trades the daemon's pod identity for a broker token, calls Dispatch's `whoami` and project read, and reads the project's controller role from the Envoy listener.
+If the projected token file named by `AGENT_SECRETS_MACHINE_TOKEN_FILE` cannot be read, the command exits 1 with `Local identity` before it contacts the broker.
+It does not start a daemon or worker, renew its token, declare a Dispatch contract, take a claim or lease, or write to the listener's registry.
+All credential checks share one 30-second limit; a full daemon start can keep retrying after the probe would stop.
+
+A successful run prints two lines:
+
+```text
+probe-credentials: Dispatch credential=broker session="legion-daemon:EXAMPLE"
+probe-credentials: Envoy listener credential=broker session="controller-session"
+```
+
+`credential=broker` names what the probe sent.
+Dispatch's answer names the daemon session it authenticated, and the listener's authenticated role lookup shows that it accepted that credential for the read.
+The listener line gives the controller session from that lookup, or `session=""` if there is no holder.
+If the role lookup returns HTTP 500, the probe reports a lookup fault on stderr and exits 1 without printing credential results.
+Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
+A credential refusal names the service on stderr and exits 1.
+If Dispatch returns HTTP 401 with `BROKER_TOKEN_NOT_ACTIVE`, the probe trades for a fresh token and tries the read again once.
+Other Dispatch HTTP 401 or 403 responses stop the probe at once.
+The probe also exits 1 if `envoy_token_file` selects the shared Envoy bearer, or if `dispatch_token_broker` is not enabled.
+Before removing the bearer, check both services' request records for the candidate's authentication with its own Cipher credential.
+The listener can answer the role lookup without verifying the presented token if its authentication is disabled, so the two stdout lines alone do not prove that deployment is checking the token.
+
 ## Reuse the probe verdict during a rollout
 
 Run `legion probe-boot` while the incumbent daemon serves.

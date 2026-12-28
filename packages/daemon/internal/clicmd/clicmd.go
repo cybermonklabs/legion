@@ -24,6 +24,7 @@ const (
 	ControllerShort         = "start the operator's controller, the interactive Oh My Pi session an operator talks to"
 	ControllerStartShort    = "start the operator's controller from controller.yaml"
 	ProbeBootShort          = "run a Kubernetes daemon's cluster check and worker image probe from legion.yaml, with no workflow, and exit"
+	ProbeCredentialsShort   = "check the daemon's Dispatch and Envoy listener credentials from legion.yaml without starting the daemon"
 	MergeHistoryReportShort = "count a project's recorded issues by what the record shows of each merge (ANSWERED, PARTIAL or NONE), reading the database only"
 )
 
