@@ -64,3 +64,4 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+# INFRA-9347 layout-tail cpu:3 pair 1 head (scratch; selects every target)
