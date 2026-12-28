@@ -1,0 +1,1 @@
+cp "$RT_INPUTS/goal-harness" "$RT_SECOND_ROOT/scripts/e2e/envoy-session-delivery.sh" && sha256sum "$RT_SECOND_ROOT/scripts/e2e/envoy-session-delivery.sh" && bash "$RT_INPUTS/red-runner"

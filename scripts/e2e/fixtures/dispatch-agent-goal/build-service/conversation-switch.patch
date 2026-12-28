@@ -1,0 +1,154 @@
+--- a/scripts/e2e/dispatch-agent-goal.ts
++++ b/scripts/e2e/dispatch-agent-goal.ts
+@@ -19,8 +19,8 @@
+   waitFor,
+ } from "./lib/live-conversation-runtime";
+ 
+-const oldPin = "18.18.6-sami.20261221-233719";
+-const oldExecutableSHA256 = "be942160f50865cbacd1672a38f31f900f9e63e3e22e710f6c4d94cbe809fa70";
++const oldPin = "19.4.8";
++const oldExecutableSHA256 = "247f12824726524699915d1e319876fe7bfbc83d2601870e0e3eca68a2f94e4e";
+ const terminalRefusal = /\b(?:only\b[^.\n]*\bterminal|terminal[- ]only)\b/i;
+ const startupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";
+ const initialObjective = "Count the three blue paper kites in this fixture.";
+@@ -172,7 +172,7 @@
+ type Send = { id: string; url: string; request: Fields; source: string };
+ 
+ async function send(page: Page, origin: string, session: string, command: string): Promise<Send> {
+-  const composer = page.getByTestId("agent-composer");
++  const composer = page.locator(`[data-testid="agent-live-view"][data-front="true"][data-session-id="${session}"]`).getByTestId("agent-composer");
+   await composer.locator("textarea").fill(command);
+   const path = sessionPath(session, "messages");
+   const [response] = await Promise.all([
+@@ -374,6 +374,103 @@
+       await view.open(rig.pi.id);
+       const page = view.page;
+       const thread = page.getByTestId("agent-thread");
++      if (process.env.GOAL_SWITCH === "1") {
++        assert.ok(unsupportedPi);
++        const A = rig.pi, B = unsupportedPi;
++        const blue = `Review fixture issue TEST-52. ${initialObjective}`;
++        const yellow = `Review fixture issue TEST-53. ${newObjective}`;
++        const green = `Review fixture issue TEST-54. ${queuedObjective}`;
++        const native = async (host: Runtime) => {
++          const id = (await rpc(host, {type:"get_state"}, "response", signal)).sessionId;
++          assert.equal(id, host.id);
++          const goal = await readGoal(host);
++          if (goal === null) return {id, goal:null};
++          const {id:goalId, objective, status} = fields(goal);
++          assert.ok(typeof goalId === "string" && goalId.length);
++          assert.equal(status,"active");
++          return {id, goal:{goalId,objective,status}};
++        };
++        const pane = (host:Runtime) => page.locator(`[data-testid="agent-live-view"][data-front="true"][data-active-pane="true"][data-session-id="${host.id}"]`);
++        const select = async (host:Runtime) => {
++          const row = page.locator(`[data-testid="open-agent-row"][data-open-agent="${host.id}"]`);
++          await row.locator(`a[href="/agents/${host.id}/live"]`).click({timeout});
++          await page.waitForURL(`${rig.url}/agents/${host.id}/live`,{timeout});
++          await pane(host).getByTestId("agent-composer").waitFor({timeout});
++          assert.equal(await page.evaluate(() => performance.timeOrigin), documentStart, "Same browser document across agent switches");
++        };
++        const check = async (host:Runtime, value:string, sent:Send) => {
++          const journal = new Journal(host.transcript);
++          const row=await waitFor("tagged user turn on the intended agent", async () =>
++            (await journal.read()).find(({message}) => fields(message).tag===sent.id && fields(message).role==="user" && textContent(fields(message).content)===value),timeout,signal);
++          await idle(host,signal);
++          const result=await native(host);
++          assert.equal(result.goal?.objective,value);
++          assert.equal(objectiveTurns(value).length,1);
++          return {sent, line:row.line, result};
++        };
++        const show=async (host:Runtime,value:string) => {
++          const sent=await send(page,rig.url,host.id,"/goal show");
++          const reply=await commandReply(page,rig,host.id,sent,"ran");
++          assert.ok(reply.body.includes(value) && reply.body.includes("Status: active"));
++          await pane(host).getByTestId("agent-thread").getByText(`Objective: ${value}`,{exact:false}).first().waitFor({timeout});
++          return {sent:sent.id,reply};
++        };
++        assert.equal((await native(A)).goal,null);
++        assert.equal((await native(B)).goal,null);
++        await view.open(B.id);
++        const documentStart=await page.evaluate(() => performance.timeOrigin);
++        await select(A);
++        const first = await check(A,blue,await send(page,rig.url,A.id,`/goal ${blue}`));
++        const emptyB = await native(B);
++        assert.equal(emptyB.goal,null);
++        record("First recipient gets a native issue goal, untouched peer stays empty",{first,emptyB});
++        await select(B);
++        const second=await check(B,yellow,await send(page,rig.url,B.id,`/goal ${yellow}`));
++        assert.notEqual(first.result.goal?.goalId,second.result.goal?.goalId);
++        assert.deepEqual(await native(A),first.result);
++        const visibleB=await show(B,yellow);
++        record("Second supported recipient gets its own goal and visible status",{second,visibleB,a:await native(A)});
++        await select(A);
++        const visibleA=await show(A,blue);
++        assert.deepEqual(await native(B),second.result);
++        record("Returning to the first agent reads its own initial goal",{visibleA,a:await native(A),b:await native(B)});
++        fixture.hold();
++        let pending:Send;
++        try {
++          await send(page,rig.url,A.id,holdPrompt);
++          await waitFor("first agent busy",async()=>seen(holdPrompt)[0],timeout,signal);
++          pending=await send(page,rig.url,A.id,`/goal set ${green}`);
++          await waitFor("steer queued on original recipient",async()=>{
++            const now=await state();
++            assert.equal(now.sessionId,A.id);
++            assert.equal(now.isStreaming,true);
++            const q=fields(now.queuedMessages).steering;
++            return Array.isArray(q)&&q.includes(green)?true:undefined;
++          },timeout,signal);
++          await select(B);
++          assert.deepEqual(await native(B),second.result);
++          assert.equal(seen(green).length,0);
++        } finally { fixture.release(); }
++        const finalA=await check(A,green,pending);
++        assert.deepEqual(await native(B),second.result);
++        const stillB=await show(B,yellow);
++        record("An in-flight goal stays on A after switching to B",{finalA,stillB,b:await native(B)});
++        const before=fixture.arrivals;
++        const forbidden=await page.request.post(pending.url,{headers:{"X-Dispatch-User":restricted,"Dispatch-Message-Source":pending.source,"Idempotency-Key":crypto.randomUUID()},data:pending.request,timeout});
++        const denial=fields(await forbidden.json());
++        assert.equal(forbidden.status(),403); assert.equal(denial.code,"RESTRICTED_MEMBER");
++        assert.equal(fixture.arrivals,before);
++        assert.deepEqual(await native(A),finalA.result); assert.deepEqual(await native(B),second.result);
++        record("Restricted replay to the prior agent changes neither one",{status:forbidden.status(),denial});
++        await select(A);
++        const finalVisible=await show(A,green);
++        const ids = async (runtime:Runtime) => (await new Journal(runtime.transcript).read()).filter(({message})=>fields(message).role==="user").map(({message})=>fields(message).tag).filter(v=>[first.sent.id,second.sent.id,pending.id].includes(v));
++        const aTags=await ids(A), bTags=await ids(B);
++        assert.deepEqual(aTags,[first.sent.id,pending.id]); assert.deepEqual(bTags,[second.sent.id]);
++        assert.deepEqual(fixture.requests.filter(({phase,input})=>phase==="unexpected" || input.split("\n").some(line=>line.startsWith("/goal "))),[]);
++        record("Both native journals contain exactly their own command IDs",{aTags,bTags,finalVisible,a:await native(A),b:await native(B)});
++        return 0;
++      }
+       const submit = (command: string) => send(page, rig.url, rig.pi.id, command);
+       const reply = (sent: Send, outcome: "ran" | "refused") =>
+         commandReply(page, rig, rig.pi.id, sent, outcome).then(({ body }) => body);
+@@ -752,7 +849,7 @@
+   const interrupt = () => cancel.abort(new Error("The browser proof was interrupted"));
+   process.on("SIGINT", interrupt);
+   process.on("SIGTERM", interrupt);
+-  const expectedCases = baseline ? 3 : 10;
++  const expectedCases = process.env.GOAL_SWITCH === "1" ? 6 : baseline ? 3 : 10;
+   const cases: { name: string; details: unknown }[] = [];
+   const record = (name: string, details: unknown) => {
+     cases.push({ name, details });
+--- a/scripts/e2e/envoy-session-delivery.sh
++++ b/scripts/e2e/envoy-session-delivery.sh
+@@ -1416,14 +1416,14 @@
+   [[ "$label" == pi ]] || omp_bin=$unsupported_omp
+   launches[$label]=$((launches[$label] + 1))
+   open_stdin "$label"
+-  local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[$label]}/cwd"
++  local -a args=(--mode rpc-ui --no-ui --model "anthropic/$model" --thinking off --cwd "${home[$label]}/cwd"
+     --session-dir "${home[$label]}/sessions" --no-extensions --no-rules --no-lsp
+     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
+   if [[ "$label" == pi && -n "$conversation_fixtures" ]]; then
+     args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
+       --config "${home[$label]}/config/settings.yaml")
+   else
+-    args+=(--no-skills --no-tools)
++    args+=(--no-skills --tools bash)
+   fi
+   [[ -z "$resume" ]] || args+=(--resume "$resume")
+   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[$label]}/home" TMPDIR="${home[$label]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \

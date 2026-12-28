@@ -1,0 +1,1 @@
+command -v bun && command -v go && command -v git
