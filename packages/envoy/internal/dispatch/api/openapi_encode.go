@@ -448,13 +448,7 @@ func openAPIEmpty(v reflect.Value) bool {
 }
 
 func (w *openAPIWriter) marshalled(v reflect.Value) bool {
-	t := v.Type()
-	inert, known := w.inert[t]
-	if !known {
-		inert = openAPIInert(t, 0, map[reflect.Type]bool{})
-		w.inert[t] = inert
-	}
-	if !inert {
+	if !openAPIInert(v.Type(), 0, map[reflect.Type]bool{}, w.inert) {
 		return false
 	}
 	encoded, err := json.Marshal(v.Interface())
@@ -464,24 +458,36 @@ func (w *openAPIWriter) marshalled(v reflect.Value) bool {
 	return json.Indent(&w.out, encoded, strings.Repeat("  ", w.depth), "  ") == nil
 }
 
-func openAPIInert(t reflect.Type, depth int, visiting map[reflect.Type]bool) bool {
-	if depth > openAPIMaxDepth || visiting[t] || t.NumMethod() > 0 || reflect.PointerTo(t).NumMethod() > 0 {
+func openAPIInert(t reflect.Type, depth int, visiting, known map[reflect.Type]bool) bool {
+	if inert, held := known[t]; held {
+		return inert
+	}
+	if depth > openAPIMaxDepth || visiting[t] {
 		return false
 	}
 	visiting[t] = true
-	defer delete(visiting, t)
+	inert := openAPIInertKind(t, depth, visiting, known)
+	delete(visiting, t)
+	known[t] = inert
+	return inert
+}
+
+func openAPIInertKind(t reflect.Type, depth int, visiting, known map[reflect.Type]bool) bool {
+	if t.NumMethod() > 0 || reflect.PointerTo(t).NumMethod() > 0 {
+		return false
+	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String, reflect.Float32, reflect.Float64,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
 	case reflect.Pointer, reflect.Slice, reflect.Array:
-		return openAPIInert(t.Elem(), depth+1, visiting)
+		return openAPIInert(t.Elem(), depth+1, visiting, known)
 	case reflect.Map:
-		return openAPIInert(t.Key(), depth+1, visiting) && openAPIInert(t.Elem(), depth+1, visiting)
+		return openAPIInert(t.Key(), depth+1, visiting, known) && openAPIInert(t.Elem(), depth+1, visiting, known)
 	case reflect.Struct:
 		for index := range t.NumField() {
-			if !openAPIInert(t.Field(index).Type, depth+1, visiting) {
+			if !openAPIInert(t.Field(index).Type, depth+1, visiting, known) {
 				return false
 			}
 		}

@@ -209,6 +209,17 @@ func openAPICycle() map[string]any {
 	return cycle
 }
 
+type openAPIPair[T any] struct {
+	A *T `json:"a"`
+	B *T `json:"b,omitempty"`
+}
+
+type openAPIPairs4[T any] = openAPIPair[openAPIPair[openAPIPair[openAPIPair[T]]]]
+
+type openAPIPairs16[T any] = openAPIPairs4[openAPIPairs4[openAPIPairs4[openAPIPairs4[T]]]]
+
+type openAPIPairs64 = openAPIPairs16[openAPIPairs16[openAPIPairs16[openAPIPairs16[int]]]]
+
 func openAPINest(levels int) any {
 	var nest any
 	for range levels {
@@ -281,6 +292,7 @@ func TestOpenAPIWriterWritesWhatTheEncoderWrites(t *testing.T) {
 	spec.PathsEns().WithMapOfPathItemValuesItem("/é", openapi31.PathItem{})
 	spec.ComponentsEns().WithSchemasItem("Thing", map[string]any{"type": "object"})
 	spec.WithMapOfAnythingItem("x-components", map[string]any{"schemas": map[string]map[string]any{"A": {"$ref": "#/b"}}})
+	spec.WithMapOfAnythingItem("x-types", openAPIPairs64{})
 	for name, value := range map[string]*openapi31.Spec{"modelled": spec, "bare": {Openapi: "3.1.0"}} {
 		encoded, err := encodeOpenAPISpecByEncoder(value)
 		if err != nil {
