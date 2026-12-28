@@ -33,11 +33,18 @@ func (s *KeyScan) count(entry Entry) bool {
 type ScanOption func(*scanOptions)
 
 type scanOptions struct {
-	metaOnly bool
+	metaOnly     bool
+	failOnUnread bool
 }
 
 func ScanMetaOnly() ScanOption {
 	return func(opts *scanOptions) { opts.metaOnly = true }
+}
+
+// ScanFailOnUnread ends the scan with bus.ErrUnreadableSubject at a key that the stream's leader lists
+// and does not read (ReadListed). A scan without it leaves that key out, as it does a deleted one.
+func ScanFailOnUnread() ScanOption {
+	return func(opts *scanOptions) { opts.failOnUnread = true }
 }
 
 func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
@@ -165,11 +172,15 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		return KeyScan{}, err
 	}
 
+	read := kv.GetFromLeader
+	if options.failOnUnread {
+		read = func(ctx context.Context, key string) (nats.KeyValueEntry, error) { return ReadListed(ctx, kv, key) }
+	}
 	for _, key := range listed {
 		if settled[key] {
 			continue
 		}
-		entry, err := ReadListed(ctx, kv, key)
+		entry, err := read(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

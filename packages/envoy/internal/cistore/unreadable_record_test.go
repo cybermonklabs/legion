@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -89,6 +90,7 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					}
 					unread := kvwatchtest.StartUnreadKeys(t, testnats.URL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
+					t.Cleanup(conn.Close)
 					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
 
 					unread.Miss(other.key(), -1)
@@ -135,6 +137,7 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 		unread.Miss(elsewhere.key(), -1)
 	}
 	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
 	reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
 	for _, read := range listedRecordReads {
 		if answer, err := read.read(ctx, reader, writer, h); err != nil || answer != "" {
@@ -144,5 +147,26 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
 	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
 		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
+	}
+}
+
+// TestTheMarksOfAnUnreadableRecordAreAnError: the watch of the first scan ends before the one record,
+// and the leader lists that record and finds no message there.
+func TestTheMarksOfAnUnreadableRecordAreAnError(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "76", "7777777777777777777777777777777777777776"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	if err := record(openStore(t, direct), h.check("build", 912, "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	unread := kvwatchtest.StartUnreadKeys(t, kvwatchtest.StartEndedWatches(t, testnats.URL(t), bus.CIStateBucket), bus.CIStateBucket)
+	unread.Miss(h.key(), -1)
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	now := time.Now()
+	marks, err := dispatchWriter(t, conn).ReadMarks(testwait.Context(t), now, now.Add(-time.Hour), MarksCursor{})
+	if !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("ReadMarks = %+v (%v), want bus.ErrUnreadableSubject", marks, err)
 	}
 }

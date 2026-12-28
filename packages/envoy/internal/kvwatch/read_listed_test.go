@@ -47,6 +47,7 @@ func TestAListedKeyTheLeaderCannotReadIsNoDeletedKey(t *testing.T) {
 			direct, held := bucket(t, url)
 			unread := kvwatchtest.StartUnreadKeys(t, url, testBucketName)
 			relayed := testnats.Connect(t, unread.URL())
+			t.Cleanup(relayed.Close)
 			kv, err := bus.OpenKeyValue(testwait.Context(t), relayed, jetStream(t, relayed), testBucketName)
 			if err != nil {
 				t.Fatalf("open the bucket through the relay: %v", err)

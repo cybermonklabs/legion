@@ -69,7 +69,9 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 		r.t.Fatalf("read %s: %v", key, err)
 	}
 	var refused atomic.Int64
-	js, err := testnats.Connect(r.t, r.conn.ConnectedUrl()).JetStream(natsgo.PublishAsyncMaxPending(rewritesInFlight),
+	conn := testnats.Connect(r.t, r.conn.ConnectedUrl())
+	r.t.Cleanup(conn.Close)
+	js, err := conn.JetStream(natsgo.PublishAsyncMaxPending(rewritesInFlight),
 		natsgo.PublishAsyncErrHandler(func(_ natsgo.JetStream, _ *natsgo.Msg, err error) {
 			if refused.Add(1) == 1 {
 				r.t.Errorf("the stream refused a write of %s: %v", key, err)
@@ -93,15 +95,20 @@ func (r *readerRig) rewriteWithoutPause(key string) (end func() (writes int64)) 
 			}
 		}
 		start()
-		<-js.PublishAsyncComplete()
-		written <- writes - refused.Load()
+		written <- writes
 	}()
 	testwait.Receive(r.t, "the rewriter to fill its writes in flight", started)
+	stop := func() int64 {
+		ended.Store(true)
+		return testwait.Receive(r.t, "the rewriter to end", written)
+	}
 	if r.t.Failed() {
+		stop()
 		r.t.FailNow()
 	}
 	return func() int64 {
-		ended.Store(true)
-		return testwait.Receive(r.t, "the rewriter to end", written)
+		writes := stop()
+		testwait.Receive(r.t, "the stream to answer the rewriter's writes", js.PublishAsyncComplete())
+		return writes - refused.Load()
 	}
 }

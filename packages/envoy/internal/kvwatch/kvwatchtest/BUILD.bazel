@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "closed_leader_reads.go",
         "early_watches.go",
+        "ended_watches.go",
         "following.go",
         "held_read.go",
         "held_stream_read.go",
