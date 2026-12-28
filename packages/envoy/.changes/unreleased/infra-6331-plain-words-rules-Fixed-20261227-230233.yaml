@@ -4,7 +4,9 @@ body: |-
   it was the skill as it stood on 2026-12-04, with ce-noslop's pattern catalog
   and terminology copied unchanged; it is now the skill's own text, with its
   presentation and editing references, kept in step by `go generate` in
-  `internal/dispatch/writingcheck/plainwords`.
+  `internal/dispatch/writingcheck/plainwords`. Where a test or pattern needs a
+  fact the record does not hold, such as the source of a claim, the rewrite
+  keeps the claim as written.
 time: 2026-12-27T23:02:33Z
 custom:
   Issue: INFRA-6331
