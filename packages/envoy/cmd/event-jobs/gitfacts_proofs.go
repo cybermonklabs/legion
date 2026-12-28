@@ -293,6 +293,9 @@ func (j *gitFactsJob) placeholders(ctx context.Context, read *repoRead, commit s
 		if len(scope.interpolators) > 0 {
 			source = readLean(text, scope.interpolators)
 		}
+		if source.needsLean && !scope.lean {
+			source.certain, unknown = false, "its own text interpolates a string by a form of Lean's, and neither it nor a module of its repository that it reaches imports Lean"
+		}
 		if scope.unknown != "" {
 			source.certain, unknown = false, scope.unknown
 		}

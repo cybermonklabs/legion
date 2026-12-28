@@ -228,11 +228,13 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
 		{"a string over lines", "\"a\nsorry\nb\" (by admit)", 1},
 		{"a raw string", `r"\" sorry r#"a " sorry "# (by admit)`, 2},
-		{"a byte string", `b"\" sorry " sorry throwErrorAt x "{sorry}" b"{sorry}"`, 2},
+		{"a letter before a string", `b"\" sorry " sorry throwErrorAt x "{sorry}" b"{sorry}"`, 2},
+		{"a letter before a form's message", `throwErrorAt b"{sorry}"`, 1},
+		{"a letter and a space before a form's message", `throwErrorAt b "{sorry}"`, 1},
+		{"a letter before a form's message, and a second string", `throwErrorAt b"a" "{sorry}"`, 0},
 		{"a character that is a quote", `'"' sorry '\"' sorry '\'' sorry '\x41' sorry 'λ' sorry`, 5},
-		{"an escape that ends no character", `'\u03b1' sorry a '\ sorry b' sorry`, 3},
+		{"a character with an escape of four digits", `'\u03b1' sorry`, 1},
 		{"a primed name before a string", `h' "sorry" h'' sorry`, 1},
-		{"an image of a set", `f '' s "sorry" sorry`, 1},
 		{"part of a longer name", "sorryAx admitted my_sorry sorry' sorry! sorry₁ sorry_1 αsorry", 0},
 		{"part of a dotted name", "Foo.sorry sorry.foo Foo.admit.bar", 0},
 		{"a dot that ends no name", "exact sorry.\nexact h.1 sorry", 2},
@@ -259,9 +261,8 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"an escaped brace opens no interpolation", `s!"\{sorry}" sorry (by admit)`, 2},
 		{"a comment inside an interpolation", `s!"{/- sorry } " -/ x} admit" sorry`, 1},
 		{"a brace character inside an interpolation", `s!"{'}'} sorry" (by admit)`, 1},
-		{"an interpolation left open", `s!"{sorry`, 1},
 		{"braces in a plain string", `"{" ++ sorry ++ "}" ++ "{sorry}" ++ panic! "{" ++ sorry`, 2},
-		{"each name that takes an interpolated string", `f!"{"sorry"}" v!"{"sorry"}" println! "{"sorry"}" throwError "{"sorry"}" dbg_trace "{"sorry"}"
+		{"each name that takes an interpolated string", `f!"{"sorry"}" println! "{"sorry"}" throwError "{"sorry"}" dbg_trace "{"sorry"}"
 reportIssue! "{"sorry"}" reportDbgIssue! "{"sorry"}" reportEMatchIssue! "{"sorry"}"`, 0},
 		{"a trace's interpolated string", `trace[Meta.a] "{"sorry"}" trace_goal[a] "{"sorry"}" Macro.trace[a] "{"sorry"}" sorry`, 1},
 		{"arguments before an interpolated string", `throwErrorAt x "{"sorry"}" throwNamedError a.b "{"sorry"}" throwNamedErrorAt x a.b "{"sorry"}"
@@ -299,6 +300,98 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 	}
 }
 
+func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
+	t.Parallel()
+	const uncertain = -1
+	const forms = "syntax \"n \" name str : term\n" +
+		"syntax \"n \" term:max str : term\n" +
+		"syntax \"n \" term:max term:max : term\n" +
+		"syntax \"n \" num \"..\" term:max : term\n"
+	for _, row := range []struct {
+		name, term string
+		want       int
+	}{
+		{"a string with each escape", `("\\ \" \' \r \n \t \x41 \u03b1 sorry", sorry)`, 1},
+		{"a string with a gap", "(\"a \\\n   sorry\", sorry)", 1},
+		{"a string with a gap that ends in a carriage return", "(\"a \\\r\n  sorry\", sorry)", 1},
+		{"a string with an escape that Lean lacks", `("\q", sorry)`, uncertain},
+		{"a string with one digit after its \\x", `("\x4", sorry)`, uncertain},
+		{"a string with three digits after its \\u", `("\u03b", sorry)`, uncertain},
+		{"a string with a gap over two lines", "(\"a \\\n\n b\", sorry)", uncertain},
+		{"a string with a blank before its gap", "(\"a \\ \n b\", sorry)", uncertain},
+		{"a string with an escaped brace and no code", `("\{", sorry)`, uncertain},
+		{"a string with a carriage return alone before its gap", "(\"a \\\r \n b\", sorry)", uncertain},
+		{"a string left open", `(sorry, "a`, uncertain},
+		{"raw strings", `(r"\", r#"a " sorry "#, r##"a "# sorry "##, sorry)`, 1},
+		{"a raw string left open", `(sorry, r"a`, uncertain},
+		{"a raw string that lacks a mark at its end", `(sorry, r##"a"#`, uncertain},
+		{"a field named r before a string", `n (a).r"\" sorry "`, 0},
+		{"a name r after a dot before a string", `n .r"\" sorry "`, 0},
+		{"a letter before a string", `(n b"sorry", n c"sorry", n R"sorry", n br"sorry", n rb"sorry", sorry)`, 1},
+		{"a letter before a string with a brace", `(n b"{sorry}", sorry)`, 1},
+		{"each character that holds an escape", `('\\', '\"', '\'', '\r', '\n', '\t', '\x41', '\u03b1', sorry)`, 1},
+		{"a character that is a mark of a literal", "('\"', '`', '{', '«', sorry)", 1},
+		{"a character with a gap", "('\\\n', sorry)", uncertain},
+		{"a character that is a quote with no escape", `(''', sorry)`, uncertain},
+		{"a character that is a line's end", "('\n', sorry)", 1},
+		{"a character that is a carriage return and a line's end", "('\r\n', '\"', sorry, '\"')", 1},
+		{"a character with an escape that Lean lacks", `('\q', sorry)`, uncertain},
+		{"a character with one digit after its \\x", `('\x4', sorry)`, uncertain},
+		{"a character with an escaped brace", `('\{', sorry)`, uncertain},
+		{"a character that holds two", `('ab', sorry)`, uncertain},
+		{"a character that holds none", `('', sorry)`, uncertain},
+		{"the proof of an index, a string after it", `(a[i]'"'", sorry, "'")`, 1},
+		{"the proof of an index, a primed name", `(a[i]'h', a[i+1]'h, sorry)`, 1},
+		{"products and sums with a quote, a string after it", `(a ×'"'", sorry, a ⊕'"'", sorry, "'")`, 2},
+		{"a sum over a type with a quote, a primed name", `(Σ'x', sorry)`, 1},
+		{"a sum over a type with a quote, a name", `(Σ'x, sorry)`, 1},
+		{"a number of a width with a quote", `(a#'h, sorry)`, 1},
+		{"a number of a width with a quote, or a character", `(a#'"'", sorry)`, uncertain},
+		{"a negative successor's bracket, or an index's", `(n -[a+1]'"', sorry, "'")`, uncertain},
+		{"the proof of an index after a sum, or a character", `(b[a+1]'a', sorry)`, uncertain},
+		{"a decimal numeral", `(n 10sorry, n 1_000sorry, n 1__0sorry)`, 3},
+		{"a binary numeral", `(n 0b1sorry, n 0B1_0sorry)`, 2},
+		{"an octal numeral", `(n 0o7sorry, n 0O_7sorry)`, 2},
+		{"a hexadecimal numeral", `(n 0x1Fsorry, n 0X_asorry)`, 2},
+		{"a scientific numeral", `(n 1.5sorry, n 1e5sorry, n 1E5sorry, n 1E+5sorry, n 1.5e-3sorry, n 1.e5sorry)`, 6},
+		{"a numeral with a bare dot", `(1., sorry, n 1. sorry)`, 2},
+		{"a numeral before a range", `n 1..sorry`, 1},
+		{"a numeral with a digit too large for it", `(n 0b12, sorry)`, 1},
+		{"a numeral's field", `(1.5.sorry, 0x1.sorry)`, 0},
+		{"a field's number", `(n a.1e5sorry, n a.1_0sorry, n ·.1e5sorry, a.1.2)`, 0},
+		{"a field's number before a placeholder", `(n a.1sorry, n a.12sorry)`, 2},
+		{"a field with the number 0", `(a.0, sorry)`, uncertain},
+		{"a hexadecimal numeral with no digit", `n 0xsorry sorry`, uncertain},
+		{"a binary numeral with no digit of its own", `(0b2, sorry)`, uncertain},
+		{"a numeral that ends in _", `(1_, sorry)`, uncertain},
+		{"a hexadecimal numeral that ends in _", `(0x1_, sorry)`, uncertain},
+		{"a numeral with no digit after its e", `(1e, sorry)`, uncertain},
+		{"a numeral with no digit after its sign", `(1e+, sorry)`, uncertain},
+		{"a numeral with a name after its dot", `(1.sorry, sorry)`, uncertain},
+		{"an instance's field that a number starts", `({ 1.arr := sorry }, { 1.admit := sorry }, { a with 1.arr := sorry })`, 3},
+		{"an instance's field that reads as a numeral with an exponent", `{ 1.elems := sorry }`, uncertain},
+		{"a numeral with an escaped name after its dot", `(1.«a», sorry)`, uncertain},
+		{"an anchor that starts with a digit", "by grind => cases #8ef0 <;> skip\nexample := sorry", 1},
+		{"a name literal before a string", "(n `r\"\\\" sorry \", sorry)", 1},
+		{"name literals", "(`sorry, `a.sorry, `«a b».c, ``a.sorry, sorry)", 1},
+		{"an interpolated string with escapes", `s!"\{sorry} {sorry} \x41"`, 1},
+		{"an interpolated string left open", `s!"{sorry} a`, uncertain},
+		{"an interpolated string whose code is left open", `s!"{sorry`, uncertain},
+		{"an interpolated string with an escape that Lean lacks", `s!"{sorry} \q"`, uncertain},
+		{"a field named s!", `n (a).s!"{sorry}"`, 0},
+		{"a longer name that ends in s!", `n xs!"{sorry}"`, 0},
+		{"Lake's prefix", `n v!"{sorry}"`, uncertain},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got, certain := leanPlaceholders([]byte(forms + "example := " + row.term))
+			if certain != (row.want != uncertain) || certain && int(got) != row.want {
+				t.Errorf("placeholders of %q = %d, certain %v; want %d", row.term, got, certain, row.want)
+			}
+		})
+	}
+}
+
 func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 	t.Parallel()
 	texts := map[string]string{
@@ -326,7 +419,8 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a quoted name as the argument":                      "throwErrorAt `a \"{sorry}\"",
 		"a character as the argument":                        `throwErrorAt 'a' "{sorry}"`,
 		"a raw string as the argument":                       `throwErrorAt r"a" "{sorry}"`,
-		"a byte string as the argument":                      `throwErrorAt b"a" "{sorry}"`,
+		"an escape that ends no character":                   `a '\ sorry b' sorry`,
+		"a quote that starts no character":                   `f '' s "sorry" sorry`,
 		"braces as the arguments":                            `throwNamedErrorAt {} "{sorry}"`,
 		"a clear message after an unclear one":               `throwErrorAt x e throwError "{sorry}"`,
 		"an unclear message in braces that have closed":      `s!"{throwErrorAt x e}" "{sorry}"`,
@@ -400,7 +494,7 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"def a := 1\nimport Std", "\ufeffimport Std"} {
 		texts["the header "+header] = header + code
 	}
-	for _, declaration := range []string{"syntax \"a \" rawIdent : command", "elab \"a \" x:Parser.rawIdent : command => b", "macro \"a \" rawIdentNoAntiquot : term => b",
+	for _, declaration := range []string{"syntax \"a \" rawIdent : command", "syntax \"#\" noWs hexnum term : term", "macro \"#\" x:hexnum : term => b", "elab \"a \" x:Parser.rawIdent : command => b", "macro \"a \" rawIdentNoAntiquot : term => b",
 		"def a := leading_parser \"a\"", "def a := trailing_parser \"a\"", "register_parser_alias a", "@[term_parser] def a := b", "@[simp, command_parser 10] def a := b",
 		"attribute [tactic_parser] a", "def a : Parser := b", "def a : Lean.Parser.Parser\n  | b => c", "abbrev P := Parser", "axiom a : Parser\ntheorem b : c := d", "def a (p : Parser) := p",
 		"def a : ParserFn := b", "def a : TokenFn := b", "def a := addParserTokens b", "def a := Lean.Html.Syntax.content", "declare_simp_like_tactic a b \"c\"", "register_simp_attr a",
@@ -691,6 +785,12 @@ func TestGitFactsCountsAProofFileWhoseImportsReadNoNameRaw(t *testing.T) {
 		{"a parser type of the repository's own", "Linux.B", map[string]string{"Linux/B.lean": "inductive Parser (a : Type) | b\ndef c : Parser Head := d\ntheorem e (p : Parser (a × b)) : f := g\n"}, nil, counted},
 		{"a string after an unclear message with one reading", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"{d}\"\n"}, nil, counted},
 		{"a token with a brace after an unclear message", "Linux.B", map[string]string{"Linux/B.lean": "def a := throwErrorAt (b c) \"d\"\nnotation \"●{\" a \"}\" => f a\n"}, nil, counted},
+		{"a module with a message of Lean's own form", "Linux.B", map[string]string{"Linux/B.lean": "import Lean\ndef a := m!\"{b}\"\n"}, nil, counted},
+		{"a module with such a message that imports Lean through another", "Linux.B", map[string]string{"Linux/B.lean": "import Linux.C\ndef a := m!\"{b}\"\n", "Linux/C.lean": "import Lean\n"}, nil, counted},
+		{"a module with such a message that does not import Lean", "Linux.B", map[string]string{"Linux/B.lean": "import Std\ndef a := m!\"{b}\"\n"}, nil, unknown},
+		{"a module with such a message that Lean's importer imports", "Linux.C", map[string]string{"Linux/B.lean": "def a := m!\"{b}\"\n", "Linux/C.lean": "import Lean\nimport Linux.B\n"}, nil, unknown},
+		{"a module with a quote that has two readings", "Linux.B", map[string]string{"Linux/B.lean": "def a := b#'c'\n"}, nil, unknown},
+		{"a module with a string that interpolates with no import", "Linux.B", map[string]string{"Linux/B.lean": "def a := s!\"{b}\"\ndef c := throwError \"d\"\n"}, nil, counted},
 		{"a module that is a link", "Linux.B", map[string]string{"Linux/B.lean": linkTo + "C.lean"}, nil, unknown},
 		{"a git package", "Lean", map[string]string{manifest: `{"packages": [{"type": "git", "name": "std", "url": "https://example.com/std4", "rev": "a"}]}`}, nil, unknown},
 		{"a git package whose files are in the tree", "Lean", func() map[string]string {
@@ -965,6 +1065,43 @@ func TestLeanGrammarReadsAParserWhereverItIsNamed(t *testing.T) {
 	} {
 		if got := readLean([]byte("import Lean\n"+text+"\n"), nil); got.raw != want || got.certain == want {
 			t.Errorf("%q reads raw text = %v, certain = %v; want %v, %v", text, got.raw, got.certain, want, !want)
+		}
+	}
+}
+
+func TestGitFactsReadsALetterBeforeAStringAsAName(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/lib/a/A/Proof.lean"
+	for name, after := range map[string]string{"no space": `throwErrorAt b"{sorry}"`, "a space": `throwErrorAt b "{sorry}"`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newProofHistory(t, proofRepo, map[string]string{path: "import Lean\ndef a := throwErrorAt x \"{sorry}\"\n"})
+			sha := h.landed("Rename a reference (#5)", map[string]string{path: "import Lean\ndef a := " + after + "\n"})
+			wantProofs(t, h.only(3, sha), "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(1), Complete: 1})
+		})
+	}
+}
+
+func TestGitFactsReadsAFormThatInitLacksOnlyWhereLeanIsImported(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/lib/a/A/Proof.lean"
+	for form, fromInit := range map[string]bool{
+		"s!": true, "f!": true, "println!": true, "dbg_trace": true, "Macro.trace[a]": true, "throwNamedError a.b": true, "throwNamedErrorAt x a.b": true,
+		"logNamedError a.b": true, "logNamedErrorAt x a.b": true, "logNamedWarning a.b": true, "logNamedWarningAt x a.b": true,
+		"m!": false, "throwError": false, "throwErrorAt x": false, "trace[a]": false, "trace_goal[a]": false,
+		"reportIssue!": false, "reportDbgIssue!": false, "reportEMatchIssue!": false,
+	} {
+		for header, hasLean := range map[string]bool{"": false, "import Std\n": false, "import Lean.Data.Json\n": false, "import Lean\n": true, "import Linux.B\n": true} {
+			t.Run(form+" after "+header, func(t *testing.T) {
+				t.Parallel()
+				h := newProofHistory(t, proofRepo, map[string]string{"Linux/B.lean": "import Lean\n", path: header + "def a := " + form + " \"{sorry}\"\n"})
+				sha := h.landed("Prove A (#5)", map[string]string{path: header + "def a := " + form + " \"b\"\n"})
+				evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified", After: countOf(0)}
+				if fromInit || hasLean {
+					evidence, want.Before, want.Complete = "complete", countOf(1), 1
+				}
+				wantProofs(t, h.only(3, sha), evidence, want)
+			})
 		}
 	}
 }
@@ -1386,6 +1523,7 @@ func TestTheAuditOfTheLeanPackages(t *testing.T) {
 		"iris-lean/Iris/Iris/Std/DelabRule.lean": "def a := leading_parser b\n", "iris-lean/Iris/IrisX/D.lean": "import Lean\n",
 		"batteries/lakefile.toml": "[[lean_lib]]\nname = \"Batteries\"\n", "batteries/Batteries/B.lean": "import Lean\nsyntax \"b! \" interpolatedStr(term) : term\n",
 		"batteries/Batteries/E.lean": "syntax \"e \" rawIdent : term\n", "quote4/lakefile.toml": "[[lean_lib]]\nname = \"Qq\"\n", "quote4/Qq/C.lean": "import Batteries.E\n", "quote4/Qq/F.lean": "import Mathlib\n", "quote4/Qq/G.lean": "import Lean.X\n",
+		"quote4/Qq/H.lean": "import Lean.Message\ndef a := m!\"{b}\"\n",
 	} {
 		file := filepath.Join(checkout, "vendor", "packages", filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -1399,7 +1537,7 @@ func TestTheAuditOfTheLeanPackages(t *testing.T) {
 	if err := auditLeanPackages(&out, checkout); err != nil {
 		t.Fatal(err)
 	}
-	const rows = "Batteries.B b!\nBatteries.E raw\nIris.A b! raw\nIris.Std.DelabRule\nQq.C raw\nQq.F raw\nQq.G raw\n"
+	const rows = "Batteries.B b!\nBatteries.E raw\nIris.A b! raw\nIris.Std.DelabRule\nQq.C raw\nQq.F raw\nQq.G raw\nQq.H\n"
 	if want := leanAuditMark + leanAuditDigest(rows) + "\n" + rows; out.String() != want {
 		t.Errorf("audit = %q, want %q", out.String(), want)
 	}

@@ -35,7 +35,7 @@ const (
 )
 
 var leanNameKinds = map[string]leanKind{
-	"sorry": leanPlaceholder, "admit": leanAdmit, "by": leanTacticStart, "s!": leanPrefix, "m!": leanPrefix, "f!": leanPrefix, "v!": leanPrefix,
+	"sorry": leanPlaceholder, "admit": leanAdmit, "by": leanTacticStart, "s!": leanPrefix, "m!": leanPrefix, "f!": leanPrefix, "v!": leanRaw,
 	"private": leanModifier, "public": leanModifier, "protected": leanModifier, "meta": leanModifier,
 	"noncomputable": leanModifier, "unsafe": leanModifier, "partial": leanModifier, "nonrec": leanModifier,
 	"raw⟦": leanRaw, "html%": leanRaw, "import": leanUncertain,
@@ -52,8 +52,11 @@ var leanOperators = []struct {
 }{
 	{"|>.", leanPipeDot}, {"|||", leanOther}, {"||", leanOther}, {"<|", leanOther}, {"|", leanBar},
 	{"<;>", leanTacticStart}, {"...", leanDot}, {"..", leanDot}, {".", leanDot}, {"-", leanMinus},
-	{"@[", leanListStart}, {"[", leanListStart}, {",", leanListStart}, {"]", leanCloseBracket}, {"=>", leanArrow}, {":=", leanDefine},
+	{"@[", leanListStart}, {"[", leanListStart}, {",", leanListStart}, {"]'", leanCloseBracket}, {"]", leanCloseBracket},
+	{"×'", leanOther}, {"Σ'", leanOther}, {"⊕'", leanOther}, {"#'", leanOther}, {"=>", leanArrow}, {":=", leanDefine},
 }
+
+var leanBeforeAQuoteOfTwoReadings = []string{"#", "+1]"}
 
 var leanFormArguments = map[string][]leanKind{
 	"println!": nil, "throwError": nil, "dbg_trace": nil, "reportIssue!": nil, "reportDbgIssue!": nil, "reportEMatchIssue!": nil,
@@ -63,12 +66,18 @@ var leanFormArguments = map[string][]leanKind{
 	"logNamedWarning": {leanName}, "logNamedWarningAt": {leanName, leanName},
 }
 
+var leanImportedForms = map[string]bool{
+	"m!": true, "throwError": true, "throwErrorAt": true, "trace[": true, "trace_goal[": true,
+	"reportIssue!": true, "reportDbgIssue!": true, "reportEMatchIssue!": true,
+}
+
 type leanSource struct {
 	imports       []string
 	count         uint32
 	certain       bool
 	raw           bool
 	rewrites      bool
+	needsLean     bool
 	interpolators []string
 }
 
@@ -78,7 +87,7 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 	source := leanSource{imports: imports, certain: plain && known, raw: !known}
 	var grammar leanGrammar
 	var arguments []leanKind
-	awaiting, formLine, prefixed, unclear := false, 0, false, false
+	awaiting, formLine, prefixed, unclear, form := false, 0, false, false, ""
 	for {
 		line, rest := lexer.line, lexer.rest
 		isMessage := awaiting && len(arguments) == 0 && line == formLine
@@ -98,15 +107,18 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 		switch token.kind {
 		case leanEnd:
 			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
-			source.certain = source.certain && !source.raw && !source.rewrites && len(source.interpolators) == 0
+			source.certain = source.certain && len(lexer.openBraces) == 0 && !source.raw && !source.rewrites && len(source.interpolators) == 0
 			return source
 		case leanUncertain, leanRaw:
 			source.certain = false
 		case leanPlaceholder:
 			source.count++
 		case leanForm:
-			awaiting, formLine, arguments = true, line, leanFormArguments[string(token.text)]
+			awaiting, formLine, arguments, form = true, line, leanFormArguments[string(token.text)], string(token.text)
+		case leanPrefix:
+			form = string(token.text)
 		case leanString:
+			source.needsLean = source.needsLean || token.brace && (prefixed || isMessage) && leanImportedForms[form]
 			if unclear && token.brace && !prefixed && grammar.command == "" {
 				source.certain = false
 				source.raw = source.raw || !isMessage && leanInterpolatedWidth(rest) != len(token.text)
@@ -150,6 +162,7 @@ type leanLexer struct {
 	termEnded    bool
 	afterField   bool
 	afterLoose   bool
+	afterHash    bool
 	openBraces   []int
 	inAttributes int
 
@@ -170,6 +183,7 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	l.line += bytes.Count(token.text, []byte("\n"))
 	isDot := token.kind == leanDot && len(token.text) == 1
 	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
+	l.afterHash = string(token.text) == "#"
 	last, _ := utf8.DecodeLastRune(token.text)
 	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
 	if last == '[' && (l.inAttributes > 0 || token.text[0] == '@') {
@@ -259,7 +273,16 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 		}
 		return of(leanOther, 1)
 	case '\'':
-		return of(leanOther, leanCharacter(text))
+		if width := leanCharacter(text); width > 0 {
+			return of(leanOther, width)
+		}
+		return of(leanUncertain, 1)
+	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		width, valid := l.number()
+		if !valid {
+			return of(leanUncertain, width)
+		}
+		return of(leanOther, width)
 	case '`':
 		ticks := len(text) - len(bytes.TrimLeft(text, "`"))
 		width, closed := leanNameWidth(text[ticks:])
@@ -274,14 +297,19 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 	if bytes.HasPrefix(text, []byte("/-")) {
 		return of(leanBlank, leanBlockComment(text))
 	}
-	if bytes.HasPrefix(text, []byte(`b"`)) {
-		return l.readString(leanOther, 2, false)
-	}
-	if width := leanRawString(text); width > 0 {
+	if width, closed := leanRawString(text); width > 0 && !l.afterField && !l.afterLoose {
+		if !closed {
+			return of(leanUncertain, width)
+		}
 		return of(leanOther, width)
 	}
 	width, closed := leanNameWidth(text)
 	if width == 0 {
+		for _, before := range leanBeforeAQuoteOfTwoReadings {
+			if after, found := bytes.CutPrefix(text, []byte(before)); found && bytes.HasPrefix(after, []byte("'")) && leanCharacter(after) > 0 {
+				return of(leanRaw, len(before))
+			}
+		}
 		for _, operator := range leanOperators {
 			if !bytes.HasPrefix(text, []byte(operator.text)) {
 				continue
@@ -334,14 +362,21 @@ func leanNameKind(text []byte, width int) (leanKind, int) {
 
 func (l *leanLexer) readString(kind leanKind, from int, interpolated bool) leanToken {
 	token := leanToken{kind: kind, text: l.rest}
-	for i := from; i < len(l.rest); i++ {
+	for i := from; i < len(l.rest); {
 		switch l.rest[i] {
 		case '"':
 			token.text = l.rest[:i+1]
 			return token
 		case '\\':
-			i++
-			token.brace = token.brace || bytes.HasPrefix(l.rest[i:], []byte("{"))
+			width, valid := leanEscape(l.rest[i:], true)
+			if bytes.HasPrefix(l.rest[i:], []byte(`\{`)) {
+				valid = interpolated
+			}
+			if !valid {
+				token.kind = leanUncertain
+			}
+			i += width
+			continue
 		case '{':
 			token.brace = true
 			if interpolated {
@@ -350,8 +385,109 @@ func (l *leanLexer) readString(kind leanKind, from int, interpolated bool) leanT
 				return token
 			}
 		}
+		i++
 	}
+	token.kind = leanUncertain
 	return token
+}
+
+func leanEscape(text []byte, inString bool) (width int, valid bool) {
+	const plain = len(`\n`)
+	if len(text) < plain {
+		return len(text), false
+	}
+	digits := 0
+	switch text[1] {
+	case '\\', '"', '\'', 'r', 'n', 't':
+	case 'x':
+		digits = 2
+	case 'u':
+		digits = 4
+	case '\r', '\n':
+		gap := bytes.TrimPrefix(text[1:len(text)-len(bytes.TrimLeft(text[1:], " \t\r\n"))], []byte("\r"))
+		return plain, inString && bytes.HasPrefix(gap, []byte("\n")) && bytes.Count(gap, []byte("\n")) == 1
+	default:
+		return plain, false
+	}
+	for i := range digits {
+		if at := plain + i; at == len(text) || !leanHexDigit(text[at]) {
+			return plain, false
+		}
+	}
+	return plain + digits, true
+}
+
+func (l *leanLexer) number() (width int, valid bool) {
+	if l.afterField || l.afterLoose {
+		return len(l.rest) - len(bytes.TrimLeft(l.rest, "0123456789")), l.rest[0] != '0'
+	}
+	width, valid = leanNumber(l.rest)
+	if !valid && l.afterHash {
+		if digits, ends := leanDigits(l.rest, leanHexDigit); ends {
+			return digits, true
+		}
+	}
+	return width, valid
+}
+
+func leanNumber(text []byte) (width int, valid bool) {
+	if len(text) > 1 && text[0] == '0' {
+		const prefix = len("0x")
+		for _, base := range []struct {
+			letters string
+			isDigit func(byte) bool
+		}{{"bB", func(c byte) bool { return c == '0' || c == '1' }}, {"oO", func(c byte) bool { return '0' <= c && c <= '7' }}, {"xX", leanHexDigit}} {
+			if strings.IndexByte(base.letters, text[1]) >= 0 {
+				width, valid = leanDigits(text[prefix:], base.isDigit)
+				return prefix + width, valid
+			}
+		}
+	}
+	width, valid = leanDigits(text, leanDigit)
+	if !valid || bytes.HasPrefix(text[width:], []byte("..")) {
+		return width, valid
+	}
+	whole, bareDot := width, false
+	if bytes.HasPrefix(text[width:], []byte(".")) {
+		width++
+		bareDot = width == len(text) || !leanDigit(text[width])
+		if !bareDot {
+			decimals, valid := leanDigits(text[width:], leanDigit)
+			if width += decimals; !valid {
+				return width, false
+			}
+		}
+	}
+	if width < len(text) && (text[width] == 'e' || text[width] == 'E') {
+		width++
+		if width < len(text) && (text[width] == '-' || text[width] == '+') {
+			width++
+		}
+		if width == len(text) || !leanDigit(text[width]) {
+			return width, false
+		}
+		exponent, valid := leanDigits(text[width:], leanDigit)
+		return width + exponent, valid
+	}
+	if name, _ := leanNameWidth(text[width:]); bareDot && name > 0 {
+		return whole, bytes.HasPrefix(bytes.TrimLeft(text[width+name:], " \r\n"), []byte(":="))
+	}
+	return width, true
+}
+
+func leanDigits(text []byte, isDigit func(byte) bool) (width int, valid bool) {
+	for width < len(text) && (text[width] == '_' || isDigit(text[width])) {
+		width++
+	}
+	return width, width > 0 && text[width-1] != '_'
+}
+
+func leanDigit(c byte) bool {
+	return '0' <= c && c <= '9'
+}
+
+func leanHexDigit(c byte) bool {
+	return leanDigit(c) || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
 }
 
 func until(text []byte, end string) int {
@@ -384,35 +520,38 @@ func leanBlockComment(text []byte) int {
 	return len(text)
 }
 
-func leanRawString(text []byte) int {
+func leanRawString(text []byte) (width int, closed bool) {
 	if text[0] != 'r' {
-		return 0
+		return 0, false
 	}
 	quote := len(text) - len(bytes.TrimLeft(text[1:], "#"))
 	if quote == len(text) || text[quote] != '"' {
-		return 0
+		return 0, false
 	}
-	return quote + 1 + until(text[quote+1:], `"`+strings.Repeat("#", quote-1))
+	end := `"` + strings.Repeat("#", quote-1)
+	width = quote + 1 + until(text[quote+1:], end)
+	return width, bytes.HasSuffix(text[quote+1:width], []byte(end))
 }
 
-const leanLongestEscape = len(`u03b1`)
-
 func leanCharacter(text []byte) int {
-	if bytes.HasPrefix(text, []byte("''")) {
-		return 2
-	}
-	if bytes.HasPrefix(text, []byte(`'\`)) && len(text) > 3 {
-		escape := text[3:min(len(text), len(`'\`)+leanLongestEscape+1)]
-		if end := bytes.IndexByte(escape, '\''); end >= 0 {
-			return 3 + end + 1
+	held := text[1:]
+	_, width := utf8.DecodeRune(held)
+	switch {
+	case bytes.HasPrefix(held, []byte("'")):
+		return 0
+	case bytes.HasPrefix(held, []byte("\r\n")):
+		width = len("\r\n")
+	case bytes.HasPrefix(held, []byte(`\`)):
+		escape, valid := leanEscape(held, false)
+		if !valid {
+			return 0
 		}
-		return 1
+		width = escape
 	}
-	_, size := utf8.DecodeRune(text[1:])
-	if 1+size < len(text) && text[1+size] == '\'' {
-		return size + 2
+	if width == 0 || !bytes.HasPrefix(held[width:], []byte("'")) {
+		return 0
 	}
-	return 1
+	return len("'") + width + len("'")
 }
 
 func leanNameWidth(text []byte) (width int, closed bool) {

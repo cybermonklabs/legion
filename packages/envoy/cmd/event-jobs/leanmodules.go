@@ -18,11 +18,13 @@ type leanModule struct {
 	imports       []string
 	raw           bool
 	rewrites      bool
+	needsLean     bool
 	interpolators []string
 }
 
 type leanScope struct {
 	unknown       string
+	lean          bool
 	interpolators map[string]bool
 }
 
@@ -33,6 +35,7 @@ type leanModules struct {
 	toolchain map[string]bool
 	audited   map[string]leanScope
 	sources   map[string]*leanModule
+	compiles  bool
 	read      func(names, blobs []string) ([][]byte, error)
 
 	scopes map[string]*leanScope
@@ -52,6 +55,7 @@ func (s *leanScope) add(other *leanScope) {
 	if s.unknown == "" {
 		s.unknown = other.unknown
 	}
+	s.lean = s.lean || other.lean
 	if len(s.interpolators) == 0 {
 		s.interpolators = other.interpolators
 		return
@@ -82,6 +86,7 @@ func (m *leanModules) scope(module string) *leanScope {
 	case isAudited:
 		*scope = audited
 	case file == "":
+		scope.lean = module == "Lean"
 	case source == nil:
 		scope.unknown = "module " + module + " is not in the tree, or git cannot read it"
 	default:
@@ -99,6 +104,9 @@ func (m *leanModules) scope(module string) *leanScope {
 		}
 		for _, imported := range source.imports {
 			scope.add(m.scope(imported))
+		}
+		if source.needsLean && !scope.lean && !m.compiles && scope.unknown == "" {
+			scope.unknown = "module " + module + " interpolates a string by a form of Lean's, and neither it nor a module of its repository that it reaches imports Lean"
 		}
 	}
 	m.scopes[module] = scope
@@ -163,7 +171,7 @@ func (m *leanModules) load() error {
 		}
 		for i, text := range texts {
 			source := readLean(text, nil)
-			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators}
+			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, needsLean: source.needsLean, interpolators: source.interpolators}
 		}
 	}
 	return nil

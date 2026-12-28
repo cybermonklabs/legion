@@ -111,7 +111,7 @@ func (a leanAudit) covers(files map[string]string, name, dir string) bool {
 
 func auditLeanPackages(out io.Writer, checkout string) error {
 	audit := linuxExperimentAudit()
-	m := &leanModules{files: map[string]string{}, toolchain: audit.toolchainModules(), sources: map[string]*leanModule{}, scopes: map[string]*leanScope{}}
+	m := &leanModules{files: map[string]string{}, toolchain: audit.toolchainModules(), compiles: true, sources: map[string]*leanModule{}, scopes: map[string]*leanScope{}}
 	m.read = func(names, _ []string) ([][]byte, error) {
 		texts := make([][]byte, len(names))
 		for i, name := range names {

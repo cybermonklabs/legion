@@ -10,8 +10,9 @@
 # src/Lean/Data/Html/Syntax.lean; and TokenFn, which this toolchain does not have. Lean.Parser.Parser itself
 # is not here: leanparsers.go tells it from another type of that name.
 # "anywhere" marks a part of a name that is taken for Lean's wherever it stands: a type, a function that reads
-# text (...Fn), raw..., or what holds the parsers. The others are common words, so each stands here as it is
-# named under Lean.Parser, and counts only as that: Lean.Parser.many, or many in a file that opens Lean.Parser.
+# text (...Fn), raw..., hexnum, which reads digits that no numeral has, or what holds the parsers. The others
+# are common words, so each stands here as it is named under Lean.Parser, and counts only as that:
+# Lean.Parser.many, or many in a file that opens Lean.Parser.
 # "grammar" marks one that a declaration of syntax can hold as any other part of a grammar, as ident, many1 or
 # sepBy.
 CategoryParserFn anywhere
@@ -134,7 +135,7 @@ finishCommentBlock
 group grammar
 hexDigitFn anywhere
 hexNumberFn anywhere
-hexnum grammar
+hexnum anywhere
 hexnumFn anywhere
 hexnumNoAntiquot
 hygieneInfo grammar

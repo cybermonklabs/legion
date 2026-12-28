@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The git-facts job reads each Lean literal of a proof file as the audited toolchain does. It took
+  `b"…"` for one string, though Lean reads the name `b` and then a string, so a hole in the message of
+  `throwErrorAt b"{sorry}"` was not counted. It also lost a placeholder right after a numeral such as
+  `0x1F`, and one after a quote that belongs to a token such as `]'`. A literal that Lean refuses now
+  leaves the file without a count, and so does a message such as `m!"{…}"` in a file that does not
+  import `Lean`.
+time: 2026-12-28T17:00:00Z
+custom:
+  Issue: INFRA-979
