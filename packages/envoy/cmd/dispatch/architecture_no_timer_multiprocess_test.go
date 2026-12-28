@@ -11,9 +11,10 @@ import (
 )
 
 // A source the import read at the process's start is not read again while no push or other event
-// names it: not when its last read is two hours old, past the hourly cover the importer once kept,
-// and not over three lease periods, each of which once held a pass of the import. Each lease period
-// here is one second (DISPATCH_TEST_LEASE_INTERVAL), the five minutes of production.
+// names it and its last read is less than a day old: not when that read is two hours old, past the
+// hourly cover the importer once kept, and not over three lease periods, each of which once held a
+// pass of the import. Each lease period here is one second (DISPATCH_TEST_LEASE_INTERVAL), the five
+// minutes of production; the importer's hourly pass keeps its hour.
 func TestAnArchitectureSourceReadAtStartIsNotReadAgainWithoutAPush(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)

@@ -63,6 +63,17 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "repository_ids", event.RepositoryIDs,
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
+	if in.pushes == nil || event.Kind == contracts.GitHubAuthorityKindAuthorization {
+		return nil
+	}
+	ending := ""
+	if event.Kind == contracts.GitHubAuthorityKindRepository {
+		ending = repo
+	}
+	if err := in.pushes.Revoked(ctx, event.InstallationID, event.Account, ending); err != nil {
+		in.tuning.log.Warn("dispatch delivery: an end of the App's access was not handed to the architecture importer; the importer's pass a day after each source's last read reads the source",
+			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "error", err)
+	}
 	return nil
 }
 

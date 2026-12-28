@@ -276,8 +276,10 @@ func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
 	}
 }
 
-// A grant hands its installation and account to the architecture importer, and a revocation hands
-// nothing; a grant the importer refuses is handed back as an authority event that was not applied.
+// A grant hands its installation and account to the architecture importer as a grant, and an end
+// of the App's access as a revocation: the installation and account of an installation event, the
+// repository of a repository event; a grant the importer refuses is handed back as an authority
+// event that was not applied.
 func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporter(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -297,14 +299,21 @@ func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporte
 		name, event string
 		body        map[string]any
 		grants      []recordedGrant
+		revocations []recordedRevocation
 	}{
 		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
-			[]recordedGrant{{installationID: 2, account: "acme"}}},
+			[]recordedGrant{{installationID: 2, account: "acme"}}, nil},
 		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
-			[]recordedGrant{{installationID: 2, account: "acme"}}},
+			[]recordedGrant{{installationID: 2, account: "acme"}}, nil},
 		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
-			"repositories_added": widgets, "repositories_removed": []any{}}, []recordedGrant{{installationID: 2, account: "acme"}}},
-		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets}, nil},
+			"repositories_added": widgets, "repositories_removed": []any{}}, []recordedGrant{{installationID: 2, account: "acme"}}, nil},
+		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets},
+			nil, []recordedRevocation{{installationID: 2, account: "acme"}}},
+		{"removed repositories", "installation_repositories", map[string]any{"action": "removed", "installation": installation,
+			"repositories_added": []any{}, "repositories_removed": widgets}, nil, []recordedRevocation{{installationID: 2, account: "acme"}}},
+		{"a repository made private", "repository", map[string]any{"action": "privatized", "installation": map[string]any{"id": float64(2)},
+			"repository": map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}}},
+			nil, []recordedRevocation{{installationID: 2, repo: "acme/widgets"}}},
 	} {
 		imports := &recordingPushes{}
 		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
@@ -312,7 +321,16 @@ func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporte
 			t.Fatalf("%s: route: %v", row.name, err)
 		}
 		if got := imports.recordedGrants(); !slices.Equal(got, row.grants) {
-			t.Fatalf("%s: the architecture importer was handed %+v, want %+v", row.name, got, row.grants)
+			t.Fatalf("%s: the architecture importer was handed the grants %+v, want %+v", row.name, got, row.grants)
+		}
+		if got := imports.recordedRevocations(); !slices.Equal(got, row.revocations) {
+			t.Fatalf("%s: the architecture importer was handed the revocations %+v, want %+v", row.name, got, row.revocations)
+		}
+		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
+			t.Fatalf("%s: route again: %v", row.name, err)
+		}
+		if got := imports.recordedRevocations(); !slices.Equal(got, row.revocations) {
+			t.Fatalf("%s: after the delivery came again the architecture importer was handed the revocations %+v, want only the first's %+v", row.name, got, row.revocations)
 		}
 	}
 

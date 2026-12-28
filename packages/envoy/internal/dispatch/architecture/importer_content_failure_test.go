@@ -320,7 +320,7 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	stalled := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11, holdInstallations: true}
 	stopped := NewImporter(database, newGitHubClient(t, stalled.handler()), events.NewBroker())
 	t.Cleanup(stopped.Close)
-	if err := stopped.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := stopped.Pushed(context.Background(), archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	stalled.installations.waitHeld(t)
@@ -346,7 +346,7 @@ func TestAPushWhoseMarkTheDatabaseRefusesIsAnError(t *testing.T) {
 		t.Fatalf("make the database refuse the mark of a push: %v", err)
 	}
 	_, heads := fake.lookups()
-	if err := importer.Pushed(ctx, archRepo, "main"); err == nil || !strings.Contains(err.Error(), "the test refuses the mark of a push") {
+	if err := importer.Pushed(ctx, archRepo, "main", nil); err == nil || !strings.Contains(err.Error(), "the test refuses the mark of a push") {
 		t.Fatalf("Pushed answered %v; want the database's refusal of the mark", err)
 	}
 	waitForPushWorkers(t, importer)

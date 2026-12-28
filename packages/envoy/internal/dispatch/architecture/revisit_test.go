@@ -18,18 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishGitHub publishes the envelope Envoy's webhook normalizer makes of one GitHub delivery,
-// under a message id of its own (copy), so the stream keeps a second copy of one delivery as it
-// keeps a message the intake receives again.
-func (b *pushBus) publishGitHub(t *testing.T, event, delivery, copy string, body map[string]any) {
+func (b *pushBus) publishGitHub(t *testing.T, event, delivery, id string, body map[string]any) {
 	t.Helper()
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-		Event: event, Delivery: delivery, Body: body, EventID: "event-" + copy, TraceID: "trace-" + copy,
+		Event: event, Delivery: delivery, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
 	}, "@legion")
 	if len(items) != 1 {
 		t.Fatalf("a %s delivery %s makes %d envelopes, want 1", event, delivery, len(items))
 	}
-	items[0].DedupeKey = "github." + copy
+	items[0].DedupeKey = "github." + id
 	if err := items[0].Validate(); err != nil {
 		t.Fatalf("the envelope of %s delivery %s: %v", event, delivery, err)
 	}
@@ -38,7 +35,7 @@ func (b *pushBus) publishGitHub(t *testing.T, event, delivery, copy string, body
 		t.Fatalf("publish %s: %v", items[0].Topic, err)
 	}
 	if after := b.lastSequence(t); after != before+1 {
-		t.Fatalf("the stream's last sequence went from %d to %d after the publish of %s; want one more message", before, after, copy)
+		t.Fatalf("the stream's last sequence went from %d to %d after the publish of %s; want one more message", before, after, id)
 	}
 }
 
@@ -251,7 +248,7 @@ func TestAPushImportStoppedBeforeItsRetryLeavesTheSourceToTheNextStartPass(t *te
 	var once sync.Once
 	importer.afterPushSync = func() { once.Do(func() { close(failed) }) }
 	fake.commit, fake.treeStatus = commitTwo, http.StatusBadGateway
-	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	testwait.Receive(t, "the push's first read, which GitHub fails with a 502", failed)

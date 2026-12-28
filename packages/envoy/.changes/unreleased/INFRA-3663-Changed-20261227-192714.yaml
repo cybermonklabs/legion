@@ -1,21 +1,25 @@
 kind: Changed
 body: |-
-  Dispatch's architecture import no longer reads GitHub on a timer. It read each source every hour
-  while a process ran the delivery intake, and at every five-minute pass while none did; it now
-  reads a source only on an event: a push of its branch, a save of it in Settings, a Refresh
-  (`dispatch architecture-sync`), and, for a source whose last read GitHub refused the App for its
-  access (no installation, a suspended one, or a repository the installation does not grant), an
-  `installation` `created` or `unsuspend` or an `installation_repositories` `added` event on its
-  installation or on an installation of its repository's owner. A source whose notes were refused
-  waits for its next push. Each process makes one pass as it starts, which reads a source no read
-  has reached since it was saved and one whose push mark no import cleared because a process
-  stopped; every recorded failure leaves the source to its next event. A push's import that GitHub
-  answers with a 5xx, a rate limit or a network error tries again 4 times, 30 seconds apart, before
-  it records the failure. The pass's log lines are now `dispatch architecture: start pass source`
-  and `dispatch architecture: start pass finished`, without `due`; the import's lines after an
-  event are `dispatch architecture: imported after an event` and its siblings, with `event` (`push`,
-  `grant` or `save`) and `events` in place of `pushes`. `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START`
-  is gone, since every process now makes the start pass.
+  Dispatch's architecture import reads GitHub on events, and on a timer only for a source no read
+  has reached for 24 hours. It read each source every hour while a process ran the delivery intake,
+  and at every five-minute pass while none did; it now reads a source on a push of its branch, a
+  save of it in Settings, a Refresh (`dispatch architecture-sync`), an `installation` `created` or
+  `unsuspend` or an `installation_repositories` `added` event (every source of that installation
+  or of an installation of its account), and an `installation` `deleted` or `suspend`, an
+  `installation_repositories` `removed` or a `repository` event (each source it reaches, which then
+  records GitHub's refusal). Each process makes a pass as it starts and one each hour; a pass reads
+  a source no read has reached since it was saved, one whose mark no import cleared because a
+  process stopped, and one no read has reached for 24 hours, so a push or a grant that never reached
+  the import leaves a source stale for 25 hours at most. A push's import that GitHub answers with a
+  5xx (an installation token mint included), a rate limit or a network error tries again 4 times,
+  30 seconds apart, before it records the failure, and keeps the source marked while it waits. One
+  push delivery that the intake receives twice is imported once. The pass's log lines are now
+  `dispatch architecture: start pass source` and `dispatch architecture: start pass finished`, and
+  `hourly pass` in place of `start pass` for the hourly pass, without `due`; the import's lines
+  after an event are `dispatch architecture: imported after an event` and its siblings, with
+  `event` (`push`, `grant`, `revoke` or `save`) and `events` in place of `pushes`.
+  `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START` is gone, since every process now makes the start
+  pass.
 time: 2026-12-27T19:27:14Z
 custom:
   Issue: INFRA-3663

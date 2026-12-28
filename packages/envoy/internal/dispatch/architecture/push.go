@@ -22,12 +22,15 @@ const (
 	importAfterEventFailedMessage = "dispatch architecture: import after an event failed"
 	importRetryMessage            = "dispatch architecture: import after an event failed on GitHub; trying it again"
 	eventsUncoveredMessage        = "dispatch architecture: the process stopped before an import covered these events; the next process's start pass imports a source whose push mark no import cleared"
+	pushHandedOverMessage         = "dispatch architecture: a push delivery reached the importer again; the importer took it before, so it marks and imports nothing for it"
+	markAgainFailedMessage        = "dispatch architecture: the mark of a source whose import waits to try again was not stored; a stop before the next try leaves the source to the pass a day after its last read"
 )
 
 const (
-	eventPush  = "push"
-	eventGrant = "grant"
-	eventSave  = "save"
+	eventPush   = "push"
+	eventGrant  = "grant"
+	eventRevoke = "revoke"
+	eventSave   = "save"
 )
 
 const markDueTimeout = 5 * time.Second
@@ -44,14 +47,21 @@ type pushedSource struct {
 }
 
 // Pushed marks each enabled source on repo at branch, so a start pass reads it until an import
-// covers the push, and imports each. It answers only once the marks are written.
-func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
+// covers the push, and imports each. It answers only once the marks are written. claim, when not
+// nil, runs first in the transaction that writes the marks: a claim that answers false (the push's
+// delivery was handed over before) leaves the marks unwritten and imports nothing, so a delivery the
+// intake receives again reads GitHub only once.
+func (i *Importer) Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error {
 	if !i.HasApp() {
 		return nil
 	}
-	sources, err := i.markDue(ctx, repo, branch)
+	sources, claimed, err := i.markDue(ctx, repo, branch, claim)
 	if err != nil {
 		return err
+	}
+	if !claimed {
+		slog.Info(pushHandedOverMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
+		return nil
 	}
 	if i.owner.Err() != nil {
 		slog.Warn(pushAfterCloseMessage, "repo", githubapp.ShownBody(repo), "branch", githubapp.ShownBody(branch))
@@ -63,32 +73,47 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 	return nil
 }
 
-// Granted imports each enabled source whose last read GitHub refused the App for its access (no
-// installation, a suspended one, or a repository the installation does not grant), where the
-// source's installation is installationID or its repository's owner is account. GitHub sends such
-// a grant when an installation is created or unsuspended or repositories are added to it.
+// Granted marks and imports each enabled source whose installation is installationID or whose
+// repository's owner is account. GitHub sends such a grant when an installation is created or
+// unsuspended or repositories are added to it. It answers only once the marks are written, so a
+// process that stops before the import leaves each source to the next start pass.
 func (i *Importer) Granted(ctx context.Context, installationID int64, account string) error {
+	return i.authorityChanged(ctx, installationID, account, "", eventGrant)
+}
+
+// Revoked marks and imports each enabled source an end of the App's access reaches: each source on
+// repo when repo is not empty (an event of that repository), else each source whose installation is
+// installationID or whose repository's owner is account (an installation deleted or suspended, or
+// repositories removed from it). Its import records GitHub's refusal, so a later grant reads the
+// source again. It answers only once the marks are written.
+func (i *Importer) Revoked(ctx context.Context, installationID int64, account, repo string) error {
+	return i.authorityChanged(ctx, installationID, account, repo, eventRevoke)
+}
+
+func (i *Importer) authorityChanged(ctx context.Context, installationID int64, account, repo, event string) error {
 	if !i.HasApp() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
 	defer cancel()
 	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo, branch from architecture_sources
-		where enabled and failed_tree_kind = $1 and `+currentFailure+`
-		  and (installation_id = $2 or ($3::text <> '' and lower(split_part(repo, '/', 1)) = lower($3::text)))
-		order by project_key, id
-	`, failedAuthority, installationID, account)
-	var granted []struct{ Project, Repo, Branch string }
+		update architecture_sources set succeeded_at = null
+		where enabled and case
+			when $3::text <> '' then lower(repo) = lower($3::text)
+			else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
+		end
+		returning project_key, repo, branch
+	`, installationID, account, repo)
+	var reached []struct{ Project, Repo, Branch string }
 	if err == nil {
-		granted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Project, Repo, Branch string }])
+		reached, err = pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Project, Repo, Branch string }])
 	}
 	if err != nil {
-		return fmt.Errorf("list the architecture sources installation %d or account %s grants: %w",
-			installationID, githubapp.ShownBody(account), err)
+		return fmt.Errorf("mark the architecture sources a %s of installation %d, account %s or repository %s reaches: %w",
+			event, installationID, githubapp.ShownBody(account), githubapp.ShownBody(repo), err)
 	}
-	for _, source := range granted {
-		i.recordEvent(EnabledSource{Project: source.Project, Repo: source.Repo}, source.Branch, eventGrant)
+	for _, source := range reached {
+		i.recordEvent(EnabledSource{Project: source.Project, Repo: source.Repo}, source.Branch, event)
 	}
 	return nil
 }
@@ -103,23 +128,50 @@ func (i *Importer) Saved(project, repo, branch string) {
 	i.recordEvent(EnabledSource{Project: project, Repo: repo}, branch, eventSave)
 }
 
-func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
+func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) ([]EnabledSource, bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
 	defer cancel()
-	rows, err := i.store.Pool.Query(ctx, `
-		update architecture_sources set succeeded_at = null
-		where enabled and lower(repo) = lower($1) and branch = $2
-		returning project_key, repo
-	`, repo, branch)
-	var sources []EnabledSource
-	if err == nil {
-		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
-	}
+	sources, claimed, err := func() ([]EnabledSource, bool, error) {
+		tx, err := i.store.Pool.Begin(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if claim != nil {
+			if claimed, err := claim(ctx, tx); err != nil || !claimed {
+				return nil, false, err
+			}
+		}
+		rows, err := tx.Query(ctx, `
+			update architecture_sources set succeeded_at = null
+			where enabled and lower(repo) = lower($1) and branch = $2
+			returning project_key, repo
+		`, repo, branch)
+		if err != nil {
+			return nil, false, err
+		}
+		sources, err := pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
+		if err != nil {
+			return nil, false, err
+		}
+		return sources, true, tx.Commit(ctx)
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
+		return nil, false, fmt.Errorf("mark the architecture sources on %s at branch %s for the next import: %w",
 			githubapp.ShownBody(repo), githubapp.ShownBody(branch), err)
 	}
-	return sources, nil
+	return sources, claimed, nil
+}
+
+func (i *Importer) markAgain(source EnabledSource, branch, event string) {
+	ctx, cancel := context.WithTimeout(context.Background(), markDueTimeout)
+	defer cancel()
+	if _, err := i.store.Pool.Exec(ctx, `
+		update architecture_sources set succeeded_at = null
+		where enabled and project_key = $1 and repo = $2
+	`, source.Project, source.Repo); err != nil {
+		eventLogger(source, branch, event).Warn(markAgainFailedMessage, "error", err)
+	}
 }
 
 func (i *Importer) recordEvent(source EnabledSource, branch, event string) {
@@ -158,16 +210,19 @@ func (i *Importer) importEvents(source EnabledSource) {
 		if i.afterPushSync != nil {
 			i.afterPushSync()
 		}
-		if tries < pushRetries && transientGitHubFailure(err) && i.owner.Err() == nil {
-			tries++
-			eventLogger(source, branch, event).Info(importRetryMessage, "try", tries, "wait", i.retryWait, "error", err)
-			wait := time.NewTimer(i.retryWait)
-			select {
-			case <-wait.C:
-			case <-i.owner.Done():
-				wait.Stop()
+		if tries < pushRetries && transientGitHubFailure(err) {
+			i.markAgain(source, branch, event)
+			if i.owner.Err() == nil {
+				tries++
+				eventLogger(source, branch, event).Info(importRetryMessage, "try", tries, "wait", i.retryWait, "error", err)
+				wait := time.NewTimer(i.retryWait)
+				select {
+				case <-wait.C:
+				case <-i.owner.Done():
+					wait.Stop()
+				}
+				continue
 			}
-			continue
 		}
 		tries = 0
 		var refused *contentFailure

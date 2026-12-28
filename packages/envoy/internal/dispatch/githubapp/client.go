@@ -1428,6 +1428,9 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
+		if status >= http.StatusInternalServerError {
+			return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		}
 		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	if payload == nil {

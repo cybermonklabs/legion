@@ -15,10 +15,11 @@
 // (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
 // expires. A failed GitHub authority transaction retries without a cap
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
-// at ERROR past the head-write cap. The intake also hands a push of a branch and a GitHub grant of
-// the App's access to the architecture importer (ArchitectureImports). No timer reads a source, so
-// a push hand-off that fails is handed back as well, under the head write's bound
-// (errPushNotHandedOver), and a grant hand-off that fails retries as an authority event does.
+// at ERROR past the head-write cap. The intake also hands a push of a branch and a GitHub grant or
+// end of the App's access to the architecture importer (ArchitectureImports). Without such an
+// event only the importer's pass a day after a source's last read reads it, so a push hand-off that
+// fails is handed back as well, under the head write's bound (errPushNotHandedOver), and a grant
+// hand-off that fails retries as an authority event does.
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -36,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -74,7 +76,8 @@ const IntakeCaller = "webhook_intake"
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
 // allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and each
-// source of that push waits for its next push, save or person's sync.
+// source of that push waits for its next push, save or person's sync, or for the importer's pass a
+// day after its last read.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -136,9 +139,9 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 	}()
 }
 
-// ArchitectureImports is what the intake hands a push of a branch and a grant of the App's access
-// to: the architecture importer. The delivery package declares it rather than importing the
-// importer, so that it depends on no architecture package.
+// ArchitectureImports is what the intake hands a push of a branch and a grant or an end of the
+// App's access to: the architecture importer. The delivery package declares it rather than
+// importing the importer, so that it depends on no architecture package.
 //
 // Pushed (architecture.Importer.Pushed) imports every enabled component source on repo at branch.
 // repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
@@ -146,16 +149,21 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // and the message holds one of the intake's in-flight slots (intakeMaxAckPending) until it
 // returns, so it returns without waiting for the import it starts. It marks each source of the
 // push before it returns, so a push the intake acknowledges is imported by the next process's
-// start pass when this process stops before the import. ctx holds no connection of the pool
-// (deliver), so Pushed may write through the pool. A failure it answers is errPushNotHandedOver's,
-// and deliver hands the message back for redelivery, as it does one whose head row was not stored.
+// start pass when this process stops before the import. It runs claim in the transaction that
+// writes the marks, and claim claims the push's delivery (effectArchitecturePush), so a delivery
+// the intake receives again, after an acknowledgement NATS never got or on another worker, marks
+// and imports nothing. ctx holds no connection of the pool (deliver), so Pushed may write through
+// the pool. A failure it answers is errPushNotHandedOver's, and deliver hands the message back for
+// redelivery, as it does one whose head row was not stored.
 //
-// Granted (architecture.Importer.Granted) imports each source whose last read GitHub refused the
-// App for its access, on the installation or account a grant event names, and returns without
-// waiting for the imports.
+// Granted (architecture.Importer.Granted) imports each source on the installation or account a
+// grant event names, and Revoked (architecture.Importer.Revoked) each source an event that ends
+// the App's access reaches: the repository it names, or the installation or account. Each marks
+// the sources before it returns and returns without waiting for the imports.
 type ArchitectureImports interface {
-	Pushed(ctx context.Context, repo, branch string) error
+	Pushed(ctx context.Context, repo, branch string, claim func(context.Context, pgx.Tx) (bool, error)) error
 	Granted(ctx context.Context, installationID int64, account string) error
+	Revoked(ctx context.Context, installationID int64, account, repo string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -283,7 +291,10 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if in.pushes == nil {
 		return nil
 	}
-	if err := in.pushes.Pushed(ctx, payload["repo"], branch); err != nil {
+	claim := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return claimEffect(ctx, tx, effectArchitecturePush)
+	}
+	if err := in.pushes.Pushed(ctx, payload["repo"], branch, claim); err != nil {
 		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}
 	return nil

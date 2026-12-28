@@ -118,7 +118,7 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 		t.Fatalf("seed sources: %v", err)
 	}
 
-	if err := importer.Pushed(ctx, "Legion/ARCH", "main"); err != nil {
+	if err := importer.Pushed(ctx, "Legion/ARCH", "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -162,7 +162,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
+	if err := importer.Pushed(cancelled, archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next start pass", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -182,7 +182,7 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	syncAll(ctx, importer)
 	importer.Close()
-	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed after Close answered %v; want nil", err)
 	}
 
@@ -208,7 +208,7 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 	installations, heads := fake.lookups()
 
 	closing.Arm(importer.Close)
-	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+	if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	if !closing.Fired() {
@@ -235,7 +235,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	fake.blobs.waitHeld(t)
@@ -269,7 +269,7 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
 
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := importer.Pushed(context.Background(), archRepo, "main", nil); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -393,7 +393,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 			group.Go(func() {
 				for range pushesEach {
 					asked[p] = time.Now()
-					if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+					if err := importer.Pushed(ctx, archRepo, "main", nil); err != nil {
 						t.Errorf("round %d: Pushed answered %v; want nil", round, err)
 						return
 					}
@@ -636,9 +636,9 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	})
 }
 
-// A source whose last read GitHub refused the App for its access is read by no start pass, and
-// once by a grant on its installation or on an installation of its repository's owner; a grant
-// elsewhere reads it not at all.
+// A source whose last read GitHub refused the App for its access is read by no start pass within
+// the day, and once by a grant on its installation or on an installation of its repository's owner;
+// a grant elsewhere reads it not at all.
 func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -681,12 +681,13 @@ func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
 	}
 }
 
-// A grant reads no source whose last read refused its notes: only a push can change the notes.
-func TestAGrantReadsNoSourceWhoseNotesFailed(t *testing.T) {
+// A grant reads a source whose last read refused its notes, as it reads every source of its
+// installation, and reads none of the notes again: the tree it refused is unchanged.
+func TestAGrantReadsASourceWhoseNotesFailedWithoutReadingItsNotesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: unparsableFiles()}
-	importer, _ := newImporterFixture(t, fake)
+	importer, database := newImporterFixture(t, fake)
 	if answer := syncCore(ctx, importer); answer.err == nil {
 		t.Fatalf("the sync of notes that do not parse answered %+v; want its failure", answer)
 	}
@@ -695,8 +696,11 @@ func TestAGrantReadsNoSourceWhoseNotesFailed(t *testing.T) {
 		t.Fatalf("Granted answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
-	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-		t.Fatalf("the grant made %+v GitHub calls; want none", made)
+	if made := countsOf(fake).since(before); made.heads != 1 || made.blobs != 0 {
+		t.Fatalf("the grant made %+v GitHub calls; want 1 head lookup and no blob read", made)
+	}
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the grant the source records %s; want the parse failure kept", recorded)
 	}
 }
 
