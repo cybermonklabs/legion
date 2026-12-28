@@ -91,15 +91,17 @@ test("front matter uses the source verifier because its editor node forbids mark
 test("a dense selected fragment does not duplicate the reply text in the request", async () => {
   const { schema } = await proof;
   const line = "A plain sentence for the quote. ".repeat(300);
-  const paragraphs = Array.from({ length: 80 }, (_, index) => ({
+  const paragraphs = Array.from({ length: 2 }, (_, index) => ({
     type: "paragraph",
     attrs: { blockId: `long-block-${index}` },
     content: [{ type: "text", text: line }],
   }));
   const doc = schema.nodeFromJSON({ type: "doc", content: paragraphs });
-  const body = `${paragraphs.map(() => `> ${line.trimEnd()}`).join("\n>\n")}\n\nReply.`;
+  const quote = paragraphs.map(() => `> ${line.trimEnd()}`).join("\n>\n");
+  const reply = Array.from({ length: 79 }, () => "Regular words ".repeat(1_000).slice(0, 13_000));
+  const body = [quote, ...reply].join("\n\n");
   const sourceRange = quoteSourceRange(doc, 0, doc.content.size);
-  expect(sourceRange?.end).toEqual({ block_id: "long-block-79", offset: line.length });
+  expect(sourceRange?.end).toEqual({ block_id: "long-block-1", offset: line.length });
   const wire = JSON.stringify({ body, anchor: { artifact: "artifact", source_range: sourceRange } });
   expect(wire.length).toBeLessThan(JSON_REQUEST_MAX_BYTES);
   expect(wire.length - body.length).toBeLessThan(1_000);
