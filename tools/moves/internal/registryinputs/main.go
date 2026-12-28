@@ -476,7 +476,7 @@ func (r gitRepo) writePack(out *os.File, trees, commits map[string]bool) error {
 	for _, commit := range slices.Sorted(maps.Keys(commits)) {
 		ids = append(ids, "--shallow "+commit, commit)
 	}
-	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
+	args := []string{"-c", "core.commitGraph=false", "pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
 	cmd := r.fetching(args...)
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	cmd.Stdout, cmd.Stderr = out, os.Stderr

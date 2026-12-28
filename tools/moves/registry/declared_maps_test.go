@@ -68,6 +68,7 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 		t.Fatal("the fixture's move applied no patch")
 	}
 
+	testrepo.Git(t, dir, "commit-graph", "write", "--reachable")
 	out, err := projectInputs(t, projector, dir, "head", mainTip, head)
 	if err != nil {
 		t.Fatal(err)
