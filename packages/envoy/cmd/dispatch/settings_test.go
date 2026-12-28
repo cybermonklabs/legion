@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -810,7 +811,7 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
 	}
-	if !strings.Contains(output, `msg="dispatch: load signing key"`) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
+	if !process.loggedLine(logLine("dispatch: load signing key")) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
 		t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
 	}
 	if strings.Contains(output, "panic") {
@@ -888,6 +889,7 @@ func answersSharedToken(response *httptest.ResponseRecorder) bool {
 func sharedAgentTokenListReachesTheAPI(t *testing.T) {
 	var logged cmdtest.LockedBuffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	t.Cleanup(accesslog.SetOutput(&logged))
 	previousTokenLines := func() []map[string]any {
 		t.Helper()
 		var lines []map[string]any
