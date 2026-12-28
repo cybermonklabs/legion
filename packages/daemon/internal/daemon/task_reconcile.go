@@ -304,8 +304,13 @@ type provenHold struct {
 // from key's own Dispatch event log: a hold from before stop_seq existed, or a walk mark whose own
 // notice applied as a duplicate before the notice recorded its sequence. It is key's newest own stop
 // event (a move to a parked status or the removal of the Legion label) where key holds itself, else
-// key's newest issue.stopped notice of the stop of the issue that holds it. A zero sequence says the
-// log shows none: the hold stays, and its notice records the sequence when it is applied.
+// key's newest issue.stopped notice of the stop of the issue that holds it. Where key holds itself
+// and the log read shows no such event, the record applied its own stop at or before its own cursor
+// (LastDispatchSeq, read here before the todo is applied), unless the stop is an own move to a
+// parked status that is not Parked (the daemon's own write) and that the record has not read yet.
+// The hold's sequence is then the later of that cursor and key's newest own move to a parked status
+// by any actor. A zero sequence says none of these shows one: the hold stays, and its notice
+// records the sequence when it is applied.
 func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (provenHold, error) {
 	current, err := store.ReadOnly(ctx, q.work.pool, "read the hold of "+key, func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, key)
@@ -318,6 +323,7 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 		return provenHold{}, fmt.Errorf("read the event log of %s for the event of the stop of %s that holds it: %w", key, current.StoppedBy, err)
 	}
 	hold := provenHold{by: current.StoppedBy}
+	ownPark := int64(0)
 	for i, raw := range log {
 		var head struct {
 			ID   int64  `json:"id"`
@@ -335,16 +341,22 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 			}
 		case head.Type == "issue.updated":
 			stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
-			change, _, err := intake.ReadTaskIssueLifecycle(ctx, stored,
+			change, moved, err := intake.ReadTaskIssueLifecycle(ctx, stored,
 				intake.IssueHint{Issue: key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true})
 			if err != nil {
 				return provenHold{}, err
 			}
 			holds = change.Parked || change.RemovedLabel
+			if moved.StatusChanged && (dispatch.Parked(moved.Status) || moved.Status == "triage") {
+				ownPark = max(ownPark, head.Seq)
+			}
 		}
 		if holds && head.Seq > hold.seq {
 			hold.seq = head.Seq
 		}
+	}
+	if hold.by == key && hold.seq == 0 {
+		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
 }
