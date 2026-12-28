@@ -701,6 +701,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 }
 
 func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
+	s.deps.Store.Pool.QueryRow(r.Context(), "select 1").Scan(new(int))
 	if refuseListingFilterAtCut(w, r) {
 		return
 	}
