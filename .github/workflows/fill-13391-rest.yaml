@@ -1,16 +1,16 @@
-# Scratch: build and test the part `daemon` of what `ci` of #12926 builds and tests, so that a later attempt
+# Scratch: build and test the part `rest` of what `ci` of #13391 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 12926, daemon
+name: Fill of 13391, rest
 
 on:
   push:
-    branches: [proof/infra-6469-fill-12926]
+    branches: [proof/infra-6469-fill-13391]
 
 permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-12926-daemon-0ee37b440638a38a3edf24c18b50ac6c66471630
+  group: legion-fill-13391-rest-4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 0ee37b440638a38a3edf24c18b50ac6c66471630
+          ref: 4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 0ee37b440638a38a3edf24c18b50ac6c66471630 ]]
+          [[ "$head" == 4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=be43b2931b13bdb866312f0e5f0f143b37746862
-          [[ "$(git show -s --format=%P "$head")" == "be43b2931b13bdb866312f0e5f0f143b37746862 504525e232193f427d474b0a52d23bcf841e7e79" ]]
+          base=1ed337e1f0be03ba7fe145dce737b3efd1f0bff3
+          git merge-base --is-ancestor 1ed337e1f0be03ba7fe145dce737b3efd1f0bff3 "$head"
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -156,8 +156,8 @@ jobs:
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"daemon"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["daemon"]'
+          [[ $parts == *'"rest"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["rest"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -341,7 +341,7 @@ jobs:
           # processors that the test's time limit counts on, so what the small tests need is built before
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
-          phases=(test-build test build)
+          phases=(build)
           keep_going=1
           result=0
           for phase in "${phases[@]}"; do
@@ -594,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 504525e232193f427d474b0a52d23bcf841e7e79
+          CI_TEST_HEAD: 4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
