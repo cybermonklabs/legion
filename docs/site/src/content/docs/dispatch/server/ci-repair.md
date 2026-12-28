@@ -40,9 +40,11 @@ A batch it cannot name proves nothing: the intake hands it back, and judges the 
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
 When the durable has nothing left to deliver and the stream reports its first sequence past copies after the last one the lane holds, no later delivery proves those copies lost yet.
-The intake records that tail once, as a gap row and a loss range that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
-A leader that reports the first sequence too high gives a tail over copies the stream still holds; the copies that the durable later delivers apply, and the repair does not read them.
-A later delivery that proves the span lost marks its loss range as the durable's proof.
+The intake records that tail once, as a gap row of that exact extent and a loss range that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
+A copy that this lane handed back for a retry does not hide the tail once the durable holds nothing for any reader: the tail starts at that copy.
+A jump in the durable's deliveries that the intake cannot attribute is held while another reader may still deliver its copies, for at most the copies' age limit after the delivery that jumped, and the held span is kept with the position, so a holder that takes over the lane records it.
+A leader that reports the first sequence too high gives a tail over copies the stream still holds; while the copy stream retains such a copy, the repair's claim finds it and reads nothing, and the copies that the durable later delivers apply.
+A later delivery that proves the span lost makes that tail's gap row and loss range the durable's proof, so the span counts once.
 
 On the legacy copy durable, on the shared notification stream `ENVOY_NOTIFICATIONS`, the intake still compares its next sequence with the stream's first retained sequence before advancing its committed checkpoint.
 A lower checkpoint proves a lost prefix only in the same stream incarnation.
