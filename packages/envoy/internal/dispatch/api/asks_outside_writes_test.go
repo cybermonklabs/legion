@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -78,8 +79,26 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 	}
 	answer := func(t *testing.T, ask string) (string, string) {
 		t.Helper()
-		return facts(t, ask, "answer", "answered_by", "decided_by", "selected"), facts(t, ask, "answered_at")
+		return cmp.Or(facts(t, ask, "answer", "answered_by", "decided_by", "selected"), "none"), facts(t, ask, "answered_at")
 	}
+	state := func(t *testing.T, ask string) string {
+		t.Helper()
+		var held []string
+		for _, relation := range outsideRelationsOf(t, rig.database, ask) {
+			switch relation.Kind {
+			case "answer_state":
+				held = append(held, relation.To)
+			case "resolution":
+				var resolution struct{ Kind string }
+				if err := json.Unmarshal([]byte(relation.To), &resolution); err != nil {
+					t.Fatalf("decode the resolution %s: %v", relation.To, err)
+				}
+				held = append(held, resolution.Kind)
+			}
+		}
+		return strings.Join(held, " ")
+	}
+	bob := outsidePerson(mentionBob)
 	takeOut := map[string]any{"ops": []map[string]string{{"op": "delete", "block": "way"}}}
 	withBlock := "A spec.\n\n" + outsideAskBlock("way", "Which way?")
 	beside := createOutsideIssue(t, rig.handler, "ODDWRITES", "The asks that give or take a node's answer", "A spec.\n")
@@ -95,18 +114,23 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 		code    string
 		events  []string
 		answer  string
+		state   string
 		removed string
 	}{
 		{
-			name: "an answer", ask: question, answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
+			name: "an answer", ask: question, node: put(bob, west), answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
 		},
 		{
-			name: "a decline", ask: question, status: http.StatusOK, events: []string{"ask.resolved of the ask"},
+			name: "an answer to an ask that its node holds declined", ask: question, node: put(bob, declined), answer: "answer East., answered_by alice, decided_by alice, selected []", state: "answered declined", status: http.StatusOK, events: []string{"ask.answered of the ask"},
+			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
+		},
+		{
+			name: "a decline", ask: question, state: "resolved declined", status: http.StatusOK, events: []string{"ask.resolved of the ask"},
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", declined),
 		},
 		{
-			name: "a retraction", ask: question, status: http.StatusOK, events: []string{"ask.resolved of the ask"},
+			name: "a retraction", ask: question, state: "resolved retracted", status: http.StatusOK, events: []string{"ask.resolved of the ask"},
 			write: send(session, http.MethodPut, "/api/v2/asks/{ask}/state", retracted),
 		},
 		{
@@ -134,7 +158,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(another, http.MethodPost, "/api/v2/artifacts/{spec}/approval-requests", nil),
 		},
 		{
-			name: "a review of the document", ask: request, answer: `answered_by alice, decided_by alice, selected ["Approve"]`, status: http.StatusCreated, events: []string{"ask.answered of the ask", "artifact.approved of the ask"},
+			name: "a review of the document", ask: request, node: put(bob, west), answer: `answered_by alice, decided_by alice, selected ["Approve"]`, status: http.StatusCreated, events: []string{"ask.answered of the ask", "artifact.approved of the ask"},
 			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/reviews", map[string]any{"state": "approved"}),
 		},
 		{
@@ -158,7 +182,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", takeOut),
 		},
 		{
-			name: "a browser that takes out the question's block", spec: withBlock, ask: block, events: []string{"artifact.version", "ask.resolved of the ask"},
+			name: "a browser that takes out the question's block", spec: withBlock, ask: block, state: "resolved retracted", events: []string{"artifact.version", "ask.resolved of the ask"},
 			write: func(t *testing.T, issue outsideIssue, _ string) *httptest.ResponseRecorder {
 				t.Helper()
 				removeBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
@@ -167,7 +191,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			},
 		},
 		{
-			name: "a repair of the closed issue that still holds it", events: []string{"ask.resolved of the ask"},
+			name: "a repair of the closed issue that still holds it", state: "resolved withdrawn", events: []string{"ask.resolved of the ask"},
 			ask: func(t *testing.T, issue outsideIssue) string {
 				t.Helper()
 				move(t, issue, "done")
@@ -192,7 +216,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			write: send(alice, http.MethodPost, "/api/v2/artifacts/{spec}/edits", takeOut), removed: "removed_by alice",
 		},
 		{
-			name: "an edit that puts back the block that a browser took out", spec: withBlock, ask: block, status: http.StatusOK, events: []string{"artifact.version", "ask.opened of the ask"},
+			name: "an edit that puts back the block that a browser took out", spec: withBlock, ask: block, state: "open", status: http.StatusOK, events: []string{"artifact.version", "ask.opened of the ask"},
 			decide: func(t *testing.T, issue outsideIssue, _ string) {
 				t.Helper()
 				removeBlockAsABrowserDoes(t, rig.documents, issue.Spec, "way")
@@ -216,9 +240,18 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			},
 		},
 		{
-			name: "a reopening of the issue whose close withdrew it", ask: question, status: http.StatusOK, events: []string{"ask.opened of the ask", "issue.updated"},
+			name: "a reopening of the issue whose close withdrew it", ask: question, state: "open", status: http.StatusOK, events: []string{"ask.opened of the ask", "issue.updated"},
 			decide: func(t *testing.T, issue outsideIssue, _ string) { t.Helper(); move(t, issue, "done") },
 			write:  send(alice, http.MethodPatch, "/api/v2/issues/{issue}", map[string]any{"status": "todo"}),
+		},
+		{
+			name: "a close of the issue and its reopening", ask: question, answer: "none", state: "open", status: http.StatusOK,
+			events: []string{"ask.resolved of the ask", "issue.closed", "ask.opened of the ask", "issue.updated"},
+			write: func(t *testing.T, issue outsideIssue, _ string) *httptest.ResponseRecorder {
+				t.Helper()
+				move(t, issue, "done")
+				return move(t, issue, "todo")
+			},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -237,6 +270,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			}
 			before := len(outsideEventsOf(t, rig.handler, issue.Key))
 			held, heldAt := answer(t, odd)
+			heldState := state(t, odd)
 
 			answered := row.write(t, issue, odd)
 
@@ -262,6 +296,9 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			}
 			if (holdsAt != heldAt) != (row.answer != "") {
 				t.Errorf("the node held %q and holds %q, want a new time only of a new answer", heldAt, holdsAt)
+			}
+			if stands, want := state(t, odd), cmp.Or(row.state, heldState); stands != want {
+				t.Errorf("the node held the state %q and holds %q, want %q", heldState, stands, want)
 			}
 			if removed := facts(t, odd, "removed_by"); removed != row.removed {
 				t.Errorf("the graph states %q of who removed the block, want %q", removed, row.removed)
