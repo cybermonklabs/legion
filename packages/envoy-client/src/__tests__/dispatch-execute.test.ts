@@ -19662,14 +19662,17 @@ describe("executeDispatchTool", () => {
       expect(graphIn).toEqual(["child_of,blocked_by", ""]);
     });
 
+    const partOfIn = edgeIn("part_of", nodes.other, { text: "Other work" }, "2026-09-13T10:00:00Z");
+    const partOfInLine =
+      "- part_of from issue dispatch://DSP-50 (Other work · 2026-09-13T10:00:00Z)";
     const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
-      ["edges into the issue", edgesIn, edgesInLines],
-      ["no edge into the issue", [], ["- none"]],
+      ["edges into the issue", [...edgesIn, partOfIn], [...structuralInLines, partOfInLine]],
+      ["no edge set on purpose into the issue", [...mentionsIn, ...ownContentIn], []],
     ];
     // If this test fails because it is brittle, delete it.
     test.each(refusedCases)(
-      "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
-      async (_case, edgesInto, referencedBy) => {
+      "after a refused references read prints the refusal, the edges set on purpose into the issue from one read of those kinds, and that it read no link from text (%s)",
+      async (_case, edgesInto, setOnPurpose) => {
         const { graphIn, requests, sections } = await readIssue(
           () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
           edgesInto
@@ -19681,16 +19684,57 @@ describe("executeDispatchTool", () => {
             `- unavailable: REFERENCES_TIMEOUT: ${refusal}`,
             ...between,
             "Referenced by:",
-            ...referencedBy,
+            ...setOnPurpose,
+            `- links from text, and links to this issue's documents: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). The links set on purpose to the issue itself are all listed here.`,
             ...linksSection,
           ].join("\n")
         );
         expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
           "/api/v1/issues/DSP-42/references",
         ]);
-        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+        expect(graphIn).toEqual([
+          "child_of,blocked_by",
+          "child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by",
+        ]);
       }
     );
+
+    // If this test fails because it is brittle, delete it.
+    test("after a refused references read prints a blocked_by link older than the issue's 200 mentions", async () => {
+      const mentions = Array.from({ length: 200 }, (_, index) =>
+        edgeIn(
+          "mentions",
+          {
+            ...nodes.theirs,
+            id: `mention-${index}`,
+            ref: `dispatch://DSP-50/comment/mention-${index}`,
+          },
+          { text: "See dispatch://DSP-42." },
+          new Date(Date.UTC(2026, 8, 11, 10, 0, 200 - index)).toISOString()
+        )
+      );
+      const oldBlock = edgeIn(
+        "blocked_by",
+        nodes.waiting,
+        { text: "Waiting work" },
+        "2026-08-01T10:00:00Z"
+      );
+
+      const { graphIn, sections } = await readIssue(
+        () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
+        [...mentions, oldBlock]
+      );
+
+      expect(sections.slice(sections.indexOf("\nReferenced by:\n") + 1)).toBe(
+        [
+          "Referenced by:",
+          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
+          `- links from text, and links to this issue's documents: not read (unavailable: REFERENCES_TIMEOUT: ${refusal}). The links set on purpose to the issue itself are all listed here.`,
+          ...linksSection,
+        ].join("\n")
+      );
+      expect(graphIn).not.toContain("");
+    });
   });
 
   test.each([

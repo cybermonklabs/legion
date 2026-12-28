@@ -62,6 +62,7 @@ import {
   olderServerWarnings,
   referencedByReadsEveryEdgeIn,
   routeHeldBySession,
+  SET_ON_PURPOSE_EDGES_IN,
   STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
@@ -421,9 +422,12 @@ export async function readCommand(
     ]),
     issueCoverageOrReason(client, read.issue.key, cut),
   ]);
-  const incoming = referencedByReadsEveryEdgeIn(references)
-    ? await graphReferences(client, { to: issueRef }, cut)
-    : structuralIn;
+  const incoming =
+    typeof references === "string"
+      ? await graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut)
+      : referencedByReadsEveryEdgeIn(references)
+        ? await graphReferences(client, { to: issueRef }, cut)
+        : structuralIn;
   return {
     text: issueSummary(
       read.issue,

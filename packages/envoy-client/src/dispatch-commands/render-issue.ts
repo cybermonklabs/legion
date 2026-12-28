@@ -280,6 +280,19 @@ export function olderServerWarnings(issue: {
 
 export const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
 
+export const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
+  "child_of",
+  "blocked_by",
+  "part_of",
+  "followed_by",
+  "affects",
+  "depends_on",
+  "has_kind",
+  "triggered_by",
+  "constrained_by",
+  "prevented_by",
+];
+
 export function referencedByReadsEveryEdgeIn(
   references: IssueReferencesAnswer | string
 ): references is string | (IssueReferencesAnswer & { links?: undefined }) {
@@ -315,6 +328,15 @@ function referenceSections(
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   if (referencedByReadsEveryEdgeIn(references)) {
+    if (typeof references === "string" && typeof incoming !== "string") {
+      return {
+        references: [`- ${references}`],
+        referencedBy: [
+          ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+          `- links from text, and links to this issue's documents: not read (${references}). The links set on purpose to the issue itself are all listed here.`,
+        ],
+      };
+    }
     return {
       references: typeof references === "string" ? [`- ${references}`] : memberLines(references),
     };
