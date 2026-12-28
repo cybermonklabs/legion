@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# K9's cases, arms, conditions, evidence and exit statuses are in scripts/e2e/docs/broker-boot-recovery.md.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -209,7 +208,6 @@ PY
   go version -m "$out" >"$evidence/$(basename "$out")-buildinfo.txt"
 }
 
-# Only the selected client closure is shared; unrelated server edits do not change its source.
 bind_clients() {
   local tree=$1 name=$2
   go -C "$tree/packages/daemon" env -json GOWORK GOMOD GOFLAGS GOTOOLCHAIN GOVERSION GOOS GOARCH CGO_ENABLED GOEXPERIMENT \
@@ -377,7 +375,6 @@ binaries_of() {
   printf 'the %s ran the built cipherd, dispatch and dev-oidc-issuer' "$2"
 }
 
-# Corrupt evidence cannot count as an expected behavioral failure in a control.
 transport_evidence_of() {
   python3 - "$1" "$2" <<'PY'
 import json
@@ -524,7 +521,6 @@ judge() {
   esac
 }
 
-# Only start-of-line summary entries count; a request's "result <seq> unknown ..." is no summary.
 docker_cleanup_of() {
   python3 - "$1" <<'PY'
 import fcntl
@@ -660,7 +656,6 @@ done
 docker info >/dev/null 2>&1 || refuse "docker does not answer, and the nginx sidecars run in it"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable)"
-# lib/loopback-dsn.sh's require_loopback_dsn says why these three are cleared first.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" || refuse "$db_host"
@@ -668,8 +663,6 @@ psql_env LEGION_TEST_PG_DSN -X -q -t -c 'select 1' >/dev/null 2>&1 || refuse "th
 
 check=build
 declare -A built
-# Dispatch is the test server, built with -tags testhooks as every launcher of one builds it; the
-# broker and the issuer are built untagged, as Bazel builds them.
 for name in cipherd dispatch dev-oidc-issuer; do
   tags=()
   [ "$name" = dispatch ] && tags=(-tags testhooks)

@@ -5,9 +5,6 @@ import { surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 
-/** A turn's author badge: the initials of the author's name (`useAgentText().initials`: the
- *  name alone, never its `(for <owner>)` attribution) in a round (human) or square (session)
- *  tile. */
 export function Avatar({ actor }: { actor: Actor }): ReactNode {
   const text = useAgentText(actor);
   return (

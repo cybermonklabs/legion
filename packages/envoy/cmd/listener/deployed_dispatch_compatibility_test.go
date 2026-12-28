@@ -19,18 +19,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestDeployedDispatchRequestsKeepTodaysAnswers checks that unfiltered reads still get whole
-// rows, the filtered list gives the same subscribers, and a marked send's refusal and one-hour
-// expiry notices do not change. A role publish under source dispatch with neither a post nor a
-// keep time is refused 400 naming source (publisherSourceRefusal).
 func TestDeployedDispatchRequestsKeepTodaysAnswers(t *testing.T) {
 	t.Parallel()
 	t.Run("session and interest reads", checkDeployedDispatchReads)
 	t.Run("role messages and outbox expiry", checkDeployedDispatchRoleMessages)
 }
 
-// checkDeployedDispatchReads checks the lists and the single interest read as deployed Dispatch
-// calls them, with live and unresponsive sessions and a stopped interest that still has topics.
 func checkDeployedDispatchReads(t *testing.T) {
 	const (
 		liveA    = "ses_a_live"
@@ -93,8 +87,6 @@ func checkDeployedDispatchReads(t *testing.T) {
 		t.Errorf("GET %s = %+v, want narrowed rows %+v", path, narrowed, want)
 	}
 
-	// subscriberTopics holds the subscriber fields derived from interest topics; session fields
-	// are checked below.
 	type subscriberTopics struct {
 		SessionID string
 		Topics    []string
@@ -151,22 +143,8 @@ func checkDeployedDispatchReads(t *testing.T) {
 	}
 }
 
-// These helpers are copied verbatim from internal/dispatch/api/subscribers.go to test the
-// deployed consumer's behavior. cmd/listener cannot import Dispatch's api package, and these
-// functions are unexported.
-
-// subscriberSubjectSuffix makes a representative event subject from the base for both list filters.
 const subscriberSubjectSuffix = ".marker"
 
-// matchingTopics returns the subset of topics that would actually deliver an
-// event published under base, using the listener's own wildcard semantics
-// (routing.Match): a bare subject alone (no ".>") never matches, since NATS
-// only delivers a typed event like "<base>.issue.created" to a subscriber of
-// "<base>.>" or a broader wildcard, never to a subscriber of "<base>" alone.
-// A topic is read in every form a reader takes it in (contracts.TopicForms):
-// the listener filters a session's consumer on both forms of each topic, so a
-// session following an issue in the form naming its project receives that
-// issue's events and is its subscriber, as one following the old form is.
 func matchingTopics(topics []string, base string) []string {
 	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))
@@ -178,12 +156,6 @@ func matchingTopics(topics []string, base string) []string {
 	return matched
 }
 
-// exactTopics returns the subset of topics scoped exactly to base (base
-// itself, or base+".>"), in either form of the name (contracts.TopicForms) —
-// the only forms safe to remove without silently unsubscribing the session
-// from every other issue or document a broader wildcard among its topics also
-// happens to cover. Each is returned as the session wrote it, which is how the
-// listener's unsubscribe finds it.
 func exactTopics(topics []string, base string) []string {
 	wildcard := base + ".>"
 	exact := make([]string, 0, len(topics))
@@ -195,8 +167,6 @@ func exactTopics(topics []string, base string) []string {
 	return exact
 }
 
-// checkDeployedDispatchRoleMessages sends the bodies Dispatch already uses and moves the walk
-// across the default deadline, which the post delivery and the outbox copy both depend on.
 func checkDeployedDispatchRoleMessages(t *testing.T) {
 	const (
 		postRole   = "compat-post"
@@ -223,9 +193,6 @@ func checkDeployedDispatchRoleMessages(t *testing.T) {
 		t.Fatalf("kept_until = %d, want one hour after store time (%d)", kept.KeptUntil, want)
 	}
 
-	// A deployed Dispatch's role publish under source dispatch with neither a post nor a keep time
-	// is refused 400 naming source (publisherSourceRefusal); its marked send keeps the 404
-	// role_not_kept it got before.
 	publish := map[string]any{"topic": contracts.RoleTopicPrefix + "compat-publish", "source": "dispatch", "message": "For the role", "idempotency_key": "compat-publish"}
 	if answer := postMessage(mux, "publish", token, mustJSON(t, publish)); answer.Code != http.StatusBadRequest ||
 		!strings.Contains(answer.Body.String(), `"expected":["source"]`) {

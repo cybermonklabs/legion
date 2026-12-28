@@ -3,33 +3,51 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
-// A microVM role-init's descendants are listed every process after its ancestors, by depth and then
-// by pid, which is the order its stop signals them in (descendantsIn): a process of role-init's own
-// subtree whose parent is a zombie still counts, each one's depth is its parent chain's length, and
-// neither a process outside the subtree nor a chain that loops without reaching role-init is in it.
+// requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
+// NS_GET_PARENT with ENOTTY, and each case that calls this walks a user namespace's parents: through
+// the launcher's sweep of the processes left in a user namespace it holds, or through its own reading
+// of its roles' user namespaces. Any other answer, an error such as EPERM included, lets the case run
+// and judge that itself, as does a /proc/self/ns/user this cannot open. In GitHub Actions the ENOTTY
+// answer fails the case instead (skipOutsideCI).
+func requireNamespaceParents(t *testing.T) {
+	t.Helper()
+	own, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		return
+	}
+	defer func() { _ = own.Close() }()
+	parent, err := namespaceParent(own)
+	if parent != nil {
+		_ = parent.Close()
+	}
+	if errors.Is(err, unix.ENOTTY) {
+		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, and this case walks a user namespace's parents", err)
+	}
+}
+
 func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.T) {
 	t.Parallel()
 	const self = 10
 	read := map[int]descendant{}
 	for _, process := range []descendant{
 		{pid: self, parent: 1, live: true},
-		// A shell's loop: the shell, its sleep, and a sleep of the sleep's.
 		{pid: 40, parent: self, live: true},
 		{pid: 12, parent: 40, live: true},
 		{pid: 11, parent: 12, live: true},
 		{pid: 50, parent: self, live: true},
-		// A zombie child of role-init's and a live child of a zombie's.
 		{pid: 60, parent: self},
 		{pid: 61, parent: 60, live: true},
-		// Outside the subtree: the container's other processes and a chain that loops.
 		{pid: 20, parent: 1, live: true},
 		{pid: 21, parent: 20, live: true},
 		{pid: 30, parent: 31, live: true},
@@ -50,13 +68,6 @@ func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.
 	}
 }
 
-// A process lives while any of its threads does (liveTask): a leader whose own stat says it runs
-// is its own live task; a leader its stat shows exited (Z, or X as it goes), which is how Linux
-// shows a thread-group leader that has exited ahead of its other threads, lives through any other
-// thread whose own stat says it runs, which liveTask names; and a process every thread of which has
-// exited, or that has no thread list left to read, is gone. The tree is a fake /proc of the case's
-// own in the kernel's layout, <pid>/stat and <pid>/task/<tid>/stat, each with a command that holds
-// a space and a parenthesis, so the state is read past the command (statStateParentAndGroup).
 func TestAProcessLivesWhileAnyOfItsThreadsDoes(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

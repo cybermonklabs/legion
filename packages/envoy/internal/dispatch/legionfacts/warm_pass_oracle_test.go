@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// This file holds R2 for a process that keeps its issues' inputs between its passes
-// (metrics.Kept): every pass of the process writes the rows and filings a computation of the
-// whole project writes from the same state (ComputeProject), whatever input moved, and a process
-// that did not run the pass before its own reads its issues cold. It runs over the history
-// main_pass_oracle_test.go's TestAPassWritesMainsFactsAndFilings compares with main
-// (newOneTree, narrowPass), and is a file of its own because that file is copied into main's
-// commit to record main's pass, and this one names helpers main does not hold.
-
-// wholeDifference is how the project's stored rows and filings differ from what a computation of
-// the whole project answers at the consumer's clock (ComputeProject), "" where they do not: a row
-// or a filing one side holds and the other does not, and each field of a row or a filing both
-// hold where the two differ. The write's own moment is no fact: a rewrite stamps updated_at with
-// its page's moment, which no computation answers.
 func wholeDifference(t *testing.T, run *consumer) string {
 	t.Helper()
 	rows, filings, err := ComputeProject(t.Context(), run.database.Pool, run.fixture.Project, run.at)
@@ -80,36 +67,24 @@ func wholeDifference(t *testing.T, run *consumer) string {
 	return strings.Join(lines, "\n")
 }
 
-// warmStep is one input a step of TestEveryPassOfAProcessWritesTheWholeComputation writes before
-// its pass, and the issues whose stored row the pass must change, so a step whose input moves no
-// fact is never taken for one that did.
 type warmStep struct {
 	name  string
 	moves []string
 	write func(t *testing.T, run *consumer)
 }
 
-// TestEveryPassOfAProcessWritesTheWholeComputation (R2, same facts, across every way an input of a
-// kept issue moves): one process runs the whole read of the one tree's history, then the narrow
-// pass after an event on the first tree's open child, which reads every issue of the one tree cold
-// and so leaves the process holding each issue's inputs (metrics.Kept). Each step after it writes
-// one input, moves the clock a minute on and runs the same process's next pass, after which every
-// stored row and filing of the project must be what a computation of the whole project answers at
-// that clock (wholeDifference), and the pass must have changed each row the step names, so the
-// input moved a fact. The inputs are each kind a kept issue's inputs can move by: a status
-// event, a claim and a phase the daemon observed, an ask turn, a handoff, a retitle, a plan write
-// and a run write the workflow feed signals, a merge, a move of the admission block, a move of a
-// tree out of the one tree, a filing, and a run write no listener heard, which the compare of a
-// new listener's first pass finds.
-//
-// An input no feed names, an event's status rewritten in place, is bounded by the age the kept
-// inputs hold an issue (metrics.KeptAge) and held to the whole computation once that age passes by
-// TestAnInPlaceStatusRewriteIsReadOnceTheKeptInputsAgeOut. The comparison's negative control is a
-// build whose events page forgets no kept input (readPage's loop over the touches removed), under
-// which the status-event step's comparison fails; the pull request records that run.
 func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	t.Parallel()
-	run, cases := newOneTree(t)
+	everyPassWritesTheWholeComputation(t, testBuild)
+}
+
+func TestEveryPassOfAStampedProcessWritesTheWholeComputation(t *testing.T) {
+	t.Parallel()
+	everyPassWritesTheWholeComputation(t, stampedTestBuild)
+}
+
+func everyPassWritesTheWholeComputation(t *testing.T, build string) {
+	run, cases := newOneTreeAs(t, build)
 	feed, stopFeed := workflowFeed(t, run)
 	run.deps.Workflow = feed
 	if changed := run.pass(t); len(changed) == 0 {
@@ -119,6 +94,17 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Fatalf("after the narrow pass, the stored rows are not the whole computation:\n%s", difference)
 	}
+	settle := func(what string) {
+		t.Helper()
+		if build != stampedTestBuild {
+			return
+		}
+		untilIdle(t, run, what)
+		if difference := wholeDifference(t, run); difference != "" {
+			t.Errorf("once a pass was idle %s, the stored rows and filings are not the whole computation:\n%s", what, difference)
+		}
+	}
+	settle("after the narrow pass")
 
 	unseen, otherUnseen := treeIssue(run.fixture, secondUnseenTree, openChild), treeIssue(run.fixture, thirdUnseenTree, openChild)
 	seen, otherSeen, thirdSeen := treeIssue(run.fixture, 1, openChild), treeIssue(run.fixture, 2, openChild), treeIssue(run.fixture, 3, openChild)
@@ -195,10 +181,9 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 		if difference := wholeDifference(t, run); difference != "" {
 			t.Errorf("after %s, the stored rows and filings are not the whole computation:\n%s", step.name, difference)
 		}
+		settle("after " + step.name)
 	}
 
-	// A run write while no listener holds a connection signals nobody; the listener of the next
-	// process start (a new WorkflowSignals) owes the compare, which finds it.
 	stopFeed()
 	run.at = run.at.Add(time.Minute)
 	unheard := planStep(run, planned, 3, "reviewer")
@@ -212,20 +197,9 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	if difference := wholeDifference(t, run); difference != "" {
 		t.Errorf("after the compare of a run write no listener heard, the stored rows are not the whole computation:\n%s", difference)
 	}
+	settle("after the compare of a run write no listener heard")
 }
 
-// TestAProcessThatDidNotRunTheLastPassReadsCold (constraint 4, restart and lease move): a process
-// holds its issues' inputs only while its own passes follow each other. A process that starts
-// again holds none (restart), and a process whose pass another process's pass came before, the
-// lease having moved there and back, holds inputs that process's feeds moved and its own did not,
-// so it reads every issue of its scope cold. Each case runs on the one tree's history after the
-// whole read and a narrow pass, which leave the process holding every issue of the one tree; its
-// pass is traced, and must send the read of its scope's whole observations, and write the whole
-// computation (wholeDifference).
-//
-// In the lease move, a second process of the same build reads a status event of an open child,
-// so the first process's inputs of that child are stale; the first process's pass after an
-// observation of the child must read it again rather than compute it from what it holds.
 func TestAProcessThatDidNotRunTheLastPassReadsCold(t *testing.T) {
 	t.Parallel()
 	for _, move := range []struct {

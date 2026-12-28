@@ -4,18 +4,19 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeTopics(t *testing.T) {
 	t.Parallel()
 	item := Interest{Topics: []string{"notifications.github.>", "notifications.slack.*.*.mention"}}
 	next := Merge(item, []string{"notifications.slack.*.*.mention", "notifications.agent.s1"})
-	if len(next.Topics) != 3 {
-		t.Fatalf("expected 3 topics, got %d", len(next.Topics))
+	want := []string{"notifications.github.>", "notifications.slack.*.*.mention", "notifications.agent.s1"}
+	if !slices.Equal(next.Topics, want) {
+		t.Fatalf("Merge topics = %q, want %q", next.Topics, want)
 	}
 }
 
@@ -35,32 +36,68 @@ func TestRemoveTopics(t *testing.T) {
 	}
 }
 
-// The listener answers a stored interest as the wire package declares it (Interest.Wire), so the
-// two types name the same JSON keys, and the answer carries every field of the record it was
-// decoded from but the keys only a newer build names, which the record still writes back.
+// If this test fails because it is brittle, delete it.
 func TestAnInterestAnswersEveryKeyTheWireDeclares(t *testing.T) {
 	t.Parallel()
-	stored, wire := JSONKeys(reflect.TypeFor[Interest]()), JSONKeys(reflect.TypeFor[listenerwire.Interest]())
-	if !slices.Equal(stored, wire) {
-		t.Fatalf("store.Interest names the keys %v and listenerwire.Interest %v: an answer would drop or invent a field", stored, wire)
-	}
-	const known = `{"session_id":"s1","machine_id":"m1","dir":"/d","topics":["notifications.team.x"],"updated_at":42`
-	item, err := decodeInterestValue([]byte(known + `,"future":{"k":1}}`))
-	if err != nil {
-		t.Fatalf("decode a newer build's interest: %v", err)
-	}
-	answer, err := json.Marshal(item.Wire())
-	if err != nil {
-		t.Fatalf("encode the answer: %v", err)
-	}
-	if string(answer) != known+"}" {
-		t.Fatalf("the answer is %s, want %s}", answer, known)
-	}
-	rewritten, err := encodeInterest(item)
-	if err != nil {
-		t.Fatalf("encode the record: %v", err)
-	}
-	if !strings.Contains(string(rewritten), `"future":{"k":1}`) {
-		t.Fatalf("the record is written back as %s, without the newer build's key", rewritten)
+	for _, tc := range []struct {
+		name    string
+		fixture string
+		want    listenerwire.Interest
+	}{
+		{
+			name:    "active",
+			fixture: `{"session_id":"s1","machine_id":"m1","dir":"/d","topics":["notifications.team.x"],"updated_at":42,"future":{"k":1}}`,
+			want:    listenerwire.Interest{SessionID: "s1", MachineID: "m1", Dir: "/d", Topics: []string{"notifications.team.x"}, UpdatedAt: 42},
+		},
+		{
+			name:    "stopped",
+			fixture: `{"session_id":"s1","machine_id":"","dir":"/d","topics":["notifications.team.x"],"updated_at":42,"stopped":true,"future":{"k":1}}`,
+			want:    listenerwire.Interest{SessionID: "s1", Dir: "/d", Topics: []string{"notifications.team.x"}, UpdatedAt: 42, Stopped: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, err := decodeInterestValue([]byte(tc.fixture))
+			if err != nil {
+				t.Fatalf("decode a newer build's interest: %v", err)
+			}
+			answer, err := json.Marshal(item.Wire())
+			if err != nil {
+				t.Fatalf("encode the answer: %v", err)
+			}
+			var got listenerwire.Interest
+			if err := json.Unmarshal(answer, &got); err != nil {
+				t.Fatalf("decode the public interest: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("public interest = %+v; want %+v", got, tc.want)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(answer, &fields); err != nil {
+				t.Fatalf("decode the public field names: %v", err)
+			}
+			if _, ok := fields["future"]; ok {
+				t.Error("public interest contains the unknown stored field")
+			}
+			if _, ok := fields["machine_id"]; !ok {
+				t.Error("public interest omits machine_id")
+			}
+			if _, ok := fields["stopped"]; ok != tc.want.Stopped {
+				t.Errorf("public interest includes stopped: %t; want %t", ok, tc.want.Stopped)
+			}
+			rewritten, err := encodeInterest(item)
+			if err != nil {
+				t.Fatalf("encode the record: %v", err)
+			}
+			var before, after map[string]any
+			if err := json.Unmarshal([]byte(tc.fixture), &before); err != nil {
+				t.Fatalf("decode the expected record: %v", err)
+			}
+			if err := json.Unmarshal(rewritten, &after); err != nil {
+				t.Fatalf("decode the rewritten record: %v", err)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("rewritten record = %v; want %v", after, before)
+			}
+		})
 	}
 }

@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// A pull request of an issue's set that holds its close is a term of what the close waits for
-// (dispatch://INFRA-5910 D4): with a fresh read that decides every check, the close still waits
-// while one holds it, and close-wait.md names it under its own heading, with its hold and since,
-// rather than saying that nothing holds the close.
-//
-// The fault it catches: a predicate that reads no pull request of the set, under which a passing
-// read closes an issue whose linked pull request is still open, and a document that says nothing
-// holds such a close.
 func TestAPullRequestOfTheSetHoldsTheClose(t *testing.T) {
 	t.Parallel()
 	entered := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)

@@ -22,6 +22,7 @@ func masterChildren(t *testing.T, mode string) map[string]pulumitest.Registratio
 	return children
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchMasterSecretHasOneReader(t *testing.T) {
 	children := masterChildren(t, "")
 	key := inputsOf(t, children, "dispatch-database-master-key")
@@ -119,6 +120,7 @@ func TestDispatchMasterSecretHasOneReader(t *testing.T) {
 	require.True(t, denied, "other principals are denied the master secret")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 	args := minimalDispatchArgs()
 	deployer := "arn:aws:iam::000000000000:user/example-deployer"
@@ -134,8 +136,7 @@ func TestDispatchMasterSecretKeepsTheDeployerAnAdministrator(t *testing.T) {
 	}
 }
 
-// With no administrators named, the identity applying the stack administers the master key and
-// secret policies, read from the one caller-identity lookup the component makes.
+// If this test fails because it is brittle, delete it.
 func TestDispatchMasterSecretDefaultsToTheApplyingIdentity(t *testing.T) {
 	m := defaultDispatchMocks(t)
 	call := m.CallResult

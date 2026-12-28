@@ -5,19 +5,6 @@ import (
 	"time"
 )
 
-// TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow: the deletion of a stale row reaches a
-// closed issue as it reaches an open one.
-//
-// A pass's stated set is what its feeds named, the issues above and below those issues and the
-// trees a moved parent link touched, and no pass computes a row its feeds did not name. An issue
-// a role session left has no event of its own, so the row of a closed issue whose session moved
-// away would stand for ever, and the table would go on saying Legion worked an issue it did not.
-//
-// TestAnIssueThatLosesItsPhaseWorkLosesItsStoredRow states the same rule where the issue is open.
-// The pass reads the issue a session left from what the table holds rather than from the links
-// (sessionIssues' stored-row arm), as the re-parenting reads the tree a moved issue left
-// (leftTrees), and that issue joins the stated set: the first pass after the session's move takes
-// the closed issue's row, and the two after it leave it gone.
 func TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 	run := newConsumer(t, 3)
 	run.pass(t)
@@ -26,8 +13,6 @@ func TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 	other := run.fixture.PhaseWork[0]
 	const session = "s-one-role"
 
-	// The session's first event, on the closed issue its own title names, gives that issue
-	// Legion phase work, and a pass writes its row.
 	writeRoleEvent(t, run.history, session, closed, run.at.Add(-2*time.Hour))
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
@@ -35,8 +20,6 @@ func TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 		t.Fatalf("%s carries Legion phase work and has no stored row, so this test examined nothing", closed)
 	}
 
-	// The same session writes next on another issue under that issue's title, so the work goes
-	// with it and the closed issue carries none.
 	writeRoleEvent(t, run.history, session, other, run.at.Add(-time.Hour))
 	computed, _, err := ComputeProject(t.Context(), run.database.Pool, run.fixture.Project, run.at)
 	if err != nil {
@@ -48,8 +31,6 @@ func TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 		}
 	}
 
-	// Three passes, the first of them reading the session's event: the row goes on the first, and
-	// stays gone on the two after it.
 	for pass := range 3 {
 		run.at = run.at.Add(time.Minute)
 		run.pass(t)
@@ -60,8 +41,6 @@ func TestAClosedIssueThatLosesItsPhaseWorkLosesItsStoredRow(t *testing.T) {
 	}
 }
 
-// closedWithNoRow is the first closed issue of the project, by key, that holds no stored row: a
-// closed issue whose row only the Legion phase work a test writes for it can bring in.
 func (c *consumer) closedWithNoRow(t *testing.T) string {
 	t.Helper()
 	closed := ""

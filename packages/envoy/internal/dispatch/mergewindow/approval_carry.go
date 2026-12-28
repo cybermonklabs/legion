@@ -15,7 +15,6 @@ const (
 	rankCarryUnread
 )
 
-// olderReviewOnly neither infers absence from an unread review nor treats a trusted check as a review.
 func (w *window) olderReviewOnly(p PullRequest) bool {
 	return !w.checkMode && p.Head != "" && len(p.Approvals) > 0 && !slices.Contains(p.Unread, UnreadReviews) &&
 		!slices.ContainsFunc(p.Approvals, func(a Approval) bool { return a.Commit == p.Head })
@@ -34,7 +33,6 @@ func (w *window) approvalRank(p PullRequest, readiness Readiness) rankEligibilit
 	return result
 }
 
-// reviewCarry needs one verified review. An unread comparison matters only if no review carries.
 func reviewCarry(p *PullRequest, answers map[conflicts.ForwardMergePair]rankEligibility) (rankEligibility, conflicts.ForwardMergePair) {
 	result := rankExcluded
 	for _, a := range p.Approvals {
@@ -49,9 +47,6 @@ func reviewCarry(p *PullRequest, answers map[conflicts.ForwardMergePair]rankElig
 	return result, conflicts.ForwardMergePair{}
 }
 
-// readApprovalCarry asks the same worker that decides whether a workflow pass carries. The
-// worker's base is the recorded default-branch head, not a stack's lower layer. Cache answers
-// only for this base and pairs still in the snapshot; a read error does not decide the pair.
 func (e *Evaluator) readApprovalCarry(ctx context.Context, repo, token string, w *window) (map[conflicts.ForwardMergePair]rankEligibility, bool) {
 	if w.checkMode || w.s.Unread != "" || w.s.BaseSHA == "" || len(w.prs) < 2 {
 		return nil, true
@@ -103,7 +98,6 @@ func (e *Evaluator) readApprovalCarry(ctx context.Context, repo, token string, w
 		case answer.BaseMergesOnly || !answer.DecidesBaseMergesOnly() && answer.ForwardMergeOnly:
 			answers[answer.Pair] = rankEligible
 		case !answer.DecidesBaseMergesOnly():
-			// An older worker can prove a clean merge, but cannot reject other base-only merges.
 			continue
 		default:
 			answers[answer.Pair] = rankExcluded

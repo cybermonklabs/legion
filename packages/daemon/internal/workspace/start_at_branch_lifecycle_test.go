@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestStartAtBranchAfterProvisioningWithoutTheIssueBranch(t *testing.T) {
@@ -52,9 +51,9 @@ func TestStartAtBranchAfterProvisioningWithoutTheIssueBranch(t *testing.T) {
 			pushTreeFiles(t, run.remote, "main", map[string]string{"next.txt": "the new base\n"})
 			at := strings.TrimSpace(runSetup(t, run.remote, "git", "rev-parse", "refs/heads/main"))
 			runSetup(t, run.remote, "git", "update-ref", ref, at)
-			started, err := StartAtBranch(func(args ...string) (string, error) {
+			started, err := startAtBranch(func(args ...string) (string, error) {
 				return RunCommand(t.Context(), procgroup.NoReaper, time.Minute, time.Now(), setupEnvironment(), ws.Dir, nil, args)
-			}, jj, ws.Dir, nextBranch, "main", mergedHead)
+			}, jj, ws.Dir, nextBranch, "main", mergedHead, "", nil)
 			if localWork {
 				if err == nil || !strings.Contains(err.Error(), "is not tracked") {
 					t.Fatalf("StartAtBranch = %+v, %v; want the untracked bookmark refusal", started, err)
@@ -64,7 +63,7 @@ func TestStartAtBranchAfterProvisioningWithoutTheIssueBranch(t *testing.T) {
 				}
 				return
 			}
-			if want := (runtime.StartedAt{Moved: true, From: before, At: at}); err != nil || started != want {
+			if want := (StartedAt{Moved: true, From: before, At: at}); err != nil || started != want {
 				t.Fatalf("StartAtBranch = %+v, %v; want %+v", started, err, want)
 			}
 			if local, parent := commitOf(t, ws.Dir, localRev), commitOf(t, ws.Dir, "@-"); local != at || parent != at {

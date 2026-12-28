@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { heldPress } from "../../components/held-press";
 import {
   backdrop40,
   dangerHoverBorder,
@@ -15,19 +16,12 @@ import {
 import { useDialog } from "../shell/useDialog";
 
 export interface UnsubscribeDialogProps {
-  /** The dialog's accessible name; the action it confirms. */
   label?: string;
   message: string;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-/**
- * Confirms removing a subscriber from an issue's or project document's "Subscribed
- * agents" list (IssueHeader, DocumentPage) or a follower or subscriber from an ask card's
- * "Reaches" list (AskRecipients). Escape, a backdrop click, and Cancel all dismiss without
- * action; Confirm is the only path that removes.
- */
 export function UnsubscribeDialog({
   label = "Unsubscribe",
   message,
@@ -58,7 +52,7 @@ export function UnsubscribeDialog({
             </button>
             <button
               className={`rounded border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${hoverToDangerText} ${dangerHoverBorder}`}
-              onClick={onConfirm}
+              {...heldPress(false, onConfirm)}
               type="button"
             >
               Confirm

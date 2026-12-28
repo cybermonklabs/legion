@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// sessionMessage posts an issue message as the actor input names, under the shared token.
 func sessionMessage(t *testing.T, handler http.Handler, issueKey string, input map[string]any) model.Message {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input)
@@ -17,18 +16,10 @@ func sessionMessage(t *testing.T, handler http.Handler, issueKey string, input m
 	return decodeBody[model.Message](t, response)
 }
 
-// Each Reply row names the actor who wrote its thread's root, as the root's author is stored: the
-// asker of an ask, the author of a comment thread's root comment and of a message thread's root
-// message, and the Legion daemon's session for a message thread the daemon started. Bob wrote
-// every root but the daemon's, Alice wrote in each thread after it, and a session wrote last, so
-// the root's writer is neither the reader nor the newest reply's author. An Agent row, whose root
-// is always the caller's own message, carries none.
 func TestMyRepliesCarriesTheRootAuthor(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "ACME", "Root authors", "A spec")
-	// Bob signs in and the issue is his, so his open ask waits on him: an open ask that waits on
-	// Alice is her Inbox row and never her Reply row (myRepliesOwner).
 	getMyReplies(t, handler, "bob", "")
 	assignIssue(t, handler, issue.Key, "bob")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"

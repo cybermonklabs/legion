@@ -22,4 +22,3 @@ The lines are `{"event": …}` for each event, `{"close": <code>, "reason": …}
 The cursor is Dispatch's own `events_start.since` at every subscribe, since Dispatch starts a feed at what it was asked or below it, never above:
 a `--since` past its head, and a resume across a reset of its event log, both start lower, and the events after that start are new rather than duplicates.
 So an audit that counts the `event` lines counts each event once, however often the feed reopened.
-`dispatch-live-events.test.ts` (`bun test scripts/e2e/lib`) checks that a whoami refusal that echoes the cookie is printed in one bounded line with the cookie redacted.

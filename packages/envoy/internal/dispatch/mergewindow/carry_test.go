@@ -13,22 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestApprovalCountsAtEveryLaterHead: in review mode an approving review that GitHub has not
-// dismissed counts at every later head of its pull request, whatever commits follow the one it
-// approved, as GitHub counts it under a ruleset that neither dismisses an approval on a push nor
-// requires an approval of the last push. Each case drives the window through the harness's events
-// over real Git commits: the reviews, pushes and settlements reach the window's record of them,
-// its loader reads that record, and its evaluator judges. The required checks still decide at the
-// later head. A code owner's approval counts for the paths of that owner alone, those of the
-// files the later head changes. An approval that GitHub dismissed counts for nothing, and a
-// request for changes stands at every head until its reviewer approves or GitHub dismisses it. The
-// window asks the conflict worker about no forward merge.
 func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// later makes the later head from x's approved head, approved.
+		name  string
 		later func(x *laterHead, approved string) string
 	}{
 		{"an ordinary commit", func(x *laterHead, approved string) string {
@@ -77,10 +66,8 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name string
-		// settle settles the later head's checks, or leaves them as they are.
-		settle func(x *laterHead, later string)
-		// readiness is the later head's readiness, its short SHA in place of %s.
+		name      string
+		settle    func(x *laterHead, later string)
 		readiness string
 	}{
 		{"a required check still running", func(x *laterHead, later string) {
@@ -126,8 +113,6 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		x.ready(h3, h3)
 	})
 
-	// alice's approval keeps #1 a pull request the window judges once GitHub dismisses the code
-	// owner's, so its verdict says why it is no longer ready.
 	t.Run("an approval that GitHub dismissed", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
@@ -147,11 +132,8 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	})
 
 	for _, row := range []struct {
-		name string
-		// ends ends the request for changes at the later head.
-		ends func(x *laterHead, later string)
-		// approvedLater is whether the readiness then names the later head's approval, the
-		// reviewer's own, in place of the approved head's.
+		name          string
+		ends          func(x *laterHead, later string)
 		approvedLater bool
 	}{
 		{"its reviewer approves", func(x *laterHead, later string) { x.h.ApproveAs(1, "bob", later) }, true},
@@ -180,11 +162,6 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	}
 }
 
-// laterHead is one case of TestApprovalCountsAtEveryLaterHead: a harness whose window judges pull
-// request #1 of issue ACME-1, and the commits its cases start from. main is the origin's main,
-// where #1 branches; base is the default branch's later head, which edits s5 and which the harness
-// has pushed. work is the harness's worktree, and forwardMerges counts each forward-merge request
-// the window sent the conflict worker.
 type laterHead struct {
 	t                *testing.T
 	h                *mergewindowtest.Harness
@@ -202,8 +179,6 @@ func newLaterHead(t *testing.T) *laterHead {
 	return x
 }
 
-// approvedAt opens #1 at approved, has reviewer approve it there and settles its checks there,
-// where it is then ready.
 func (x *laterHead) approvedAt(reviewer, approved string) {
 	x.t.Helper()
 	x.h.Open(1, "ACME-1", approved, "b1", "main")
@@ -212,8 +187,6 @@ func (x *laterHead) approvedAt(reviewer, approved string) {
 	x.ready(approved, approved)
 }
 
-// judged reconciles, runs a pass and answers the window's latest check run at head, which the
-// pass must have posted with no forward-merge request.
 func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {
 	x.t.Helper()
 	x.h.Reconcile()
@@ -228,7 +201,6 @@ func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {
 	return run
 }
 
-// ready requires #1 ready and free at head on an approval of approved.
 func (x *laterHead) ready(head, approved string) {
 	x.t.Helper()
 	run := x.judged(head)
@@ -237,7 +209,6 @@ func (x *laterHead) ready(head, approved string) {
 	}
 }
 
-// notReady requires #1's readiness at head to be readiness.
 func (x *laterHead) notReady(head, readiness string) {
 	x.t.Helper()
 	run := x.judged(head)
@@ -246,8 +217,6 @@ func (x *laterHead) notReady(head, readiness string) {
 	}
 }
 
-// watchForwardMerges puts a stand-in before h's conflict worker that answers each request from the
-// real worker, and answers the count of the forward-merge requests among them.
 func watchForwardMerges(t *testing.T, h *mergewindowtest.Harness) *atomic.Int64 {
 	t.Helper()
 	worker := h.Evaluator.Worker

@@ -1,8 +1,3 @@
-// post_corrections_id_input_test.go is what the five correction routes answer a path id that is
-// no id at all. Each one refuses it with the 400 its kind's name carries (requireUUIDPath), as
-// every other route that takes a comment id or a message id does: a caller that typed the id
-// wrong is told so, and a value that reaches a `::uuid` column as written would answer 500,
-// which says the server broke where the request was.
 package api
 
 import (
@@ -10,9 +5,6 @@ import (
 	"testing"
 )
 
-// The two correction routes of a comment and the three of a message each refuse a path id that
-// is no uuid and no id written short. The read routes beside them are the control: they are the
-// answer this test holds the five to, and they carry the same refusal today.
 func TestEveryCorrectionRouteRefusesAPathIDThatIsNoID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

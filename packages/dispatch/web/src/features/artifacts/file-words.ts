@@ -1,6 +1,3 @@
-// The words a file's view shows, from INFRA-3895's spec. The views and the browser rows that check
-// them both read them here, so a row fails on the view's words and not on a copy of them.
-
 export function formatArtifactBytes(bytes: number | undefined): string {
   if (bytes === undefined) {
     return "Size unavailable";
@@ -16,8 +13,6 @@ export function formatArtifactBytes(bytes: number | undefined): string {
 
 const count = (value: number) => value.toLocaleString("en-US");
 
-/** A size and its limit as a line prints them: in byte counts where the short forms are alike, so
- *  a file one byte over its limit never reads as the size of its limit. */
 function sizes(size: number, limit: number): readonly [string, string] {
   const [shown, bound] = [formatArtifactBytes(size), formatArtifactBytes(limit)];
   return shown === bound ? [`${count(size)} bytes`, `${count(limit)} bytes`] : [shown, bound];

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAStoreCallFailsInTheSignInsWords(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (its t.Setenv calls of AWS_CONFIG_FILE, AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE and AWS_MAX_ATTEMPTS).
 	planted := "hunter2pw-" + "storechain-" + "7b0d"
@@ -59,6 +60,7 @@ func TestAStoreCallFailsInTheSignInsWords(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASignInThatTimedOutNamesTheAddressSettings(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (its t.Setenv of AWS_ENDPOINT_URL_STS).
 	planted := "hunter2pw-" + "stsdeadline-" + "1c4f"

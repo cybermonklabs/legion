@@ -13,21 +13,12 @@ import { settledState } from "./settled";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// sjawhar/legion#2433: two collaborators editing one decision block at once can leave it holding what its
-// content rule (`paragraph+ bullet_list?`) refuses: each adds an option list while their edits
-// cross, and the merged block holds two lists. y-prosemirror could not build such a block and
-// deleted it from the shared document, so every editor and the server lost the question and every
-// option, and settlement retracted the ask. The block now keeps every word, reads as malformed
-// until it is fixed, and its ask stays open; joining the two lists makes it a decision again.
-
 const SPEC = 'Intro.\n\n:::ask{#a1 urgency="med" multiple="false"}\nWhich one?\n:::\n\nAfter.\n';
 
 function askBlock(page: Page): Locator {
   return documentEditor(page).locator('[data-dispatch-ask-block="a1"]');
 }
 
-/** The decision's content hole, the editable text under its banner: a malformed decision's banner
- * (`contenteditable="false"`) quotes the block's text, so a caret is placed by a quote found here. */
 function askContent(page: Page): Locator {
   return askBlock(page).locator(":scope > [data-proof-block-content]");
 }
@@ -40,7 +31,6 @@ function optionList(page: Page, index: number): Locator {
   return askContent(page).locator(":scope > ul").nth(index);
 }
 
-/** Creates the issue whose spec holds the decision a1 and waits until it is an open ask. */
 async function seedDecision() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: SPEC, title: "Crossed options" });
@@ -48,14 +38,6 @@ async function seedDecision() {
   return issue;
 }
 
-/** Opens the decision in one page per option, all in `context`, then has each add its own option
- * list under the question while neither edit reaches the server or the other page, and lets both
- * edits through at once: the merged block holds two lists. The merge is between two Yjs clients,
- * which two pages are whoever holds them, so one signed-in context serves both and the second
- * editor pays no sign-in and no cold cache. Every page's timers are faked before it loads, since
- * the severed transport's reconnect waits a delay the page draws itself; a row that drives one of
- * its own (`alicePage.clock`) inherits the same install. Each page's errors are collected into
- * `errors`. */
 async function crossOptionLists(
   issueKey: string,
   context: BrowserContext,
@@ -79,12 +61,8 @@ async function crossOptionLists(
     transport.hold();
     await transport.sever();
   }
-  // Each page's edit is local while its transport is severed, so neither waits on the other.
   await Promise.all(
     opened.map(async ({ option, page }) => {
-      // The option first, then the `- ` input rule before it: inserted into an empty item, the
-      // text lands in the question, since the block hides an empty option while it reads as
-      // malformed. Only the `- ` needs real keys, which is what the rule reads.
       await placeCaret(page, "after", "Which one?");
       await page.keyboard.press("Enter");
       await page.keyboard.insertText(option);
@@ -94,14 +72,10 @@ async function crossOptionLists(
     })
   );
   await Promise.all(opened.map(({ transport }) => transport.release()));
-  // The provider draws its reconnect delay from [0, RECONNECT_SPREAD_MS)
-  // (`packages/proof-editor/src/transport.ts`, `createDocumentConnection`), so the crossing would
-  // otherwise wait out a random second of it; the pages' own clocks spend it instead.
   await Promise.all(opened.map(({ page }) => page.clock.runFor(RECONNECT_SPREAD_MS)));
   return opened.map(({ page }) => page);
 }
 
-/** Waits until every page's decision block and the stored markdown hold each of `words`. */
 async function expectWordsKept(
   pages: readonly Page[],
   artifactId: string,
@@ -121,8 +95,6 @@ async function expectWordsKept(
 }
 
 // SLOW(>=2s): the crossing itself - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block
-// (400 INVALID_ASK_BLOCK on every write path).
 test("two editors that each add an option list to an ask while their edits cross keep the question and both options", async ({
   browser,
 }) => {
@@ -140,10 +112,6 @@ test("two editors that each add an option list to an ask while their edits cross
       "a1"
     );
 
-    // One list again: Backspace at the start of the second list joins it to the first, and the
-    // block parses, so the ask takes both options. Which list comes first is the merge's order of
-    // the two editors' Yjs client ids, so the second list is read from the page; Backspace at the
-    // start of the first list would lift its item into the question instead.
     const [alicePage] = pages;
     const second = await settledState("the second option list", [
       ["Option B", optionList(alicePage, 1).filter({ hasText: "Option B" })],
@@ -168,12 +136,6 @@ test("two editors that each add an option list to an ask while their edits cross
   }
 });
 
-/** Opens the decision a1 in two of alice's pages and crosses their option lists, so the block
- * holds two lists, then runs `act` on the first page with the two lists' options in document
- * order (the merge orders the lists by the two editors' Yjs client ids). `act` answers the words
- * that must survive it; every page and the stored markdown must keep them, the ask must stay
- * open, and no page error may escape. Page errors are checked first as well, so a keystroke that
- * throws fails on its error rather than on the words it lost. */
 async function withTwoLists(
   browser: Browser,
   act: (input: {
@@ -194,8 +156,6 @@ async function withTwoLists(
     }
     const [alicePage] = pages;
     await expect(askContent(alicePage).locator(":scope > ul")).toHaveCount(2);
-    // A list's text also holds the other editor's cursor label when its caret is in it, so the
-    // first list is found by the option it holds, not by its whole text.
     const first = await settledState("the first option list", [
       ["Option A", optionList(alicePage, 0).filter({ hasText: "Option A" })],
       ["Option B", optionList(alicePage, 0).filter({ hasText: "Option B" })],
@@ -224,8 +184,6 @@ async function withTwoLists(
   }
 }
 
-/** Gives the first list a second item, `Option C`, after `first`: Enter at the end of a list's
- * item opens the next item, and the item's text needs no real keys. */
 async function addOptionToFirstList(page: Page, first: string): Promise<void> {
   await placeCaret(page, "after", first, optionList(page, 0));
   await page.keyboard.press("Enter");
@@ -234,7 +192,6 @@ async function addOptionToFirstList(page: Page, first: string): Promise<void> {
 }
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("Enter in the question of an ask holding two lists keeps every word", async ({ browser }) => {
   await withTwoLists(browser, async ({ alicePage, artifactId, pages }) => {
     await placeCaret(alicePage, "after", "Which one?", questionParagraph(alicePage));
@@ -256,14 +213,7 @@ test("Enter in the question of an ask holding two lists keeps every word", async
   });
 });
 
-// Each input below, on a block off its content rule, either throws inside ProseMirror (a key
-// command; the edit a typed letter, a cut, a composition's start or a drop builds) or is an edit
-// the browser makes itself, which ProseMirror reads back with a replace that drops the second
-// list. The editor's input guards decline the input, or apply ProseMirror's own edit in place of
-// the browser's, so no page error escapes and no word outside the input's range is lost.
-
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("Enter twice at the end of the second list of an ask holding two lists keeps every word", async ({
   browser,
 }) => {
@@ -276,7 +226,6 @@ test("Enter twice at the end of the second list of an ask holding two lists keep
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("Backspace at the start of the first list of an ask holding two lists keeps every word", async ({
   browser,
 }) => {
@@ -288,9 +237,6 @@ test("Backspace at the start of the first list of an ask holding two lists keeps
   });
 });
 
-/** Gives the first list a second item, so the block would still hold two lists after a deletion
- * of the range, then selects from after "Which " in the question to after "Opt" in the first
- * list's first item. Answers the words outside the selection. */
 async function selectQuestionIntoFirstList(
   page: Page,
   first: string,
@@ -302,7 +248,6 @@ async function selectQuestionIntoFirstList(
 }
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("Backspace over a selection from the question into the first list of an ask holding two lists keeps the words outside it", async ({
   browser,
 }) => {
@@ -314,7 +259,6 @@ test("Backspace over a selection from the question into the first list of an ask
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("typing over a selection from the question into the first list of an ask holding two lists keeps the words outside it", async ({
   browser,
 }) => {
@@ -326,7 +270,6 @@ test("typing over a selection from the question into the first list of an ask ho
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("cutting a selection from the question into the first list of an ask holding two lists keeps the words outside it", async ({
   browser,
 }) => {
@@ -338,20 +281,17 @@ test("cutting a selection from the question into the first list of an ask holdin
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("text input without a keypress over a selection from the question into the first list of an ask holding two lists keeps the words outside it", async ({
   browser,
 }) => {
   await withTwoLists(browser, async ({ alicePage, first, second }) => {
     const words = await selectQuestionIntoFirstList(alicePage, first, second);
-    // An input method's commit or dictation: a beforeinput and the browser's own edit, no keypress.
     await alicePage.keyboard.insertText("x");
     return words;
   });
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("an input method composing over a selection from the question into the first list of an ask holding two lists keeps the words outside it", async ({
   browser,
 }) => {
@@ -365,21 +305,17 @@ test("an input method composing over a selection from the question into the firs
 });
 
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("dragging a selection from the question into the first list of an ask holding two lists to its second list keeps every word", async ({
   browser,
 }) => {
   await withTwoLists(browser, async ({ alicePage, first, second }) => {
     await selectQuestionIntoFirstList(alicePage, first, second);
-    // The helper above set this selection in the page itself before it returned, so the
-    // selection's box is there to read at once.
     const from = await alicePage.evaluate(() => {
       const box = window.getSelection()?.getRangeAt(0).getBoundingClientRect();
       return box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
     const option = optionList(alicePage, 1).getByText(second);
     await expect(option).toBeVisible();
-    // The wait above drew the second list's option, and a drawn element has a box.
     const to = await option.boundingBox();
     if (!from || !to) throw new Error("the selection or the second list's option has no box");
     await alicePage.mouse.move(from.x, from.y);
@@ -387,21 +323,15 @@ test("dragging a selection from the question into the first list of an ask holdi
     await alicePage.mouse.move(from.x + 5, from.y + 5, { steps: 3 });
     await alicePage.mouse.move(to.x + to.width - 2, to.y + to.height / 2, { steps: 10 });
     await alicePage.mouse.up();
-    // The other page draws the acting caret after "Opt", inside the first option.
     return ["Which one?", first.slice("Opt".length), "Option C", second];
   });
 });
 
-// A grammar or writing extension replaces selected text with document.execCommand, which fires no
-// beforeinput: the browser edits the DOM itself and ProseMirror reads the edit back. Over a
-// selection across blocks of a decision two editors broke, that read-back must not drop the
-// option list after the selection, which the person did not select.
 for (const [command, value] of [
   ["insertText", "x"],
   ["delete", undefined],
 ] as const) {
   // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-  // y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
   test(`document.execCommand("${command}") over a selection from the question into the first list of an ask holding two lists keeps the words outside it`, async ({
     browser,
   }) => {
@@ -416,10 +346,7 @@ for (const [command, value] of [
   });
 }
 
-// The read-back must not drop the second list when another block holds its text: here the first
-// list's second option reads the second list's option followed by " later".
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test(`document.execCommand("insertText") over a selection from the question into the first list of an ask holding two lists keeps a second list whose text another option holds`, async ({
   browser,
 }) => {
@@ -432,14 +359,12 @@ test(`document.execCommand("insertText") over a selection from the question into
     await selectTextIn(alicePage, askContent(alicePage), "one?Opt");
     await alicePage.evaluate(() => document.execCommand("insertText", false, "x"));
     for (const page of pages) {
-      // The other editor's cursor label can sit in the second list, so its item is matched.
       const items = optionList(page, 1).getByRole("listitem");
       await expect(items).toHaveCount(1);
       await expect(items).toContainText(second);
       await expect(items).not.toContainText("later");
       await expect(askBlock(page)).toHaveAttribute("data-dispatch-ask-malformed", "true");
     }
-    // The serializer marks the second of two adjacent lists with `*`, so the two do not merge.
     await expect
       .poll(async () => (await getArtifactText(artifactId)).markdown.split("\n"))
       .toContain(`* ${second}`);
@@ -447,8 +372,6 @@ test(`document.execCommand("insertText") over a selection from the question into
   });
 });
 
-/** The second list's text on `page` without a collaborator's cursor label, which sits inside it
- * (`contenteditable="false"`) wherever that collaborator's caret is. */
 function secondListText(page: Page): Promise<string> {
   return optionList(page, 1).evaluate((list) => {
     const copy = list.cloneNode(true) as Element;
@@ -457,10 +380,7 @@ function secondListText(page: Page): Promise<string> {
   });
 }
 
-// Undo and redo revert or redo the person's own edit wherever the caret now is: a letter typed in
-// the second list is undone, and redone, with the caret in the question, and no other word moves.
 // SLOW(>=2s): the two-list fixture below - two editor mounts, a severed transport each and the
-// y-prosemirror merge - which no write path can seed, since Dispatch refuses such a block.
 test("Ctrl+Z and Ctrl+Shift+Z with the caret in the question undo and redo a letter typed in the second list of an ask holding two lists", async ({
   browser,
 }) => {
@@ -471,9 +391,6 @@ test("Ctrl+Z and Ctrl+Shift+Z with the caret in the question undo and redo a let
       for (const page of pages) await expect.poll(() => secondListText(page)).toBe(text);
       await expect.poll(storedLines).toContain(`* ${text}`);
     };
-    // Past prosemirror-history's 500 ms group delay, which it reads off `Date.now()`, so the
-    // letter is an undo step of its own: the page's clock is advanced past it rather than waited
-    // out, after the crossed edit above has landed, so nothing of it joins the letter's group.
     await alicePage.clock.fastForward(600);
     await placeCaret(alicePage, "after", second, optionList(alicePage, 1));
     await alicePage.keyboard.press("ArrowLeft");
@@ -484,7 +401,6 @@ test("Ctrl+Z and Ctrl+Shift+Z with the caret in the question undo and redo a let
     await alicePage.keyboard.press("ControlOrMeta+Z");
     await expectSecondList(second);
 
-    // The undo put the caret back where the letter was; it goes to the question again.
     await placeCaret(alicePage, "after", "Which", questionParagraph(alicePage));
     await alicePage.keyboard.press("ControlOrMeta+Shift+Z");
     await expectSecondList(typed);

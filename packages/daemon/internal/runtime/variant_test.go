@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The tails a role may start on hold an arm's overlays only for a role the arm's experiment
-// reaches: the implementer of an experiment that names only the implementer starts on its own
-// files with the arm's, and the reviewer on its own files alone, so the boot gate and the image
-// probe read no tail that no launch produces. An arm whose experiment names no roles reaches
-// every issue role, as before.
 func TestRoleOverlayValuesLeaveOutAnArmForARoleItsExperimentLeavesOut(t *testing.T) {
 	own := []string{"/etc/legion-operator/own.yml"}
 	limited := []Variant{{Experiment: "cheaper-model", Name: "open", ConfigFiles: []string{"/etc/legion-experiments/open.yml"},

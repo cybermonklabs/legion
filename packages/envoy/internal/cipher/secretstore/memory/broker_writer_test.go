@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheBrokersWriterWritesAStoreThatFollowsNoFile: the broker's own writer of a store New made,
-// which follows no file, makes a secret with its tags and value, refuses to make one of a name the
-// store holds, and changes the tags and value of one it holds, each read back through the store
-// as the policy reads it.
 func TestTheBrokersWriterWritesAStoreThatFollowsNoFile(t *testing.T) {
 	store := memory.New(memory.Secret{Name: "example/agent-secrets/held", Tags: map[string]string{"owner": "shared", "tier": "agent"}, Value: "theirs"})
 	writer := memory.NewWriter(store, "example/agent-secrets/")

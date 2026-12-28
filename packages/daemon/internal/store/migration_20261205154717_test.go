@@ -6,22 +6,10 @@ import (
 	"testing"
 )
 
-// claimStartingSinceVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const claimStartingSinceVersion = 20261205154717
 
-// claimStartingSinceRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const claimStartingSinceRelease = "the release that records when a claim's start began"
 
-// 20261205154717 adds claims.starting_since, when a claim moved into a state of a start under way
-// that has not reached its agent's ready. Every claim the release before left holds none, a claim
-// starting at the upgrade among them: the upgrade knows no moment that start began. The way back,
-// the last paragraph of the migration's header (migrations.WayBack), is one transaction that drops
-// the column and deletes the version row, keeps every claim, and runs a second time with no error
-// over the store the first run left; the roll forward then applies the migration again, alone, and
-// adds the column again, null on every claim, which the times the column held before the way back
-// do not outlive.
 func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,8 +20,6 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	if got := rowsAsText(t, store, column); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the columns starting_since of claims before the migration count %v, want none: the fixture is not the old shape", got)
 	}
-	// The release before's write of a claim names each column it writes, and starting_since is none
-	// of them: an architect launching at the upgrade.
 	execAll(t, store, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'launching', 0, 0, 0, 0)`)
@@ -45,7 +31,6 @@ func TestTheClaimsStartingTimeComesNullAndItsWayBackTakesItOff(t *testing.T) {
 	if got := rowsAsText(t, store, claims); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the claims after the migration = %v, want %v: the upgrade knows no moment the claim's start began", got, want)
 	}
-	// A time as this release's write of the claim leaves it, which the way back takes with the column.
 	execAll(t, store, `update claims set starting_since = now()`)
 
 	block := wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease)

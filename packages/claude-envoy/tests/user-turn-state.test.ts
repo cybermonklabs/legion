@@ -1,8 +1,3 @@
-/**
- * The record of what a session did with the messages Dispatch sent it (`../src/user-turn-state`):
- * the attempts it handled, which must outlive the process, and the row each delivered message
- * turned out to be.
- */
 import { expect, test } from "bun:test"
 import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -18,6 +13,7 @@ import {
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
+// If this test fails because it is brittle, delete it.
 test("the record is kept per session id, and a session id that is not a path segment is encoded", () => {
   expect(userTurnStateFile("/data", "ses_a")).toBe("/data/turns/ses_a.json")
   expect(userTurnStateFile("/data", "..")).toBe("/data/turns/...json")

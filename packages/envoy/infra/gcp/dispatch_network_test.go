@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// The operations deriveDispatchPlan gives a resource, named after the engine's steps.
 const (
 	stepSame    = "same"
 	stepChanged = "changed"
@@ -27,10 +26,7 @@ const (
 )
 
 const (
-	// dispatchURN is the component's URN, the parent of every resource a transition table names.
-	dispatchURN = "urn:pulumi:s::p::" + dispatchType + "::example-dispatch"
-	// The types of the resources the transition tables and the tests of the three inputs name,
-	// beside networkType and randomPasswordType.
+	dispatchURN       = "urn:pulumi:s::p::" + dispatchType + "::example-dispatch"
 	subnetworkType    = "gcp:compute/subnetwork:Subnetwork"
 	routerType        = "gcp:compute/router:Router"
 	routerNatType     = "gcp:compute/routerNat:RouterNat"
@@ -42,22 +38,15 @@ const (
 	sqlUserType       = "gcp:sql/user:User"
 )
 
-// dispatchPlanKey is a resource as the engine matches it from one run of a program to the next:
-// its type, its name and its parent's URN, which together make its URN.
 type dispatchPlanKey struct{ typ, name, parent string }
 
-// dispatchPlanStep is the operation derived for one resource, one of stepSame, stepChanged,
-// stepCreate and stepDelete, and for stepChanged the fields of its registration that differ.
 type dispatchPlanStep struct {
 	op     string
 	differ []string
 }
 
-// dispatchPlan is the operation derived for every resource either of two runs registers.
 type dispatchPlan map[dispatchPlanKey]dispatchPlanStep
 
-// lines renders the plan one line per resource, in the order of its type, name and parent: the
-// operation, the resource, and for a changed one the fields that differ.
 func (plan dispatchPlan) lines() []string {
 	keys := slices.SortedFunc(maps.Keys(plan), func(a, b dispatchPlanKey) int {
 		return cmp.Or(strings.Compare(a.typ, b.typ), strings.Compare(a.name, b.name), strings.Compare(a.parent, b.parent))
@@ -74,31 +63,11 @@ func (plan dispatchPlan) lines() []string {
 	return lines
 }
 
-// deriveDispatchPlan runs before and then after, each on fresh newMocks with the providers a
-// program in that mode declares (runDispatchForPlan), and derives the operation the engine would
-// plan for every resource when a stack's program moves from before's arguments to after's, keyed
-// by type, name and parent (dispatchPlanBetween): delete for a resource only the first run
-// registers, create for one only the second registers, same for one both register equally, and
-// changed, an update or a replace, for one both register differently.
-//
-// An equal registration is a same step because an equal URN, provider and inputs give the
-// provider's Diff nothing to diff, and equal options give the engine nothing else to act on. That
-// is the engine's rule; no engine runs here, so a derived same is an inference about the engine,
-// not its output. The mocks give every resource the id <name>-id in both runs, so a provider whose
-// own inputs change, which the engine may replace, keeps the same reference in its children's
-// provider field: the derivation does not show a provider's replacement reaching its children,
-// and a Kubernetes child's derived operation says nothing of whether its provider is replaced.
-// Only resources on the consumer's own providers, which no input of the component replaces, are
-// asserted: the network half's, which run on the consumer's own gcp provider, and the others a
-// test's table names.
 func deriveDispatchPlan(t *testing.T, before, after *gcp.DispatchArgs) dispatchPlan {
 	t.Helper()
 	return dispatchPlanBetween(t, runDispatchForPlan(t, before), runDispatchForPlan(t, after))
 }
 
-// runDispatchForPlan runs args on fresh newMocks with the providers a program in its mode
-// declares: the gcp provider alone for clusterOnly, as runDispatchClusterOnly does, and otherwise
-// the three runDispatch declares. The run must succeed.
 func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
 	t.Helper()
 	var (
@@ -114,24 +83,11 @@ func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks 
 	return m
 }
 
-// dispatchPlanBetween is deriveDispatchPlan's derivation on two runs already made, before and
-// after. Every registration of either run is keyed, the program's own providers included. Two
-// registrations are equal when their inputs are, decoded from each register request with unknowns
-// and secrets kept and compared with DeepEquals, so a secret compares as a secret and by its
-// element, and an unknown as unknown; when their dependencies are, compared as a set, and their
-// property dependencies, key by key with each list as a set; and when every other field of the
-// request is, which compares provider, protect, retainOnDelete, deleteBeforeReplace,
-// ignoreChanges, replaceOnChanges, aliases and aliasSpecs, customTimeouts, deletedWith,
-// additionalSecretOutputs, version and pluginDownloadURL among them. Only the fields
-// dispatchPlanFieldsApart names are not compared there. A read, which none of the fixtures here
-// makes, fails the test: it is no registration this derivation plans.
 func dispatchPlanBetween(t *testing.T, before, after *pulumitest.Mocks) dispatchPlan {
 	t.Helper()
 	return dispatchPlanOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after))
 }
 
-// dispatchPlanOf is dispatchPlanBetween's derivation on two runs' register requests by key
-// (dispatchPlanRequests).
 func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest) dispatchPlan {
 	t.Helper()
 	plan := dispatchPlan{}
@@ -155,8 +111,6 @@ func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.R
 	return plan
 }
 
-// dispatchPlanRequests is every register request of a run by its key, failing the test on a read
-// and on two registrations under one key, which would be one URN registered twice.
 func dispatchPlanRequests(t *testing.T, m *pulumitest.Mocks) map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest {
 	t.Helper()
 	requests := map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest{}
@@ -170,16 +124,8 @@ func dispatchPlanRequests(t *testing.T, m *pulumitest.Mocks) map[dispatchPlanKey
 	return requests
 }
 
-// dispatchPlanFieldsApart are the register request's fields dispatchPlanBetween does not compare
-// as they are: object, the inputs, and dependencies and propertyDependencies, which it compares
-// itself; and sourcePosition, stackTrace and parentStackTraceHandle, which locate the
-// registration in the program's source and stack and are no input or option of the resource.
 var dispatchPlanFieldsApart = []string{"object", "dependencies", "propertyDependencies", "sourcePosition", "stackTrace", "parentStackTraceHandle"}
 
-// dispatchRegistrationDifferences names every field in which two register requests of one
-// resource differ: inputs.<name> for each input, dependencies, propertyDependencies.<name> for
-// each input's dependencies, and every other field by its name; nil when they are equal as
-// dispatchPlanBetween says.
 func dispatchRegistrationDifferences(t *testing.T, before, after *pulumirpc.RegisterResourceRequest) []string {
 	t.Helper()
 	var differ []string
@@ -216,8 +162,6 @@ func dispatchRegistrationDifferences(t *testing.T, before, after *pulumirpc.Regi
 	return differ
 }
 
-// dispatchRegistrationInputs decodes a register request's inputs as the engine receives them,
-// unknowns, secrets and resource references kept: the mocks' own decoded copy drops an unknown.
 func dispatchRegistrationInputs(t *testing.T, request *pulumirpc.RegisterResourceRequest) resource.PropertyMap {
 	t.Helper()
 	inputs, err := plugin.UnmarshalProperties(request.GetObject(), plugin.MarshalOptions{
@@ -227,7 +171,6 @@ func dispatchRegistrationInputs(t *testing.T, request *pulumirpc.RegisterResourc
 	return inputs
 }
 
-// sortedUnionKeys is every key of a or b, once each, sorted.
 func sortedUnionKeys[M ~map[K]V, K cmp.Ordered, V any](a, b M) []K {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {
@@ -239,15 +182,10 @@ func sortedUnionKeys[M ~map[K]V, K cmp.Ordered, V any](a, b M) []K {
 	return keys
 }
 
-// urnSet is urns sorted, each once.
 func urnSet(urns []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(urns)))
 }
 
-// requireDispatchPlan logs plan, one line per resource (dispatchPlan.lines), and fails unless
-// every resource of want, a child of the component, is planned the operation want gives it,
-// printing the plan with the failure. A resource neither run registers has no operation, which no
-// row gives, so a resource renamed or reparented in both runs fails its row too.
 func requireDispatchPlan(t *testing.T, plan dispatchPlan, want map[dispatchResourceName]string) {
 	t.Helper()
 	lines := plan.lines()
@@ -261,20 +199,12 @@ func requireDispatchPlan(t *testing.T, plan dispatchPlan, want map[dispatchResou
 	require.Equal(t, want, got, "the derived plan, by type, name and parent:\n%s", strings.Join(lines, "\n"))
 }
 
-// otherExistingClusterArgs is dispatchArgs with existingCluster naming a second cluster, by
-// another name and in another location than exampleExistingCluster, which newMocks answers
-// getCluster for as it answers for any: on the component's own network, example-dispatch-network.
 func otherExistingClusterArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing-b", Location: "us-central1-b"}
 	return args
 }
 
-// A stack that ran Dispatch on the component's own cluster names existingCluster: the component
-// stops registering its Cluster, which the engine then deletes unless the consumer keeps it in
-// state first, while the network the existing cluster runs on stays exactly as it was. The table
-// holds the network half, Network, Subnetwork, Router, RouterNat, GlobalAddress and Connection,
-// same, and the component's own Cluster delete.
 func TestDispatchNetworkPlanOwnClusterToExistingCluster(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), existingClusterArgs()), map[dispatchResourceName]string{
@@ -288,9 +218,6 @@ func TestDispatchNetworkPlanOwnClusterToExistingCluster(t *testing.T) {
 	})
 }
 
-// A stack on a cluster existingCluster names moves to another one, by another name and in another
-// location, on the same network: the Kubernetes provider and its children follow the new
-// kubeconfig, and nothing of the network half moves. The table holds the network half same.
 func TestDispatchNetworkPlanExistingClusterToAnother(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, existingClusterArgs(), otherExistingClusterArgs()), map[dispatchResourceName]string{
@@ -303,12 +230,6 @@ func TestDispatchNetworkPlanExistingClusterToAnother(t *testing.T) {
 	})
 }
 
-// A stack that ran Dispatch on the component's own Cloud SQL instance names
-// existingDatabaseInstance, a promoted replica of that instance, say: the component stops
-// registering its DatabaseInstance, Database and User, which the engine then deletes unless the
-// consumer keeps them in state first, and keeps every generated password, so DATABASE_URL keeps
-// the password login dispatch holds. The table holds the network half and the four
-// RandomPasswords same, and the component's own instance, its database and its login delete.
 func TestDispatchNetworkPlanOwnInstanceToExistingInstance(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), existingDatabaseInstanceArgs()), map[dispatchResourceName]string{
@@ -328,9 +249,6 @@ func TestDispatchNetworkPlanOwnInstanceToExistingInstance(t *testing.T) {
 	})
 }
 
-// A stack that ran Dispatch on the component's own cluster and instance names existingCluster and
-// existingDatabaseInstance in one apply. The table holds the network half same, and the
-// component's own Cluster, DatabaseInstance, Database and User delete.
 func TestDispatchNetworkPlanOwnClusterAndInstanceToExistingOnes(t *testing.T) {
 	t.Parallel()
 	args := existingClusterArgs()
@@ -349,10 +267,6 @@ func TestDispatchNetworkPlanOwnClusterAndInstanceToExistingOnes(t *testing.T) {
 	})
 }
 
-// A stack on a cluster existingCluster names sets regionalNetwork false once nothing uses the
-// subnetwork: the Subnetwork, Router and RouterNat go, and the Network, the GlobalAddress and the
-// Connection, through which the Cloud SQL instance keeps its private address, stay. The table
-// holds those three same and the regional three delete.
 func TestDispatchNetworkPlanRegionalNetworkFalse(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, existingClusterArgs(), existingClusterRegionalNetworkArgs(false)), map[dispatchResourceName]string{
@@ -365,12 +279,7 @@ func TestDispatchNetworkPlanRegionalNetworkFalse(t *testing.T) {
 	})
 }
 
-// The default declaration against the clusterOnly one: the two modes share the network and the
-// cluster, so a stack moving between them keeps both. A stack already running Dispatch cannot turn
-// clusterOnly on (it sets inputs the mode refuses); the real move is the other way, a cluster made
-// with clusterOnly first and Dispatch turned on later, whose plan is this one read backwards. The
-// table holds the five resources clusterOnly registers, Network, Subnetwork, Router, RouterNat and
-// Cluster, same, and the GlobalAddress and the Connection, which only Dispatch registers, delete.
+// If this test fails because it is brittle, delete it.
 func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), dispatchClusterOnlyArgs()), map[dispatchResourceName]string{
@@ -384,9 +293,7 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 	})
 }
 
-// TestDispatchRouterNatAllocatesPortsOnDemand reads the RouterNat's registered inputs and fails
-// unless they hold every value of want: an unset endpoint-independent mapping reads nil, so it
-// fails as an enabled one does.
+// If this test fails because it is brittle, delete it.
 func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)

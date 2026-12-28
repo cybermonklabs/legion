@@ -75,7 +75,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("the printed index carries the test hook %s %s", entry.Method, entry.Path)
 				}
 				if route, held := composed[key]; held {
-					if auth, description := string(route.Policy().Auth), api.RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
+					if auth, description := api.CallerAuth(route.Policy().Caller), api.RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
 						t.Errorf("%s is printed with auth %q and description %q; its composed route states %q and %q", key, entry.Auth, entry.Description, auth, description)
 					}
 				}

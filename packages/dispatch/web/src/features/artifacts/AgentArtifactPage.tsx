@@ -10,13 +10,6 @@ import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactQueryStates } from "./ArtifactQueryStates";
 
-/**
- * An artifact of an agent's conversation - a picture someone pasted into a direct message on the
- * Agents page, or one the agent sent back - at `/agents/<session id>/artifacts/<slug>[?v=N]`, in
- * the shape of an issue artifact's page: the picture (a file's name and size otherwise) at the
- * picked version, then its versions. Clearing the conversation hides the message that carried it,
- * never this page.
- */
 export function AgentArtifactPage(): ReactNode {
   const address = usePageAddress();
   const route = parseAgentArtifactPath(address.pathname, address.search);
@@ -24,8 +17,6 @@ export function AgentArtifactPage(): ReactNode {
     ...agentArtifactQuery(route?.session, route?.slug),
     enabled: route !== undefined,
   });
-  // The title bar holds no markup, so an artifact's name goes in as the characters it is; the
-  // reading list's `agent-artifact-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     artifact.data === undefined ? "Artifact · Dispatch" : `${artifact.data.name} · Dispatch`
   );

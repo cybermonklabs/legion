@@ -8,16 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A held task whose step waited for a verifying (it ran and waited for its attestation when the
-// settle's guard held it, and a hold keeps its step's wait) is given its attestation wait back by
-// the release of the settle that finds no task verifying, as a running task is, and stays held; its
-// hold's release makes it running at that wait, so the next settle rejoins it. The
-// fault it catches is a record that refuses that write on a held task, so the apply of that settle
-// fails. Its controls: a held task's wait for nothing or for its agent is still refused, and so is
-// an attestation wait on a held task that waited for no verifying.
 func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -26,8 +21,8 @@ func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
 		heldPlanTasks(t, tx)
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAttestation, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitVerifying, &t0))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 	})
 	refusedEach(t, st, []refusedWrite{
 		{name: "no wait of held task c", task: "c", write: func(tx pgx.Tx) error {

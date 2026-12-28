@@ -613,9 +613,9 @@ func TestTheSwapsRollbackMakesTextTreesAgainOnceRetentionDroppedTheLegacyPartiti
 // The by-hand rollback end to end, as M3's .down.sql header gives it, parsed from the header and
 // run as psql -1 runs it: the lock_timeout, M3's, M2's and M1's down files in that order and the
 // delete of the three versions, in one transaction. text_trees is afterwards the plain table with
-// no CHECK and the legacy rows, and no partitioning version is recorded; the next boot of a build
-// that holds the partitioning migrations runs them again and a store lands in a partition. The
-// header's command is the one the boot's refusal prints (TextTreesRecoveryCommand).
+// no CHECK and the legacy rows, and no partitioning version is recorded; the next migrations of a
+// build that holds the partitioning migrations run them again and a store lands in a partition. The
+// header's command is the one the refusal prints (TextTreesRecoveryCommand).
 func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

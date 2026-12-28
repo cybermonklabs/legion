@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -91,9 +92,6 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	capture("human reply", "agent", 2)
 	request(true)
 	capture("rewordless handback", "human", 2)
-	// An older writer can replace a two-document approval with its legacy
-	// first-document-only shape. The normalizer fills the row's one-document
-	// array, but the event records no documents, and neither names verification.
 	if _, err := database.Pool.Exec(context.Background(), `
 		with changed as (
 			update asks set approval = approval - 'documents' where id = $1::uuid returning *
@@ -114,7 +112,6 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	if current := historicalApprovalRequests(t, database, openApprovalAsksStatement, []string{verification.ID}); len(current) != 0 {
 		t.Fatalf("legacy writer kept secondary membership: %#v", current)
 	}
-	// Matching events with no corresponding UUID ask must remain harmless.
 	if _, err := database.Pool.Exec(context.Background(), `
 		with logged as (
 			insert into events (issue_key, seq, type, actor, payload, notify)
@@ -150,7 +147,7 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 				arguments       []string
 			}{
 				{"document IDs", openApprovalAsksAtCutStatement, ids},
-				{"issue keys", openApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
+				{"issue keys", inboxsql.OpenApprovalAsksAtCutFor(`array(select id::text from artifacts where issue_key = any($1::text[]) and kind = 'doc')`), []string{issue.Key}},
 			} {
 				got := historicalApprovalRequests(t, database, boundAtCut(t, form.statement, before.cut), form.arguments)
 				if !reflect.DeepEqual(got, before.requests) {
@@ -168,7 +165,6 @@ func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	}
 }
 
-// historicalApprovalRequests uses the production scanner for a real SQL read.
 func historicalApprovalRequests(t testing.TB, database *store.Store, statement string, arguments []string) map[string]openApprovalRequest {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments)
@@ -227,14 +223,11 @@ func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	if afterEvents > beforeEvents || beforeEvents == 0 {
 		t.Errorf("event rows/call grew from %.0f to %.0f with one matching ask\n%s", beforeEvents, afterEvents, explaintest.Outline(t, afterPlan))
 	}
-	// Allow index-page growth, not reconstruction of the unrelated histories.
 	if bound := before*1.2 + 100; after > bound {
 		t.Errorf("historical approval blocks/call = %.0f, want <= %.0f (before %.0f)\n%s", after, bound, before, explaintest.Outline(t, afterPlan))
 	}
 }
 
-// seedUnrelatedApprovalHistory copies a real approval's row and event shape. Each
-// new request names a different document of the same issue, before the cut.
 func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key string, cut asof.Cut, count, history int) {
 	t.Helper()
 	ctx := context.Background()
@@ -341,8 +334,8 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 				{"wide both repeated", openApprovalAsksStatement,
 					wide(verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID),
 					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
-				{"gate secondary", gateOpenAsksStatement, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
-				{"gate missing", gateOpenAsksStatement, []string{"ACME-999999"}, nil},
+				{"gate secondary", inboxsql.GateOpenAsks, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
+				{"gate missing", inboxsql.GateOpenAsks, []string{"ACME-999999"}, nil},
 			} {
 				want := map[string]openApprovalRequest{}
 				if open {
@@ -368,8 +361,6 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 
 	opened := request(false)
 	check("one document", opened, "human", opened.Approval.Documents, true)
-	// A request that waits on the human takes no new document (APPROVAL_WAITS_ON_HUMAN): a new
-	// spec version hands the turn to the agent, which may then add the verification document.
 	uploadDocument(t, world.handler, owner, "spec.md", "# Spec\n\nReview the second version.\n")
 	check("spec version moved", opened, "agent", opened.Approval.Documents, true)
 	expanded := request(true)

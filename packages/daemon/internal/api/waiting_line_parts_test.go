@@ -6,12 +6,6 @@ import (
 	"testing"
 )
 
-// waitingLineFieldsServed is the `waitingLine` object of every issue of a state body that
-// carries one, each key of it left as the JSON text the wire holds, by issue key. It reads the
-// keys rather than decoding into WaitingLineView, as waitingLinesServed does, because what this
-// proves is which keys reach the wire at all: a field of the part the member does not stand in
-// is to be absent, and a member holding no slot is to carry `holdsSlot` written `false` rather
-// than nothing.
 func waitingLineFieldsServed(t *testing.T, body []byte) map[string]map[string]string {
 	t.Helper()
 	served := make(map[string]map[string]string)
@@ -21,13 +15,8 @@ func waitingLineFieldsServed(t *testing.T, body []byte) map[string]map[string]st
 	return served
 }
 
-// The waiting line's own fields reach the wire under the names a program reads them by, and a
-// member carries the fields of its own part alone: the answered root carries `since`
-// and no rank, and the two roots that have never started carry `ownRank` and `rootKey`
-// and no `since`. `holdsSlot` is on every member, written `false` for
-// one that holds no slot: the view carries a pointer so that the value is a value and not an
-// absence (WaitingLineView.HoldsSlot).
 func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
+	t.Parallel()
 	state := waitingLineState()
 	body := stateFrom(t, state, statePodAddr+":4100", podClaims(DaemonAPIVersion()))
 	served := waitingLineFieldsServed(t, body)
@@ -51,8 +40,6 @@ func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
 			t.Errorf("%s's %s is served %s, want %s", member, WaitingLineField, said(fields), said(want[member]))
 		}
 	}
-	// The two absences the body above is held to, named here as well, so a failure says which
-	// rule broke rather than printing two objects to be compared by eye.
 	for name, member := range map[string]string{"since": "LEGION-20", "rootKey": "LEGION-40"} {
 		if value, carried := served[member][name]; carried {
 			t.Errorf("%s is served `%s`: %s, want no such key: it is a field of the part %s does not stand in",
@@ -65,8 +52,6 @@ func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
 	}
 }
 
-// said is one served `waitingLine` object as a line of text, its keys in the order fieldNames
-// puts them in, for a failure a reader can compare key by key.
 func said(fields map[string]string) string {
 	names := fieldNames(fields)
 	written := make([]string, 0, len(names))

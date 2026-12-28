@@ -1,9 +1,3 @@
-/** The GitHub source repositories the snippet rows of the verified OIDC two-process profile read
- *  (`e2e/github-line-snippets.e2e.ts`, `e2e/github-snippet-cache.multiprocess.e2e.ts`): each a
- *  cold repository of its own at the fake GitHub, with a commit of its own and two numbered Go
- *  files, named by a Dispatch project of its own, so no file, decision or proof another row or
- *  another API version made answers it; and the reads those rows make of them through the snippet
- *  route of each process and through a drawn page. */
 import { createHash, randomBytes } from "node:crypto";
 import type { BrowserContext, Locator, Page } from "@playwright/test";
 
@@ -23,7 +17,6 @@ import { navigateInApp } from "./sends";
 import { expect } from "./test";
 import { dispatchOrigin, signInVerified, type VerifiedPerson } from "./verified-identity";
 
-/** The two files every source holds, thirty numbered Go lines each. */
 export const SOURCE_PATHS = ["src/first.go", "src/second.go"] as const;
 
 export function goLine(line: number): string {
@@ -34,21 +27,14 @@ export function goFile(count: number): string {
   return Array.from({ length: count }, (_, at) => goLine(at + 1)).join("\n");
 }
 
-/** The numbered lines `from` to `to`, as a snippet of a source file draws them. */
 export function linesOf(from: number, to: number): string[] {
   return Array.from({ length: to - from + 1 }, (_, at) => goLine(from + at));
 }
 
-/** The commit the fake GitHub's branches of a repository name: the sha1 of its architecture files
- *  (`commitFor` in e2e/fake-github.ts), `{}` for a repository that holds none. A row that changes
- *  those files moves every branch to another commit. */
 export function branchHeadOf(files: Record<string, string> = {}): string {
   return createHash("sha1").update(JSON.stringify(files)).digest("hex");
 }
 
-/** What a row asks of one source: its GitHub visibility (`omit` answers no visibility field,
- *  `null` a null one), whether the App is installed on it, the events its installation sends, and
- *  files beside or in place of the two numbered ones. */
 export interface SourceSeed {
   readonly label: string;
   readonly visibility: NonNullable<FakeGithubRepo["visibility"]>;
@@ -58,8 +44,6 @@ export interface SourceSeed {
   readonly binaryFiles?: readonly string[];
 }
 
-/** One seeded source: its full name, its numeric and node ids as the fake GitHub gives them, the
- *  commit each row's links pin, the commit `main` names, and its two numbered files. */
 export interface Source {
   readonly repo: string;
   readonly databaseId: number;
@@ -69,9 +53,6 @@ export interface Source {
   readonly paths: typeof SOURCE_PATHS;
 }
 
-/** Replaces the fake GitHub's repositories with one cold source for each seed, every one the App
- *  can read (but one seeded as not installed on), and answers them in order. The fake's preview
- *  and snippet counts start over. */
 export async function seedSources(seeds: readonly SourceSeed[]): Promise<Source[]> {
   const planned = seeds.map((seed) => ({
     commit: randomBytes(20).toString("hex"),
@@ -117,9 +98,6 @@ export async function seedSources(seeds: readonly SourceSeed[]): Promise<Source[
 
 let projects = 0;
 
-/** A Dispatch project whose default repository is `repo`, the project filter every snippet read
- *  passes before any GitHub authority is asked: seen by Alice alone (its creator, the project
- *  private), or by every signed-in person. Answers its key. */
 export async function projectNaming(repo: string, seenBy: "alice" | "everyone"): Promise<string> {
   projects += 1;
   const key = `GH${String(projects).padStart(2, "0")}${randomBytes(2).toString("hex").toUpperCase()}`;
@@ -130,13 +108,10 @@ export async function projectNaming(repo: string, seenBy: "alice" | "everyone"):
   return key;
 }
 
-/** The blob of `path` at `ref`, as a snippet query names it. */
 export function blobOf(ref: string, path: string): string {
   return `${ref}/${path}`;
 }
 
-/** The snippet route's answer to `context` through each process, pinned, at the same moment:
- *  `[A's, B's]`. */
 export async function readThroughBoth(
   context: BrowserContext,
   repo: string,
@@ -158,7 +133,6 @@ export async function readThroughBoth(
   return [a, b];
 }
 
-/** The lines both processes answer `context` for lines 10 to 12 of `path` at `ref`. */
 export async function bothLines(
   context: BrowserContext,
   source: Source,
@@ -172,14 +146,10 @@ export async function bothLines(
 
 export const tenToTwelve = linesOf(10, 12);
 
-/** `user`, with read authority at GitHub over each repository of `repos` and over nothing else. */
 export function withReads(user: FakeGithubUser, repos: readonly string[]): FakeGithubUser {
   return { ...user, repos: Object.fromEntries(repos.map((repo) => [repo, "read" as const])) };
 }
 
-/** The preview reads of `repo` the fake GitHub answered from now on: call `since` before the
- *  reads a row counts, then `reads()` for those made after it. File, visibility and proof reads
- *  count together, as the request budget counts them. */
 export async function previewCounter(
   repo: string
 ): Promise<{ reads(): Promise<FakeGithubPreviewRead[]> }> {
@@ -190,8 +160,6 @@ export async function previewCounter(
   };
 }
 
-/** The upstream process each snippet request the round-robin proxy forwarded since its last reset
- *  went to (`GET /_proxy/requests`, e2e/round-robin-proxy.ts). */
 export async function snippetUpstreams(): Promise<DispatchProcess[]> {
   const response = await fetch(`${dispatchOrigin()}/_proxy/requests`);
   expect(response.status, "GET /_proxy/requests").toBe(200);
@@ -201,15 +169,11 @@ export async function snippetUpstreams(): Promise<DispatchProcess[]> {
     .map((request) => request.upstream);
 }
 
-/** Starts the proxy's request list over (`POST /_proxy/reset`), so `snippetUpstreams` names only
- *  what follows. */
 export async function resetProxyRequests(): Promise<void> {
   const response = await fetch(`${dispatchOrigin()}/_proxy/reset`, { method: "POST" });
   expect(response.status, "POST /_proxy/reset").toBe(204);
 }
 
-/** The twenty line links of a comment: link `index` to `paths[index % 2]` at `refOf(index)`, each
- *  its own range, so no two links send one query. */
 export function twentyLinks(source: Source, refOf: (index: number) => string): string[] {
   return Array.from({ length: 20 }, (_, index) => {
     const first = 1 + Math.floor(index / 2);
@@ -217,11 +181,6 @@ export function twentyLinks(source: Source, refOf: (index: number) => string): s
   });
 }
 
-/** Writes `hrefs`, each alone in its paragraph, as a comment on an issue of `project` of its own,
- *  then opens it in `page` through the proxy, unpinned, and waits until `drawn` snippets are
- *  drawn (all of them, unless a row says fewer; `unchecked` for a row that reads what the page
- *  asked rather than what it drew). The page sends its reads at once, so the proxy spreads them
- *  over both processes concurrently. Answers the comment's scope. */
 export async function drawLinks(
   page: Page,
   project: string,
@@ -237,8 +196,6 @@ export async function drawLinks(
   return { comment: comment.id, issue: issue.key, scope };
 }
 
-/** A browser of its own for `person`, signed in through a fresh verified sign-in, and its GitHub
- *  account linked to `githubUser` through Settings when one is given. */
 export async function readerBrowser(
   page: Page,
   person: VerifiedPerson,
@@ -255,10 +212,6 @@ export async function readerBrowser(
   return context;
 }
 
-/** Every GitHub line link `page` draws as a snippet from its next navigation on, in the order each
- *  figure appears, by the href its header links to: a MutationObserver installed before any of the
- *  page's scripts, so a figure the page draws and removes again is recorded as surely as one that
- *  stays. Answers the reader of the list. */
 export async function watchDrawnSnippets(page: Page): Promise<() => Promise<string[]>> {
   await page.addInitScript(() => {
     const seen: string[] = [];
@@ -280,7 +233,6 @@ export async function watchDrawnSnippets(page: Page): Promise<() => Promise<stri
     ]);
 }
 
-/** Every snippet request `page` sends for `repo` from now on: the blobs and ranges it asked. */
 export function snippetRequests(page: Page, repo: string): string[] {
   const asked: string[] = [];
   page.on("request", (request) => {
@@ -290,30 +242,16 @@ export function snippetRequests(page: Page, repo: string): string[] {
   return asked;
 }
 
-/** One answer of the snippet route: the whole query it answered (`queryKey`), its status and its
- *  body. */
 export interface SnippetAnswer {
   readonly key: string;
   readonly status: number;
   readonly body: unknown;
 }
 
-/** A snippet query as the route reads it: the blob, the first line, and the last, "" for a link
- *  to one line, which sends none. A link at a commit, one to one line and one past the file's end
- *  send one blob, so only the whole query tells their answers apart. */
 export function queryKey(blob: string, from: string, to: string): string {
   return `${blob}#${from}-${to}`;
 }
 
-/** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
- *  order the page is given each. Each read goes through the test, which keeps its answer: the page
- *  reads an answer's body as a stream (`watchBody`, web/src/api/client.ts), and the route answers
- *  `Cache-Control: private, no-store`. For such an answer, which no cache keeps, Chromium can
- *  report the read as ended early (`net::ERR_ABORTED`) once the page has its whole body, when the
- *  body's end reaches the page apart from its headers, and keep none of it, so a response
- *  listener's `json()` fails with "No data found for resource with given identifier". The read
- *  carries the page read's headers and the context's cookies. A read whose page has closed is not
- *  an answer. */
 export async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
   const answers: SnippetAnswer[] = [];
   await page.route(
@@ -328,8 +266,6 @@ export async function snippetAnswers(page: Page, repo?: string): Promise<Snippet
       ) {
         throw new Error(`not a same-origin fetch: ${request.resourceType()} ${request.url()}`);
       }
-      // Chromium adds the fetch metadata after the route pauses the read, so a routed read
-      // sends the values Chromium gives a same-origin fetch().
       const headers = {
         ...Object.fromEntries(
           Object.entries(await request.allHeaders()).filter(([name]) => name !== "cookie")
@@ -359,10 +295,6 @@ export async function snippetAnswers(page: Page, repo?: string): Promise<Snippet
   return answers;
 }
 
-/** Leaves `drawn`'s conversation for Settings and comes back, then expands its comment's card: a
- *  new mount of the card's links. Until Settings is drawn, the conversation can stay in the page,
- *  hidden under a loading page with what it drew before; once it has gone, it comes back with
- *  every card collapsed, and a collapsed card's preview asks for no snippet. */
 export async function redrawComment(
   page: Page,
   drawn: { readonly comment: string; readonly issue: string }
@@ -374,12 +306,6 @@ export async function redrawComment(
   return expandedComment(page, drawn.comment);
 }
 
-/** The record `snippetAnswersHandled` reads, kept by each page of `context` from its next
- *  navigation on, before the page's own scripts run. A wrapper of `fetch` counts each snippet
- *  read as it starts and as it settles, and names a successful read in a header of its answer:
- *  the client reads a copy of the response, with its headers and an empty `url` (`watchBody`,
- *  web/src/api/client.ts). A wrapper of `Response.json` counts an answer that names a read once
- *  a task queued as its JSON is read has run. */
 export async function watchSnippetAnswers(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
     const answers = { handled: 0, received: 0, settled: 0, started: 0 };
@@ -432,10 +358,6 @@ export async function watchSnippetAnswers(context: BrowserContext): Promise<void
   });
 }
 
-/** Waits until every snippet read `page` started has settled and the page has handled every
- *  answer it received (`watchSnippetAnswers`). The page handles an answer in microtasks alone,
- *  which all run before the task that counts it, so by then the page has drawn, or left plain,
- *  what each answer names. Call it once the reads it waits for have started. */
 export async function snippetAnswersHandled(page: Page): Promise<void> {
   await expect
     .poll(

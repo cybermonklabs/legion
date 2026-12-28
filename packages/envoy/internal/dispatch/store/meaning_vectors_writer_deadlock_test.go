@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A transaction embeds a new window before it updates another window which a
-// concurrent embed commit already locked. Shared writer keys avoid deadlock;
-// the exclusive-key control reproduces SQLSTATE 40P01.
 func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -73,17 +70,12 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				_, err := embed.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test', embedded_hash=content_hash where kind='document_block' and id=$1 || '#b2'`, doc)
 				committed <- err
 			}()
-			// The embed update uses its transaction's connection until it ends: release the
-			// rewrite's owner key and let the update end before the deferred rollbacks use that
-			// connection.
 			defer func() {
 				_ = rewrite.Rollback(context.Background())
 				if err := <-committed; err != nil {
 					t.Logf("once released, the embed update answered %v", err)
 				}
 			}()
-			// An embedding's update takes one advisory lock, its document's owner key, so a wait on
-			// an advisory lock is a wait on another writer's owner key.
 			embedWaitsOnAnOwnerKey := func() (bool, error) {
 				var waiting bool
 				err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, embedPID).Scan(&waiting)
@@ -106,8 +98,6 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 				t.Logf("exclusive writer control: rewrite=%v; embed=%v", rewriteErr, embedErr)
 				return
 			}
-			// testwait.Context ends at the moment Until gives up, so a read the context ended reports
-			// the update as still running, and Until fails with its own text.
 			const stillRunning = "running, waiting on no advisory lock"
 			testwait.Until(t, "the embed update to finish beside another writer", func() (string, bool) {
 				if ctx.Err() != nil {

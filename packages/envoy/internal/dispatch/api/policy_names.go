@@ -1,10 +1,8 @@
 package api
 
-// The policy types keep, as aliases, the names they had before they were exported, which the
-// route files and the rest of package api, its tests included, write. Each exported type leaves
-// package api for package routing through the carry, which rewrites none of those files.
 type (
-	routeAuth         = Auth
+	callerRule        = Caller
+	callerKind        = CallerKind
 	writeScope        = WriteScope
 	idRoute           = IDRoute
 	routeScopeSet     = Scopes
@@ -22,21 +20,57 @@ type (
 	authorityWhere    = AuthorityWhere
 	authorityRule     = AuthorityRule
 	projectPath       = ProjectPath
+	sightClass        = SightClass
 	documentOwnerKind = DocumentOwnerKind
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
 	delegationWrite   = DelegationWrite
+	scopeRule         = ScopeRule
 
 	routeIndexPosition = RouteIndexPosition
 	routeAnswer        = StatusBody
 )
 
-// The constants of the policy types keep the names the route files and this package's tests write,
-// for the same reason.
 const (
-	authPublic = AuthPublic
-	authAny    = AuthAny
-	authBearer = AuthBearer
+	callerUndeclared              = CallerUndeclared
+	callerNone                    = CallerNone
+	callerSignedIn                = CallerSignedIn
+	callerBearer                  = CallerBearer
+	callerBrowser                 = CallerBrowser
+	callerPerson                  = CallerPerson
+	callerPersonApprove           = CallerPersonApprove
+	callerOwnSession              = CallerOwnSession
+	callerLegionDaemon            = CallerLegionDaemon
+	callerRoleHolderDaemon        = CallerRoleHolderDaemon
+	callerResultsToken            = CallerResultsToken
+	callerAuthor                  = CallerAuthor
+	callerFollower                = CallerFollower
+	callerProjectRepositoryReader = CallerProjectRepositoryReader
+	callerAccessAccount           = CallerAccessAccount
+	callerServiceAlone            = CallerServiceAlone
+	callerSubscriptionRemover     = CallerSubscriptionRemover
+	callerUnscoped                = CallerUnscoped
+	callerProjectController       = CallerProjectController
+	callerIssueCreator            = CallerIssueCreator
+	callerStepWriter              = CallerStepWriter
+	callerProjectDaemon           = CallerProjectDaemon
+	callerPageOrBrokerToken       = CallerPageOrBrokerToken
+	callerExclusionRosterReader   = CallerExclusionRosterReader
+	callerThePerson               = CallerThePerson
+	callerPersonalCredential      = CallerPersonalCredential
+	callerAdmin                   = CallerAdmin
+	callerAdminApprove            = CallerAdminApprove
+	callerSettings                = CallerSettings
+	callerSettingsOrController    = CallerSettingsOrController
+	callerBoxSession              = CallerBoxSession
+	callerSessionMoveConsumer     = CallerSessionMoveConsumer
+	callerBrowserSignIn           = CallerBrowserSignIn
+	callerProvenSession           = CallerProvenSession
+	callerPrivacyStore            = CallerPrivacyStore
+	callerSignInPerson            = CallerSignInPerson
+	callerSignInApprove           = CallerSignInApprove
+	callerReportSession           = CallerReportSession
+	callerReportDaemon            = CallerReportDaemon
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession
@@ -53,8 +87,7 @@ const (
 	asOfCaller      = AsOfCaller
 	asOfMemberReads = AsOfMemberReads
 
-	bothVersions = BothVersions
-	onlyV2       = OnlyV2
+	onlyV2 = OnlyV2
 
 	kindCollection  = KindCollection
 	kindLog         = KindLog
@@ -79,14 +112,27 @@ const (
 	partBody  = PartBody
 	partQuery = PartQuery
 
-	projectPathNone     = ProjectPathNone
-	projectPathIssue    = ProjectPathIssue
-	projectPathProject  = ProjectPathProject
-	projectPathArtifact = ProjectPathArtifact
-	projectPathAsk      = ProjectPathAsk
-	projectPathComment  = ProjectPathComment
-	projectPathMessage  = ProjectPathMessage
-	projectPathResult   = ProjectPathResult
+	projectPathNone           = ProjectPathNone
+	projectPathIssue          = ProjectPathIssue
+	projectPathProject        = ProjectPathProject
+	projectPathArtifact       = ProjectPathArtifact
+	projectPathAsk            = ProjectPathAsk
+	projectPathComment        = ProjectPathComment
+	projectPathMessage        = ProjectPathMessage
+	projectPathResult         = ProjectPathResult
+	projectPathSession        = ProjectPathSession
+	projectPathMarkedDocument = ProjectPathMarkedDocument
+
+	noScopeRule          = NoScopeRule
+	controllerRule       = ControllerRule
+	sightUnset           = SightUnset
+	sightPath            = SightPath
+	sightFiltered        = SightFiltered
+	sightUntilPrivate    = SightUntilPrivate
+	sightOpenOnly        = SightOpenOnly
+	sightOwn             = SightOwn
+	sightDeployment      = SightDeployment
+	sightProjectSettings = SightProjectSettings
 
 	documentOwnerNone    = DocumentOwnerNone
 	documentOwnerIssue   = DocumentOwnerIssue

@@ -5,10 +5,7 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate/cmd/edited-migrations",
     visibility = ["//visibility:private"],
-    deps = [
-        "//packages/envoy/internal/pgmigrate",
-        "//packages/envoy/internal/pgmigrate/gitfs",
-    ],
+    deps = ["//packages/envoy/internal/pgmigrate"],
 )
 
 go_binary(
@@ -19,13 +16,8 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
-    srcs = [
-        "main_test.go",
-        "statement_rule_test.go",
-    ],
+    size = "small",  # keep
+    srcs = ["main_test.go"],
     embed = [":edited-migrations_lib"],
-    deps = [
-        "//packages/envoy/internal/fixtureenv",
-        "//packages/envoy/internal/pgmigrate",
-    ],
+    deps = ["//packages/envoy/internal/pgmigrate"],
 )

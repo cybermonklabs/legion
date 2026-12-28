@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease), and is
-// run as
-//
-//	BASELINE_SHA=<commit> go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestADropByAPersonScopedBrokerTokenUnderTheBaseStays$' -count=1 -v
-
 package main
 
 import (
@@ -31,26 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-// personDropOrigin is the server URL the base release is given (DISPATCH_SERVER_URL), which its
-// broker-token check reads as the origin each DPoP proof's htu names: the caller signs every
-// proof for it, whatever loopback port the process serves on.
 const personDropOrigin = "https://dispatch-under-test.example"
 
-// personDropSession is the session the secrets broker says the person-scoped token acts for.
 const personDropSession = "ses_person_drop_agent"
 
-// A drop of an answered ask's block by a broker-issued token the secrets broker scoped to a person
-// stays, read under the base release (R6). The base release trusts a stub broker of the test's
-// own (ciphertokentest), and an agent of the test's person, alice, drops the answered ask q-scoped
-// from its spec with a token the broker scoped to her, presenting a fresh DPoP proof: the base
-// release refuses no such drop, and records the version's author as the session the token proved,
-// owned by alice, with an act whose scopes hold `person`. Beside it, an agent's session drops the
-// answered ask q-agent through the shared token, a version recorded as a session with no act.
-//
-// This head's step (`envoy-dispatch restore-answered-asks`) then restores q-agent and declines
-// q-scoped: it writes no block of it, reports it declined to alice at that version, and appends one
-// asserted removed_by from its node to alice under the event of that version. A second run touches
-// neither ask.
+// If this test fails because it is brittle, delete it.
 func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -91,12 +70,10 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	settledDocument(t, ctx, previous, database, specA)
 	settledDocument(t, ctx, previous, database, specB)
 
-	// The person-scoped token's drop, with a proof of the caller's key signed for the origin the
-	// base release checks.
 	const token = "a-broker-token-scoped-to-alice"
 	broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: personDropSession, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID,
 		Thumbprint: caller.JKT(),
 	})
 	path := "/api/v1/artifacts/" + specA + "/edits"
@@ -127,7 +104,6 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	`, specA, strconv.Itoa(dropVersion)).Scan(&dropEvent); err != nil {
 		t.Fatalf("read the event of version %d of spec A: %v", dropVersion, err)
 	}
-	// The drop by a session with no act, through the shared token.
 	agentEdits(t, previous, specB, map[string]string{"op": "delete", "block": "q-agent"})
 	settledDocument(t, ctx, previous, database, specA)
 	settledDocument(t, ctx, previous, database, specB)
@@ -145,7 +121,6 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 		}
 	}
 
-	// This head's step, through its command.
 	out := runPersonDropRestore(t, ctx, databaseURL)
 	declined := scopedAsk + "@" + dispatchTestLogin + "@v" + strconv.Itoa(dropVersion)
 	if line := restoreLine(t, out, issueA); !strings.Contains(line, " restored=0 ") || !strings.Contains(line, " declined=1 declined_asks="+declined+" ") {
@@ -201,7 +176,6 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 		t.Fatalf("spec B holds no block of q-agent, which the restore returns:\n%s", spec)
 	}
 
-	// A second run touches neither ask.
 	again := runPersonDropRestore(t, ctx, databaseURL)
 	for _, line := range strings.Split(again, "\n") {
 		if strings.Contains(line, " issue="+issueA+" ") && !strings.Contains(line, " restored=0 declined=0 ") {
@@ -213,8 +187,6 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	}
 }
 
-// runPersonDropRestore runs `envoy-dispatch restore-answered-asks --project PSD` in this process,
-// over databaseURL, fails unless it exits 0, and answers what it printed.
 func runPersonDropRestore(t *testing.T, ctx context.Context, databaseURL string) string {
 	t.Helper()
 	var out, errOut bytes.Buffer

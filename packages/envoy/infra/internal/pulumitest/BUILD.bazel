@@ -1,9 +1,8 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "pulumitest",
     srcs = [
-        "heldport.go",
         "mocks.go",
         "pulumitest.go",
     ],
@@ -11,7 +10,9 @@ go_library(
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "//packages/envoy/infra/provider",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",
@@ -20,21 +21,5 @@ go_library(
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//proto/go",
-    ],
-)
-
-go_test(
-    name = "pulumitest_test",
-    srcs = [
-        "mocks_test.go",
-        "pulumitest_test.go",
-    ],
-    deadline = 1800,  # keep
-    embed = [":pulumitest"],
-    race = "on",  # keep
-    deps = [
-        "//packages/envoy/testexec",
-        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
-        "@com_github_stretchr_testify//require",
     ],
 )

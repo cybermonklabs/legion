@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// reportsBackgroundEvery writes the reports of key's worker's own session through the store's own
-// call, as the activity route writes them (store.Store.PutClaimActivity): one every ten minutes
-// from first to the last such moment a minute or more before the tick, each saying background
-// work runs but the one at stop, which says nothing runs, and the one at restart, a minute after
-// stop, which says work runs again. A zero stop writes neither. It answers the moment the
-// stretch the newest report is in began.
 func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first, stop time.Time) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -61,17 +55,6 @@ func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first,
 	return since
 }
 
-// The tick names a worker whose session has reported background work running for longer than
-// worker_background_hours with the moment that stretch began (record.SilentIssue.BackgroundSince,
-// workflow.BackgroundStalledWorker), however often the session has reported since: one that
-// reports at the end of every turn, a turn every ten minutes, leaves a newest report minutes old,
-// and a bound read against it is never reached. LEGION-780's implementer has reported its job
-// running every ten minutes for five hours, and is named, with the first report's moment.
-//
-// The control, LEGION-790, has the same five hours of reports but for one two hours in that says
-// nothing runs and one a minute later that says work runs again: its stretch began then, under
-// three hours ago, inside the bound, so it is not named. Both workers last stepped six hours ago,
-// so both are past the silence bound, and both reports explain that quiet to the silence rule.
 func TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

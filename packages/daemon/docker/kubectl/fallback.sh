@@ -1,7 +1,4 @@
 #!/bin/bash
-# Sourced by kubectl wrappers. Select the pod's kubeconfig only for an otherwise unconfigured
-# timeout call. A caller's configuration, explicit connection flags and unknown flags win.
-# Arguments: service-account directory, fallback kubeconfig, then kubectl's argv.
 legion_kubectl_incluster() {
     local serviceaccount="$1" fallback="$2" arg timeout='' value='' command='' create_source=''
     shift 2
@@ -11,8 +8,6 @@ legion_kubectl_incluster() {
     if [ -e "$HOME/.kube" ] || [ -L "$HOME/.kube" ]; then
         [ -d "$HOME/.kube" ] && [ -x "$HOME/.kube" ] || return 1
     fi
-    # config and its pre-v1.28 migration name, both of which client-go loads (loader.go
-    # currentMigrationRules), and kuberc.
     [ ! -e "$HOME/.kube/config" ] && [ ! -L "$HOME/.kube/config" ] || return 1
     [ ! -e "$HOME/.kube/.kubeconfig" ] && [ ! -L "$HOME/.kube/.kubeconfig" ] || return 1
     [ ! -e "$HOME/.kube/kuberc" ] && [ ! -L "$HOME/.kube/kuberc" ] || return 1
@@ -21,14 +16,7 @@ legion_kubectl_incluster() {
     [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ "${KUBERNETES_SERVICE_PORT:-}" = 443 ] || return 1
     [ -r "$serviceaccount/token" ] && [ -r "$serviceaccount/ca.crt" ] && [ -r "$fallback" ] || return 1
 
-    # The only admitted client-configuration flag is request-timeout. The rest are operation,
-    # output, selection or verbosity flags. Any other flag, including an attached short-flag
-    # cluster that could hide -s (server), bypasses the fallback. Kubectl permits plugins beneath
-    # create; admit only its built-in subcommands or file form.
     for arg; do
-        # kubectl loads a kuberc preference file from any argument that contains the substring
-        # --kuberc= before a -- terminator (kuberc.go getExplicitKuberc), and that file can set the
-        # server while the pod token stays selected. Refuse the whole call.
         case "$arg" in *--kuberc=*) return 1 ;; esac
         if [ -n "$value" ]; then
             case "$arg" in

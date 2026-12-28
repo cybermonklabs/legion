@@ -1,11 +1,11 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
 import { ApiError, issuePatchRequest } from "../../api/client";
-import { boardMoveMutationKey, projectIssuesQueryKey } from "../../api/queries";
+import { boardMoveMutationKey } from "../../api/queries";
 import type { Issue, IssueSummary, StatusChangeAnswer, UpdateIssueInput } from "../../api/types";
 import {
-  cardHasParentOrOpenChild,
+  cardClosesOverOpenChild,
   isParentStatusConflict,
   type ParentStatusQuestion,
   useParentStatusMove,
@@ -17,40 +17,30 @@ import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
 
-const everyIssue = () => true;
+export interface BoardMoveView {
+  readonly cards: () => readonly IssueSummary[];
+  readonly place: (
+    next: readonly IssueSummary[],
+    previous: readonly IssueSummary[]
+  ) => { restore: () => void; refresh: (landed: boolean) => Promise<unknown> };
+}
 
-/** What one board move sends: the issue (`key`) and its change (`input`). */
 export interface BoardMoveVariables {
   readonly input: UpdateIssueInput;
   readonly key: string;
 }
 
-/** A move as the board makes it of the list it reads: the list with the card placed, and the
- *  change the PATCH sends; undefined when the card is unknown or would not move. */
 type MovePlan = (
   issues: readonly IssueSummary[]
 ) => { issues: IssueSummary[]; input: UpdateIssueInput } | undefined;
 
-/** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
-/** What a move tells its caller as it goes. A drag passes none. */
 interface MoveListener {
-  /** Told each time the move places its card: in the call itself, before its PATCH goes out, for
-   *  a card the board knows no parent or open child of (`cardHasParentOrOpenChild`), and at once
-   *  for a move that leaves the card where it is; once the rule's dry run answered that it asks
-   *  nothing; and once a choice of the rule's question landed, with each other issue that choice
-   *  moved already in its cell. A move that ends with its card not placed - kept, cancelled, or
-   *  refused before it was placed - does not tell it. */
   readonly placed: () => void;
-  /** Told when a refusal puts a placed card back where the page last read it, before the board
-   *  draws it there. */
   readonly restored: () => void;
 }
 
-/** What the board says of the move of `key` that did not land. One the reader stopped may have
- *  been made: the card goes back to where the page last read it, and the read that follows shows
- *  where Dispatch holds it. */
 function moveFailure(cause: unknown, key: string): string {
   if (cause instanceof SendStoppedError) {
     return stoppedWriteNote(`the move of ${key}`, "made", {
@@ -63,10 +53,6 @@ function moveFailure(cause: unknown, key: string): string {
   return "Could not move the card.";
 }
 
-/** `issues` with each issue a status change moved but the card `key` at the status and under the
- *  parent Dispatch answered for it, each where it stands in the list, so the list keeps its rank
- *  order. The card is left to its move's plan, which places it among them. An answer of null, or
- *  one that moved no other issue, leaves the list as it is. */
 function withStatusChange(
   issues: readonly IssueSummary[],
   key: string,
@@ -82,39 +68,10 @@ function withStatusChange(
   });
 }
 
-/**
- * The one path every board move takes - pointer, touch and keyboard drops alike. `moveCard`
- * places the card optimistically, sends the PATCH naming the visible neighbours, and refetches
- * the project list once the server has answered. Moves on one board are serialised through a
- * single mutation scope, so a second drop computes its neighbours from the first drop's
- * optimistic state and never overtakes it on the wire. A list the server answered before the
- * move never lands over the optimistic placement: a fetch already on the wire is cancelled at the
- * optimistic write, and one that starts while a move is unanswered waits for the answer
- * (`projectIssuesQuery`, keyed on `boardMoveMutationKey`). Any failure rolls the board back,
- * refetches it, and says so: a stale rank (`RANK_INPUT`, the neighbours moved under the drag)
- * gets `staleBoardMessage`; anything else the server's message.
- *
- * A move of a card's status that Dispatch's rule could refuse - the card has a parent or an open
- * child (`cardHasParentOrOpenChild`) - asks first (`useParentStatusMove`). It takes its turn in
- * the same scope, so a later drop waits behind it, and the card stays where it is until the
- * person confirms. Where the dry run answers that the rule asks nothing, the move goes as above.
- * Where the rule would refuse it, the board asks the question (`question`), and a choice confirmed
- * sends the status change with that option, then a PATCH of the card's place (`rank`, and
- * `priority` for a lane move), and only then is the card placed. That PATCH's refusal leaves the
- * status as Dispatch changed it. A move of a card the board knew no parent or open child of that
- * Dispatch refuses under the rule asks the same question. A move tells its caller each time it
- * places the card, and each time a refusal puts it back (`MoveListener`).
- *
- * With filters active, `labels` names the query the board actually renders (the same key the
- * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
- * successful move also refetches the unfiltered list, whose rank changed too. `isVisible` is the
- * board's filter predicate: insertion indices count visible cards, the PATCH names visible
- * neighbours, and hidden issues keep their cache positions.
- */
 export function useBoardMoves(
   project: string,
-  labels: readonly string[] = [],
-  isVisible: (issue: IssueSummary) => boolean = everyIssue
+  view: BoardMoveView,
+  isVisible?: (issue: IssueSummary) => boolean
 ): {
   error: string | undefined;
   moveCard: (
@@ -123,8 +80,6 @@ export function useBoardMoves(
     insertionIndex: number,
     listener?: MoveListener
   ) => Promise<void>;
-  /** The lane-aware twin of `moveCard`, for a board grouped into swimlanes: moving a card into
-   *  another lane reassigns its priority along with its status and rank. */
   moveCardToLane: (
     key: string,
     targetStatus: IssueStatus,
@@ -132,16 +87,11 @@ export function useBoardMoves(
     insertionIndex: number,
     listener?: MoveListener
   ) => Promise<void>;
-  /** The question a move of a card's status asks while the rule would refuse it. */
   question: ParentStatusQuestion | undefined;
 } {
-  const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
   const parentStatus = useParentStatusMove();
   const { ask, move } = parentStatus;
-  // The board says why a move was refused, over the card it rolled back. A move is one write to
-  // its issue, so it goes in press order with every other write to that issue (`issue:<KEY>`) -
-  // the header's status, its fields, a components save.
   const write = {
     inline: true,
     label: ({ key }: BoardMoveVariables) => `${key} moved on the board`,
@@ -150,12 +100,7 @@ export function useBoardMoves(
     mutationKey: boardMoveMutationKey(project),
   };
   const patch = useKeyedWrite({ ...write, scope: { id: `board:${project}` } });
-  // The same write, for a move made inside a check that holds the board's scope already: one of
-  // its own in that scope would wait for the check that waits for it.
   const placed = useKeyedWrite(write);
-  // A move the rule could refuse, made as one turn of the board's scope: its dry run, its
-  // question and the writes that follow. It carries the board's move key, so a read of the list
-  // that starts meanwhile waits for it, as it waits for a PATCH.
   const check = useMutation({
     mutationKey: boardMoveMutationKey(project),
     mutationFn: (turn: () => Promise<void>) => turn(),
@@ -165,59 +110,31 @@ export function useBoardMoves(
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
   const { mutateAsync: inScope } = check;
-  const queryKey = projectIssuesQueryKey(project, labels);
-  /** Reads the lists again once a move is answered: the unfiltered list too after a labelled
-   *  move landed, whose rank changed as well. */
-  const refetch = useCallback(
-    async (landed: boolean) => {
-      if (landed && labels.length > 0) {
-        await queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(project, []) });
-      }
-      await queryClient.invalidateQueries({ queryKey });
-    },
-    [labels, project, queryClient, queryKey]
-  );
-  /** Places the move `plan` makes of the list as it reads now, tells `listener`, and sends its
-   *  change through `send`; on a refusal puts the list back and says why - but for the rule's
-   *  refusal, which the question that follows says. Answers whether it landed, and the refusal. */
   const place = useCallback(
     async (
       key: string,
       plan: MovePlan,
       send: MoveWrite,
       listener?: MoveListener
-    ): Promise<{ landed: boolean; refusal?: unknown }> => {
-      const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
-      const moved = previous === undefined ? undefined : plan(previous);
-      if (previous === undefined || moved === undefined) {
-        return { landed: false };
-      }
-      // Not awaited: the cancel takes effect synchronously, and the write must land in this
-      // tick so a second move computes from it. The refetch after it restores what it drops.
-      void queryClient.cancelQueries({ queryKey, exact: true });
-      queryClient.setQueryData(queryKey, moved.issues);
+    ): Promise<{ refusal?: unknown; refresh?: Promise<unknown> }> => {
+      const previous = view.cards();
+      const moved = plan(previous);
+      if (moved === undefined) return {};
+      const placement = view.place(moved.issues, previous);
       listener?.placed();
       try {
         await send({ input: moved.input, key });
         setError(undefined);
-        return { landed: true };
+        return { refresh: placement.refresh(true) };
       } catch (cause) {
         listener?.restored();
-        queryClient.setQueryData(queryKey, previous);
+        placement.restore();
         if (!isParentStatusConflict(cause)) setError(moveFailure(cause, key));
-        return { landed: false, refusal: cause };
+        return { refusal: cause, refresh: placement.refresh(false) };
       }
     },
-    [queryClient, queryKey]
+    [view]
   );
-  /** Once a chosen status change landed: the card's place - its `rank`, and its `priority` for a
-   *  lane move - as a PATCH of its own, with the status taken out. The card is placed among each
-   *  other issue the change moved (`answer`), put in its new cell first: the PATCH then names the
-   *  card's neighbours as Dispatch now holds the cell, so the read that follows leaves the card
-   *  where it is drawn, and `listener` reads the cell with every issue the change moved. Waiting
-   *  for that read instead would leave those issues in their old cells until it lands, and place
-   *  the card among neighbours that lack them. Its refusal leaves the status as Dispatch changed
-   *  it. No read here is awaited: the list waits for the check this runs in. */
   const placeAfterChange = useCallback(
     async (
       key: string,
@@ -225,7 +142,7 @@ export function useBoardMoves(
       answer: StatusChangeAnswer | null,
       listener?: MoveListener
     ) => {
-      const { landed } = await place(
+      await place(
         key,
         (issues) => {
           const moved = plan(withStatusChange(issues, key, answer));
@@ -236,12 +153,9 @@ export function useBoardMoves(
         placedMove,
         listener
       );
-      void refetch(landed);
     },
-    [place, placedMove, refetch]
+    [place, placedMove]
   );
-  /** The question for a move Dispatch refused under the rule, and the card's place once a
-   *  choice landed. */
   const asked = useCallback(
     async (
       key: string,
@@ -255,50 +169,43 @@ export function useBoardMoves(
     },
     [ask, placeAfterChange]
   );
-  /** A move of the status of a card with a parent or an open child, inside the board's scope. */
   const checked = useCallback(
     async (key: string, status: string, plan: MovePlan, listener?: MoveListener) => {
       const end = await move({
         key,
         patch: async () => {
-          const { landed, refusal } = await place(key, plan, placedMove, listener);
-          void refetch(landed);
+          const { refusal } = await place(key, plan, placedMove, listener);
           if (isParentStatusConflict(refusal)) await asked(key, status, plan, refusal, listener);
         },
-        related: true,
+        refusable: true,
         status,
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, listener);
     },
-    [asked, move, place, placeAfterChange, placedMove, refetch]
+    [asked, move, place, placeAfterChange, placedMove]
   );
-  /** Commits a move `plan` makes of the list: through the question where the rule could refuse
-   *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
-   *  one tail `moveCard` and `moveCardToLane` share. Each path tells `listener` once the card is
-   *  placed. */
   const commit = useCallback(
     async (key: string, plan: MovePlan, listener?: MoveListener) => {
-      const previous = queryClient.getQueryData<IssueSummary[]>(queryKey);
-      const moved = previous === undefined ? undefined : plan(previous);
+      const previous = view.cards();
+      const moved = plan(previous);
       if (moved === undefined) {
         listener?.placed();
         return;
       }
-      // The status the move writes, where it moves the card to another column.
       const status = moved.input.status ?? undefined;
-      const card = previous?.find((issue) => issue.key === key);
-      if (status !== undefined && card !== undefined && cardHasParentOrOpenChild(card)) {
+      const card = previous.find((issue) => issue.key === key);
+      if (status !== undefined && card !== undefined && cardClosesOverOpenChild(card, status)) {
         await inScope(() => checked(key, status, plan, listener));
         return;
       }
-      const { landed, refusal } = await place(key, () => moved, patchMove, listener);
-      await refetch(landed);
+      const { refusal, refresh } = await place(key, () => moved, patchMove, listener);
+      await refresh;
       if (status !== undefined && isParentStatusConflict(refusal)) {
         await inScope(() => asked(key, status, plan, refusal, listener));
       }
     },
-    [asked, checked, inScope, patchMove, place, queryClient, queryKey, refetch]
+    [asked, checked, inScope, patchMove, place, view]
   );
   const moveCard = useCallback(
     (key: string, targetStatus: IssueStatus, insertionIndex: number, listener?: MoveListener) =>

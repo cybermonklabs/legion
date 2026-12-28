@@ -14,11 +14,6 @@ import (
 	"time"
 )
 
-// A client with ETags sends every GET conditional on the ETag GitHub gave the last answer for the
-// same URL, and reads GitHub's 304 - which costs the installation's rate limit nothing - as that
-// answer, its next page too, so every page of a list GitHub has not changed reads as before. A
-// changed answer is read whole and kept in place of the old one, and an answer with no ETag keeps
-// nothing, so the read after it is whole again. A client without ETags sends no condition.
 func TestAConditionalGetReadsA304AsTheAnswerItKept(t *testing.T) {
 	var mu sync.Mutex
 	versions := map[string]string{"/repos/acme/widgets/pulls/86": "v1", "/repos/acme/widgets/rules/branches/main": "r1", "/repositories/42/rules/branches/main": "p1"}
@@ -115,9 +110,6 @@ func TestAConditionalGetReadsA304AsTheAnswerItKept(t *testing.T) {
 	}
 }
 
-// ETags holds at most its limit of answer bodies: keeping one past it drops the URL read least
-// recently, a body larger than the limit is not kept at all, and a URL read again is the most
-// recent one.
 func TestETagsDropsTheAnswerReadLeastRecently(t *testing.T) {
 	etags := NewETags(10)
 	etags.keep("a", `"a"`, []byte("aaaa"), "")
@@ -143,11 +135,6 @@ func TestETagsDropsTheAnswerReadLeastRecently(t *testing.T) {
 	}
 }
 
-// GraphQL posts the query and its variables to the GraphQL endpoint under the installation token,
-// asking for the merge-info preview its merge-state reads need, and reads the answer's data. An
-// answer whose errors list is not empty is GraphQLErrors, naming each error's type, message and
-// path, after the data it carries is read; a refusal is an *Answer, a rate limit as a REST call's
-// is, and so is GraphQL's own rate limit, which GitHub answers 200, with the wait its headers ask.
 func TestGraphQLReadsTheDataOrTheErrors(t *testing.T) {
 	var mu sync.Mutex
 	answer, status := `{"data":{"viewer":{"login":"legion-implementer[bot]"}}}`, http.StatusOK
@@ -220,9 +207,6 @@ func TestGraphQLReadsTheDataOrTheErrors(t *testing.T) {
 	headers = map[string]string{}
 	mu.Unlock()
 
-	// GitHub may answer a query 200 for its secondary limit with errors of any type, or none: the
-	// signals a REST limit carries make it a limit all the same, with the wait they ask, and a
-	// message alone waits a minute.
 	for _, limit := range []struct {
 		name    string
 		answer  string
@@ -263,10 +247,6 @@ func TestGraphQLReadsTheDataOrTheErrors(t *testing.T) {
 	}
 }
 
-// Clients of two scopes that share one ETags keep their answers apart: a client of one scope
-// sends no ETag another scope's read kept, so it never reads that scope's answer from a 304, and
-// each scope's own second read is conditional on its own first. A client with no scope reads
-// whole every time, its ETags or not, and keeps nothing: no scope keeps its answers apart.
 func TestTwoScopesKeepTheirConditionalAnswersApart(t *testing.T) {
 	var mu sync.Mutex
 	var sent []string

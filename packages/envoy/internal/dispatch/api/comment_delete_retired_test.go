@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A retired document takes no new text, so a pending suggestion in it can never apply there and
-// stays in its frozen text (docs.ErrRetiredDocumentKeepsText). The author's delete of the comment
-// holding that suggestion stands: the comment reads deleted with no suggestion, and the retired
-// document keeps its versions, its live history and its markdown, with no reject and no version
-// written (comment_delete.go).
-//
-// An insert's quote is the comment's own words, so the delete empties it as the stored kind says;
-// a replace's quote is document text and stays; and an insert of a row that stores no kind, whose
-// quote is its replace_with, is emptied by that fallback. No anchor is recorded orphaned: the mark
-// stays in the frozen text.
 func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

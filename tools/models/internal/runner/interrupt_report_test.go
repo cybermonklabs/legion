@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"io"
 	"path/filepath"
 	"testing"
 
@@ -10,14 +9,11 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-// An interrupt that stops the TLC run of a hold invariant leaves that property
-// undecided: the report must not end it with pass on the simulation alone,
-// since a run that ends with no result is never a pass.
 func TestInterruptedTLCRunEndsNoPropertyWithPass(t *testing.T) {
 	s, m := searchFixture(t)
 	t.Setenv("MODELS_JAVA", "1")
 	s.env["APALACHE_VERSION"], s.env["JAVA_HOME"] = "0.62.4", "/jre"
-	s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+	s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	verified := false

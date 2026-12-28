@@ -10,24 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// operatorSpendAttributes is the live deployment's OTEL_RESOURCE_ATTRIBUTES, with a placeholder
-// person, the attributes every pod of it is billed under before any launch adds its own: the
-// project, the lane, the credential the gateway bills and the person who owns the spend. Every
-// test of the composition starts from this value, so what the tests read is the shape an operator
-// writes rather than one invented here.
 const operatorSpendAttributes = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 
-// Every launch carries the operator's own spend attributes with its own issue and role written
-// after them (runtime.SpendResourceAttributes, roleOperatorEnv), whatever the launch runs: an Oh
-// My Pi worker, a Claude Code worker, or the controller, which serves no issue and so carries the
-// role alone with no empty legion.issue to split a spend report by. The daemon's pairs come last
-// because the detector that reads the variable assigns last-wins.
-//
-// The environment read here is the launch's whole one, the container's and the generation's start
-// command together (workerOf), and the assertion reads every pair of the name in it: exactly one,
-// whose whole value is the composition. A second pair would leave which value the agent's process
-// reads to the C library's lookup, which answers with the first, so the operator's own value
-// would be the one read and the issue would never reach the spend report.
 func TestEveryLaunchCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -36,8 +20,6 @@ func TestEveryLaunchCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	// testTree is the issue these specs name as well as the tree (testSpec), and the tester and
-	// the controller are the roles they run.
 	for name, tc := range map[string]struct {
 		spec runtime.SpawnSpec
 		want string
@@ -60,10 +42,6 @@ func TestEveryLaunchCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *
 	}
 }
 
-// The image probe's container is told the operator's spend attributes exactly as the operator
-// wrote them (probe.go builds its environment from operatorEnv, not roleOperatorEnv): the probe
-// runs no role and serves no issue, so there is no issue to split its spend by and no role to
-// name, and a legion.issue of some launch's would bill the probe's own minutes to that issue.
 func TestTheImageProbeIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -88,19 +66,6 @@ func TestTheImageProbeIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	}
 }
 
-// The composed value reaches a real process, not only the launch's own data: the plain pairs
-// launchEnvironment hands the generation's start command are run as one child's whole
-// environment, and what that child prints is what the agent of the generation reads. The
-// launcher hands LauncherStart.Env to its child verbatim, which internal/launcher's
-// TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild proves — its child read the credential
-// through the pointer the start command's own ENVOY_TOKEN_FILE pair named — so a child run under
-// exactly those pairs is the generation's own environment, and that proof is cited here rather
-// than written again.
-//
-// The controller's launch is the control: it serves no issue, so its child prints the operator's
-// attributes with legion.role=controller and no legion.issue at all. The child prints the whole
-// value, and the word `unset` for a variable its environment does not hold, so a value that is
-// absent reads apart from one that is empty and from the operator's own alone.
 func TestAGenerationsChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
@@ -132,17 +97,6 @@ func TestAGenerationsChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
 	}
 }
 
-// The composed value travels in the generation's start command and in no pod specification,
-// which is why a role already running is not restarted for it: a pod is replaced for what its own
-// specification holds and for the configuration its template records (podShapeAnnotation,
-// podShapeDrift), and the whole template — every container and that annotation with them — names
-// this variable nowhere.
-//
-// POD_UID is the control that tells the two carriers apart: it is the one variable of a role's
-// environment that comes from the pod specification, through the downward API, and it is printed
-// beside the start command's pairs from the same launch. So a read that finds nothing of the
-// spend attributes in the pod specification is told from a read that could see nothing there at
-// all. Both printed halves are the evidence, and both are asserted.
 func TestTheComposedSpendAttributesTravelInTheStartCommandAndNoPodSpecification(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()

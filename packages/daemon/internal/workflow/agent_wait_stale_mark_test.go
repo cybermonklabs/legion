@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A wait for an agent is the workflow core's, of the generation that opened it, so no row of a
-// later generation keeps one the core does not own: p's step waits for k, which s
-// does, on the core's one wait its start opened (coreWait), its row keeping the wait's mark; the
-// run is carried to generation 2 as a re-admission that keeps its run carries it
-// (record.Store.CarryPlan, carried). The carried row of p keeps no wait, no moment, no kept start and
-// no mark, while generation 1's row keeps all of them: the new generation's start of p is handed to
-// the core again, which decides it on a wait of its own.
-//
-// The fault it catches is a carry that copies the wait and its kept start into the new generation
-// (its control: CarryPlan without the update that ends a carried wait for an agent), under which p's
-// row of generation 2 waits for k on a wait no obligation of the core holds: the stale mark the loader
-// skips, so p waits for k forever.
 func TestACarriedPlanKeepsNoWaitForAnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

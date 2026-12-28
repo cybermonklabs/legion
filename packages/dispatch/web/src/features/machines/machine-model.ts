@@ -1,45 +1,19 @@
 import type { Agent, TmuxPlace } from "../../api/types";
 import { sessionMachine } from "../refs/session-machine";
 
-/**
- * The model the machine pages draw, built from the agent list alone: `/machines` lists what
- * `machineList` returns, and `/machines/<machine>` draws what `machineGrouping` returns and
- * dates it by what `machineDrawingAge` says. All of them are pure — nothing here fetches, and
- * nothing knows React — so the page is a drawing of these values and the rules below are tested
- * without a browser.
- */
-
-/**
- * How old the sessions a drawing is made of may be before the page says the drawing is behind.
- * Three minutes is the age of the report, not of the pane: a registration is at most 90 s old,
- * the route roster 5 s, the page's poll 15 s and the plugin's place cache 30 s, which is 140 s
- * and inside three minutes, so an older drawing is one that stopped being refreshed rather than
- * one the hops are behind on.
- */
 export const DRAWING_STALE_AFTER_MS = 3 * 60_000;
 
-/** One machine on `/machines`. */
 export interface MachineSummary {
-  /** `sessionMachine` of each of the machine's sessions: what the pages key a machine by. */
   readonly machine: string;
   readonly sessions: number;
-  /** How many of those sessions reported a tmux place. */
   readonly inTmux: number;
 }
 
-/** One pane of a window, with the session drawn in it. */
 export interface MachinePane {
-  /** `TmuxPlace.pane_id`, carrying its `%`, which is what `parseTmuxLayout` answers too. */
   readonly paneId: string;
   readonly paneIndex: number;
   readonly zoomed: boolean;
-  /** The session shown in the pane: the one heard from most recently that named it. */
   readonly session: Agent;
-  /** The further sessions that named this same pane, freshest first. Two live sessions in one
-   *  pane means one of them moved or ended without the registry hearing, so the page draws the
-   *  freshest and says how many others name the pane rather than drawing a pane twice or
-   *  picking silently. They are the sessions themselves and not a count, because the page
-   *  counts every one of them in its header and so must name every one of them too. */
   readonly otherSessions: readonly Agent[];
 }
 
@@ -47,11 +21,6 @@ export interface MachineWindow {
   readonly windowId: string;
   readonly windowIndex: number;
   readonly windowName: string;
-  /**
-   * The layout string to draw the window from: the one from the session in the window heard from
-   * most recently that carries one. Absent when every session reporting the window dropped its
-   * layout for length, and the page then lists the panes below instead of drawing them.
-   */
   readonly layout?: string;
   readonly panes: readonly MachinePane[];
 }
@@ -62,47 +31,28 @@ export interface MachineTmuxSession {
 }
 
 export interface MachineTmuxServer {
-  /** `Agent.host` of the sessions in the server's panes. */
   readonly host: string;
   readonly socket: string;
   readonly serverPid: string;
-  /** True where this machine's servers run on more than one host, as the pods under one label
-   *  do, so the heading must name each server's host. */
   readonly showHost: boolean;
-  /** True where another server of the same host answers on the same socket, so the heading must
-   *  name the process id to tell the two apart; a socket that names one server needs no pid. */
   readonly showPid: boolean;
   readonly sessions: readonly MachineTmuxSession[];
 }
 
 export type TmuxServerIdentity = Pick<MachineTmuxServer, "host" | "serverPid" | "socket">;
 
-/** How far behind the drawing is: its oldest row, and whether that is past the bound above. */
 export interface MachineDrawingAge {
-  /** The oldest `last_seen`, in epoch ms, among the sessions the drawing shows. */
   readonly oldestSeen: number;
   readonly stale: boolean;
 }
 
-/** One machine's grouping: everything the page draws that the clock has no part in. */
 export interface MachineGrouping {
   readonly summary: MachineSummary;
-  /** Grouped by tmux server, then by tmux session name, then by window. */
   readonly servers: readonly MachineTmuxServer[];
-  /** The sessions that report no tmux place, which no server draws. */
   readonly outsideTmux: readonly Agent[];
-  /**
-   * True when the machine's sessions report more than one directory, which says the name is a
-   * logical one covering many hosts rather than one box: a machine label is one, and `host` is
-   * `ENVOY_MACHINE_ID` wherever a deployment sets it. It is a hint, not proof — one person's two
-   * sessions in two repositories look the same — so the page marks the name rather than drawing
-   * a different machine.
-   */
   readonly sharedName: boolean;
 }
 
-/** The one sentence both machine pages say about a machine: how many sessions name it, and how
- *  many of those are in a pane. */
 export function sessionCountSentence(summary: MachineSummary): string {
   const sessions = summary.sessions === 1 ? "1 session" : `${summary.sessions} sessions`;
   return `${sessions} · ${summary.inTmux} in a pane`;
@@ -113,16 +63,10 @@ interface PlacedSession {
   readonly place: TmuxPlace;
 }
 
-/**
- * Freshest first, ties broken on session id. Every choice this model makes between two reports
- * uses it, so each choice is total and the page does not change between two polls that carry the
- * same rows.
- */
 function freshestFirst(left: Agent, right: Agent): number {
   return right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id);
 }
 
-/** `value` under `key`, in a map of groups that keeps each group in insertion order. */
 function pushInto<T>(groups: Map<string, T[]>, key: string, value: T): void {
   const group = groups.get(key);
   if (group === undefined) {
@@ -140,47 +84,15 @@ function groupBy<T>(rows: readonly T[], key: (row: T) => string): Map<string, T[
   return groups;
 }
 
-/**
- * A tmux server is the triple (host, socket, server pid), never the socket alone: a socket path
- * is reused when a server is started again, and a pane id names a pane only on the server that
- * gave it out, so panes of two servers that share a socket must not be matched to each other.
- * The pods under one machine label each run their own tmux, on the same default socket and, each
- * in a process namespace of its own, often under the same pid, so only the host tells them apart.
- * A host name and a socket path hold no NUL, so joining on one is unambiguous. The page draws
- * each server's part under this same key.
- */
 export function serverKey(server: TmuxServerIdentity): string {
   return `${server.host}\u0000${server.socket}\u0000${server.serverPid}`;
 }
 
-/**
- * The address's `?window=` value for one window: the server it is on and its id together, as
- * `<host>:<socket>:<server pid>:<window id>`, each of the server's three parts percent-encoded
- * (`encodeURIComponent`), so a `:` that a session reports in its host, socket or pid never makes
- * two servers' values one.
- *
- * tmux numbers windows per server — `@0`, `@1`, … on each — so a person's own server and a
- * Legion daemon's beside it both hold a `@1`, and a bare id in the address would pick a window
- * on every server at once. One parameter still carries one window and not one per server: a
- * machine page draws every server's first window until the reader picks one, and the pick names
- * that window alone, so a reader who then picks on a second server sends the first back to its
- * first window. The address says exactly what was picked, and the back button undoes exactly
- * that. A value per server would grow with the machine and would be cut by the address's own
- * cap on a machine with many servers.
- *
- * The value is read back by `chosenWindowId`, which tests it against the prefix its own server
- * builds, so nothing is split at all. `URLSearchParams` percent-encodes the value once more and
- * gives it back as it was, so the value round-trips through the address exactly.
- */
 export function windowChoice(server: TmuxServerIdentity, windowId: string): string {
   const parts = [server.host, server.socket, server.serverPid].map(encodeURIComponent);
   return `${parts.join(":")}:${windowId}`;
 }
 
-/** The window `choice` names on this server, or undefined where it names another server's
- *  window or no window at all. Each server's part reads only its own choice, and a server the
- *  choice does not name draws its first window, so picking a window on one server returns every
- *  other server to its first. */
 export function chosenWindowId(choice: string, server: TmuxServerIdentity): string | undefined {
   const prefix = windowChoice(server, "");
   return choice.startsWith(prefix) && choice.length > prefix.length
@@ -207,14 +119,10 @@ function buildWindow(
 }
 
 function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showHost" | "showPid"> {
-  // Every report of the group names the server the group is keyed by (`serverKey`), so the
-  // first one names it for all of them.
   const { host } = reports[0].agent;
   const { server_pid: serverPid, socket } = reports[0].place;
   const freshest = [...reports].sort((left, right) => freshestFirst(left.agent, right.agent));
 
-  // One pane holds one session. Where two named it, the freshest is drawn and the rest are
-  // carried beside it.
   const panesByWindow = new Map<string, MachinePane[]>();
   for (const [paneId, named] of groupBy(freshest, (report) => report.place.pane_id)) {
     const [shown, ...others] = named;
@@ -228,9 +136,6 @@ function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showHos
     pushInto(panesByWindow, shown.place.window_id, pane);
   }
 
-  // A window's own fields come from every report naming it, the panes it draws from above: a
-  // session whose pane another session took is still evidence of the window it sat in. A window
-  // that only such reports name has no pane of its own to draw, and is left out.
   const windowsBySession = new Map<string, MachineWindow[]>();
   for (const [windowId, named] of groupBy(freshest, (report) => report.place.window_id)) {
     const panes = panesByWindow.get(windowId);
@@ -252,13 +157,6 @@ function buildServer(reports: PlacedSession[]): Omit<MachineTmuxServer, "showHos
   return { host, serverPid, sessions, socket };
 }
 
-/**
- * How far behind the drawing `grouping` makes is, read against `now`: the oldest report it drew
- * a pane from, and whether that is past the bound above. Undefined where it drew no pane, since
- * nothing was drawn to be behind. It is apart from the grouping because it is the one part of
- * the model that follows the clock: a caller memoizing the grouping on the rows reads this on
- * every render, so the drawing goes stale while the page sits open.
- */
 export function machineDrawingAge(
   grouping: Pick<MachineGrouping, "servers">,
   now: number
@@ -281,7 +179,6 @@ export function machineDrawingAge(
   return { oldestSeen, stale: now - oldestSeen > DRAWING_STALE_AFTER_MS };
 }
 
-/** Every machine the agent list names, by name, with how many of its sessions are in tmux. */
 export function machineList(agents: readonly Agent[]): MachineSummary[] {
   return [...groupBy(agents, sessionMachine)]
     .map(([machine, sessions]) => ({
@@ -292,10 +189,6 @@ export function machineList(agents: readonly Agent[]): MachineSummary[] {
     .sort((left, right) => left.machine.localeCompare(right.machine));
 }
 
-/**
- * One machine's grouping: its servers, each server's tmux sessions and windows, and the counts
- * its pages say. Nothing here reads a clock, so a page rebuilds it only when the rows change.
- */
 export function machineGrouping(agents: readonly Agent[], machine: string): MachineGrouping {
   const onMachine = agents.filter((agent) => sessionMachine(agent) === machine);
   const placed: PlacedSession[] = [];

@@ -17,10 +17,10 @@ func TestCPUStitchSumsEachPidUpToItsLastReading(t *testing.T) {
 		want  float64
 	}{
 		{100, 50, 50},
-		{100, 80, 80}, // the old pid's last reading before it exits
-		{100, 70, 80}, // a reading below the last one keeps the last one
-		{200, 5, 85},  // the new pid starts from its own zero
-		{100, 90, 85}, // a pid the stitch has left is never taken up again
+		{100, 80, 80},
+		{100, 70, 80},
+		{200, 5, 85},
+		{100, 90, 85},
 		{200, 12, 92},
 	}
 	for i, s := range steps {
@@ -35,8 +35,6 @@ func TestCPUStitchSumsEachPidUpToItsLastReading(t *testing.T) {
 
 func TestCPUAfterTheRestartInterpolatesBetweenSamples(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	// Dispatch's stitched ticks: 100 ticks/s (1 core) before the restart at t0+10s, nothing while
-	// it is down until t0+15s, 200 ticks/s after.
 	ss := []sample{
 		{At: t0, CPUTicks: map[string]float64{"dispatch": 0}},
 		{At: t0.Add(10 * time.Second), CPUTicks: map[string]float64{"dispatch": 1000}},

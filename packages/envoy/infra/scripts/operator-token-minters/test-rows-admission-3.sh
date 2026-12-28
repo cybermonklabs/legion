@@ -1,26 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-admission-3.sh: the rows of operator-token-minters.test.sh on
-# admission power outside the admission objects: a policy engine's cluster-scoped resources, an
-# admission policy's parameter objects, GKE Autopilot's workload allowlists, and Backup for GKE.
-# Sourced by the test after its world and helpers; its header says what the fakes model. The rows:
-#
-#   (cf) Kyverno's ClusterPolicy and its MutatingPolicy of policies.kyverno.io (rv15), and
-#        Kubewarden's ClusterAdmissionPolicy of policies.kubewarden.io (N1), cluster-scoped:
-#        legion/worker that may create any exits 1 naming it; the CRD with no holder exits 0; a
-#        refused list of CRDs reads UNKNOWN;
-#   (cg) a MutatingAdmissionPolicy whose binding names the ConfigMap hooks/sidecar-params as its
-#        parameter: legion/worker that may update that ConfigMap by name exits 1 naming the policy;
-#        a binding that names no namespace has it asked in each guarded namespace, and one with a
-#        selector has update asked unnamed, each exiting 1; a parameter kind the discovery does not
-#        resolve reads UNKNOWN;
-#   (ci) GKE Autopilot's workload allowlists on the operator's cluster: an installed one reads
-#        UNKNOWN, a refused list of them reads UNKNOWN, and legion/worker that may create
-#        allowlistsynchronizers exits 1;
-#   (cm) Backup for GKE installed on a cluster of the pool (a CRD of gkebackup.gke.io) reads UNKNOWN,
-#        on the operator's cluster and another: a restore recreates a backup's workloads and RBAC.
+# If this test fails because it is brittle, delete it.
 
-# --- (cf) A policy engine's cluster-scoped resources: Kyverno's ClusterPolicy mutates pods. ---
 policy_crd_row() {
   base_world
   jq -n '[{spec: {group: "kyverno.io", scope: "Cluster", names: {plural: "clusterpolicies", kind: "ClusterPolicy"}}}]' \
@@ -115,8 +96,6 @@ if row cg; then
   passed "(cg) a holder of update on an admission policy's parameter, by the binding's name, in a guarded namespace when the binding names none, or unnamed for a selector, exits 1; an unresolved parameter kind reads UNKNOWN"
 fi
 
-# --- (ci) GKE Autopilot's workload allowlists: an installed one admits the privileged workloads it
-# names, which Autopilot otherwise refuses, and an AllowlistSynchronizer installs them. ---
 allowlist_row() {
   local dir="$world/clusters/operator-cluster"
   base_world

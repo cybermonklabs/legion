@@ -5,9 +5,8 @@
 -- bound read against it (worker_background_hours) is never reached. The activity route writes
 -- this column with the other four (store's PutClaimActivity): it keeps the moment while each new
 -- report says work runs, it clears it when a report says nothing runs, and a launch clears it with
--- the rest of the report (putClaim). Its three readers are the adoption hold's notice
--- (internal/daemon's claimBackgroundWork), the silence sweep's background fact
--- (backgroundStalledFact) and the controller tick's silent list (workflow.BackgroundStalledWorker).
+-- the rest of the report (putClaim). The controller tick's silent list
+-- (workflow.BackgroundStalledWorker) reads the start of the stretch.
 --
 -- A row whose stored report says work runs gets that report's own moment: the earlier reports of
 -- its stretch were never kept, so its age reads short by the time that stretch had already run.

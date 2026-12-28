@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// withStoredWait is issue with wait as its stored wait (issues.close_wait).
 func withStoredWait(t *testing.T, issue record.Issue, wait record.StoredWait) record.Issue {
 	t.Helper()
 	encoded, err := json.Marshal(wait)
@@ -25,13 +24,6 @@ func withStoredWait(t *testing.T, issue record.Issue, wait record.StoredWait) re
 	return issue
 }
 
-// The state names what each issue's close waits for (D11): an issue in verifying carries
-// `closeWait` with each item of its stored wait and since when it stands, since when the issue
-// waits and how many next changes it started, and its `why` reads `waiting`, naming the first thing
-// the close waits for. An issue in retro or merging that holds a reported defect carries
-// `closeWait` with its defects alone, whatever else an earlier wait left in its record, since
-// nothing else of the close is read before the merge. An issue in retro with no stored wait, and
-// one in merging whose wait holds no defect, carry none.
 func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 	merged := projectedAt.Add(-3 * time.Hour)
 	entered := merged.Add(time.Minute)
@@ -101,10 +93,35 @@ func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 	}
 }
 
-// A close wait whose unapproved checks are nil marshals no `null` at the keys the contracts' schema
-// reads: `api.CloseWaitUnapprovedView.Checks` carries `omitempty`, so the projection leaves a nil
-// list off the wire rather than writing `"checks":null`, which legion-api.ts reads as a
-// `z.array(z.string())` and refuses, and with it the whole state body.
+func TestTheStateNamesAnApprovedCheckMissingFromTheRead(t *testing.T) {
+	since := projectedAt.Add(-time.Hour).UTC()
+	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
+	issue.CloseWaitSince = &since
+	var err error
+	issue.CloseWait, err = json.Marshal(map[string]any{"unlisted": record.WaitUnapproved{
+		Checks: []string{"c-unlisted"}, Since: since,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := projectionStore{issues: []record.Issue{issue}, lifecycles: []string{issue.Key}}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := state.Issues[issue.Key]
+	if got.CloseWait == nil || len(got.CloseWait.Checks) != 1 {
+		t.Fatalf("closeWait = %+v, want the unlisted check", got.CloseWait)
+	}
+	check := got.CloseWait.Checks[0]
+	if check.ID != "c-unlisted" || check.Answer != "" || !check.Since.Equal(since) {
+		t.Fatalf("check = %+v, want c-unlisted with no answer since %s", check, since)
+	}
+	if got.Why == nil || got.Why.State != api.WhyWaiting || !strings.Contains(got.Why.Reason, "c-unlisted") {
+		t.Fatalf("why = %+v, want the unlisted check named in the wait", got.Why)
+	}
+}
+
 func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 	since := projectedAt.Add(-time.Hour)
 	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
@@ -129,10 +146,6 @@ func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
 	}
 }
 
-// closeWaitReason reads a whole sentence for every stored wait, including one whose words the
-// daemon wrote empty: each item's clause is left off when its value is empty (closeWaitItem), so
-// an unread cause, an unapproved check list, a production state, an issue's status or a defect's
-// role that is empty drops its clause rather than trailing a bare "." or ": .".
 func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
 	const prefix = "It waits in verifying, and its close waits for "
 	for _, tc := range []struct {
@@ -189,10 +202,6 @@ func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
 	}
 }
 
-// A verifying issue under a parked tree reads its tree's held word, not what its close waits for:
-// the park holds every member of the tree, so that nothing of it will move is what a reader of
-// such an issue asks about, and the verifying arm of `why` that names the close stands after the
-// held and blocked arms, so a tree or link word wins over it (why.go).
 func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
 	expired := projectedAt.Add(-time.Hour)
 	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
@@ -208,5 +217,38 @@ func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
 		Reason: "Its tree is parked: LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
 	if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
 		t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
+	}
+}
+
+func TestAVerifyingIssueOfATreeWhoseRootWaitsForItsMergeReadReadsItsHeldWord(t *testing.T) {
+	lingering := projectedAt.Add(time.Hour)
+	for _, tc := range []struct {
+		name      string
+		status    string
+		mergeRead bool
+		want      string
+	}{
+		{name: "a root whose request waits for its merge read", status: "todo", mergeRead: true,
+			want: "Its tree's root, LEGION-100, has a request for new work that waits for the daemon's read of its earlier merge, " +
+				"and the daemon starts no issue of that tree until that read places the root, or, where Legion cannot tell whether that merge happened, until a person ends the wait."},
+		{name: "a closed root whose linger runs", status: "done",
+			want: "Its tree is closed: LEGION-100 has finished, or lingers after leaving the workflow, " +
+				"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +
+				"in the last case that root's promotion ends this hold."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := treeRoot("LEGION-100", tc.status, phase.Done)
+			root.LingerUntil, root.MergeReadWaits = &lingering, tc.mergeRead
+			child := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "testing", phase.Verifying)
+			got, err := Project(context.Background(), Inputs{Store: projectionStore{issues: []record.Issue{root, child}},
+				Project: "LEGION", Now: projectedAt})
+			if err != nil {
+				t.Fatalf("Project: %v", err)
+			}
+			want := &api.WhyView{State: api.WhyUnlisted, Reason: tc.want}
+			if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
+				t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
+			}
+		})
 	}
 }

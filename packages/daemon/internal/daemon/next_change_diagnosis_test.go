@@ -23,47 +23,24 @@ import (
 )
 
 const (
-	// The pull request of another branch that Dispatch attributes to the issue by its prose and that
-	// merges before the passes: its number, branch, head and merge, and a commit of main after that
-	// merge, which the after-merge check passes at.
 	nextChangeDiagnosisForeignPull   = 43
 	nextChangeDiagnosisForeignBranch = "docs/bootstrap-apply-record-links"
 	nextChangeDiagnosisForeignHead   = "d0c5d0c5d0c5d0c5d0c5d0c5d0c5d0c5d0c5d0c5"
 	nextChangeDiagnosisForeignMerged = "3e46e00000000000000000000000000000000043"
 	nextChangeDiagnosisForeignPass   = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
-	// The pull request the change opens on the issue's own branch beside the foreign one, in the
-	// case where a row of that branch stands: its number and head.
-	nextChangeDiagnosisOwnPull = 44
-	nextChangeDiagnosisOwnHead = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
-	// nextChangeDiagnosisTaskText is the text of the one task of the owner's plan of the new change,
-	// default, which is the task stopTheTask stops.
-	nextChangeDiagnosisTaskText = "Split the guides into documents of their own."
+	nextChangeDiagnosisOwnPull       = 44
+	nextChangeDiagnosisOwnHead       = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
+	nextChangeDiagnosisTaskText      = "Split the guides into documents of their own."
 )
 
-// nextChangeDiagnosisPlan is the plan state of the new change when the pull request of another
-// branch opens. The rig's one admission slot holds the new change before its first step, where its
-// generation has no plan rows though the generations before it hold theirs; each case with plan
-// rows registers the owner's plan before that slot frees.
 type nextChangeDiagnosisPlan int
 
 const (
-	// nextChangeDiagnosisNoPlanRows is no plan rows at the change's generation.
 	nextChangeDiagnosisNoPlanRows nextChangeDiagnosisPlan = iota
-	// nextChangeDiagnosisStoppedTask is the owner's plan, its one task stopped by the owner.
 	nextChangeDiagnosisStoppedTask
-	// nextChangeDiagnosisRestartedTask is that stopped task, which a later version of the plan starts
-	// again after the merge and before the passes.
 	nextChangeDiagnosisRestartedTask
 )
 
-// Each case is one real daemon. An issue's merged work and a real failing after-merge result open
-// a next change that carries that check and has opened no pull request of its own. A pull request
-// of another branch of the issue's repository, which Dispatch attributes to the issue by its prose,
-// stands open, or merges, before the passes that resolve the change's reason. It keeps no change
-// open: whatever plan the change holds, the read of those passes ends the change, at the
-// generation, the count of changes and the merge it had when it opened. The last case is the
-// control: a pull request the change opened on the issue's own branch keeps it open beside the
-// merged one, though the same read resolves its reason.
 func TestAPullRequestOfAnotherBranchKeepsNoNextChangeOpen(t *testing.T) {
 	t.Parallel()
 	t.Run("an attributed open pull request of another branch, then none, before all-pass reads", func(t *testing.T) {
@@ -87,10 +64,6 @@ func TestAPullRequestOfAnotherBranchKeepsNoNextChangeOpen(t *testing.T) {
 	}
 }
 
-// nextChangeDiagnosisChange boots the rig as options say, merges the issue's own pull request with
-// its before-merge checks passing, and records a real failing after-merge result, which opens a
-// next change. It walks that change's planning, and answers the rig and the change as it stands in
-// implementing, carrying only c-live, with no pull request of its own.
 func nextChangeDiagnosisChange(t *testing.T, options doneByChecksOptions) (*doneByChecksRig, nextChangeDiagnosisState) {
 	t.Helper()
 	const verification = "# Verification\n\n" +
@@ -150,7 +123,6 @@ func nextChangeDiagnosisChange(t *testing.T, options doneByChecksOptions) (*done
 	return r, baseline
 }
 
-// cLiveFails is a read in which Dispatch decides c-live as failed.
 func cLiveFails(read doneByChecksRead) error {
 	block, found := read.check("c-live")
 	if !found || block.PassStands.Answer != dispatch.PassStandsNo || block.PassStands.Reason != dispatch.PassStandsReasonFail {
@@ -159,19 +131,13 @@ func cLiveFails(read doneByChecksRead) error {
 	return nil
 }
 
-// nextChangeDiagnosisOpenAttribution resolves the change's only reason while an open pull request
-// of another branch is attributed to the issue, and the read of that pass ends the change. Once no
-// attributed pull request stays open, a later pass of every check opens no change again.
 func nextChangeDiagnosisOpenAttribution(t *testing.T) {
 	r, baseline := nextChangeDiagnosisChange(t, doneByChecksOptions{})
 	key := r.key
-	// Hold only unleased read work while the real attribution and results are committed.
 	nextChangeDiagnosisHoldReads(r)
 	const unrelatedBranch = "unrelated/widgets"
 	r.standIn.open(doneByChecksSecondPull, unrelatedBranch, doneByChecksSecondHead)
 	r.standIn.setPullProse(doneByChecksSecondPull, "An unrelated widget change", "This separate work mentions "+key+".")
-	// The daemon records no event of a pull request on no issue's branch that no issue links
-	// (intake's decodePullRequest), so Dispatch's attribution, which the daemon applies, is the barrier.
 	r.publishPullAs(doneByChecksSecondPull, "opened", "diagnosis-unrelated-opened")
 	r.awaitApplied("the unrelated PR's prose attribution", key, nextChangeDiagnosisAttribution(key, liveRepo, doneByChecksSecondPull, true))
 	r.awaitAnswerOf("c-unit", "the unrelated attributed open head", subjectNamed(doneByChecksSecondHead))
@@ -213,14 +179,6 @@ func nextChangeDiagnosisOpenAttribution(t *testing.T) {
 	nextChangeDiagnosisIdentity(t, baseline.issue, after)
 }
 
-// nextChangeDiagnosisForeignMerge walks generation 2, a next change, to the merge of its own pull
-// request from the issue's branch, then opens generation 3, a next change that opened no pull
-// request, while another root holds the rig's one admission slot. The change takes its plan as plan
-// says, and where ownRow says, a pull request opens on the issue's branch. Then a pull request of
-// another branch of the issue's repository opens, unlinked, Dispatch attributes it to the issue by
-// its prose, and it merges. Only after that merge do the passes that resolve every carried reason
-// arrive. The read of those passes ends the change, or, where ownRow says, leaves it open on its
-// own open pull request with nothing else to wait for.
 func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan, ownRow bool) {
 	r, first := nextChangeDiagnosisChange(t, doneByChecksOptions{beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
 		r.cfg.AdmissionCap = 1
@@ -245,8 +203,6 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 		t.Fatalf("the predecessor = %+v, want generation %d at the merge of #%d with no change open", predecessor, first.issue.Generation, doneByChecksSecondPull)
 	}
 
-	// A root waiting for its design approval holds the rig's one admission slot, so the next change
-	// waits before its first step, with no plan rows, until that root closes.
 	var filler createdIssue
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "An issue awaiting its design approval",
 		"spec": "Keep the admission slot until its design is approved.\n"}, http.StatusCreated, &filler)
@@ -309,8 +265,6 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	nextChangeDiagnosisHoldReads(r)
 	r.standIn.open(nextChangeDiagnosisForeignPull, nextChangeDiagnosisForeignBranch, nextChangeDiagnosisForeignHead)
 	r.standIn.setPullProse(nextChangeDiagnosisForeignPull, "Link the bootstrap apply records", "These guides follow "+key+".")
-	// The daemon records no event of a pull request on no issue's branch that no issue links
-	// (intake's decodePullRequest), so Dispatch's attribution, which the daemon applies, is the barrier.
 	r.publishPullAs(nextChangeDiagnosisForeignPull, "opened", "diagnosis-foreign-opened")
 	r.awaitApplied("the foreign PR's attribution", key, nextChangeDiagnosisAttribution(key, liveRepo, nextChangeDiagnosisForeignPull, true))
 	r.awaitAnswerOf("c-unit", "the attributed foreign head", subjectNamed(nextChangeDiagnosisForeignHead))
@@ -320,7 +274,6 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	r.standIn.merge(nextChangeDiagnosisForeignPull, nextChangeDiagnosisForeignMerged)
 	r.publishPullAs(nextChangeDiagnosisForeignPull, "closed", "diagnosis-foreign-merged")
 	if ownRow {
-		// With the issue's pull request open, Dispatch removes the merged foreign head from the subjects.
 		r.awaitAnswerOf("c-unit", "the foreign merge beside the issue's open pull request", func(answer doneByChecksAnswer) error {
 			if _, named := subjectAt(answer.PassStands.Subjects, nextChangeDiagnosisForeignHead); named {
 				return fmt.Errorf("pass_stands still names the foreign open head: %+v", answer.PassStands.Subjects)
@@ -376,9 +329,6 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	}
 }
 
-// nextChangeDiagnosisEnds waits for the read, begun after passed, in which every check passes, and
-// fails unless the change open at opened has ended by then: no change is open, at the generation,
-// the count of changes and the merge opened holds.
 func nextChangeDiagnosisEnds(r *doneByChecksRig, stage string, passed time.Time, opened record.Issue) {
 	r.t.Helper()
 	r.awaitCloseRead(r.key, stage, passed, eachPasses("c-unit", "c-preview", "c-live"))
@@ -389,8 +339,6 @@ func nextChangeDiagnosisEnds(r *doneByChecksRig, stage string, passed time.Time,
 	nextChangeDiagnosisIdentity(r.t, opened, state.issue)
 }
 
-// nextChangeDiagnosisMergedSubject is Dispatch's answer of a before-merge check one of whose subjects
-// is pull request number, merged.
 func nextChangeDiagnosisMergedSubject(number int) func(doneByChecksAnswer) error {
 	return func(answer doneByChecksAnswer) error {
 		for _, subject := range answer.PassStands.Subjects {
@@ -450,10 +398,6 @@ func nextChangeDiagnosisHoldReads(r *doneByChecksRig) {
 	})
 }
 
-// nextChangeDiagnosisState is the issue's record as one transaction reads it: the issue, its stored
-// wait, the row the record reads as the merging task's own pull request
-// (record.Store.MergePullRequestRow), its open reasons, its plan at its generation, and each of its
-// pull request rows as `<repo>#<number> from <branch>, <state>`.
 type nextChangeDiagnosisState struct {
 	issue   record.Issue
 	wait    record.StoredWait

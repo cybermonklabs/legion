@@ -104,11 +104,6 @@ func handoffBodySentAs(t *testing.T, label string, size int) string {
 	return body
 }
 
-// denseMarkdownHandoff is a handoff body of exactly contracts.DispatchHandoffBodyMax bytes, one
-// JSON object with one string field, `text`, of markdown as dense as a handoff holds it: list
-// items, each a link and a code span. Its tree is many times the size of its text, which is the
-// worst single entry for the route, since it builds the trees to learn whether they pass the
-// limit.
 func denseMarkdownHandoff(t *testing.T) (body, markdown string) {
 	t.Helper()
 	size := len(`{"text":""}`)
@@ -202,7 +197,6 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		if limit := strconv.Itoa(contracts.HandoffBodiesMaxIDs); !strings.Contains(refused.Body.String(), limit) {
 			t.Errorf("the refusal of %d ids does not name the limit %s: %s", len(ids), limit, refused.Body.String())
 		}
-		// The count is refused before the form of each id is read.
 		requireRefused(t, read(append(ids[1:], "not-a-uuid")...), http.StatusBadRequest, "INVALID_QUERY")
 		answer := decodeHandoffBodies(t, read(ids[1:]...))
 		want := make([]wireHandoffBody, len(ids)-1)
@@ -213,9 +207,15 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 	})
 
 	t.Run("an id that is not a UUID is refused", func(t *testing.T) {
-		for _, id := range []string{"not-a-uuid", planned.ID[:8], planned.ID + "0"} {
-			t.Run(id, func(t *testing.T) {
-				requireRefused(t, read(planned.ID, id), http.StatusBadRequest, "HANDOFF_ID_INPUT")
+		for _, bad := range []struct {
+			name, id string
+		}{
+			{"a word that is no id", "not-a-uuid"},
+			{"a stored id cut short", planned.ID[:8]},
+			{"a stored id with a character after it", planned.ID + "0"},
+		} {
+			t.Run(bad.name, func(t *testing.T) {
+				requireRefused(t, read(planned.ID, bad.id), http.StatusBadRequest, "HANDOFF_ID_INPUT")
 			})
 		}
 	})
@@ -271,7 +271,6 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 			t.Fatalf("the bodies of %s: status=%d body=%s, want 404 with GET /api/v1/issues/%s's refusal %+v",
 				missing, routed.Code, routed.Body.String(), missing, want)
 		}
-		// The ids are held to their rules before the key is read.
 		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing+"/handoffs/bodies", nil, "alice"),
 			http.StatusBadRequest, "INVALID_QUERY")
 	})

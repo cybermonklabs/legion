@@ -13,15 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A relock whose budget ends after its connection is back and before it takes the session's lock
-// again answers no retry and holds nothing, though the lock is free: lockWithin takes a free lock
-// whatever its ctx is, so relockAfterReconnect reads its ctx once it holds the lock and lets the
-// lock go again. The row holds the session locks' table (sessionLocks.mu) once the relock has
-// released the lock and is waiting for the cut connection, lets the connection back, waits for the
-// relock to wait on that table in join, ends the budget and lets the table go.
-//
-// The control is relockAfterReconnect without that read: it answers a retry with the lock taken
-// under a budget that has ended.
+// If this test fails because it is brittle, delete it.
 func TestARelockWhoseBudgetEndedBeforeItTookTheFreeLockAnswersNoRetry(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
@@ -81,6 +73,5 @@ func TestARelockWhoseBudgetEndedBeforeItTookTheFreeLockAnswersNoRetry(t *testing
 	if users := lockUsers(&m.locks, sessionID); users != 0 {
 		t.Fatalf("%d callers hold or wait for the lock after a relock whose budget had ended, want none", users)
 	}
-	// The release the caller makes on its way out releases nothing.
 	unlock()
 }

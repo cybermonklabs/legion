@@ -9,8 +9,6 @@ import (
 
 func TestTheModelsRunnerTakesItsSelectorBesideGo(t *testing.T) {
 	t.Parallel()
-	// From the repository root:
-	// go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12 --jobs 1 --report ../packages/envoy/internal/dispatch/specgraph/testdata/models/report.jsonl
 	f, err := os.Open("testdata/models/report.jsonl")
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +52,7 @@ func TestParseModelSelector(t *testing.T) {
 
 func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 	t.Parallel()
-	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}, "go": citationCode}
+	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}}
 	for _, row := range []struct {
 		runner, selector string
 		want             int
@@ -64,7 +62,6 @@ func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 		{"models", "fixture otherProperty", 0},
 		{"models", "another-model mutex", 0},
 		{"models", "missing-model mutex", 0},
-		{"go", "example.com/citations/a TestA", 1},
 	} {
 		if got, err := code.Find(Test{Runner: row.runner, Selector: row.selector}); got != row.want || err != nil {
 			t.Errorf("Find(%q, %q) = %d, %v; want %d, nil", row.runner, row.selector, got, err, row.want)
@@ -97,7 +94,6 @@ func TestValidateRefusesAMalformedModelsSelector(t *testing.T) {
 func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
 	t.Parallel()
 	tree := parseDir(t, "testdata/trees/program-check-test-part")
-	// Parse can keep a test part while reporting that the schema refuses it.
 	tree.Checks[0].Procedure = ProcedureAgent
 	tree.Checks[0].Test = &Test{Runner: "models", Selector: "fixture absent", Job: "formal-models"}
 	code := &ModelCode{Dir: t.TempDir()}

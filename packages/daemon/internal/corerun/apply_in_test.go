@@ -7,17 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ApplyIn applies in the transaction its caller holds open, under the subject lock Apply takes:
-// two applies of one subject in that one transaction mint their ids in order and each sees the
-// other's write, and an apply of the same subject in a second transaction waits for the first
-// transaction to commit and then sees its writes, as two Applies of one subject do. A ctx that
-// carries no open transaction applies nothing.
 func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
@@ -50,7 +46,7 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 			return nil
 		})
 	}()
-	<-held
+	testwait.Receive(t, "the first transaction to hold the subject's lock", held)
 
 	type answer struct {
 		result corerun.Result[tallyEffect]
@@ -72,10 +68,10 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	case <-time.After(300 * time.Millisecond):
 	}
 	close(release)
-	if err := <-first; err != nil {
+	if err := testwait.Receive(t, "the first transaction to commit", first); err != nil {
 		t.Fatalf("first transaction: %v", err)
 	}
-	got := <-second
+	got := testwait.Receive(t, "the second transaction's apply", second)
 	if got.err != nil {
 		t.Fatalf("second transaction: %v", got.err)
 	}
@@ -87,9 +83,6 @@ func TestApplyInAppliesInTheCallersTransactionUnderTheSubjectLock(t *testing.T) 
 	}
 }
 
-// nestingTally is the tally core whose carrier of its first ask applies a second ask to the same
-// subject in the carrier's own transaction (ApplyIn), as the workflow engine's start, inside the
-// carrier of a start the workflow core owed, applies the settle before that start.
 type nestingTally struct {
 	tally
 	runner *corerun.Runner[tallyState, tallyEvent, tallyEffect]
@@ -105,16 +98,11 @@ func (c *nestingTally) Carry(ctx context.Context, tx pgx.Tx, subject string, at 
 	return err
 }
 
-// A carrier's apply to its own subject in the same transaction mints after the outer apply's ids:
-// the outer add mints its answer and its ask at ids 1 and 2, the inner one, applied by the ask's
-// carrier, at 3 and 4, and the subject's minted id after both is 4. An inner apply that read the
-// subject's minted id from before the outer apply would mint its ask at 2 again, which the queue
-// refuses.
 func TestACarriersApplyToItsOwnSubjectMintsAfterTheOuterApply(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	adapter := &nestingTally{}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(clocktest.New(epoch))
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), adapter).WithClock(clocktest.New(epoch))
 	adapter.runner = runner
 	outer := apply(t, runner, "s", "outer", tallyEvent{Kind: "add", N: 2, Ask: true})
 	if len(outer.Effects) != 2 || outer.Effects[0].ID != 1 || outer.Effects[1].ID != 2 {

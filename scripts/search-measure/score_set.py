@@ -169,7 +169,8 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          judge_prompt=args.judge_prompt, second_judge=args.second_judge, sample_data=sample,
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
-                         gateway_url=args.gateway_url, gateway_key_env=args.gateway_key_env, workers=args.judge_workers)
+                         gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
+                         workers=args.judge_workers)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -223,7 +224,7 @@ def _scoring_inputs(args, query_set, artifacts, client, judging):
         _attach_context(query_set, getattr(args, "context_file", None), artifacts, artifacts.issue)
     judging = prepare_judgments(judging, args.judgments.read_bytes() if args.judgments else b"")
     cache = _cache_dir(args)
-    # Item reads create the directory lazily. Check the nearest existing path or symlink without writing.
+
     for directory in (cache, *cache.parents):
         if directory.is_symlink() or directory.exists():
             if not directory.is_dir() or not os.access(directory, os.W_OK | os.X_OK):
@@ -300,8 +301,8 @@ def _score(args):
         require_issue(client, args.set_issue)
     judging = _judging_for(args, query_set, artifacts)
     if args.no_save:
-        # A run that saves nothing uploads no grades either: its new grades stay in the cache, and
-        # the next --no-save run with the same cache reads them back.
+
+
         judging = replace(judging, store=KeptJudgments(judging.store, _cache_dir(args) / "judgments" / args.set_issue))
     inputs = _scoring_inputs(args, query_set, artifacts, client, judging)
     scoring = _prepare_scoring(args, query_set, inputs, runs, groups,
@@ -340,10 +341,10 @@ def _score(args):
                     path = Path(directory) / _answers_name(label)
                     run = runs[label]
                     write_saved_run(path, {**run.header, "half": "tuning"}, run.lines)
-                    write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+                    write_artifact(args.set_issue, _answers_name(label), path)
         else:
             for label, path in paths.items():
-                write_artifact(args.set_issue, _answers_name(label), path, omit_env=args.gateway_key_env)
+                write_artifact(args.set_issue, _answers_name(label), path)
 
 
 def _run(args):
@@ -361,7 +362,7 @@ def _outcome_inputs(args, query_set, artifacts, client, judging, baseline):
     if baseline is None:
         baseline = read_baseline_data(artifacts.read_file("baseline-answers-jsonl-gz"))
     validate_run_queries(query_set, {baseline_label(mode): run for mode, run in baseline.items()})
-    # Version 2 added only context; its query IDs, pools, and grades equal version 1's.
+
     version_one = query_set if query_set.version <= 2 else artifacts.read(1)
     grading_set = query_set
     if version_one is not query_set:
@@ -447,13 +448,13 @@ def _production(args):
         later = {}
         for mode in MODES:
             if later:
-                # The runner paces within a mode; keep that bound across modes too.
+
                 time.sleep(args.pace)
             label = f"production-{mode}"
             name = _answers_name(label)
             path = scratch / name
             later[mode] = run_set(set_path, url, bearer_file, mode, args.pace, label, path, set_issue=args.set_issue)
-            write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
+            write_artifact(args.set_issue, name, path)
         _print_production_times(later)
         _report_outcome(args, query_set, later, *inputs)
 
@@ -492,7 +493,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
 
     def upload(side, mode, path):
         name = _answers_name(f"gate-{change_key}-{side}-{mode}")
-        write_artifact(args.set_issue, name, path, omit_env=args.gateway_key_env)
+        write_artifact(args.set_issue, name, path)
 
     for mode, pair in whole_paths.items():
         for side, path in pair.items():
@@ -502,7 +503,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
             upload(name, mode, pair["change"])
 
 
-# A cases file to leave out: the issue that holds it, its file name and the version scored.
+
 _CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
 
 
@@ -545,7 +546,7 @@ def _gate(args):
         raise ScoreRefused(f"--leave-out-set-version {query_set.version}: that is the set version the gate scores, "
                            "so it would leave out every query")
     left_out, leave_out_numbers = leave_out_queries(query_set, _leave_out(args, artifacts, client, references))
-    # A scratch gate can use stored grades without publishing a prompt.
+
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
     model = args.judge_model or meta["judge_model"]
@@ -608,7 +609,7 @@ def _gate(args):
     record = build_record(dry_run=args.dry_run, commit=args.commit, named=named, first=first, count=count,
                           query_set=query_set, judge=judged.judge_id, seed=args.seed, modes=modes, steps=step_numbers,
                           leave_out=leave_out_numbers)
-    save_record(target, record, omit_env=args.gateway_key_env)
+    save_record(target, record)
     scoring.print_judging(query_set, args.seed)
     print_aims(first, record["gate_runs"])
     if named != first:

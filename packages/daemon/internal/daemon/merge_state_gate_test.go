@@ -8,15 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A rate limit met again soon after the installation's last hold ended - here 10 s after it, as
-// the queries resume - holds twice as long as the last hold, up to queryHoldMost, as GitHub asks of
-// a client its secondary limit keeps meeting, and never less than GitHub asks. A query GitHub
-// answers with no limit ends the backoff, and so does a limit that comes long after the hold.
 func TestARepeatedLimitDoublesTheInstallationsHoldUpToItsCap(t *testing.T) {
 	t.Parallel()
 	gate := newQueryGate(config.DefaultGitHubGraphQLShare)
@@ -51,12 +49,6 @@ func TestARepeatedLimitDoublesTheInstallationsHoldUpToItsCap(t *testing.T) {
 	held("a limit longer after the hold than the hold lasted", limit(time.Minute), time.Minute)
 }
 
-// A query that reached no answer of GitHub's - a connection that failed, its own deadline, a token
-// that could not be minted for it, whose error queryChunk hands the gate as the mint returned it -
-// says nothing of whether GitHub still limits the installation, so it leaves the backoff as it
-// stands: a limit, then such a failure, then a limit within one hold-length of the hold's end
-// doubles the hold. An answer of GitHub's own that is no limit - a 502, GraphQL errors - ends the
-// backoff as an answer with the data does.
 func TestATransportFailureKeepsTheBackoff(t *testing.T) {
 	t.Parallel()
 	limit := &githubrest.Answer{Method: http.MethodPost, Path: "/graphql", Status: http.StatusForbidden, RateLimited: true, RetryAfter: time.Minute, Budget: githubrest.BudgetSecondary}
@@ -92,12 +84,6 @@ func TestATransportFailureKeepsTheBackoff(t *testing.T) {
 	}
 }
 
-// The pause after each query is (1 - share) / share of the time it took: the same again at the
-// default share of one half, three times it at the share of a quarter a deployment of four daemons
-// sets, nothing at 1, and at most queryHoldMost. At the floor share, 0.01, a long query is capped;
-// at a share far below it, which the loader refuses, whose pause a time.Duration could not hold,
-// the pause is still the cap, never a wrapped value below nothing. A runtime takes the share the
-// configuration names and the default when it names none.
 func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -120,26 +106,35 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	}
 
 	gate := newQueryGate(0.25)
+	clock := clocktest.New(time.Now())
+	gate.clock = clock
 	ctx := context.Background()
-	// The query times itself, from its first statement to its last: the gate's own timing, which
-	// it paces by, begins before the first and ends after the last, so it is no shorter.
-	var end, start time.Time
-	var took time.Duration
+	const took = 40 * time.Millisecond
+	var end time.Time
 	err := gate.run(ctx, func() error {
-		began := time.Now()
-		time.Sleep(40 * time.Millisecond)
-		end = time.Now()
-		took = end.Sub(began)
+		clock.Advance(took)
+		end = clock.Now()
 		return nil
 	})
 	if err != nil {
 		t.Fatalf("the first query: %v", err)
 	}
-	if err := gate.run(ctx, func() error { start = time.Now(); return nil }); err != nil {
-		t.Fatalf("the second query: %v", err)
+	began, second := make(chan time.Time, 1), make(chan error, 1)
+	go func() { second <- gate.run(ctx, func() error { began <- clock.Now(); return nil }) }()
+	paused := end.Add(3 * took)
+	armed := testwait.Until(t, "the second query to begin or to wait on the gate's clock", func() ([]time.Time, bool) {
+		armed := clock.Armed()
+		return armed, len(armed) > 0 || len(began) > 0
+	})
+	if len(began) > 0 || len(armed) != 1 || !armed[0].Equal(paused) {
+		t.Fatalf("after a first query that took %s the second began %t and waits until %v, want it to wait until %s, three times that after the first ended", took, len(began) > 0, armed, paused)
 	}
-	if gap := start.Sub(end); gap < 3*took || gap > 3*took+time.Second {
-		t.Fatalf("the second query began %s after the first ended, which took %s: want three times that at a share of a quarter", gap, took)
+	clock.Set(paused)
+	if start := testwait.Receive(t, "the second query to begin once its pause has passed", began); !start.Equal(paused) {
+		t.Fatalf("the second query began at %s, want %s", start, paused)
+	}
+	if err := testwait.Receive(t, "the second query's answer", second); err != nil {
+		t.Fatalf("the second query: %v", err)
 	}
 
 	w := readRuntime(nil, "", quietLogger())
@@ -153,7 +148,6 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	}
 }
 
-// A ctx that has ended makes no query, even when the gate's turn is free and nothing holds it.
 func TestAnEndedContextMakesNoQuery(t *testing.T) {
 	t.Parallel()
 	gate := newQueryGate(config.DefaultGitHubGraphQLShare)

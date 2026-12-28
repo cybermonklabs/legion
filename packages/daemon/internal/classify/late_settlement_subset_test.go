@@ -7,15 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An earlier settlement of a head can name fewer checks than a later one: the listener settles a
-// commit once every check it has seen there is terminal, and a check that starts later is in the
-// later settlement alone. Such a settlement compares equal to the later one's runs, check by check
-// (CompareAttemptSets ignores a name only the stored side holds), and its lower generation is what
-// makes it stale while the fence stands at the head. Once the fence is reset - a reopen, or a new
-// generation's clear - the generation is gone with it, and the fence the pull request remembers
-// for the head (record.PullRequest.SettledHeads) is what must keep that earlier
-// settlement, delivered late or replayed from a give-up, from putting the head back to its earlier
-// verdict: here, from turning the head that failed lint into one that passed every check.
 func TestALateSettlementNamingFewerChecksOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	earlier := SettlementCandidate{Head: "head", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 5}}, Generation: 1,
 		Snapshot: "head-1", Failing: []string{}, Cancelled: []string{}}

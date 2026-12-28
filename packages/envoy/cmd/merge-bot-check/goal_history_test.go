@@ -16,41 +16,20 @@ import (
 	"time"
 )
 
-// goalCommitAt is the squash commit of pull request number, committed and merged into main at at,
-// with GitHub's GET /repos/{repo}/commits/{sha}/pulls answer read: that pull request, its merge
-// commit the commit.
 func goalCommitAt(number int, at time.Time) goalCommit {
 	return goalMergeAt(number, at, at)
 }
 
-// goalMergeAt is the squash commit of pull request number committed at committed, its pull request
-// merged into main at merged.
 func goalMergeAt(number int, committed, merged time.Time) goalCommit {
 	sha := fmt.Sprintf("%040d", number)
 	return goalCommit{SHA: sha, CommittedAt: committed,
 		Pulls: []goalCommitPull{{Number: number, MergedAt: merged, Base: goalMainBranch, MergeCommitSHA: sha}}, PullsRead: true}
 }
 
-// goalPushAt is a direct push committed at at: GitHub's commits/pulls answer for it names no merged
-// pull request.
 func goalPushAt(sha string, at time.Time) goalCommit {
 	return goalCommit{SHA: sha + strings.Repeat("0", 40-len(sha)), CommittedAt: at, PullsRead: true}
 }
 
-// Merges into main are read from main's own first-parent history: a pull request merged into main
-// when its merge commit (merge_commit_sha) is a first-parent commit, whatever its base, in the
-// window its merged_at falls in. GitHub's GET /repos/{repo}/commits/{sha}/pulls answer for each
-// commit cross-checks it: it must name exactly one merged pull request, whose merge commit is that
-// commit. No merged pull request, a direct push, several, one whose merge commit is another commit
-// or that carries no merge_commit_sha, an answer not read, or a read that failed is UNKNOWN for the
-// count, which is then not judged. The walk ends at its boundary, the first commit whose pull
-// request merged before the week before's start, so a merge counts however long before it its
-// commit was made, and a direct push committed before the week before's start counts for neither
-// week. Each merge into main must be listed by one of GitHub's merged searches, so an empty
-// week-before search over a week whose history has merges is UNKNOWN, never a floor of 0, while a
-// genuinely empty week, its history empty too, keeps R10's floor of 0. History not read, not
-// readable, whose tip is older than the window's end or with no boundary is UNKNOWN. Each record is
-// replayed through goal --from-file.
 func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	const h = time.Hour
@@ -91,24 +70,17 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			r.MergedBefore = []int{92}
 			return with(r, goalMergeAt(92, goalAt(-7*24*h-3*h), goalAt(-7*24*h+2*h)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #92"}},
-		// The merge queue committed a group before main reached it. The walk ends by merged_at, so
-		// a week-before merge committed 33 hours earlier counts.
 		{"a week-before merge committed 33 hours before it merged", func() *goalRecord {
 			r := merged().record()
 			r.MergedBefore = []int{93}
 			return with(r, goalMergeAt(93, goalAt(-7*24*h-32*h), goalAt(-7*24*h+h)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #93", "UNKNOWN: commit"}},
-		// The boundary has a minute of slack: #96, merged 30 seconds before the week before's start,
-		// is no boundary, so #97 below it, merged 10 seconds after that start by GitHub's clock,
-		// still counts in the week before.
 		{"a merge within the boundary's minute of slack", func() *goalRecord {
 			r := merged().record()
 			r.MergedBefore = []int{97}
 			return with(r, goalMergeAt(96, goalAt(-7*24*h-30*time.Second), goalAt(-7*24*h-30*time.Second)),
 				goalMergeAt(97, goalAt(-7*24*h-40*time.Second), goalAt(-7*24*h+10*time.Second)))
 		}, []string{"1 in the week before, 1 in the window", "the week before's: 0.14"}, []string{"UNKNOWN: #97", "UNKNOWN: commit"}},
-		// A commit committed after the window's end merged after it: even with its answer unread, it
-		// is no merge of the two weeks.
 		{"a commit committed after the window's end with its answer unread", func() *goalRecord {
 			return with(merged().record(), goalCommit{SHA: strings.Repeat("c", 40), CommittedAt: goalAt(7*24*h + h)})
 		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: commit cccccccccccc"}},
@@ -211,8 +183,6 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 	}
 }
 
-// goalGit runs git in dir with a fixed identity and no user or system configuration; env adds to its
-// environment.
 func goalGit(t *testing.T, dir string, env []string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -223,14 +193,11 @@ func goalGit(t *testing.T, dir string, env []string, args ...string) {
 	}
 }
 
-// goalGitDate is the environment that dates a commit at at.
 func goalGitDate(at time.Time) []string {
 	date := at.UTC().Format(time.RFC3339)
 	return []string{"GIT_AUTHOR_DATE=" + date, "GIT_COMMITTER_DATE=" + date}
 }
 
-// goalGitRepo makes a git repository with one first-parent commit for each subject, committed at
-// its time, in order, and refs/remotes/origin/main at the last; it returns the directory.
 func goalGitRepo(t *testing.T, commits []struct {
 	subject string
 	at      time.Time
@@ -245,11 +212,8 @@ func goalGitRepo(t *testing.T, commits []struct {
 	return dir
 }
 
-// goalSquashSubject is the end of a squash merge's subject, "(#N)".
 var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
 
-// goalGitSubjectNumbers is, by sha, the pull request number each commit of dir's origin/main ends
-// its subject with, "(#N)"; a commit with none is left out.
 func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
 	t.Helper()
 	cmd := exec.Command("git", "log", "--format=%H %s", "origin/main", "--")
@@ -269,10 +233,6 @@ func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
 	return numbers
 }
 
-// goalMainHistory reads the first-parent history of the ref, newest first, keeping every commit
-// committed before the window's end, out of committer-date order as the queue writes it, and the
-// tip's committer date; a commit only a merge's second parent reaches is not main's. A ref git
-// cannot read, or one that would read as an option, is a read error naming it.
 func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	from, end := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
@@ -287,7 +247,6 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 		{"a group committed early (#3)", from.Add(2 * time.Hour)},
 		{"fix (#12) and more (#5)", from.Add(4 * time.Hour)},
 	})
-	// A side branch, merged: its commit (#77) is no first-parent commit, and the merge (#78) is.
 	goalGit(t, dir, nil, "checkout", "-q", "-b", "side")
 	goalGit(t, dir, goalGitDate(from.Add(5*time.Hour)), "commit", "-q", "--allow-empty", "-m", "on a side branch (#77)")
 	goalGit(t, dir, nil, "checkout", "-q", "main")
@@ -319,9 +278,6 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "written")); !os.IsNotExist(err) {
 		t.Errorf("a ref read as git's --output option: %v", err)
 	}
-	// A shallow clone's walk stops with exit 0 above the boundary: with every answer read, no commit's
-	// pull request merged before the week before's start, and the check is UNKNOWN rather than a
-	// history that judges nothing.
 	shallow := filepath.Join(t.TempDir(), "shallow")
 	goalGit(t, filepath.Dir(shallow), nil, "clone", "-q", "--depth", "2", "file://"+dir, shallow)
 	sh := goalMainHistory(t.Context(), shallow, "origin/main", end)
@@ -340,9 +296,6 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	}
 }
 
-// GitHub's commits/pulls answer is read as one page of 100: 99 merged pull requests are the whole
-// answer, and a full page of 100 may not be, so it is an error naming the commit, never 100 pull
-// requests read as all of them.
 func TestGoalCommitPullsRefusesAFullPage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

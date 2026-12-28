@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 )
 
-// Use fills o with client as every sign-in's client and account as whom op is signed in as, and
-// clears the two variables that choose a sign-in, so the test decides which arm runs: with
-// OP_SERVICE_ACCOUNT_TOKEN set the writer takes the SDK's, and without it op's. It answers
-// started, which counts the SDK sign-ins, so a test can show a form started no SDK.
 func Use(t *testing.T, o *onepassword.Options, client onepassword.Client, account onepassword.OpAccount) (started *int) {
 	t.Helper()
 	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "")
@@ -29,9 +25,6 @@ func Use(t *testing.T, o *onepassword.Options, client onepassword.Client, accoun
 	return &count
 }
 
-// Failing are options whose every collaborator fails tb on first use, as a test's defaults: a
-// writer a test opens without arming a fake reaches no 1Password, and the test says which
-// collaborator was reached.
 func Failing(tb testing.TB) onepassword.Options {
 	fail := func(what string) error {
 		tb.Errorf("a 1Password writer used %s from options the test did not arm (onepasswordtest.Failing): no fake arrived", what)
@@ -49,11 +42,8 @@ func Failing(tb testing.TB) onepassword.Options {
 	}
 }
 
-// errUnarmed is the failure of a collaborator Failing stands in for.
 var errUnarmed = errors.New("the test armed no fake for this 1Password collaborator")
 
-// failingClient is the client Failing's OpClient answers: every call fails the test, since a
-// writer opened with no fake must reach no vault.
 type failingClient struct{ tb testing.TB }
 
 func (c failingClient) fail(call string) error {

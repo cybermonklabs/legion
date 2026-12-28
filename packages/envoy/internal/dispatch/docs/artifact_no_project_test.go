@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Migration 0071 stores an artifact an agent's conversation owns with issue_key and project_key both
-// null and ref_key agent/<session id>/<slug>. Neither read here can reach one: lockArtifactOwner
-// serves document writes and settlement, and a conversation holds no document (ARTIFACT_INPUT); the
-// anchor-refresh payload follows a comment's anchor, which only a document carries. Both read
-// artifacts.project_key into a Go string all the same, so both are held to the row as 0071 stores it
-// (the shape a Dispatch from before 0071 meets, sjawhar/legion#1802); a document with its project
-// nulled, the other no-project shape, is one artifacts_one_owner refuses.
 func TestDocumentOwnerReadsServeARowWithNoProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
