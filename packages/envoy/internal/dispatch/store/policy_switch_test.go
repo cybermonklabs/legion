@@ -67,17 +67,26 @@ func openSwitchStore(t *testing.T) (database *Store, request *Pool) {
 
 func TestNoRequestReadsOrTurnsTheSwitch(t *testing.T) {
 	t.Parallel()
-	_, request := openSwitchStore(t)
+	database, request := openSwitchStore(t)
+	changeRow(t, database, asksAsStepTwo)
 	ctx := WithViewer(t.Context(), Viewer{Person: "dave", Open: true})
-	for _, statement := range []string{
+	statements := []string{
 		`select turned_on_at from public.row_security_switch`,
 		`insert into public.row_security_switch default values`,
 		`update public.row_security_switch set turned_on_at = null, seen_at = null`,
 		`delete from public.row_security_switch`,
-	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
-			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
+	}
+	for _, want := range []string{OpenRole, RequestRole} {
+		var role string
+		if err := request.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != want {
+			t.Fatalf("a request works as %q (%v), want %s", role, err, want)
 		}
+		for _, statement := range statements {
+			if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
+				t.Errorf("%s in a request that works as %s: %v, want SQLSTATE 42501", statement, role, err)
+			}
+		}
+		turnRowSecurityOnForTest(t, database)
 	}
 }
 

@@ -25,7 +25,7 @@ const (
 	itsEnd      = "\n  end);\nend\n"
 )
 
-const itsText = `select pg_get_functiondef('public.dispatch_role_for_build(integer)'::regprocedure)`
+const itsText = `select pg_get_functiondef('public.dispatch_role_for_step(integer)'::regprocedure)`
 
 type roleProof struct {
 	system   *Store
@@ -35,12 +35,13 @@ type roleProof struct {
 }
 
 // newRoleProof is a database in which everybody may see everything and the switch is off. Row 2 of rls_probe is of the
-// project PRIV, on which outsider is not listed.
+// project PRIV, on which outsider is not listed. Each request asks for its role as a build of step 2.
 func newRoleProof(t *testing.T) *roleProof {
 	t.Helper()
 	ctx := context.Background()
 	system, request := openRequestProbe(t)
 	execFixture(t, ctx, system, "turn the switch off again", `update row_security_switch set turned_on_at = null, seen_at = null`)
+	execFixture(t, ctx, system, "let each request ask as step 2", asksAsStepTwo)
 	execFixture(t, ctx, system, "let dispatch_open read every row", `create policy open on rls_probe to dispatch_open using (true) with check (true)`)
 	plant(t, system, "people", map[string]any{"email": "owner@example.com", "member_kind": "full"})
 	for _, key := range []string{"PUB", "PRIV"} {
@@ -70,7 +71,7 @@ func (p *roleProof) choose(t *testing.T, from, to string) {
 func (p *roleProof) requireEarlier(t *testing.T, when, role string) {
 	t.Helper()
 	var got string
-	if err := p.system.Pool.QueryRow(context.Background(), `select public.dispatch_role_for_build(1)`).Scan(&got); err != nil || got != role {
+	if err := p.system.Pool.QueryRow(context.Background(), `select public.dispatch_role_for_step(1)`).Scan(&got); err != nil || got != role {
 		t.Errorf("%s, the build before gets %q (%v), want %s", when, got, err, role)
 	}
 }
@@ -573,8 +574,8 @@ func TestAnOwnerStepGivesBackOnlyARoleThatTheFunctionAnswers(t *testing.T) {
 	}
 }
 
-// TestAnOlderServerStaysTheOwnerAfterAnOwnerStep: the function of the next release answers none for this build's step, since
-// its migrations take rights that this build still uses.
+// TestAnOlderServerStaysTheOwnerAfterAnOwnerStep: the function answers none for an older step, since later migrations take
+// rights that such a build still uses.
 func TestAnOlderServerStaysTheOwnerAfterAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	p := newRoleProof(t)

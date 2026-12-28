@@ -499,6 +499,7 @@ func TestAnImportFromBeforeTheSwitchReadsNothingWrittenAfterIt(t *testing.T) {
 		exported: make(chan struct{}), exporterEnded: make(chan struct{}), importerReads: make(chan struct{}),
 		switched: make(chan struct{}), projectRestricted: make(chan struct{}),
 	}
+	storetest.AskAsStepTwo(t, s.db)
 	stopped, err := store.OpenRequestPoolForTest(t.Context(), storetest.Traced(t, s.db.Pool, stops, nil))
 	if err != nil {
 		t.Fatal(err)

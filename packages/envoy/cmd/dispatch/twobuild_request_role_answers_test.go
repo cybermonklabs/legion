@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,6 +81,7 @@ func TestTheEarlierBuildGoesOnWithTheRowsOfThisReleasesBuild(t *testing.T) {
 	t.Parallel()
 	pair := newRolledPair(t, 3)
 	earlier, rolled := pair.rolled.process, pair.rolled.builds
+	storetest.AskAsStepTwo(t, rolled.database, currentRolloutApplication)
 	pair.rolled.process = rolled.startCurrent(t, rolloutEnv(currentRolloutApplication))
 	for _, request := range writesOfEachKind(t, "current") {
 		pair.own.send(t, request)

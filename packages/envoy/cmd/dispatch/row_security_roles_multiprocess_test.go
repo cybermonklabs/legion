@@ -80,6 +80,7 @@ func TestTheSwitchHoldsInEachRoleOfAProcess(t *testing.T) {
 		t.Run(process.roles, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
+			storetest.AskAsStepTwo(t, database)
 			migrateSQL(t, database, noteAskedRoles)
 			dispatchSlots.reserve(t, 2)
 			start := func(name, roles string) *dispatchProcess {
