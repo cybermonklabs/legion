@@ -809,7 +809,9 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 // before the attempt's update (settleUndeliverableMention), so a writer of the comment that holds
 // that lock - an edit that puts the mention back - is waited for, and the settle waits for it
 // holding no transaction id. The test holds the lock and requires exactly that, then lets the
-// settle through and requires the attempt settled failed.
+// settle through and requires the attempt settled failed. A second settle from the same read, as
+// another process makes it once the first settle's claim has lapsed, is refused and leaves the one
+// receipt.
 func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -853,6 +855,15 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	if failed := rig.count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'failed'`, gone); failed != 1 {
 		t.Fatalf("%d attempts of the stranded mention are failed, want its one", failed)
+	}
+	if _, err := database.Pool.Exec(ctx, `update comment_deliveries set claimed_at = now() - interval '10 minutes' where comment_id = any($1::uuid[])`, gone); err != nil {
+		t.Fatalf("let the claim of the first settle lapse: %v", err)
+	}
+	if again, err := served.settleUndeliverableMention(ctx, owed[0]); err != nil || again {
+		t.Errorf("a second settle of the attempt from the same read = %v (%v), want it refused", again, err)
+	}
+	if receipts := rig.count(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = any($1::text[])`, gone); receipts != 1 {
+		t.Errorf("the attempt has %d receipts after two settles, want 1", receipts)
 	}
 }
 
