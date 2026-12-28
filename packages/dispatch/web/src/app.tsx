@@ -1357,9 +1357,6 @@ export function AuthGate(): ReactNode {
     if (!known || reloading) return;
     const before = lastPerson.current;
     if (login !== undefined) lastPerson.current = login;
-    // A composer keeps its words as it unmounts, for whoever the draft stores belong to then, so they
-    // change hands only here, once the shell has gone. What the browser could not keep asks before the
-    // page is left, so the writes and the drafts are dropped before the reload.
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

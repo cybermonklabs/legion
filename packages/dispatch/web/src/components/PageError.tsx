@@ -12,7 +12,7 @@ export function useErrorControl(
   reads: readonly Pick<PageRead, "stateNow">[],
   stands: (read: ReadState) => boolean = ({ replaced }) => replaced
 ): RefCallback<HTMLElement> {
-  const standsNow = useRef(() => false);
+  const standsNow = useRef<() => boolean>(() => false);
   standsNow.current = () => reads.some((read) => stands(read.stateNow()));
   return useCallback((control: HTMLElement | null) => {
     if (control === null) return undefined;
