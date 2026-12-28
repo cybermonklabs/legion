@@ -41,6 +41,7 @@ load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
+    _dispatch_release_archive = "dispatch_release_archive",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_inputs = "dispatch_release_inputs",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -204,6 +205,8 @@ def _inner_data(inner):
     return [":" + label[len(own):] if label.startswith(own) else label for label in (rule.get("data") or [])]
 
 dispatch_release_inputs = _dispatch_release_inputs
+
+dispatch_release_archive = _dispatch_release_archive
 
 dispatch_release_build = _dispatch_release_build
 

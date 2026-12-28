@@ -35,6 +35,18 @@ dispatch_release_inputs = rule(
     doc = "The files fetched by a Dispatch release source repository.",
 )
 
+def _dispatch_release_archive_impl(ctx):
+    return [DefaultInfo(files = depset([ctx.file.archive]))]
+
+dispatch_release_archive = rule(
+    implementation = _dispatch_release_archive_impl,
+    attrs = {
+        "archive": attr.label(allow_single_file = True, mandatory = True),
+        "recipe": attr.label(),
+    },
+    doc = "One prepared archive, with its source preparation input visible to target selection.",
+)
+
 _RELEASE_COMMAND = """
 set -euo pipefail
 bun=$(readlink -f "$1")
@@ -93,6 +105,7 @@ dispatch_release_build = rule(
     implementation = _dispatch_release_build_impl,
     attrs = {
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
+        "recipe": attr.label(),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
         "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
