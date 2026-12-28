@@ -1,7 +1,7 @@
 # Claude Envoy architecture
 
 `@sjawhar/claude-envoy` is the Claude Code plugin for Envoy and Dispatch: for Claude Code, what pi-envoy and pi-legion are for Oh My Pi.
-It puts the session's Envoy messages into its conversation, makes a person's Dispatch message their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
+It puts the session's Envoy messages into its conversation, makes a person's Dispatch post their own turn, puts the `dispatch` command on the Bash tool's `PATH`, and runs the Legion phase worker in a pane `legion claude-bridge` launched.
 The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built from this source.
 `AGENTS.md` has the rules, and `README.md` how each part behaves.
 
@@ -59,6 +59,17 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The lifecycle prefers the sealed target and then the declaration sequence.
   Recovery can use the exact observed wait in a zero-sequence receipt, so a later owed response cannot retarget the input.
   Queue acceptance or removal does not confirm consumption.
+
+- A step that meets a locked journal runs again from its start until the lock is gone, so everything it does before it has the lock must be safe to repeat.
+  A step that also places a file or uses the one request of an acceptance does that once: it commits nothing, or it begins with `BEGIN EXCLUSIVE`, after which its commit cannot meet a lock.
+  `retryLockedUntil` ends the repeat: with the program's input or its stop, and for a `declare_wait` that Codex cancelled, until the daemon has the wait.
+  From then on only the Legion tool's stop ends it, because the daemon's answer must be recorded.
+  After its last lock, a `declare_wait` gives up the thread once and then checks for a cancel or a stop, because neither is seen while SQLite holds the thread.
+  The end of the Legion tool's input ends its waits for the journal only: a completion under way still reaches the daemon.
+  The tool hook does not repeat: Codex stops a hook after 10 seconds and shows nobody what it took, so at a lock the messages go back to the inbox.
+
+- Nothing opens the journal's file beside SQLite once the file exists.
+  On Linux, a close drops every lock that the process holds on the file, so another program could write inside an open transaction, whose commit then fails.
 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
