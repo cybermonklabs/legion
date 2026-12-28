@@ -230,8 +230,17 @@ func TestReviewTopicRequestRetiredDuringResolutionMakesNoUnsubscribedRead(t *tes
 		})}, now)
 	reader.Pass(context.Background())
 	reader.Pass(context.Background())
+	if r, kept := readRecord(t, bucket, subject); kept && (r.Interest != Ended || r.Due(now, true)) {
+		t.Fatalf("resolution left the topic request its departed session ended readable: %+v", r)
+	}
+	for range 4 {
+		now = now.Add(ScanInterval)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, _, err := bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
-		t.Fatalf("resolution recreated a retired topic request: %v", err)
+		t.Fatalf("the listener kept the ended topic request past %s: %v", 3*ScanInterval, err)
 	}
 	if len(github.seen) != 0 {
 		t.Fatalf("read without a subscriber: %v", github.seen)
@@ -339,8 +348,21 @@ func TestReviewAmbiguousTopicDiscoveryTellsEveryRepository(t *testing.T) {
 			if err := w.listener.Scan(); err != nil {
 				t.Fatal(err)
 			}
+			value, _, err := w.bucket.Get(Key(subject))
+			if err != nil {
+				t.Fatalf("the scan after the departure deleted the discovery marker at once, want it ended: %v", err)
+			}
+			if r, err := decode(Key(subject), value); err != nil || r.Interest != Ended {
+				t.Fatalf("the scan after the departure did not end the discovery marker: %+v %v", r, err)
+			}
+			for range 4 {
+				w.clock = w.clock.Add(ScanInterval)
+				if err := w.listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, _, err := w.bucket.Get(Key(subject)); !errors.Is(err, nats.ErrKeyNotFound) {
-				t.Fatalf("inactive discovery marker was not retired: %v", err)
+				t.Fatalf("inactive discovery marker was not retired %s after it ended: %v", 3*ScanInterval, err)
 			}
 			t.Log("both late sessions consumed one copy for each canonical repository; discovery ran once per session and expired after departure")
 		})
