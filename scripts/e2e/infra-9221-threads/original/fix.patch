@@ -1,0 +1,178 @@
+diff --git a/packages/dispatch/web/src/api/client.ts b/packages/dispatch/web/src/api/client.ts
+index e01d9994c81c9d48c9e2a375773177718473608e..3ec25fe0d98fe339d0cea5a06e1f5f6247a537b1 100644
+--- a/packages/dispatch/web/src/api/client.ts
++++ b/packages/dispatch/web/src/api/client.ts
+@@ -1705,7 +1705,7 @@ export class DispatchApiClient {
+     const answer = await this.read(
+       "/api/v1/issues/{key}/asks",
+       { key },
+-      { order: "activity", ...query }
++      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query }
+     );
+     if (Array.isArray(answer)) throw notOfferedYetError();
+     return answer;
+@@ -1801,7 +1801,7 @@ export class DispatchApiClient {
+     const answer = await this.read(
+       "/api/v1/issues/{key}/comments",
+       { key },
+-      { order: "activity", ...query },
++      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query },
+       { signal }
+     );
+     if (!Array.isArray(answer)) return answer;
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 4f636c45c030cc71d4691b89ae171c2352b17ead..32379add316b91117aa70dfdec2e17f755ef1565 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -255,7 +255,10 @@ function issueAskListsDecidedByDefault(project: string): RefreshTarget {
+       return (
+         typeof key === "string" &&
+         issueProject(key) === project &&
+-        rowsOf<Ask>(data).some(openWithoutExplicitRecipient)
++        (rowsOf<Ask>(data).some(openWithoutExplicitRecipient) ||
++          rowsOf<unknown>(field(data, "pages")).some((page) =>
++            rowsOf<Ask>(field(page, "threads")).some(openWithoutExplicitRecipient)
++          ))
+       );
+     },
+   };
+diff --git a/packages/dispatch/web/src/features/conversation/ConversationTab.tsx b/packages/dispatch/web/src/features/conversation/ConversationTab.tsx
+index b4406cfa69e944a7dc470cafe9bd20ad74fea5c3..56add057cdce10b1bd6359891a6f764f31b360a7 100644
+--- a/packages/dispatch/web/src/features/conversation/ConversationTab.tsx
++++ b/packages/dispatch/web/src/features/conversation/ConversationTab.tsx
+@@ -122,6 +122,7 @@ export const ConversationTab = memo(function ConversationTab({
+     asksFailed,
+     askRows,
+     carriedIds,
++    commentsComplete,
+     commentsFailed,
+     commentRows,
+     frontier,
+@@ -134,7 +135,7 @@ export const ConversationTab = memo(function ConversationTab({
+     olderLeft,
+     threadsFetched,
+     unreadFrontier,
+-  } = useConversationThreadPages(issueKey);
++  } = useConversationThreadPages(issueKey, viewer.data?.login);
+   const messages = useQuery({
+     queryKey: ["issue-messages", issueKey],
+     queryFn: () => api.listIssueMessages(issueKey),
+@@ -167,6 +168,8 @@ export const ConversationTab = memo(function ConversationTab({
+     [askRows, commentRows, handoffs.data, messages.data]
+   );
+   const listed = useListedReplies(issueKey, messages.data, commentRows, carriedIds);
++  const listedComplete =
++    messages.isSuccess && commentsComplete && !commentsFailed && carriedIds.size === 0;
+   const [filter, setFilter] = useState<ConversationFilter>("all");
+   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+   const phone = usePhoneThread({
+@@ -610,6 +613,7 @@ export const ConversationTab = memo(function ConversationTab({
+               docked
+               intake={phone.dockedIntake}
+               listed={listed}
++              listedComplete={listedComplete}
+               mutationKey={sendKey}
+               notice={parkedNotice}
+               onCancelReply={() => setReplyTo(null)}
+@@ -774,6 +778,7 @@ export const ConversationTab = memo(function ConversationTab({
+                     frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                     intake={phone.threadIntake}
+                     listed={listed}
++                    listedComplete={listedComplete}
+                     mutationKey={phone.composerKey}
+                     onCancelReply={(draft) => {
+                       threadComposerClosed.current = true;
+diff --git a/packages/dispatch/web/src/features/conversation/MentionComposer.tsx b/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
+index 3c38b2071a66dc4ebe3046ec537702bd35a6c342..f2f50d06cd70efa8358d189dfa7eb65c499b3d65 100644
+--- a/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
++++ b/packages/dispatch/web/src/features/conversation/MentionComposer.tsx
+@@ -543,6 +543,7 @@ interface MentionComposerProps {
+   readonly inline?: boolean;
+   readonly kind?: ComposerKind;
+   readonly listed?: ListedReplies;
++  readonly listedComplete?: boolean;
+   readonly mutationKey?: MutationKey;
+   readonly notice?: ReactNode;
+   readonly onCancelReply?: (draft: SentDraft) => void;
+@@ -581,6 +582,7 @@ export function MentionComposer({
+   intake,
+   kind = "comment",
+   listed,
++  listedComplete = listed !== undefined,
+   mutationKey,
+   notice,
+   onCancelReply,
+@@ -876,7 +878,7 @@ export function MentionComposer({
+   const { upload } = homes;
+   const discardNow = useRef(() => {});
+   const listingOf = (reply: ReplyTarget): ReplyListing =>
+-    listed === undefined ? "standing" : (listed.get(reply.id) ?? "gone");
++    listed?.get(reply.id) ?? (listedComplete ? "gone" : "standing");
+   const {
+     awayTakes,
+     changed,
+diff --git a/packages/dispatch/web/src/features/conversation/conversation-pages.ts b/packages/dispatch/web/src/features/conversation/conversation-pages.ts
+index d54a461e33a6568be1e1e8ade93fcd401e096462..58d1a00b788d6c887d278a4fe2c03ef7d6d8ef16 100644
+--- a/packages/dispatch/web/src/features/conversation/conversation-pages.ts
++++ b/packages/dispatch/web/src/features/conversation/conversation-pages.ts
+@@ -140,25 +140,27 @@ export function olderSource(
+     : "asks";
+ }
+ 
+-export const unconfirmedParentsName = (issueKey: string) =>
+-  `dispatch.conversation.unconfirmed-parents.${issueKey}`;
++function unconfirmedParentsName(issueKey: string, login: string): string {
++  return `dispatch.conversation.unconfirmed-parents.${encodeURIComponent(login)}.${issueKey}`;
++}
+ 
+-function unconfirmedParentsRead(issueKey: string): readonly string[] {
++function unconfirmedParentsRead(name: string): readonly string[] {
+   const storage = pageStorage();
+   if (storage === undefined) return [];
+-  const held = readEntry(storage, unconfirmedParentsName(issueKey));
++  const held = readEntry(storage, name);
+   return shape.array(shape.string)(held) ? held : [];
+ }
+ 
+-function unconfirmedParentsWrite(issueKey: string, ids: readonly string[]): void {
++function unconfirmedParentsWrite(name: string, ids: readonly string[]): void {
+   const storage = pageStorage();
+   try {
+-    if (ids.length === 0) storage?.removeItem(unconfirmedParentsName(issueKey));
+-    else storage?.setItem(unconfirmedParentsName(issueKey), JSON.stringify(ids));
++    if (ids.length === 0) storage?.removeItem(name);
++    else storage?.setItem(name, JSON.stringify(ids));
+   } catch {}
+ }
+ 
+-export function useConversationThreadPages(issueKey: string) {
++export function useConversationThreadPages(issueKey: string, login: string | undefined) {
++  const storageName = login === undefined ? undefined : unconfirmedParentsName(issueKey, login);
+   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
+   const asks = useInfiniteQuery(conversationAsksQuery(issueKey));
+   const commentRows = useCommentRows(comments.data);
+@@ -190,7 +192,7 @@ export function useConversationThreadPages(issueKey: string) {
+   const pages = comments.data;
+   const carriedIds = useMemo(() => {
+     if (pages === undefined) return new Set<string>();
+-    const unconfirmed = new Set(unconfirmedParentsRead(issueKey));
++    const unconfirmed = new Set(storageName === undefined ? [] : unconfirmedParentsRead(storageName));
+     const carried = new Set<string>();
+     const answered = new Set<string>();
+     for (const page of pages?.pages ?? []) {
+@@ -204,11 +206,11 @@ export function useConversationThreadPages(issueKey: string) {
+       if (comments.hasNextPage || unconfirmed.has(id)) unconfirmed.add(id);
+     }
+     return unconfirmed;
+-  }, [comments.hasNextPage, issueKey, pages]);
++  }, [comments.hasNextPage, pages, storageName]);
+   useEffect(() => {
+-    if (pages === undefined) return;
+-    unconfirmedParentsWrite(issueKey, [...carriedIds].sort());
+-  }, [carriedIds, issueKey, pages]);
++    if (pages === undefined || storageName === undefined) return;
++    unconfirmedParentsWrite(storageName, [...carriedIds].sort());
++  }, [carriedIds, pages, storageName]);
+   const frontier = newestFrontier(
+     comments.isFetchNextPageError ? undefined : commentFrontier,
+     asks.isFetchNextPageError ? undefined : askFrontier

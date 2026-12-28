@@ -1,0 +1,358 @@
+diff --git a/packages/dispatch/e2e/issue-threads-actions.e2e.ts b/packages/dispatch/e2e/issue-threads-actions.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d109ee86509a07b114ea3ad9306c626af0283862
+--- /dev/null
++++ b/packages/dispatch/e2e/issue-threads-actions.e2e.ts
+@@ -0,0 +1,97 @@
++/** @stack real opens addressed comment records and checks stored Resolve and Reopen writes */
++import {
++  createComment,
++  createIssue,
++  createProject,
++  getComment,
++  replyToCommentBlock,
++  resolveComment,
++} from "./api";
++import { recordEntry } from "./issue-page-threads";
++import { expect, test } from "./test";
++import { asUser } from "./users";
++
++// SLOW(>=2s): signs in, opens the separate quoted record, then reloads its saved state.
++test("a quoted reply has no Resolve or Reopen control on its own record @phone", async ({
++  browser,
++}) => {
++  await createProject({ key: "THQUOTE", name: "Quoted reply" });
++  const issue = await createIssue({ project: "THQUOTE", title: "A quoted reply" });
++  const root = await createComment(issue.key, { body: "We can keep the first screen short." });
++  const reply = await replyToCommentBlock(issue.key, root.id, "b1", {
++    body: "Short enough for a phone?",
++    occurrence: 0,
++    quote: "first screen",
++  });
++  const context = await asUser(browser, "alice");
++  try {
++    const page = await context.newPage();
++    const path = `/issues/${issue.key}/threads/${reply.id}`;
++    const entry = recordEntry(page, reply.id);
++    const actions = entry.getByRole("button", { name: /^(Resolve|Reopen)$/i });
++    expect((await getComment(reply.id)).comment.reply_to).toBe(root.id);
++    await page.goto(path);
++    await expect(entry).toContainText("Short enough for a phone?");
++    await expect(actions, "Threads offers a write on the quoted reply").toHaveCount(0);
++
++    await resolveComment(reply.id);
++    expect((await getComment(reply.id)).comment.resolved).toBe(true);
++    await page.reload();
++    await expect(entry).toContainText("Short enough for a phone?");
++    await expect(actions, "Threads offers Reopen on the resolved quoted reply").toHaveCount(0);
++  } finally {
++    await context.close();
++  }
++});
++
++// SLOW(>=2s): signs in, gates both writes, and checks the stored root after each answer.
++test("a genuine Threads root resolves and reopens with the same focused button @phone", async ({
++  browser,
++}) => {
++  await createProject({ key: "THACT", name: "Threads comment actions" });
++  const issue = await createIssue({ project: "THACT", title: "Resolve a Threads root" });
++  const root = await createComment(issue.key, { body: "A comment at the root." });
++  const context = await asUser(browser, "alice");
++  try {
++    const page = await context.newPage();
++    const path = `/issues/${issue.key}/threads/${root.id}`;
++    await page.goto(path);
++    const card = recordEntry(page, root.id);
++    await expect(card).toContainText("A comment at the root.");
++    for (const { kind, idle, busy, next } of [
++      { kind: "resolve", idle: "Resolve", busy: /^Resolving/i, next: "Reopen" },
++      { kind: "reopen", idle: "Reopen", busy: /^Reopening/i, next: "Resolve" },
++    ]) {
++      const release = Promise.withResolvers<void>();
++      const url = `**/api/v1/comments/${root.id}/${kind}`;
++      let sent = 0;
++      await page.route(url, async (route) => {
++        sent += 1;
++        await release.promise;
++        await route.fallback();
++      });
++      try {
++        const control = card.getByRole("button", { name: idle, exact: true });
++        const held = card.getByRole("button", { name: busy });
++        await control.focus();
++        await page.keyboard.press("Enter");
++        await expect(held, `${idle} says it is busy while its write runs`).toBeFocused();
++        await expect(held).toHaveAttribute("aria-disabled", "true");
++        await page.keyboard.press("Enter");
++        await expect.poll(() => sent).toBe(1);
++        release.resolve();
++        await expect(card.getByRole("button", { name: next, exact: true })).toBeFocused();
++        await expect.poll(async () => (await getComment(root.id)).comment.resolved).toBe(
++          kind === "resolve"
++        );
++        expect(sent).toBe(1);
++        await expect(page).toHaveURL(path);
++      } finally {
++        release.resolve();
++        await page.unroute(url);
++      }
++    }
++  } finally {
++    await context.close();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.addresses.test.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.addresses.test.tsx
+index dcfc2b19520c4e472c47214483f7b2aa6e9a9b92..21dac6760b8dffeb8f435132785eac32ed79c30e 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.addresses.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.addresses.test.tsx
+@@ -20,6 +20,26 @@ import messagesInBody from "./fixtures/messages-in.json";
+ import messagesNoneBody from "./fixtures/messages-none.json";
+ import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+ 
++test("the issue stage focuses Retry when no Threads list can draw", async () => {
++  const window = stubWindow(1440);
++  answerThreads();
++  answerRequests(
++    http.get("/api/v1/issues/:key/comments", ({ request }) => {
++      const url = new URL(request.url);
++      if (url.searchParams.get("person") !== "in") return undefined;
++      return Response.json({ code: "FORBIDDEN", error: "Threads unavailable" }, { status: 403 });
++    })
++  );
++  const drawn = drawThreads(threadsAt(), { stage: true });
++  try {
++    const retry = await screen.findByRole("button", { name: /^Retry$/i });
++    await waitFor(() => expect(retry).toHaveFocus());
++  } finally {
++    drawn.done();
++    window.restore();
++  }
++});
++
+ const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
+ const MESSAGE_ROOTS = new Set(
+   ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
+@@ -421,6 +441,42 @@ describe("handoffs on the issue tab", () => {
+     }
+   });
+ 
++  test("a refused handoff hides its fields until Retry recovers access", async () => {
++    const first = handoffs.find((handoff) => handoff.id === NOBODY);
++    if (first === undefined) throw new Error("The fixture has no handoff at this address.");
++    let denied = false;
++    let reads = 0;
++    const refusal = "The handoff is no longer shared with this reader.";
++    const drawn = drawAt(`${threadsAt()}?handoff=${first.id}`, { issueTab: true });
++    answerRequests(
++      http.get(`/api/v1/handoffs/${first.id}`, () => {
++        reads += 1;
++        return denied
++          ? Response.json({ code: "FORBIDDEN", error: refusal }, { status: 403 })
++          : Response.json(first);
++      })
++    );
++    try {
++      await screen.findByText("First pass");
++      denied = true;
++      await act(async () => {
++        await drawn.client.refetchQueries({ queryKey: ["handoff", first.id] });
++      });
++      const alert = await screen.findByRole("alert");
++      expect(alert).toHaveTextContent(refusal);
++      expect(screen.queryByText("First pass")).toBeNull();
++      const failedReads = reads;
++      denied = false;
++      await userEvent.setup().click(within(alert).getByRole("button", { name: /retry/i }));
++      await screen.findByText("First pass");
++      expect(reads).toBe(failedReads + 1);
++      expect(screen.queryByRole("alert")).toBeNull();
++      expect(within(main() ?? document.body).getByRole("heading")).toHaveFocus();
++    } finally {
++      drawn.done();
++    }
++  });
++
+   test("Retry reads the first Handoffs page again after a failed read", async () => {
+     const spies = answerHandoffs();
+     const [history] = spies;
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.live.test.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.live.test.tsx
+index 46510dac388939ef329bdf0d297d97c8be17c221..c383bd8d84e5d9c6bc0b534ecce22a03f22f13f7 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.live.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadsView.live.test.tsx
+@@ -22,6 +22,7 @@ import { refreshQueries } from "../../../api/query-refresh";
+ import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
+ import { compareTimestamps } from "../../../lib/timestamps";
+ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
++import { issueUnreadRepliesQuery } from "../../threads/waiting-rows";
+ import {
+   ANSWER_LINES,
+   CONTROL_LABELS,
+@@ -41,7 +42,7 @@ import messagesInBody from "./fixtures/messages-in.json";
+ import messagesNoneBody from "./fixtures/messages-none.json";
+ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+ import repliesUnreadBody from "./fixtures/replies-unread.json";
+-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
++import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+ 
+ const READER = "alice";
+ 
+@@ -821,7 +822,7 @@ describe("live updates (R14)", () => {
+     }
+   });
+ 
+-  test("Show the next 20 stays focused while loading, and Retry reads its failed cursor", async () => {
++  test("the focused next-page button retries the same cursor", async () => {
+     const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
+     const user = userEvent.setup();
+     const first = Promise.withResolvers<void>();
+@@ -847,26 +848,24 @@ describe("live updates (R14)", () => {
+         })
+       );
+       await user.click(next);
+-      await waitFor(() =>
+-        expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty_busy} ·`))
+-      );
++      await waitFor(() => expect(next).toHaveAccessibleName(/^Loading the next 20\b/i));
+       expect(next).toHaveAttribute("aria-disabled", "true");
+       expect(next).toHaveFocus();
+       await act(async () => first.resolve());
+-      const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+-      expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty} ·`));
+-      expect(next).toHaveAttribute("aria-disabled", "true");
++      await waitFor(() => expect(next).toHaveAccessibleName(/^Show the next 20\b/i));
++      expect(next).not.toHaveAttribute("aria-disabled");
++      expect(screen.queryByRole("button", { name: /^Retry$/i })).toBeNull();
+       expect(next).toHaveFocus();
+       expect(rows()).toHaveLength(before);
+       const failedReads = cursors.length;
+       expect(failedReads).toBeGreaterThan(0);
+       expect(new Set(cursors).size).toBe(1);
+       retryPressed = true;
+-      act(() => retry.focus());
+       await user.keyboard("{Enter}");
+-      await waitFor(() => expect(retry).toHaveAccessibleName("Retrying…"));
+-      expect(retry).toHaveFocus();
+-      expect(retry).toHaveAttribute("aria-disabled", "true");
++      await waitFor(() => expect(next).toHaveAccessibleName(/^Loading the next 20\b/i));
++      expect(next).toHaveFocus();
++      expect(next).toHaveAttribute("aria-disabled", "true");
++      await user.keyboard("{Enter}");
+       await act(async () => recovered.resolve());
+       await waitFor(() => expect(rows().length).toBeGreaterThan(before));
+       expect(cursors.slice(failedReads)).toEqual([cursors[0]]);
+@@ -913,10 +912,37 @@ describe("live updates (R14)", () => {
+       drawn.done();
+     }
+   });
++
++  test("an unavailable read-mark refresh leaves the current rows and their marks in place", async () => {
++    const drawn = drawAt(threadsAt(), signedInAsReader(new QueryClient(NO_RETRIES)));
++    try {
++      await waitFor(() => expect(rows()).toHaveLength(20));
++      const before = rows().map((row) => [row.dataset.threadRow, row.textContent]);
++      const query = issueUnreadRepliesQuery(KEY);
++      let reads = 0;
++      answerRequests(
++        http.get("/api/v1/me/replies", ({ request }) => {
++          const url = new URL(request.url);
++          if (url.searchParams.get("state") !== "unread") return undefined;
++          reads += 1;
++          return Response.json({ error: "Read marks unavailable" }, { status: 503 });
++        })
++      );
++      await act(async () => {
++        await drawn.client.refetchQueries({ queryKey: query.queryKey, exact: true });
++      });
++      await waitFor(() => expect(drawn.client.getQueryState(query.queryKey)?.status).toBe("error"));
++      expect(reads).toBeGreaterThan(0);
++      expect(rows().map((row) => [row.dataset.threadRow, row.textContent])).toEqual(before);
++      expect(screen.queryByRole("button", { name: /^Retry$/i })).toBeNull();
++    } finally {
++      drawn.done();
++    }
++  });
+ });
+ 
+ describe("refills (R14)", () => {
+-  test("a next page that fails keeps Show the next 20 in place and focused but unavailable, not busy, until Retry reads it, and Retry draws the next 20 rows", async () => {
++  test("a failed next page keeps the loaded rows until Show the next 20 reads it again", async () => {
+     const client = signedInAsReader(
+       new QueryClient({
+         defaultOptions: {
+@@ -928,26 +954,21 @@ describe("refills (R14)", () => {
+     const user = userEvent.setup();
+     try {
+       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
++      const before = rowIds();
+       drawn.server.commentsNext = null;
+       const pressed = showNext();
+       await user.click(pressed);
+-      await screen.findByText(ANSWER_LINES.threads_unreadable);
+-      expect(showNext(), "Show the next 20 left the page while a page it needs failed").toBe(
+-        pressed
+-      );
+-      expect(pressed, "Show the next 20 is not unavailable").toHaveAttribute(
+-        "aria-disabled",
+-        "true"
+-      );
+-      expect(pressed, "Show the next 20 says a read is running").not.toHaveAttribute("aria-busy");
+-      expect(document.activeElement, "the press lost the keyboard focus").toBe(pressed);
+-      await user.click(pressed);
+-      expect(rows().length, "the rows moved while the next page failed").toBe(20);
++      await waitFor(() => expect(pressed).toHaveAccessibleName(/^Show the next 20\b/i));
++      expect(showNext()).toBe(pressed);
++      expect(pressed).not.toHaveAttribute("aria-disabled");
++      expect(pressed).not.toHaveAttribute("aria-busy");
++      expect(pressed).toHaveFocus();
++      expect(rowIds()).toEqual(before);
+       drawn.server.commentsNext = COMMENTS_NEXT;
+-      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
+-      await waitFor(() => expect(rows().length, "Retry drew no next rows").toBe(40));
++      await user.click(pressed);
++      await waitFor(() => expect(rows().length, "Show the next 20 drew no next rows").toBe(40));
+       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+-      expect(rows().length, "a press made while the page failed was kept for later").toBe(40);
++      expect(rowIds().slice(0, before.length)).toEqual(before);
+     } finally {
+       drawn.done();
+     }
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx b/packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx
+index 5a5fb2f41e8afd1432fa2b8c4c5815d0746a2454..e8bcbf5e4312b73fd8a8c5260e064d3c26d463ee 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/threads-view-fixture.tsx
+@@ -15,6 +15,7 @@ import { useKeymapScope } from "../../shell/keymap";
+ import { issueDetails } from "../decisions-filter/decisions-fixtures";
+ import { NoTooltips } from "../NoTooltips";
+ import { Publisher } from "../projection-fixture";
++import { ViewStage } from "../slots/stage";
+ import { AppProviders } from "../slots/stage-fixtures";
+ import asksThreadBody from "./fixtures/asks-thread.json";
+ import commentsInBody from "./fixtures/comments-in.json";
+@@ -150,10 +151,12 @@ export function drawThreads(
+     client = signedInAsReader(newQueryClient()),
+     issueTab = false,
+     published,
++    stage = false,
+   }: {
+     readonly client?: QueryClient;
+     readonly issueTab?: boolean;
+     readonly published?: PublishedReferences;
++    readonly stage?: boolean;
+   } = {}
+ ): DrawnThreads {
+   const spies = [
+@@ -167,7 +170,13 @@ export function drawThreads(
+         {published === undefined ? null : <Publisher published={published} />}
+         <NoTooltips>
+           <main>
+-            <AtAddress held={held} issueTab={issueTab} />
++            {stage ? (
++              <ViewStage>
++                <AtAddress held={held} issueTab={issueTab} />
++              </ViewStage>
++            ) : (
++              <AtAddress held={held} issueTab={issueTab} />
++            )}
+           </main>
+         </NoTooltips>
+       </AppProviders>

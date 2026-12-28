@@ -1,0 +1,139 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx b/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f366d08268553249fb4f41b3e77678b03ce224f9
+--- /dev/null
++++ b/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx
+@@ -0,0 +1,63 @@
++import { useQueryClient } from "@tanstack/react-query";
++import type { ReactNode } from "react";
++
++import type { CommentWithTrees } from "../../../api/types";
++import { heldPress } from "../../../components/held-press";
++import { Timestamp } from "../../../components/list/age";
++import { QueryError } from "../../../components/QueryError";
++import { pageQuietText } from "../../../theme/shell-classes";
++import { useCommentActionQueue } from "../../margin/useCommentActionQueue";
++import { AgentName } from "../../refs/AgentName";
++import { commentQuery } from "../../refs/reference-target";
++import { pageChrome } from "../page-structure";
++import { CONTROL_LABELS } from "../page-words";
++import { ENTRY_CONTROL } from "./RecordEntry";
++
++export function RecordCommentActions({
++  closed,
++  issueKey,
++  root,
++}: {
++  readonly closed: boolean;
++  readonly issueKey: string;
++  readonly root: CommentWithTrees;
++}): ReactNode {
++  const client = useQueryClient();
++  const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue({
++    issue: issueKey,
++    onSuccess: async () => {
++      await Promise.all([
++        client.invalidateQueries({ queryKey: commentQuery(root.id).queryKey }),
++        client.invalidateQueries({ queryKey: ["comments", issueKey] }),
++      ]);
++    },
++  });
++  const pending = pendingActionIds.has(root.id);
++  const kind = root.resolved ? "reopen" : "resolve";
++  return (
++    <div className="space-y-1 text-xs">
++      {closed ? null : (
++        <button
++          className={ENTRY_CONTROL}
++          type="button"
++          {...heldPress(pending, () => mutateItem({ id: root.id, kind }))}
++          {...pageChrome}
++        >
++          {root.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
++        </button>
++      )}
++      {root.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
++        <p className={pageQuietText} {...pageChrome}>
++          Resolved by <AgentName actor={root.resolved_by} inline /> ·{" "}
++          <Timestamp at={root.resolved_at} />
++        </p>
++      ) : null}
++      {actionFailure === undefined ? null : (
++        <QueryError
++          message={actionFailure.message}
++          {...(actionFailure.retryable ? { onRetry: retryItem } : {})}
++        />
++      )}
++    </div>
++  );
++}
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx b/packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx
+index 51499f201049477ebfdaa9472747769bccad7f7e..f49572d46c6022fe572c4e92c362a315bb3f2755 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx
+@@ -48,6 +48,7 @@ export function RecordEntry({
+   onQuote,
+   onReply,
+   post,
++  resolution,
+ }: {
+   readonly author: string;
+   readonly depth: number;
+@@ -59,6 +60,7 @@ export function RecordEntry({
+   readonly onQuote?: (blocks: readonly string[]) => void;
+   readonly onReply: () => void;
+   readonly post: CommentWithTrees | MessageWithTrees;
++  readonly resolution?: ReactNode;
+ }): ReactNode {
+   const deleted = postDeletion(post);
+   return (
+@@ -116,6 +118,7 @@ export function RecordEntry({
+           )}
+         </p>
+       )}
++      {resolution}
+       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
+     </li>
+   );
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
+index 18b26740f9cb91af6980650376f899259909bccb..ad4d33d07c8d76613dd0e3c67af7b21e2d036624 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
+@@ -24,6 +24,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+ import { ROW_LINK } from "../row-references";
+ import { CommentBox, CommentEditBox } from "./CommentBox";
+ import { type MessageAddress, MessageBox } from "./MessageBox";
++import { RecordCommentActions } from "./RecordCommentActions";
+ import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+ import { useRowNames } from "./ThreadList";
+ import { KindWords } from "./ThreadRow";
+@@ -199,11 +200,9 @@ export function OpenedRecord({
+   );
+ 
+   const entries = placedEntries(record).flatMap(({ depth, post }) => {
++    const deleted = postDeletion(post);
+     const own =
+-      record.kind !== "message" &&
+-      !closed &&
+-      postDeletion(post) === null &&
+-      isViewer(post.author, viewer);
++      record.kind !== "message" && !closed && deleted === null && isViewer(post.author, viewer);
+     const editing = open?.kind === "edit" && open.id === post.id;
+     const drawn = (
+       <RecordEntry
+@@ -232,6 +231,15 @@ export function OpenedRecord({
+         onQuote={quoteEntry}
+         onReply={() => setOpen({ id: post.id, kind: "reply" })}
+         post={post}
++        resolution={
++          record.kind === "comment" &&
++          record.root.id === post.id &&
++          record.root.suggestion === null &&
++          deleted === null &&
++          !editing ? (
++            <RecordCommentActions closed={closed} issueKey={issue.key} root={record.root} />
++          ) : undefined
++        }
+       />
+     );
+     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];

@@ -1,0 +1,45 @@
+{
+  "trees": {
+    "main": "7e3d551c2762eddc58fb9c02969a77d41f10ca1e",
+    "corrected": "7f781710d3b965b7e1c44101b184faf044d7cc30"
+  },
+  "assembly": [
+    "threads-alone",
+    "add-plan",
+    "join",
+    "fix"
+  ],
+  "negativeOnly": "without-tabs",
+  "patches": {
+    "threads-alone": {
+      "base": "7e3d551c2762eddc58fb9c02969a77d41f10ca1e",
+      "tree": "cc55e66da0412773e830f224b8b42d29e6fe21e1",
+      "bytes": 6812208,
+      "sha256": "581b2f5e15213335a311cc8f4d4df470063c3e990f83a21460ac64e18a579e99"
+    },
+    "add-plan": {
+      "base": "cc55e66da0412773e830f224b8b42d29e6fe21e1",
+      "tree": "466f054d04c1117dc7f660db5564806ba2fd8e97",
+      "bytes": 32039,
+      "sha256": "e39d3d97e507991cbb9109c93dd777649eb596060de8a4fd1d32d76cd7027598"
+    },
+    "join": {
+      "base": "466f054d04c1117dc7f660db5564806ba2fd8e97",
+      "tree": "065892c180d670f6bef777f7ef76eb15e73bd700",
+      "bytes": 1809959,
+      "sha256": "a83b0adbae4046d21f3d5f41e617c4a2043cd7df1c7ad96b63d914596b7c12dc"
+    },
+    "fix": {
+      "base": "065892c180d670f6bef777f7ef76eb15e73bd700",
+      "tree": "7f781710d3b965b7e1c44101b184faf044d7cc30",
+      "bytes": 8876,
+      "sha256": "e86bed0f38fa74a55c5a2c88643d84385d6a569138a4b07c248a38f90ceda837"
+    },
+    "without-tabs": {
+      "base": "7f781710d3b965b7e1c44101b184faf044d7cc30",
+      "tree": "39c3e274b0452c9df530f9a0ae91ad56b8dc0af8",
+      "bytes": 6704793,
+      "sha256": "c0fb6d136af75e96c4023d69d6092dc8d518c947802269c2f42b8afedebdd9b4"
+    }
+  }
+}

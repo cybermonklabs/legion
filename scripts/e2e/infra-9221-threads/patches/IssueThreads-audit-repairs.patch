@@ -1,0 +1,339 @@
+diff --git a/packages/dispatch/web/src/features/conversation/HandoffFields.tsx b/packages/dispatch/web/src/features/conversation/HandoffFields.tsx
+index 6432b9ebc99d445f022ad8562cb0420be442c974..1953772da7b88c293165a1074b427c52beffa7f2 100644
+--- a/packages/dispatch/web/src/features/conversation/HandoffFields.tsx
++++ b/packages/dispatch/web/src/features/conversation/HandoffFields.tsx
+@@ -1,7 +1,8 @@
+ import { queryOptions, useQuery } from "@tanstack/react-query";
+ import { type ReactNode, useMemo } from "react";
+ 
+-import { api, ApiError } from "../../api/client";
++import { api, ApiError, apiErrorMessage, isReadRefusal } from "../../api/client";
++import { useReadState } from "../../api/page-error";
+ import { ScrollingText } from "../../components/ScrollingText";
+ import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+ import { textPrimaryOnSurface } from "../../theme/classes";
+@@ -24,41 +25,46 @@ export const handoffQuery = (handoffId: string) =>
+       try {
+         return await api.getHandoff(handoffId);
+       } catch (error) {
+-        // Replace the cached body on refusal. A transient failure can keep the last response.
+-        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
++        if (error instanceof ApiError && error.status === 404) return null;
+         throw error;
+       }
+     },
+-    staleTime: (query) => (query.state.data === null ? 0 : Number.POSITIVE_INFINITY),
++    staleTime: (query) =>
++      query.state.data === null || isReadRefusal(query.state.error) ? 0 : Number.POSITIVE_INFINITY,
+   });
+ 
+ export function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): ReactNode {
+-  const handoff = useQuery(handoffQuery(handoffId));
++  const options = handoffQuery(handoffId);
++  const handoff = useQuery(options);
++  const read = useReadState(options.queryKey);
++  const data = read.replaced ? undefined : handoff.data;
+   const fields = useMemo(
+-    () => (handoff.data == null ? undefined : handoffFields(handoff.data.body)),
+-    [handoff.data]
++    () => (data == null ? undefined : handoffFields(data.body)),
++    [data]
+   );
+-  if (handoff.isPending) {
++  if (read.kind === "loading") {
+     return (
+       <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
+         Loading handoff…
+       </p>
+     );
+   }
+-  if (handoff.data == null) {
++  if (data == null) {
+     return (
+       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
+-        Could not load the handoff.
++        {read.kind === "refused"
++          ? apiErrorMessage(read.error, "Could not load the handoff.")
++          : "Could not load the handoff."}
+       </p>
+     );
+   }
+-  const trees = handoff.data.field_trees;
++  const trees = data.field_trees;
+   if (fields === undefined) {
+     return (
+       <div className="mt-2 text-sm" data-handoff-raw id={id}>
+         <MarkdownBody
+           taskComments={WHOLE_TEXT}
+-          markdown={handoff.data.body}
++          markdown={data.body}
+           surface="conversation-handoff-body"
+           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+           wholeText
+diff --git a/packages/dispatch/web/src/features/issue-page/page-words-threads.ts b/packages/dispatch/web/src/features/issue-page/page-words-threads.ts
+index c72e4f7e76ee14e9f31de97e087529549b059959..8f9d4848735323eca078d7a2727928c6a7730760 100644
+--- a/packages/dispatch/web/src/features/issue-page/page-words-threads.ts
++++ b/packages/dispatch/web/src/features/issue-page/page-words-threads.ts
+@@ -9,6 +9,9 @@ export const THREADS_WORDS = freeze({
+     waiting: "Waiting on me",
+   },
+   new_thread: "New thread",
++  threads_page_failed: "Could not load more threads.",
++  resolving: "Resolving…",
++  reopening: "Reopening…",
+   handoffs: "Handoffs",
+   handoffs_loading: "Loading handoffs…",
+   handoffs_empty: "No handoffs.",
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx b/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx
+index f366d08268553249fb4f41b3e77678b03ce224f9..68554dac21b7d8c33c324688a14ea55b8030c4d6 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/RecordCommentActions.tsx
+@@ -1,16 +1,19 @@
+ import { useQueryClient } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { type ReactNode, useRef } from "react";
+ 
+ import type { CommentWithTrees } from "../../../api/types";
+ import { heldPress } from "../../../components/held-press";
+ import { Timestamp } from "../../../components/list/age";
+-import { QueryError } from "../../../components/QueryError";
++import { QueryError, RETRYING } from "../../../components/QueryError";
+ import { pageQuietText } from "../../../theme/shell-classes";
+-import { useCommentActionQueue } from "../../margin/useCommentActionQueue";
++import {
++  type CommentActionFailure,
++  useCommentActionQueue,
++} from "../../margin/useCommentActionQueue";
+ import { AgentName } from "../../refs/AgentName";
+ import { commentQuery } from "../../refs/reference-target";
+ import { pageChrome } from "../page-structure";
+-import { CONTROL_LABELS } from "../page-words";
++import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+ import { ENTRY_CONTROL } from "./RecordEntry";
+ 
+ export function RecordCommentActions({
+@@ -34,16 +37,30 @@ export function RecordCommentActions({
+   });
+   const pending = pendingActionIds.has(root.id);
+   const kind = root.resolved ? "reopen" : "resolve";
++  const pressed = useRef(kind);
++  const retried = useRef<CommentActionFailure | undefined>(undefined);
++  const failure = actionFailure ?? (pending ? retried.current : undefined);
++  const label = pending
++    ? pressed.current === "reopen"
++      ? THREADS_WORDS.reopening
++      : THREADS_WORDS.resolving
++    : root.resolved
++      ? CONTROL_LABELS.reopen_thread
++      : CONTROL_LABELS.resolve;
+   return (
+     <div className="space-y-1 text-xs">
+       {closed ? null : (
+         <button
+           className={ENTRY_CONTROL}
+           type="button"
+-          {...heldPress(pending, () => mutateItem({ id: root.id, kind }))}
++          {...heldPress(pending, () => {
++            pressed.current = kind;
++            retried.current = undefined;
++            mutateItem({ id: root.id, kind });
++          })}
+           {...pageChrome}
+         >
+-          {root.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
++          {label}
+         </button>
+       )}
+       {root.resolved && root.resolved_by !== null && root.resolved_at !== null ? (
+@@ -52,10 +69,19 @@ export function RecordCommentActions({
+           <Timestamp at={root.resolved_at} />
+         </p>
+       ) : null}
+-      {actionFailure === undefined ? null : (
++      {failure === undefined ? null : (
+         <QueryError
+-          message={actionFailure.message}
+-          {...(actionFailure.retryable ? { onRetry: retryItem } : {})}
++          message={failure.message}
++          retryLabel={pending ? RETRYING : CONTROL_LABELS.retry}
++          retrying={pending}
++          {...(!closed && failure.retryable
++            ? {
++                onRetry: () => {
++                  retried.current = failure;
++                  retryItem();
++                },
++              }
++            : {})}
+         />
+       )}
+     </div>
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadHandoffs.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadHandoffs.tsx
+index 5f831dd555188125e2d2d4f2cc1cbcec50f13128..1c9a1500ca07ca5b6b500fb8829d1a3c95e56151 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadHandoffs.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadHandoffs.tsx
+@@ -3,6 +3,7 @@ import { type InfiniteData, useInfiniteQuery, useQuery } from "@tanstack/react-q
+ import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+ import { Link } from "react-router-dom";
+ 
++import { apiErrorMessage } from "../../../api/client";
+ import { type PageRead, usePageRead } from "../../../api/page-error";
+ import { handoffHistoryQuery } from "../../../api/queries";
+ import type { HandoffSummary } from "../../../api/types";
+@@ -189,14 +190,16 @@ function HandoffsUnread({
+ }): ReactNode {
+   const control = useErrorControl([read]);
+   return read.replaced ? (
+-    <QueryError
+-      error={read.error}
+-      message={message}
+-      onRetry={() => void read.refetch()}
+-      reads={[read]}
+-      retryLabel={THREADS_WORDS.handoffs_retry}
+-      retryRef={control}
+-    />
++    <div data-failed-read="">
++      <QueryError
++        error={read.error}
++        message={read.kind === "refused" ? apiErrorMessage(read.error, message) : message}
++        onRetry={() => void read.refetch()}
++        reads={[read]}
++        retryLabel={THREADS_WORDS.handoffs_retry}
++        retryRef={control}
++      />
++    </div>
+   ) : (
+     <p role="status">{THREADS_WORDS.handoffs_loading}</p>
+   );
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx
+index db12c8ae682e0beefedf526b307942c8835514d5..277ca996aaf78d3653cf34a97e9591f919ed28dd 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadList.tsx
+@@ -79,6 +79,7 @@ export interface ChoiceView {
+   readonly held: boolean;
+   readonly failed: readonly PageRead[];
+   readonly nextError?: unknown;
++  readonly retryNext?: () => void;
+   readonly olderBuild: boolean;
+ }
+ 
+@@ -89,6 +90,7 @@ interface RouteRead {
+   readonly read: PageRead;
+   readonly refreshing: boolean;
+   readonly hasNext: boolean;
++  readonly nextFailed: boolean;
+   readonly next: () => Promise<unknown>;
+ }
+ 
+@@ -106,6 +108,7 @@ function useRouteRead<P extends ThreadPage>(
+     id,
+     key,
+     next,
++    nextFailed: query.isFetchNextPageError,
+     pages: read.kind === "refused" ? undefined : query.data?.pages,
+     read: {
+       ...read,
+@@ -196,14 +199,31 @@ function useMergedChoice({
+         : (before?.whole ?? false);
+     lastDrawn.current = { drawn: now, identity, whole };
+   });
++  const left = now?.left ?? 0;
++  const pageFailures = wanted.filter((route) => route.nextFailed && route.read.kind === "old");
++  const retryNext = drawn && left > 0 && pageFailures.length > 0;
+   return {
+-    busy: on && waiting && !blocked,
++    busy: on && waiting && (!blocked || wanted.some((route) => route.refreshing)),
+     failed: on
+-      ? failedReads(routes.map((route) => route.read)).filter((read) => !isNotOfferedYet(read.error))
++      ? failedReads(
++          routes
++            .filter((route) => !retryNext || !pageFailures.includes(route))
++            .map((route) => route.read)
++        ).filter((read) => !isNotOfferedYet(read.error))
+       : [],
+-    held: drawn && blocked,
+-    left: now?.left ?? 0,
+-    nextError: errorOf(wanted.map((route) => route.read)),
++    held:
++      drawn &&
++      blocked &&
++      (!retryNext || wanted.some((route) => !route.nextFailed && route.read.kind === "old")),
++    left,
++    nextError: errorOf(pageFailures.map((route) => route.read)),
++    ...(retryNext
++      ? {
++          retryNext: () => {
++            for (const route of pageFailures) void route.next();
++          },
++        }
++      : {}),
+     olderBuild: on && routes.some((route) => isNotOfferedYet(route.read.error)),
+     rows: now?.rows,
+   };
+@@ -507,7 +527,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
+     showNext,
+     view: {
+       ...on,
+-      failed: [...failedReads(markReads), ...on.failed],
++      failed: [...markReads.filter((read) => read.replaced), ...on.failed],
+       rows: marks === undefined ? undefined : on.rows,
+     },
+   };
+@@ -575,16 +595,17 @@ export function ThreadList({
+     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
+       <ThreadChoices choice={choice} onChoose={choose} />
+       {view.failed.length > 0 ? (
+-        <QueryError
+-          error={errorOf(view.failed)}
+-          key={choice}
+-          message={ANSWER_LINES.threads_unreadable}
+-          onRetry={() => {
+-            for (const read of view.failed) void read.refetch({ cancelRefetch: false });
+-          }}
+-          reads={view.failed}
+-          retryRef={retry}
+-        />
++        <div data-failed-read="" key={choice}>
++          <QueryError
++            error={errorOf(view.failed)}
++            message={ANSWER_LINES.threads_unreadable}
++            onRetry={() => {
++              for (const read of view.failed) void read.refetch({ cancelRefetch: false });
++            }}
++            reads={view.failed}
++            retryRef={retry}
++          />
++        </div>
+       ) : null}
+       {view.olderBuild ? (
+         <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+@@ -614,12 +635,15 @@ export function ThreadList({
+           ))}
+         </ol>
+       )}
++      {view.retryNext === undefined ? null : (
++        <p role="status">{THREADS_WORDS.threads_page_failed}</p>
++      )}
+       <ShowNext
+         busy={view.busy}
+         error={view.nextError}
+         held={view.held}
+         left={view.left}
+-        onShow={showNext}
++        onShow={view.retryNext ?? showNext}
+       />
+       <button
+         className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
+diff --git a/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx b/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
+index ad4d33d07c8d76613dd0e3c67af7b21e2d036624..250c8de3bebe2e0fb8c458edc00ebfa8408ee16c 100644
+--- a/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
++++ b/packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.tsx
+@@ -234,6 +234,8 @@ export function OpenedRecord({
+         resolution={
+           record.kind === "comment" &&
+           record.root.id === post.id &&
++          record.root.reply_to === null &&
++          record.root.ask_id === null &&
+           record.root.suggestion === null &&
+           deleted === null &&
+           !editing ? (

@@ -1,0 +1,694 @@
+diff --git a/docs/site/src/content/docs/dispatch/keyboard.md b/docs/site/src/content/docs/dispatch/keyboard.md
+index 4ae3c86d2fd34bb64e7c519af9af347618a84133..83872d33e92b4cf0c354250c5b5dd3705037e9b3 100644
+--- a/docs/site/src/content/docs/dispatch/keyboard.md
++++ b/docs/site/src/content/docs/dispatch/keyboard.md
+@@ -163,7 +163,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
+ | `Shift+P` | Pin or unpin the issue |
+ | `t s` | Spec tab |
+ | `t k` | Verification tab |
+-| `t p` | Plan tab |
++| `t p` or `t e` | Plan tab |
+ | `t c` | Conversation tab |
+ | `t h` | Children tab |
+ | `t a` | Artifacts tab |
+diff --git a/packages/dispatch/e2e/artifacts.e2e.ts b/packages/dispatch/e2e/artifacts.e2e.ts
+index 2c446f02a2e50125198189786f0888f8d6defaa3..b39996104f1a83dd416838b939f86c43a76d4c94 100644
+--- a/packages/dispatch/e2e/artifacts.e2e.ts
++++ b/packages/dispatch/e2e/artifacts.e2e.ts
+@@ -672,7 +672,7 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page },
+ test.describe("with touch on, as on a phone", () => {
+   test.use({ hasTouch: true });
+ 
+-  // SLOW(>=2s): a real upload the live feed counts into the tab, and a keyboard tour of the issue tabs
++  // SLOW(>=2s): a real upload the live feed counts into the tab, and a keyboard tour of the tabs
+   test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
+     page,
+   }, testInfo) => {
+@@ -690,19 +690,9 @@ test.describe("with touch on, as on a phone", () => {
+     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
+     const tablist = page.getByRole("tablist", { name: "Issue detail" });
+     const tabs = tablist.getByRole("tab");
+-    const tabNames = [
+-      "Dashboard",
+-      "Spec",
+-      "Verification",
+-      "Plan",
+-      "Conversation",
+-      "Children",
+-      "Artifacts 2",
+-      "Activity",
+-      "Decisions",
+-      "Collaborators",
+-    ];
+-    await expect(tabs).toHaveText(tabNames);
++    await expect(tablist.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
++    await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
++    const tabNames = await tabs.allTextContents();
+     const wholeInTablist = (tab: Locator) =>
+       expect
+         .poll(async () => {
+@@ -733,11 +723,11 @@ test.describe("with touch on, as on a phone", () => {
+     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
+     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
+     await wholeInTablist(conversationTab);
+-    await page.getByRole("tab", { name: "Spec" }).focus();
+-    for (const label of tabNames.slice(2)) {
++    await tabs.first().focus();
++    for (const tab of (await tabs.all()).slice(1)) {
+       await page.keyboard.press("ArrowRight");
+-      const tab = page.getByRole("tab", { exact: true, name: label });
+       await expect(tab).toBeFocused();
++      await expect(tab).toHaveAttribute("aria-selected", "true");
+       await wholeInTablist(tab);
+       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+     }
+diff --git a/packages/dispatch/e2e/conversation.e2e.ts b/packages/dispatch/e2e/conversation.e2e.ts
+index 132c28daa08604ede0b65ca3648c01c523851950..1b2f3ae90dd6842649be07771156796da06c116a 100644
+--- a/packages/dispatch/e2e/conversation.e2e.ts
++++ b/packages/dispatch/e2e/conversation.e2e.ts
+@@ -124,18 +124,13 @@ test("Conversation owns the route, lists one card per message newest first, and
+       "aria-selected",
+       "true"
+     );
+-    await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveText([
+-      "Dashboard",
+-      "Spec",
+-      "Verification",
+-      "Plan",
+-      "Conversation",
+-      "Children",
+-      "Artifacts 1",
+-      "Activity",
+-      "Decisions",
+-      "Collaborators",
+-    ]);
++    const tabs = page.getByRole("tablist", { name: "Issue detail" });
++    await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
++    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
++    await tabs.getByRole("tab", { name: "Conversation" }).focus();
++    await page.keyboard.press("ArrowLeft");
++    await expect(tabs.getByRole("tab", { name: "Plan", selected: true })).toBeFocused();
++    await expect(page.getByRole("tabpanel", { name: "Plan" })).toBeVisible();
+ 
+     await page.goto(`/issues/${issue.key}/conversation`);
+     await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+diff --git a/packages/dispatch/e2e/doc.e2e.ts b/packages/dispatch/e2e/doc.e2e.ts
+index 127a021e397cef283c76d2440d36c61a2f3a0ec5..41b48018dbc4045ea631d3613dd4579e604b24e7 100644
+--- a/packages/dispatch/e2e/doc.e2e.ts
++++ b/packages/dispatch/e2e/doc.e2e.ts
+@@ -426,13 +426,20 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
+     const scrollPosition = await page.evaluate(() => window.scrollY);
+     expect(scrollPosition).toBeGreaterThan(0);
+ 
+-    for (const from of ["Conversation", "Plan", "Verification"]) {
+-      await page.getByRole("tab", { name: from }).press("ArrowLeft");
++    const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
++    const names = await tabs.allTextContents();
++    const path = names.slice(names.indexOf("Spec"), names.indexOf("Conversation") + 1);
++    expect(path).toContain("Plan");
++    expect(path).not.toContain("Steps");
++    for (const name of path.slice(0, -1).reverse()) {
++      await page.keyboard.press("ArrowLeft");
++      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
+     }
+     await expect(page.getByRole("tab", { name: "Spec" })).toBeFocused();
+     await expect(editor).toContainText("stay mounted");
+-    for (const from of ["Spec", "Verification", "Plan"]) {
+-      await page.getByRole("tab", { name: from }).press("ArrowRight");
++    for (const name of path.slice(1)) {
++      await page.keyboard.press("ArrowRight");
++      await expect(page.getByRole("tab", { name, selected: true })).toBeFocused();
+     }
+     await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
+     await expect(page.getByText("Existing message 29")).toBeVisible();
+diff --git a/packages/dispatch/e2e/issue-dashboard-today.e2e.ts b/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
+index 80397861089ad96a8ced0cfdd4f030018a3f6026..eb0de226a262f87460805230a0d5d43ffd1bf519 100644
+--- a/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
++++ b/packages/dispatch/e2e/issue-dashboard-today.e2e.ts
+@@ -80,18 +80,6 @@ import { verificationCard } from "./issue-page-v";
+ import { expect, type Locator, type Page, test } from "./test";
+ import { expectNothingLater, watchLoad } from "./traffic";
+ 
+-const TODAYS_TABS: readonly (string | RegExp)[] = [
+-  "Spec",
+-  "Verification",
+-  "Plan",
+-  "Conversation",
+-  "Children",
+-  /^Artifacts( \d+)?$/,
+-  "Activity",
+-  "Decisions",
+-  "Collaborators",
+-];
+-
+ const PHASE_LINES = [
+   "Waiting on a person",
+   "Waiting on children",
+@@ -130,7 +118,10 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
+ 
+   await page.goto(`/issues/${key}`);
+   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
+-  await expect(tabs).toHaveText(["Dashboard", ...TODAYS_TABS]);
++  await expect(tabs.first()).toHaveAccessibleName("Dashboard");
++  await expect(page.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
++  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
++  await expect(page.getByRole("tab", { name: /^Artifacts( \d+)?$/ })).toBeVisible();
+   await expectNothingLater(page, reads, () =>
+     expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveAttribute(
+       "aria-selected",
+diff --git a/packages/dispatch/e2e/issue-header-layout.stub.e2e.ts b/packages/dispatch/e2e/issue-header-layout.stub.e2e.ts
+index 2288b73bc882a93837c64a82713842ae16821b90..dc66604432370baf22ac5d8a7222affe5678f65f 100644
+--- a/packages/dispatch/e2e/issue-header-layout.stub.e2e.ts
++++ b/packages/dispatch/e2e/issue-header-layout.stub.e2e.ts
+@@ -26,9 +26,10 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
+   await expect(header.getByRole("heading", { level: 1 })).toBeVisible();
+   await expect(header.getByTestId("issue-claim")).toBeVisible();
+   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
+-  await expect(page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab")).toHaveCount(
+-    10
+-  );
++  const tabs = page.getByRole("tablist", { name: "Issue detail" });
++  await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 5" })).toBeVisible();
++  await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
++  await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+ }
+ 
+ // If this test fails because it is brittle, delete it.
+diff --git a/packages/dispatch/e2e/issue-page-k.e2e.ts b/packages/dispatch/e2e/issue-page-k.e2e.ts
+index 75c0e2d8b30015743d6ef9bb35374178d0bebd9e..643a27750b148981a3933d26ac2c16f7c51df73b 100644
+--- a/packages/dispatch/e2e/issue-page-k.e2e.ts
++++ b/packages/dispatch/e2e/issue-page-k.e2e.ts
+@@ -375,9 +375,11 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
+       `the row of ${T.third} is not named by its first line, then "${SIZED.words}"`
+     ).toHaveCount(1);
+ 
+-    expect(bar(step(T.first))?.needs, `${T.first} does not name the step it needs`).toEqual([
+-      step(T.second),
+-    ]);
++    const needsOf = async (task: string) =>
++      (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))?.needs;
++    await expect
++      .poll(() => needsOf(T.first), { message: `${T.first} does not name the step it needs` })
++      .toEqual([step(T.second)]);
+     const facts = (task: string) =>
+       nodeRow(page, step(task))
+         .first()
+@@ -390,8 +392,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
+       `· ${PLAN_WORDS.needs}`,
+       expect.stringMatching(new RegExp(`^Task ${T.second}\\b`)),
+     ]);
+-    expect(bar(step(T.third))?.needs, `${T.third} names a step it does not need`).toEqual([]);
+-    expect(bar(step(T.loose))?.needs, `${T.loose} names a step the plan does not hold`).toEqual([]);
++    expect(await needsOf(T.third), `${T.third} names a step it does not need`).toEqual([]);
++    expect(await needsOf(T.loose), `${T.loose} names a step the plan does not hold`).toEqual([]);
+     expect(await facts(T.loose), `${T.loose} names a task after "needs"`).toEqual([SIZED.words]);
+     const servesOf = async (task: string) =>
+       (await planChartRows(page)).find((row) => row.kind === "bar" && row.id === step(task))
+diff --git a/packages/dispatch/e2e/project.stub.e2e.ts b/packages/dispatch/e2e/project.stub.e2e.ts
+index 0a5e200d525f4154c86f1bd43272c8b41b4abc76..09e267d152097be6d8d66fe9856b1c1da1de98af 100644
+--- a/packages/dispatch/e2e/project.stub.e2e.ts
++++ b/packages/dispatch/e2e/project.stub.e2e.ts
+@@ -102,22 +102,12 @@ referencesTest(
+     await expect(references).toContainText("CORE · artifact · via artifact");
+     await expect(references).not.toContainText("depth");
+     await expect(page.getByText("more references beyond 8 hops")).toHaveCount(0);
+-    const tabs = page.getByRole("main").getByRole("tab");
+-    const tabNames = [
+-      "Dashboard",
+-      "Spec",
+-      "Verification",
+-      "Plan",
+-      "Conversation",
+-      "Children",
+-      "Artifacts 2",
+-      "Activity",
+-      "Decisions",
+-      "Collaborators",
+-    ];
+-    await expect(tabs).toHaveText(tabNames);
+-    for (const [index, name] of tabNames.entries()) {
+-      await expect(tabs.nth(index)).toHaveAccessibleName(name);
++    const tabs = page.getByRole("tablist", { name: "Issue detail" });
++    await expect(tabs.getByRole("tab", { name: "Artifacts 2", selected: true })).toBeVisible();
++    await expect(tabs.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
++    await expect(tabs.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
++    for (const tab of await tabs.getByRole("tab").all()) {
++      await expect(tab).toHaveAccessibleName(await tab.innerText());
+     }
+     await expect(page.getByRole("button", { name: /make primary/i })).toHaveCount(0);
+     await page.getByRole("link", { name: "Design notes" }).click();
+diff --git a/packages/dispatch/e2e/steps.e2e.ts b/packages/dispatch/e2e/steps.e2e.ts
+index ade922db1c52d4bd91a4a811f12e3900958ce384..e0fa4be489f706b1dd0f049ea74b0a2b5f85e386 100644
+--- a/packages/dispatch/e2e/steps.e2e.ts
++++ b/packages/dispatch/e2e/steps.e2e.ts
+@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
+ 
+ import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
+ import { putPlan } from "./issue-page-m";
+-import { expect, test } from "./test";
++import { navigateInApp } from "./sends";
++import { expect, type Page, test } from "./test";
+ 
+ const at = (time: string) => `2026-11-16T${time}:00Z`;
+ const planCorpus = readFileSync(
+@@ -107,6 +108,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
+ 
+   await page.goto(`/issues/${issue.key}/steps?task=t2`);
+   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
++  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
+   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
+   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+@@ -136,6 +138,242 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
+   await expect(failure).toHaveCount(0);
+   await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+ 
++  historyUnavailable = true;
++  await page.goto(`/issues/${issue.key}/steps`);
++  await expect(failure).toBeVisible();
++  historyUnavailable = false;
++  await failure.getByRole("button", { name: "Retry" }).click();
++  await expect(failure).toHaveCount(0);
++  await expect(table).toBeVisible();
++  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
++
+   await page.goto(`/issues/${never.key}/steps`);
+   await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+ });
++
++async function historicalTask(steps = ["reviewer"]) {
++  await createProject({ key: "HIST", name: "Historical runs" });
++  const issue = await createIssue({ project: "HIST", title: "A task left the current Plan" });
++  await createIssueArtifact(issue.key, {
++    name: "plan.md",
++    content: planCorpus.replaceAll("CORE-1", issue.key),
++  });
++  await putPlan(issue.key, [{ id: "old-task", needs: [], steps: ["implementer"] }]);
++  const run = {
++    agent: `legion-hist-${issue.key.toLowerCase()}-implementer`,
++    generation: 1,
++    kind: "step" as const,
++    result: "passed" as const,
++    role: "implementer",
++    step: 1,
++    type: "implementation",
++  };
++  await putStep(issue.key, crypto.randomUUID(), {
++    ...run,
++    ended_at: at("09:40"),
++    started_at: at("09:00"),
++    task: "old-task",
++  });
++  await putPlan(issue.key, [
++    { id: "t1", needs: [], steps: ["implementer"] },
++    { id: "t2", needs: ["t1"], steps },
++  ]);
++  return { issue, run };
++}
++
++async function holdPlanText(page: Page) {
++  const text = Promise.withResolvers<void>();
++  let reads = 0;
++  await page.route("**/api/v1/artifacts/*/text", async (route) => {
++    reads += 1;
++    await text.promise;
++    await route.continue();
++  });
++  return { reads: () => reads, release: text.resolve };
++}
++
++// SLOW(>=2s): Opens both generations of a Plan and waits for the historical document.
++test("a saved Steps link opens a historical task instead of the newest run @phone", async ({
++  page,
++}) => {
++  const { issue, run } = await historicalTask();
++  const plan = page.getByRole("tabpanel", { name: "Plan" });
++  const old = plan.getByRole("table", { name: "Steps of task old-task" });
++  const current = plan.getByRole("table", { name: "Steps of task t1" });
++  await page.goto(`/issues/${issue.key}/steps`);
++  await expect(old).toBeVisible();
++  await putStep(issue.key, crypto.randomUUID(), {
++    ...run,
++    ended_at: at("10:50"),
++    started_at: at("10:45"),
++    task: "t1",
++  });
++  await page.goto(`/issues/${issue.key}/steps`);
++  await expect(current).toBeVisible();
++  await expect(old).toBeHidden();
++
++  const text = await holdPlanText(page);
++  try {
++    await page.goto(`/issues/${issue.key}/steps?task=old-task`);
++    await expect(old).toBeVisible();
++    await expect.poll(text.reads).toBeGreaterThan(0);
++  } finally {
++    text.release();
++  }
++  await expect(page).toHaveURL(/\/plan\?task=old-task$/);
++  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
++  await expect(plan.locator('[data-plan-task="old-task"]')).toHaveCount(0);
++  await expect(plan.getByText("Other task runs", { exact: true })).toBeVisible();
++  await expect(old).toBeVisible();
++  await expect(old.locator("tbody tr")).toHaveCount(1);
++  await expect(old.locator("tbody tr")).toContainText("passed");
++  await expect(old.locator("time").first()).toHaveAttribute("datetime", at("09:00"));
++  const history = plan.locator("details[open]").filter({
++    has: page.locator("summary").filter({ hasText: /^Other task runs$/ }),
++  });
++  const saved = history.getByRole("table", { name: "Steps of task old-task" });
++  const editor = plan.getByRole("article", { name: "Document", exact: true });
++  await expect(editor).toContainText("No answered ask is drawn");
++  await expect(saved.locator("tbody tr").getByRole("cell").first()).toBeInViewport({ ratio: 1 });
++  await expect(current).toBeHidden();
++  await expect(plan.locator("[data-plan-task] details[open]")).toHaveCount(0);
++});
++
++for (const action of ["scrolls away", "goes Back to Plan"]) {
++  // SLOW(>=2s): Hold the document until the saved run opens and the reader leaves it.
++  test(`a late Plan document keeps the reader's place after the reader ${action} @phone`, async ({
++    page,
++  }) => {
++    const { issue } = await historicalTask();
++    const width = page.viewportSize()?.width ?? 1280;
++    await page.setViewportSize({ width, height: 480 });
++    const plan = page.getByRole("tabpanel", { name: "Plan" });
++    const title = page.getByRole("heading", { name: issue.title, exact: true });
++    const old = plan.getByRole("table", { name: "Steps of task old-task" });
++    const text = await holdPlanText(page);
++    try {
++      await page.goto(`/issues/${issue.key}/plan`);
++      await expect.poll(text.reads).toBeGreaterThan(0);
++      await expect(title).toBeInViewport();
++      if (action === "goes Back to Plan") {
++        // Browser restoration could put the title back after an unwanted scroll.
++        await page.evaluate(() => {
++          history.scrollRestoration = "manual";
++        });
++      }
++      await navigateInApp(page, `/issues/${issue.key}/plan?task=old-task`);
++      await expect(old).toBeInViewport();
++      await expect(title).not.toBeInViewport();
++      await page.mouse.move(width / 2, 300);
++      await page.mouse.wheel(0, -2000);
++      await expect(title).toBeInViewport();
++      if (action === "goes Back to Plan") {
++        await page.goBack();
++        await expect(page).toHaveURL(/\/plan$/);
++        await expect(old).toBeVisible();
++        await expect.soft(title, "Back scrolled to the unaddressed disclosure").toBeInViewport();
++      } else {
++        await expect(page).toHaveURL(/\/plan\?task=old-task$/);
++      }
++    } finally {
++      text.release();
++    }
++    const editor = plan.getByRole("article", { name: "Document", exact: true });
++    await expect(editor).toContainText("No answered ask is drawn");
++    await expect(old).toBeVisible();
++    await expect(title, "the late document scrolled away from the title").toBeInViewport();
++    await expect(old).not.toBeInViewport();
++  });
++}
++
++async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay") {
++  // Wrap the planned steps so the first row needs the final scroll even on a phone.
++  const { issue, run } = await historicalTask(
++    action === "stay" ? ["reviewer", "implementer", "tester", "reviewer", "merger"] : undefined
++  );
++  await putStep(issue.key, crypto.randomUUID(), {
++    ...run,
++    ended_at: at("10:50"),
++    role: "reviewer",
++    started_at: at("10:45"),
++    task: "t2",
++    type: "review",
++  });
++  const steps = Promise.withResolvers<void>();
++  let reads = 0;
++  await page.route(`**/api/v1/issues/${issue.key}/steps`, async (route) => {
++    reads += 1;
++    await steps.promise;
++    await route.continue();
++  });
++  const plan = page.getByRole("tabpanel", { name: "Plan" });
++  const task = plan.locator('[data-plan-task="t2"]');
++  const loading = task.getByText("Loading steps…", { exact: true });
++  const title = page.getByRole("heading", { name: issue.title, exact: true });
++  const edit = page.getByRole("button", { name: "Edit title", exact: true });
++  try {
++    await page.goto(`/issues/${issue.key}/plan`);
++    const editor = plan.getByRole("article", { name: "Document", exact: true });
++    await expect(editor).toContainText("No answered ask is drawn");
++    await expect(title).toBeInViewport({ ratio: 1 });
++    await page.evaluate(() => {
++      history.scrollRestoration = "manual";
++    });
++    await navigateInApp(page, `/issues/${issue.key}/plan?task=t2`);
++    await expect(page).toHaveURL(/\/plan\?task=t2$/);
++    await expect.poll(() => reads).toBeGreaterThan(0);
++    await expect(loading).toBeVisible();
++    await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
++    await expect(title).not.toBeInViewport();
++    if (action === "back") {
++      await page.goBack();
++      await expect(page).toHaveURL(/\/plan$/);
++      await expect(loading).toBeVisible();
++    }
++    if (action !== "stay") {
++      await page.mouse.move((page.viewportSize()?.width ?? 1280) / 2, 300);
++      await page.mouse.wheel(0, -5000);
++      await expect(title).toBeInViewport({ ratio: 1 });
++      await edit.focus();
++      await page.keyboard.press("Tab");
++      await expect(edit).not.toBeFocused();
++      await page.keyboard.press("Shift+Tab");
++      await expect(edit).toBeFocused();
++      await expect(loading).toBeVisible();
++    }
++  } finally {
++    steps.resolve();
++  }
++  const table = task.getByRole("table", { name: "Steps of task t2" });
++  await expect(table).toContainText("reviewer");
++  await expect(page).toHaveURL(action === "back" ? /\/plan$/ : /\/plan\?task=t2$/);
++  if (action === "stay") {
++    await expect(table.locator("tbody tr").getByRole("cell").first()).toBeInViewport({ ratio: 1 });
++    await expect(title).not.toBeInViewport();
++    return;
++  }
++  await expect(edit).toBeFocused();
++  await expect(title, "late Steps moved the reader away from the title").toBeInViewport({
++    ratio: 1,
++  });
++  await expect(table).not.toBeInViewport();
++}
++
++// SLOW(>=2s): Wait for the Plan document and hold the current task's Steps across browser Back.
++test("Back to Plan keeps the title in view when the current task's steps arrive @phone", async ({
++  page,
++}) => {
++  await delayedCurrentSteps(page, "back");
++});
++
++// SLOW(>=2s): Hold the current task's Steps while the reader scrolls back to the title.
++test("Late Steps keep the title in view when the reader scrolls away from t2 @phone", async ({
++  page,
++}) => {
++  await delayedCurrentSteps(page, "scroll");
++});
++
++// SLOW(>=2s): Load the whole document before revealing the current task's delayed run.
++test("Late Steps reveal the first cell when the reader stays on t2 @phone", async ({ page }) => {
++  await delayedCurrentSteps(page, "stay");
++});
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+index e7ca41f4c9508d744386281c29375dc14f332a8e..8edce8dc82e10336d8d90fdcd65be1a98b08e07c 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+@@ -53,7 +53,7 @@ import {
+ } from "../refs/page-routes";
+ import { usePageReadsPending } from "../refs/reference-reads-together";
+ import { buildReferencePath, documentRoute } from "../refs/routes";
+-import { useKeymap, useKeymapScope } from "../shell/keymap";
++import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
+ import { NotFoundPage } from "../shell/NotFoundPage";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
+ import { useSelectionBarKeys } from "../threads/quote-reply";
+@@ -161,10 +161,10 @@ function outsideInputsAndAskCards(): boolean {
+   return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+ }
+ 
+-const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
++const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [
+   { keys: "t s", label: "Spec tab", tab: "spec" },
+   { keys: "t k", label: "Verification tab", tab: "verification" },
+-  { keys: "t p", label: "Plan tab", tab: "plan" },
++  { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
+   { keys: "t c", label: "Conversation tab", tab: "conversation" },
+   { keys: "t t", label: "Threads tab", tab: "threads" },
+   { keys: "t h", label: "Children tab", tab: "children" },
+diff --git a/packages/dispatch/web/src/features/plan/PlanTab.tsx b/packages/dispatch/web/src/features/plan/PlanTab.tsx
+index 08b4a2581098fd30cd6843f240466fc65dc21905..1eedca958dde05c1c484f755b60da0cd6a737697 100644
+--- a/packages/dispatch/web/src/features/plan/PlanTab.tsx
++++ b/packages/dispatch/web/src/features/plan/PlanTab.tsx
+@@ -17,6 +17,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
+ import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+ import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
+ import { ApprovalChip } from "../doc/ApprovalChip";
++import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+ import { withBlock } from "../refs/block-reference";
+ import { postDeletion } from "../refs/post-marks";
+@@ -98,46 +99,71 @@ function RunDisclosure({
+   addressedTask,
+   children,
+   label,
+-  loading,
++  placement,
+   onOpen,
+ }: {
+   addressed: boolean;
+   addressedTask?: string | undefined;
+   children: ReactNode;
+   label: string;
+-  loading: boolean;
++  placement: "loading" | "before-text" | "ready";
+   onOpen: () => void;
+ }): ReactNode {
+   const disclosure = useRef<HTMLDetailsElement>(null);
+-  const [open, setOpen] = useState(false);
++  const placed = useRef<{ target: HTMLElement; readerMoved: boolean } | null>(null);
++  const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
+   useEffect(() => {
+     if (!addressed) return;
+-    setOpen(true);
++    setOpenedBy("address");
+     if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
+   }, [addressed, addressedTask]);
+   useLayoutEffect(() => {
++    const previous = placed.current;
++    placed.current = null;
+     const container = disclosure.current;
+-    if (!open || loading || container === null) return;
++    if (openedBy === null || container === null) return;
++    // Back can remove the task address before the first Steps response arrives.
++    if (openedBy === "address" && !addressed) return;
+     const landing =
+       addressedTask === undefined
+         ? container
+         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
+             (section) => section.dataset.stepTask === addressedTask
+           );
+-    landing?.scrollIntoView?.({ block: "start" });
+-  }, [addressedTask, loading, open]);
++    if (landing === undefined) return;
++    // The reader can leave while either Steps or the document above it is loading.
++    const position = {
++      target: landing,
++      readerMoved: previous?.target === landing && previous.readerMoved,
++    };
++    placed.current = position;
++    if (position.readerMoved) return;
++    if (placement !== "loading") landing.scrollIntoView?.({ block: "start" });
++    if (placement === "ready") return;
++    const stop = watchTheReadersScroll((scrolled) => {
++      position.readerMoved ||= scrolled;
++    });
++    return () => {
++      position.readerMoved ||= theReaderIsScrolling();
++      stop();
++    };
++  }, [addressed, addressedTask, openedBy, placement]);
+   return (
+     <details
+       className="min-w-0 scroll-mt-20 space-y-2"
+-      open={open}
++      open={openedBy !== null}
+       onToggle={({ currentTarget }) => {
+-        setOpen(currentTarget.open);
+-        if (currentTarget.open) onOpen();
++        if (currentTarget.open) {
++          setOpenedBy((source) => source ?? (addressed ? "address" : "reader"));
++          onOpen();
++        } else {
++          setOpenedBy(null);
++        }
+       }}
+       ref={disclosure}
+     >
+       <summary className="w-fit cursor-pointer text-sm font-medium">{label}</summary>
+-      {open ? children : null}
++      {openedBy !== null ? children : null}
+     </details>
+   );
+ }
+@@ -211,11 +237,13 @@ function Tasks({
+   active,
+   artifact,
+   issueKey,
++  documentPending = false,
+   markEmpty,
+ }: {
+   active: boolean;
+   artifact: Artifact | undefined;
+   issueKey: string;
++  documentPending?: boolean;
+   markEmpty: boolean;
+ }): ReactNode {
+   const { pathname } = usePageAddress();
+@@ -303,17 +331,23 @@ function Tasks({
+       (unmatchedTargetFailed ||
+         (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
+   const notice = <StepReadNotice issueKey={issueKey} query={query} />;
++  const awaitingTarget =
++    legacy && artifact !== undefined && target === undefined && query.data === undefined;
++  const disclosureNotice = awaitingTarget ? null : notice;
+   const loadingRuns = query.data === undefined && !query.isError;
++  // The editor above the cards can gain its height after the runs arrive.
++  const placement = (addressed: boolean) =>
++    loadingRuns ? "loading" : addressed && documentPending ? "before-text" : "ready";
+   const variant = query.data === undefined ? null : stepVariant(query.data);
+   const other = (
+     <RunDisclosure
+       addressed={otherAddressed}
+       addressedTask={otherTarget}
+       label="Other task runs"
+-      loading={loadingRuns}
+       onOpen={receiveRuns}
++      placement={placement(otherAddressed)}
+     >
+-      {notice}
++      {disclosureNotice}
+       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
+     </RunDisclosure>
+   );
+@@ -354,10 +388,10 @@ function Tasks({
+                 <RunDisclosure
+                   addressed={active && target === task.id}
+                   label="Steps and runs"
+-                  loading={loadingRuns}
+                   onOpen={receiveRuns}
++                  placement={placement(active && target === task.id)}
+                 >
+-                  {notice}
++                  {disclosureNotice}
+                   {query.data === undefined ? null : (
+                     <TaskSection
+                       task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
+@@ -377,6 +411,7 @@ function Tasks({
+   return (
+     <>
+       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
++      {awaitingTarget ? notice : null}
+       {cards}
+       {other}
+     </>
+@@ -418,6 +453,7 @@ export function PlanTab({
+       <Tasks
+         active={active}
+         artifact={artifact}
++        documentPending={documentHasWords === undefined}
+         issueKey={issueKey}
+         markEmpty={documentHasWords === false}
+       />

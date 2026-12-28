@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/conversation/draft-matrix.docked.test.tsx b/packages/dispatch/web/src/features/conversation/draft-matrix.docked.test.tsx
+index 6c668e0e2eabcccfb9edb5b25df7761aaa2bd8fe..4b45d3bd2323ca48df3985a44b448a1bda1cba85 100644
+--- a/packages/dispatch/web/src/features/conversation/draft-matrix.docked.test.tsx
++++ b/packages/dispatch/web/src/features/conversation/draft-matrix.docked.test.tsx
+@@ -444,7 +444,9 @@ test(`${HOST} · reloading a reply to a comment on page two keeps it with that c
+     endAsAReload(view.unmount);
+     view = open();
+     await screen.findByRole("button", { name: "Load older conversations" });
+-    expect(document.querySelectorAll('[data-turn^="comment:"]')).toHaveLength(25);
++    await waitFor(() =>
++      expect(document.querySelectorAll('[data-turn^="comment:"]')).toHaveLength(25)
++    );
+     expect(document.querySelector(`[data-turn="comment:${commentA.id}"]`)).toBeNull();
+     await waitFor(() => expect(keptLineNaming("alice")).toBe(true));
+     expect(goneIn(composer())).toEqual({
