@@ -4,8 +4,8 @@ import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
 import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
-import { lazySchema } from "./lazy-schema";
 import { IssueClosedDispositionSchema } from "./dispatch-verified-close";
+import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
 
 export const IssuePrioritySchema = /* @__PURE__ */ lazySchema("IssuePrioritySchema", () =>
@@ -130,7 +130,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .strictObject({ kind: z.literal("rank"), issue: z.string() })
       .readonly()
       .optional(),
-    close: IssueClosedDispositionSchema.optional(),
+    close: z.optional(IssueClosedDispositionSchema),
   })
 );
 

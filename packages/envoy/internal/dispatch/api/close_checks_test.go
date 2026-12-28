@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1062,4 +1063,27 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	closeCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	requireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+// copylockorder.OwnTransactionFunctions lists readVerifiedCloseChecks, so the rule does not count
+// the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
+// held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
+// nothing of its caller's transaction reaches it: its writes go through the pool, each in a
+// transaction it commits before it returns. A parameter that can carry a transaction would let a
+// caller hand one in, and the listing would hide the deadlock the rule is for.
+func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
+	t.Parallel()
+	read := reflect.TypeOf((*server).readVerifiedCloseChecks)
+	for index := 1; index < read.NumIn(); index++ {
+		param := read.In(index)
+		for _, name := range []string{"Begin", "BeginTx", "Commit", "Exec", "Query", "QueryRow", "SendBatch"} {
+			_, held := param.MethodByName(name)
+			if !held && param.Kind() != reflect.Interface {
+				_, held = reflect.PointerTo(param).MethodByName(name)
+			}
+			if held {
+				t.Errorf("readVerifiedCloseChecks takes a %s, which has %s, so a caller can hand it a transaction: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own; take it off that list, or read through the pool alone", param, name)
+			}
+		}
+	}
 }

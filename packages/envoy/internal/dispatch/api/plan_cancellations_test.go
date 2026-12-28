@@ -29,7 +29,23 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
 			}
 			first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
-			before := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType)
+			// A plan event is a row no issue owns (plan_recorded_test.go), so it is found by the
+			// issue its payload names.
+			planEvents := func() []recordedEvent[model.PlanRecordedEventPayload] {
+				t.Helper()
+				awaitBackgroundWrites(t, rig.served)
+				return planEventsOf(t, rig.database, rig.issue.Key)
+			}
+			before := planEvents()
+			if len(before) == 0 {
+				t.Fatal("the plan writes appended no plan.recorded about the issue")
+			}
+			for _, event := range before {
+				if event.IssueKey != nil || event.Seq != 0 || event.Notify {
+					t.Errorf("plan event %d has issue_key %v, seq %d and notify %t, want a row no issue owns, seq 0, waking nobody",
+						event.ID, event.IssueKey, event.Seq, event.Notify)
+				}
+			}
 			assertReplay := func() {
 				t.Helper()
 				again := put(removal)
@@ -53,8 +69,8 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				where issue_key = $1 and task_id = 'drop' and cancelled`, rig.issue.Key).Scan(&stored); err != nil || stored != reason {
 				t.Fatalf("the removed slot holds reason %q (%v), want %q", stored, err, reason)
 			}
-			if after := rig.eventCount(t, rig.issue.Key, model.PlanRecordedEventType); after != before {
-				t.Errorf("replays left %d plan events, want the original %d", after, before)
+			if after := planEvents(); len(after) != len(before) {
+				t.Errorf("replays left %d plan events, want the original %d", len(after), len(before))
 			}
 			document := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", ":::plan_task{#keep}\nKeep the work.\n:::\n")
 			wantStatus(t, "select a new document version under the same plan id", put(map[string]any{

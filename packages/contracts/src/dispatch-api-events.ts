@@ -71,8 +71,8 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
-import { lazySchema } from "./lazy-schema";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
+import { lazySchema } from "./lazy-schema";
 
 export const HandoffRecordedPayloadSchema = /* @__PURE__ */ lazySchema(
   "HandoffRecordedPayloadSchema",
