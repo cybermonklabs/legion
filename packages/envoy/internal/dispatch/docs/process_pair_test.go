@@ -91,7 +91,7 @@ func (pair processPair) runRoomSync(t *testing.T) {
 func (pair processPair) openReader(t *testing.T, server *httptest.Server, login string) *docstest.Peer {
 	t.Helper()
 	reader := connectWriter(t, server.URL, pair.artifactID, login)
-	if err := reader.WaitForText(peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID), roomWait(t)); err != nil {
+	if err := reader.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
 		t.Fatalf("%s's reader never received the document: %v", login, err)
 	}
 	return reader
