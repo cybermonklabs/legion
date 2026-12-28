@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) {
@@ -139,6 +141,22 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 
 	t.Run("a report that has ended holds nothing", func(t *testing.T) {
 		release := finish(t)
+		completion := strings.ToUpper(rig.project)
+		var standing string
+		idleRigEventually(t, "the release's completion held by the rig, or a released pod's Sandbox standing again", func() bool {
+			for _, issue := range []idleRigIssue{background, ended} {
+				if rig.kube.sandbox(issue.pod) != nil {
+					standing = issue.pod
+					return true
+				}
+			}
+			rows := rig.outboxRowsOf(completion, record.OutboxKindReleaseCompleted)
+			return len(rows) == 1 && rows[0].attempts > 0 && strings.Contains(rows[0].lastError, errOutboxRowHeld.Error())
+		})
+		if standing != "" {
+			t.Fatalf("%s's Sandbox stands again after the release finished: the release's end started the pod's claim again, so a Sandbox's absence is no read of the release's delete",
+				standing)
+		}
 		if line := releaseLine(t, release, ended.pod); line.Outcome != api.ReleaseDeleted {
 			t.Errorf("%s's line is %s, want deleted", ended.pod, lineJSON(line))
 		}
