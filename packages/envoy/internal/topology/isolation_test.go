@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -68,11 +67,7 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	for _, identity := range static {
 		users = append(users, identity.user)
 	}
-	start := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		start = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := start(t, 3, keys, users...)
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, users...)
 	var entries []string
 	for _, service := range services {
 		entries = append(entries, service.entry.Text)

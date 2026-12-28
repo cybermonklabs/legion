@@ -762,10 +762,6 @@
                             "value": "0.0.0.0"
                           },
                           {
-                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
-                            "value": "off"
-                          },
-                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -1229,6 +1225,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -4365,10 +4365,6 @@
                             "value": "0.0.0.0"
                           },
                           {
-                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
-                            "value": "off"
-                          },
-                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -4841,6 +4837,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -12559,10 +12559,6 @@
                             "value": "0.0.0.0"
                           },
                           {
-                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
-                            "value": "off"
-                          },
-                          {
                             "name": "NATS_URLS",
                             "value": "nats://example-hub.envoy.svc.cluster.local:4222"
                           },
@@ -13026,6 +13022,10 @@
                                 "name": "example-dispatch-listener"
                               }
                             }
+                          },
+                          {
+                            "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
+                            "value": "true"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",

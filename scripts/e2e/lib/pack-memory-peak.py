@@ -185,7 +185,7 @@ def parse(argv):
 def children():
     """Each process's children, read from each process's parent in /proc/<pid>/stat."""
     found = {}
-    for entry in os.listdir("/proc"):
+    for entry in dict.fromkeys(os.listdir("/proc")):
         if not entry.isdigit():
             continue
         try:

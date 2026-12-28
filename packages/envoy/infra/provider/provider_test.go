@@ -105,7 +105,7 @@ func TestSchemaTypes(t *testing.T) {
 	}
 }
 
-func TestSchemaStillServesEveryNameAReleaseServed(t *testing.T) {
+func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	s := servedSchema(t)
 	require.Subset(t, slices.Collect(maps.Keys(s.Functions)), []string{"envoy-infra:index:declaredGraphDigest"})
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
@@ -449,10 +449,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
-	require.Equal(t, "boolean", dispatch.InputProperties["nativeRemovalStep"].Type)
-	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
-	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)
-	require.NotContains(t, dispatch.RequiredInputs, "nativeRemovalStep")
+	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
 	require.False(t, existingCluster.Secret)

@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,11 +52,7 @@ type hub struct {
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	start := testnats.LargeFileStoreLimit.StartCluster
-	if runtime.GOOS == "linux" {
-		start = testnats.LargeFileStoreLimit.StartClusterOnMemoryFilesystem
-	}
-	return hubOn(t, start(t, 3))
+	return hubOn(t, testnats.LargeFileStoreLimit.StartCluster(t, 3))
 }
 
 func hubOn(t *testing.T, cluster *testnats.Cluster) *hub {

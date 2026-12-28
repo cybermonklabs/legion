@@ -1149,9 +1149,25 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
 
 def alternatives(pattern: str) -> list:
-    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
-    whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
-    return whole.group(1).split("|") if whole and "(" not in whole.group(1) else [pattern]
+    """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored) or `^(?:A|B)$`, else the
+    pattern."""
+    whole = re.fullmatch(r"\^\((?:\?:)?(?!\?)([^(]*)\)\$", pattern)
+    return whole.group(1).split("|") if whole else [pattern]
+
+
+def unread_filter(pattern: str) -> str | None:
+    """Why this check cannot read a Go testing selector, or None where it can. Go takes a list whose group
+    has a flag or a name (`^(?i:A|B)$`), which alternatives does not split, so a name of it that no test
+    has would pass; and forms that Python's re does not compile."""
+    for top in top_levels(pattern):
+        if re.fullmatch(r"\^\(\?(?!:)[^(]*\)\$", top):
+            return "a group with a flag or a name, whose names it does not look up one by one"
+        for alternative in alternatives(top):
+            try:
+                re.compile(alternative)
+            except re.error as error:
+                return str(error) if alternative == pattern else f"{error} of {alternative!r}"
+    return None
 
 
 def matched(pattern: str, names: set) -> set:
@@ -1232,7 +1248,7 @@ def literal_pattern(pattern: str) -> str | None:
 
 
 def exact_names(level: str) -> list:
-    """`^one$` and `^two$` for `^(one|two)$`, else the level as it is written."""
+    """`^one$` and `^two$` for `^(one|two)$` or `^(?:one|two)$`, else the level as it is written."""
     listed = alternatives(level)
     if listed == [level]:
         return [level]
@@ -1465,6 +1481,24 @@ def main() -> str | None:
              for label, test in go_tests(given.get("--rules")).items()}
     group_files = sorted(Path("packages").glob(TEST_GROUPS))
     model_tests = model_go_tests()
+    # The targets of a package are held against one another, so without one of them the rules below would
+    # find faults in the others that are none.
+    refused = set()
+    for label, test in sorted(rules.items()):
+        for flag in ("-test.run", "-test.skip", "-test.bench"):
+            if (pattern := flag_value(test.args, flag)) and (reason := unread_filter(pattern)):
+                problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
+                                f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
+                refused.add(test.package)
+    for model, name, package, pattern, _ in model_tests:
+        if reason := unread_filter(pattern):
+            problems.append(f"tests/models/manifest.json: this check cannot read the run {pattern!r} of {model} "
+                            f"go_tests {name} ({reason}), so it checks no target of {package}: write the names as "
+                            "^(TestA|TestB)$")
+            refused.add(package)
+    any_race = any(test.race for test in rules.values())
+    rules = {label: test for label, test in rules.items() if test.package not in refused}
+    model_tests = [test for test in model_tests if test[2] not in refused]
     needed = {test[2] for test in model_tests}
     needed |= {
         test.package
@@ -1512,13 +1546,13 @@ def main() -> str | None:
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the group")
 
-    if PLUGIN_PACK_FILE.is_file():
+    if not PLUGIN_PACK_FILE.is_file():
+        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
+    elif PLUGIN_PACK_FILE.parent.as_posix() not in refused:
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}
         for name in sorted(whole - whole_of.get(PLUGIN_PACK_TARGET, set())):
             problems.append(f"{PLUGIN_PACK_FILE} declares {name}, which {PLUGIN_PACK_TARGET} does not name: the "
                             "whole file is the plugin-pack part's, so its list names every test of it")
-    else:
-        problems.append(f"{PLUGIN_PACK_FILE} is gone: follow the plugin-pack tests in this check")
     model_selections: dict = {}
     for model, name, package, pattern, in_ci in model_tests:
         for alternative in undeclared(pattern, declared[package]):
@@ -1529,7 +1563,7 @@ def main() -> str | None:
                 model_selections.setdefault((package, test), []).extend(found)
 
     race = {label for label, test in rules.items() if test.race}
-    if not race:
+    if not any_race:
         problems.append('no go_test of //packages/... or //tools/... sets race = "on", so the rule of the tests '
                         "only a plain run covers reads no race target")
     plain_only: dict = {}
@@ -1595,14 +1629,14 @@ def main() -> str | None:
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
 
-    runs = {label: selections_of[label].keys() & build_tests[build_key(rules[label])]
+    runs = {label: selections_of[label].keys() & build_tests[(rules[label].package, rules[label].build[0], rules[label].race)]
             for parts in parts_of.values() for label in parts}
     for package, parts in sorted(parts_of.items()):
         for label, test in sorted(rules.items()):
             skip = flag_value(test.args, "-test.skip")
             if test.package != package or test.tag is not None or label in selections_of or skip is None:
                 continue
-            compiled_here = build_tests[build_key(test)]
+            compiled_here = build_tests[(package, test.build[0], test.race)]
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue

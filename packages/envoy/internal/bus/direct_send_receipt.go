@@ -163,7 +163,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 		return err
 	}
 	ack, err := CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, directSendReceiptWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
-		writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+		writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 		defer cancel()
 		header := expectLastSubjectSequence(expected)
 		header.Set(nats.MsgIdHdr, subject)
