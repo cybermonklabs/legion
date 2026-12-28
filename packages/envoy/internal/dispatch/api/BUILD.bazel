@@ -196,10 +196,7 @@ _TEST_MEMBERSHIP = {
         "norace_counted",
         "pg_stat",
         "round_trips",
-        "round_trips_asks_at_a_cut",
-        "round_trips_corpus_at_a_cut",
-        "round_trips_inbox_at_a_cut",
-        "round_trips_routes_at_a_cut",
+        "round_trips_at_a_cut",
         "snapshot_grants",
         "source_guards",
     ]
@@ -231,10 +228,7 @@ go_test(
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
             _TEST_MEMBERSHIP["round_trips"] +
-            _TEST_MEMBERSHIP["round_trips_asks_at_a_cut"] +
-            _TEST_MEMBERSHIP["round_trips_corpus_at_a_cut"] +
-            _TEST_MEMBERSHIP["round_trips_inbox_at_a_cut"] +
-            _TEST_MEMBERSHIP["round_trips_routes_at_a_cut"] +
+            _TEST_MEMBERSHIP["round_trips_at_a_cut"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
@@ -313,7 +307,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 43,  # keep
+    shards = 45,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -597,31 +591,21 @@ go_test_part(
 )
 
 # keep
-[
-    go_test_part(
-        name = "api_round_trips_%s_at_a_cut_test" % reads,
-        size = "medium",
-        timeout = "moderate",
-        of = "api_test",
-        args = [
-            "-test.run",
-            anchored(
-                _TEST_MEMBERSHIP["round_trips_corpus_at_a_cut"] +
-                _TEST_MEMBERSHIP["round_trips_%s_at_a_cut" % reads],
-            ),
-        ],
-        check = "//packages/envoy/scripts:database_skips_check",  # keep
-        deadline = 300,
-        services = ["postgres"],
-        shared = True,
-        tags = _API_PART_TAGS,
-    )
-    for reads in [
-        "asks",
-        "inbox",
-        "routes",
-    ]
-]
+go_test_part(
+    name = "api_round_trips_at_a_cut_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["round_trips_at_a_cut"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
 
 # keep
 go_test_part(

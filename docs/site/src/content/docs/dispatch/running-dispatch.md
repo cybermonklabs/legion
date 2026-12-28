@@ -518,7 +518,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill`,
+  `pass issue-last-event-fill`, `pass version-counts-fill`,
   `pass agent-projection-fill`, `pass user-agent-unread-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
@@ -1464,7 +1464,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the agents projection fill (`agent_activity` and
+   the agents projection fill (`agent_activity` and
    `agent_roster`), the `user_agent_unread` fill, the decisions step's first phase, the parent
    status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
@@ -1545,10 +1545,6 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The readable task-run starts fill records, for each plan task in a stored document version,
-  the first version of its current run in `artifact_version_forms.task_run_starts`.
-  It defers unreadable versions and records a `task-run-starts-fill` receipt in
-  `release_pass_receipts` for this build, including when nothing was owed.
 - The agents projection and `user_agent_unread` fills fill the kept values the agent and mark lists
   read, in committed batches, for what was stored before their triggers. Running one again writes nothing new. Each records a receipt in
   `release_pass_receipts` for this build, which readiness reads.
@@ -1663,6 +1659,9 @@ server that takes over after another dies starts from what is left.
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start of a server whose roles include `worker` or the
   next `migrate` run.
+
+An upgrade can remove or rename a table or column.
+Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
