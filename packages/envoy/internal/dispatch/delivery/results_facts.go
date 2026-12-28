@@ -280,7 +280,7 @@ func RecordCommitOnBranch(ctx context.Context, db refs.Execer, repo, branch, sha
 		insert into branch_commit_reads (repo, branch, sha, on_branch, compared_tip, read_at)
 		values (lower($1), $2, $3, $4, nullif($5, ''), $6)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, compared_tip = excluded.compared_tip,
-			unread_reason = null, failure = null, failed_by = null, read_at = excluded.read_at, refusal = null
+			unread_reason = null, failure = null, failed_by = null, read_at = excluded.read_at
 		where branch_commit_reads.on_branch is distinct from true
 			and (excluded.on_branch or branch_commit_reads.on_branch is null or branch_commit_reads.read_at <= excluded.read_at)
 	`, repo, branch, sha, onBranch, tip, at); err != nil {
