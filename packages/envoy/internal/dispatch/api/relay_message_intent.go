@@ -206,7 +206,7 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 		  and d.message_id = $1 and d.attempt = $2
 		  and d.state = 'pending'
 		  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
-		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
+		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at, d.write_receipt, d.write_receipt_at`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
 		answered, sessionID,
