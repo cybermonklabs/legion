@@ -238,7 +238,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}, s.record, s.sender, &s.item)
 	switch {
 	case err != nil:
-		s.refused(err)
+		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
 		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
@@ -262,7 +262,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		refuse = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention)
+		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention))
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			s.kept(result, kept)
@@ -301,6 +301,15 @@ func (s *roleSend) shownRecipient(id string) string {
 		return ""
 	}
 	return id
+}
+
+func (s *roleSend) shownHandoffError(err error) error {
+	var failed *handoffFailed
+	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+		return err
+	}
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
+		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
 }
 
 func (s *roleSend) keepNotSent(err error) {
@@ -489,7 +498,8 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	forwarded := send.forwarded()
 	resolved := first
 	var inProcess error
-	past := pastWithdrawn{keep: retention}
+	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
+	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic)
 	pastLate := false
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
@@ -523,6 +533,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			keep := past.keep
+			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
 			}
@@ -566,7 +577,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(item.Topic, stored.Keep)}
 						continue
 					}
 				}

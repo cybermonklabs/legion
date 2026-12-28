@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"cmp"
 	"net"
 	"os"
 	"strings"
@@ -45,10 +46,7 @@ func startHubImage(t *testing.T, config string) string {
 	const configPath = "/etc/nats/nats-server.conf"
 	ctx := testwait.Context(t)
 	ready := testwait.Remaining(t, testwait.Margin())
-	image := testnats.HubImage
-	if given := os.Getenv("LEGION_TEST_NATS_IMAGE_2_15_4"); given != "" {
-		image = given
-	}
+	image := cmp.Or(os.Getenv("LEGION_TEST_NATS_IMAGE_2_15_4"), testnats.HubImage)
 	hub, err := tcnats.Run(ctx, image,
 		testcontainers.WithCmd("-c", configPath, "-js"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(config), ContainerFilePath: configPath, FileMode: 0o644}),

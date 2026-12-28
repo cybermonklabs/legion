@@ -29,6 +29,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  perSessionForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -915,11 +916,19 @@ function dispatchReplyRef(
   return dispatchChildRef(dispatchDocumentRef(document.project, document.slug), kind, inReplyTo);
 }
 
+function followedThreadReason(payload: unknown): string | undefined {
+  if (!isObject(payload)) return undefined;
+  const { reply_to: thread } = payload;
+  if (typeof thread !== "string") return undefined;
+  return `you follow this thread; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it`;
+}
+
 type DispatchFrame =
   | {
       readonly event: DispatchEvent;
       readonly notify: unknown;
       readonly quiet: unknown;
+      readonly followsThread: unknown;
       readonly delivery: Extract<DispatchPayloadReading, { readonly kind: "event" }>["delivery"];
     }
   | {
@@ -953,11 +962,12 @@ function parseDispatchFrame(rawPayload: string, wholeBody?: WholeBody): Dispatch
   const reading = readDispatchPayload(value);
   switch (reading.kind) {
     case "event": {
-      const { notify, quiet } = reading.wireEvent;
+      const { notify, quiet, follows_thread: followsThread } = reading.wireEvent;
       return {
         event: withWholeBody(reading.event, wholeBody?.body),
         notify,
         quiet,
+        followsThread,
         delivery: reading.delivery,
       };
     }
@@ -1127,7 +1137,12 @@ export function renderInbound(
       const frame = parseDispatchFrame(envelope.payload, wholeBody);
       if ("event" in frame) {
         const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-        if (!skipNothing && quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) {
+        if (
+          !skipNothing &&
+          quiet &&
+          topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+          perSessionForm(topic)?.session !== sessionID
+        ) {
           return { skip: true, content: "", envelope };
         }
         if (
@@ -1284,10 +1299,13 @@ export function renderInbound(
               : rest;
         }
         const owner = dispatchOwner(frame.event, topic);
+        const why =
+          frame.followsThread === true ? followedThreadReason(frame.event.payload) : undefined;
         dispatchEvent = {
           ...(owner === "unknown" ? {} : { owner }),
           type: frame.event.type,
           actor,
+          ...(why === undefined ? {} : { why }),
           ...(relation === undefined ? {} : { relation }),
           ...(naming === undefined ? {} : { named: `the answer names you (${naming.party})` }),
           ...(compactRecord ??

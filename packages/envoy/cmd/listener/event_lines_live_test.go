@@ -321,9 +321,10 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		// A line's answer is audited before the line, or at most apiAuditAfterLine after it when the
 		// server's goroutine stalls between sending the answer and stamping its audit; the window and
 		// the server order it rests on are those of apiAnswerWindow and apiAuditAfterLine.
-		left, lag := r.apiErrors.unanswered(t, errorsGot)
-		t.Logf("the largest lag from an error answer's audit to its line: %s", lag)
-		for _, missing := range left {
+		match := r.apiErrors.match(t, errorsGot)
+		t.Logf("the largest lag from an error answer's audit to its line: %s; the largest lead of a line over its answer's audit: %s; answers no line claimed, by family and code: %v",
+			match.lag, match.lead, match.unclaimed)
+		for _, missing := range match.left {
 			if missing.line["family"] == "DIRECT.GET" {
 				continue
 			}

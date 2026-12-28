@@ -48,7 +48,7 @@ The event Log keeps its normal handler and pipe-write path; only these builds se
 The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its unchanged grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
-Under Bazel, `dispatch_checkout_builds_test` gives it the overlaid binary one cached action built (`packages/envoy/cmd/dispatch/checkout_builds.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` the binary that action stamped and the commit it stamped it with, so neither test runs a go command there.
+Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.
 `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` and `TestNativeReceiptServerEmissionAndReaderSmoke` share a linker-stamped Dispatch binary; the receipt smoke also builds the real `github-native-cost` reader.
 `TestMergeGroupCancelInTwoDispatchProcesses` builds a linker-stamped Dispatch binary of its own.
 `TestMain` decides which builds and fixtures to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
@@ -62,7 +62,6 @@ Each test takes its binary from `cmdtest`'s memo, waits there for a build still 
 
 `TestMain` also starts cached generation of the two GitHub Apps' signing keys (`groupCancelKeyPair`) when `TestMergeGroupCancelInTwoDispatchProcesses`, `TestMergeGroupCancelDisabledMakesNoCalls` or `TestMergeGroupCancelOffWithoutThePrimaryAppKey` is selected.
 Each test reads the same memo's keys and generation error, but keeps its own GitHub stand-in, clients and mutable state.
-`storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
 the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
