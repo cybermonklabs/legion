@@ -161,8 +161,7 @@ func (m *CommitHoldMisses) read(ctx context.Context, hold *duty.Hold, attempt uu
 		kind := attemptKind(err)
 		if _, refused := RefusalOf(err); refused {
 			refused := WithReadID(ctx, cmp.Or(ReadIDOf(ctx), accesslog.LogID(ctx)))
-			fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
-			m.ended(ctx, attempt, repo, commit, merge, errors.Join(storeRefusedFact(refused, m.Pool, fact, err), recordRepositoryRefusal(refused, m.Pool, repo, err)))
+			m.ended(ctx, attempt, repo, commit, merge, recordRepositoryRefusal(refused, m.Pool, repo, err))
 		}
 		_, recorded := m.Pool.Exec(ctx, recordAttemptFailure, attempt, repo, commit, merge, kind, err.Error(), commitHoldAttemptKeep.Seconds())
 		m.ended(ctx, attempt, repo, commit, merge, recorded)
