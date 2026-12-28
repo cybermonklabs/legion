@@ -10,7 +10,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import type { Handoff, HandoffSummary } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { ANSWER_LINES, DASHBOARD_WORDS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
@@ -367,6 +367,8 @@ describe("handoffs on the issue tab", () => {
       ).toBeTruthy();
       expect(first).toHaveAttribute("href", `${threadsAt()}?handoff=${NOBODY}`);
       expect(spies[0]).toHaveBeenCalledTimes(1);
+      const beforeOpen = main()?.textContent ?? "";
+      expect(beforeOpen).toMatch(/\S/);
       await user.click(first);
       await waitFor(() =>
         expect(
@@ -390,7 +392,8 @@ describe("handoffs on the issue tab", () => {
           null
         )
       );
-      expect(main()).toHaveTextContent(EMPTY_STATE_LINES.threads_none_open);
+      expect(main()?.textContent).toBe(beforeOpen);
+      expect(first).toHaveFocus();
       expect(drawn.search(), "Escape left the handoff's address").toBe("");
     } finally {
       drawn.done();
