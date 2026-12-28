@@ -1,4 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+POOL_WSS_TESTS = [
+    "TestPoolLauncherServesRolesAfterAdoption",
+    "TestPoolLauncherServesRolesAfterAdoptionOverTLS",
+]
 
 go_library(
     name = "launcher",
@@ -157,6 +163,10 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(POOL_WSS_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
@@ -226,4 +236,22 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
+# launcher_test, whose requires-userns runs on no CI runner.
+go_test_part(
+    name = "launcher_pool_wss_test",
+    size = "small",
+    timeout = "short",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(POOL_WSS_TESTS),
+    ],
+    deadline = 60,
+    env = {},
+    race = "on",
+    services = [],
+    tags = ["x86_64"],
 )
