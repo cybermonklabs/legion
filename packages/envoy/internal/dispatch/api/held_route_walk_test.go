@@ -51,13 +51,13 @@ var heldWalkPresented = []heldWalkCredential{heldWalkCookie, heldWalkPersonal, h
 // public row that names scopes or authorities (gated) admits all three. The deployment's shared
 // agent token (Deps.AgentTokens, "agent-token" here) names no person, so no hold of a person can
 // apply to it, and the walk does not present it. known is false for an auth cell it does not name.
-func heldWalkCredentials(cell routeAuth) (credentials []heldWalkCredential, known bool) {
+func heldWalkCredentials(cell string) (credentials []heldWalkCredential, known bool) {
 	switch cell {
-	case authAny, authPublic:
+	case "any", "public":
 		return []heldWalkCredential{heldWalkCookie, heldWalkPersonal, heldWalkBroker}, true
-	case authBearer:
+	case "bearer":
 		return []heldWalkCredential{heldWalkPersonal, heldWalkBroker}, true
-	case authBrowser, authSignIn:
+	case "browser", "sign-in":
 		return []heldWalkCredential{heldWalkCookie}, true
 	}
 	return nil, false
@@ -67,10 +67,10 @@ func heldWalkCredentials(cell routeAuth) (credentials []heldWalkCredential, know
 // names for the cell, on a route that resolves its caller. A public row that names no scopes and no
 // authorities resolves none, so it accepts none. known is false for an auth cell
 // heldWalkCredentials does not name.
-func heldWalkAccepted(cell routeAuth, gated bool) (accepted map[heldWalkCredential]bool, known bool) {
+func heldWalkAccepted(cell string, gated bool) (accepted map[heldWalkCredential]bool, known bool) {
 	credentials, known := heldWalkCredentials(cell)
 	accepted = map[heldWalkCredential]bool{}
-	if cell == authPublic && !gated {
+	if cell == "public" && !gated {
 		return accepted, known
 	}
 	for _, credential := range credentials {
@@ -94,9 +94,10 @@ func heldWalkPairsOfTheRows(t *testing.T) (pairs, tokenPairs, routes int) {
 		if row.OfINFRA979 {
 			continue
 		}
-		accepted, known := heldWalkAccepted(row.Auth, len(row.OAuthScopes) > 0 || len(row.Authorities) > 0)
+		cell := row.Caller.auth()
+		accepted, known := heldWalkAccepted(cell, len(row.Caller.scopes()) > 0 || len(row.Authorities) > 0)
 		if !known {
-			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, row.Auth)
+			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, cell)
 		}
 		routes++
 		pairs += heldWalkCallers * len(heldWalkPresented)
@@ -376,15 +377,15 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0
-			accepted, known := heldWalkAccepted(route.Auth, gated)
+			cell := route.Caller.auth()
+			gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+			accepted, known := heldWalkAccepted(cell, gated)
 			if !known {
-				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, route.Auth)
+				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
 				continue
 			}
 			listed := openAPIOperationCodes(route)
 			walkedRoutes++
-			cell := string(route.Auth)
 			if gated {
 				cell += " (gated)"
 			}
@@ -396,7 +397,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			switch {
 			case guarded:
 				logged[name] = "behind the credential-write guard, " + cell
-			case route.Auth == authBrowser || route.Auth == authSignIn || route.Auth == authPublic || name == "GET /api/v2/me":
+			case route.Caller.auth() == "browser" || route.Caller.auth() == "sign-in" || route.Caller.auth() == "public" || name == "GET /api/v2/me":
 				logged[name] = cell
 			}
 			t.Run(name, func(t *testing.T) {

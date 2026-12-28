@@ -197,7 +197,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 	if !mounted {
 		return errors.New("no mounted route for the personal token's credential write")
 	}
-	for _, scope := range route.OAuthScopes {
+	for _, scope := range route.Caller.scopes() {
 		if !slices.Contains(current, scope) {
 			return missingCredentialWriteScope(scope)
 		}

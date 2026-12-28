@@ -23,28 +23,7 @@ var accessAnswerRoutes = []string{
 	http.MethodGet + " /api/v2/access/person",
 }
 
-func (s *server) isAccessAccount(r *http.Request) bool {
-	caller, _, err := s.optionalActor(r)
-	return err == nil && listsServiceAccount(caller, s.deps.AccessAccounts)
-}
-
-func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {
-	if _, _, err := s.optionalActor(r); err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return false
-	}
-	if !s.isAccessAccount(r) {
-		writeError(w, r, apicode.AccessAccountRequired,
-			"only a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names reads the access answers")
-		return false
-	}
-	return true
-}
-
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	if !s.accessAccount(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -60,9 +39,6 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) getPersonAccessAnswer(w http.ResponseWriter, r *http.Request) {
-	if !s.accessAccount(w, r) {
-		return
-	}
 	person := strings.TrimSpace(v2Query[personAccessAnswerQuery](r).Person)
 	if person == "" {
 		writeError(w, r, apicode.InvalidQuery, "person is required: the email of the person whose member kind is asked")

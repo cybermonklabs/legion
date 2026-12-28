@@ -173,6 +173,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("cutover hold directory = %q, want %q", got, dir)
 		}
 	},
+	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
+		if boot.ExtraLeaseCaller != "extra test caller" {
+			t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
+		}
+		refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
+	},
 	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD"
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.SettlementResumePeriod != 0 {
@@ -211,16 +219,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", migrateTestRetryBudgetSetting: "6s"}); boot.MigrateTestRetryBudget != 6*time.Second {
 			t.Errorf("migration retry budget = %s; want 6s", boot.MigrateTestRetryBudget)
-		}
-	},
-	cursorFillBatchSetting: func(t *testing.T) {
-		refusedWith(t, map[string]string{cursorFillBatchSetting: "16"}, "DISPATCH_TEST_HOOKS=1 required")
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "0"}, "expected a positive integer")
-		if boot := resolveWith(t, map[string]string{}); boot.CursorFillBatchSize != 0 {
-			t.Fatalf("default cursor-fill batch override = %d; want 0 to keep the production batch", boot.CursorFillBatchSize)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", cursorFillBatchSetting: "16"}); boot.CursorFillBatchSize != 16 {
-			t.Fatalf("cursor-fill batch override = %d; want 16", boot.CursorFillBatchSize)
 		}
 	},
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE": func(t *testing.T) {
@@ -316,6 +314,35 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
+	},
+	"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_LEASE_INTERVAL"
+		if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
+			t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+		if boot.LeaseInterval != 2*time.Second {
+			t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD"
+		if boot := resolveWith(t, nil); boot.SuggestionOutcomePeriod != 0 {
+			t.Errorf("%s unset: SuggestionOutcomePeriod = %v, want 0, the sweep's minute", name, boot.SuggestionOutcomePeriod)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"}); boot.SuggestionOutcomePeriod != 2*time.Second {
+			t.Errorf("%s=2s: SuggestionOutcomePeriod = %v, want 2s", name, boot.SuggestionOutcomePeriod)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_OIDC_GIVE_UP": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_GIVE_UP"

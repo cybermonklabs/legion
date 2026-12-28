@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: projectRepositoriesPattern, Caller: callerRule{Kind: callerProjectRepositoryReader}, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
@@ -22,9 +22,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS " +
 			"names, so a service account of a listed name in another trusted cluster is not one. Any other " +
 			"authenticated caller, including a verified service-account token that is not listed, gets " +
-			"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project. A restricted " +
-			"member gets 403 RESTRICTED_MEMBER from the sight gate. A " +
-			"request with no credential, or one whose credential does not verify, is answered as every route " +
+			"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project. A request " +
+			"with no credential, or one whose credential does not verify, is answered as every route " +
 			"answers it (401 NO_IDENTITY for none). 404 PROJECT_NOT_FOUND for a key no project has, matched as " +
 			fmt.Sprintf("written. An issue whose parent chain is deeper than %d links or loops makes the whole ", parentDepthCap) +
 			"answer 500 INTERNAL_ERROR, never a shorter list. This list grants no other route.",

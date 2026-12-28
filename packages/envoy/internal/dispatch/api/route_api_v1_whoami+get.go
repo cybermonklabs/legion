@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/whoami",
-	Auth:         authAny,
+	Caller:       callerRule{Kind: callerSignedIn},
 	Sight:        sightOwn,
 	DeploysScope: true,
 	Description: "Who the server takes the caller for. A browser session returns kind user and its lowercase login. " +
