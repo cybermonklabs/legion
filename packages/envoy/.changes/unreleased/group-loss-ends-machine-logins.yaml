@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch: a restricted member who loses a project through an access group is owed the end of
+  their machine logins. That holds when they are taken out of the group, when a project's list
+  loses the group, and when the group is deleted. One who still sees each project another way owes
+  nothing. A removal from a list by name owes it as before, also where a group still holds the
+  person.
+  `GET /api/v2/projects/{key}/exclusion-roster` now names every member of a listed group. It left
+  out the restricted members, and the people who have not signed in yet.
+time: 2026-12-28T20:10:00Z
+custom:
+  Issue: group-loss-ends-machine-logins

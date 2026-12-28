@@ -35,3 +35,28 @@ func TestTheReadsNameWhoHasNotSignedInYet(t *testing.T) {
 		t.Fatalf("ListGroups = %+v, %v, want crew naming newcomer@example.com as not signed in", page, err)
 	}
 }
+
+func TestAGroupAdmitsAMemberWhoHasNotSignedIn(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into access_group_members (group_name, person) values ('crew', $1)`, newbie); err != nil {
+		t.Fatalf("put a person nobody has signed in as in crew: %v", err)
+	}
+	for _, test := range []struct {
+		name  string
+		actor model.Actor
+		sees  []string
+	}{
+		{"at a browser", cookie(newbie), []string{"OTHER"}},
+		{"through a broker token that lists OTHER", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie),
+			Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie", Projects: []string{"OTHER"}}}, []string{"OTHER", "PUB"}},
+	} {
+		if viewer, err := Resolve(ctx, database.Pool, test.actor); err != nil || viewer.Restricted || !slices.Equal(viewer.Sees, test.sees) {
+			t.Errorf("a member of crew with no people row, %s, reads as %+v, %v, want one who sees %v and is no restricted member", test.name, viewer, err, test.sees)
+		}
+	}
+	answer, err := Answer(ctx, database.Pool, "OTHER", newbie)
+	if err != nil || !answer.Visible || answer.MemberKind != model.MemberAnswerNone {
+		t.Errorf("Answer(%s, OTHER) = %+v, %v, want visible and of no member kind", newbie, answer, err)
+	}
+}

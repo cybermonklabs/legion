@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOpenOnly,
 		Description: "Make the person {email} a full or a restricted member, as an administrator (DISPATCH_ADMINS) signed in " +
 			"as themselves; an agent credential acting for one, whatever its project list, is 403 ADMIN_REQUIRED, as is any " +
-			"other caller. A restricted member sees only the projects whose lists name them. member_kind restricted is " +
+			"other caller. A restricted member sees only the projects whose lists name them or a group that holds them. member_kind restricted is " +
 			"refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release, before the write takes any lock or changes the " +
 			"person: a later release makes a restricted member, and from then a person who owns a project or an access " +
 			"group is not made restricted: 409 MEMBER_OWNS, naming each such project the administrator sees. An email " +

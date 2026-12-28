@@ -160,7 +160,7 @@ type whoamiUser struct {
 	Kind       string   `json:"kind" enum:"user"`
 	Login      string   `json:"login"`
 	Scopes     []string `json:"scopes"`
-	MemberKind *string  `json:"member_kind,omitempty" enum:"full,restricted" description:"full: the person sees every public project and the private projects whose lists name them. restricted: they see only the projects whose lists name them. Absent from a Dispatch older than the field."`
+	MemberKind *string  `json:"member_kind,omitempty" enum:"full,restricted" description:"full: the person sees every public project and the private projects whose lists name them or a group that holds them. restricted: they see only the projects whose lists name them or a group that holds them. Absent from a Dispatch older than the field."`
 	Origins    []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
 }
 
@@ -172,7 +172,7 @@ type whoamiAgent struct {
 	Scopes         []string `json:"scopes"`
 	Service        *string  `json:"service"`
 	Session        *string  `json:"session"`
-	MemberKind     *string  `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
+	MemberKind     *string  `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them or a group that holds them, restricted only the projects whose lists name them or a group that holds them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
 	ProjectScope   string   `json:"project_scope,omitempty"`
 	SignInRequired bool     `json:"sign_in_required"`
 	Origins        []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`

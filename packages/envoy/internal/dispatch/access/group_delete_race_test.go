@@ -8,26 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func awaitGroupLockWaiter(t *testing.T, database *store.Store, what string, answered <-chan error) {
-	t.Helper()
-	testwait.Until(t, what+" to wait on its group's name lock (the waiters last read)", func() (int, bool) {
-		select {
-		case err := <-answered:
-			t.Fatalf("%s finished (%v) while a write naming its group held the group's name lock; want it to wait", what, err)
-		default:
-		}
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%'access_group:'%")
-		if err != nil {
-			t.Fatalf("count the waiters on a group's name lock: %v", err)
-		}
-		return waiting, waiting > 0
-	})
-}
 
 type listWrite func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error)
 
@@ -47,21 +30,7 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 		t.Fatalf("lock %s for its list write: %v", project, err)
 	}
 
-	deleted := make(chan error, 1)
-	go func() {
-		deleted <- func() error {
-			tx, err := database.Pool.Begin(context.Background())
-			if err != nil {
-				return err
-			}
-			defer tx.Rollback(context.Background())
-			if _, err := DeleteGroup(context.Background(), tx, broker, "crew", by); err != nil {
-				return err
-			}
-			return tx.Commit(context.Background())
-		}()
-	}()
-	awaitGroupLockWaiter(t, database, "the delete of crew", deleted)
+	deleted := startQueued(t, database, open, "the delete of crew", deleteGroup(broker, "crew"))
 	if _, _, err := write(ctx, open, broker, project, PrincipalGroup, "crew", by); err != nil {
 		t.Fatalf("write crew on %s's list while its delete waits: %v", project, err)
 	}

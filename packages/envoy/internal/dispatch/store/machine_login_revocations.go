@@ -25,24 +25,40 @@ type OwedMachineLoginRevocation struct {
 	ClaimedAt  time.Time
 }
 
-const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
+const machineLoginApprovalsSQL = `from (
+		select distinct hashtextextended('machine_login_approvals:' || lower(btrim(person.email)), 0) as key
+		from unnest($1::text[]) as person (email)
+		order by key offset 0) as approvals`
 
-func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if err := ExecLockWait(ctx, tx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {
+// LockMachineLoginApprovals waits, for the rest of tx, for the machine-login approval lock of each
+// of emails. It takes them in the order of the locks' keys, whatever the order of emails, so two
+// transactions that each name several of the same people wait on each other in no cycle.
+func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, emails ...string) error {
+	if len(emails) == 0 {
+		return nil
+	}
+	if err := ExecLockWait(ctx, tx, `select count(pg_advisory_xact_lock(approvals.key)) `+machineLoginApprovalsSQL, emails); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil
 }
 
-func RecordMachineLoginRevocation(ctx context.Context, tx pgx.Tx, email string) error {
-	if err := tryMachineLoginApprovals(ctx, tx, email); err != nil {
+// RecordMachineLoginRevocation records that the revocation of the machine logins of each of emails
+// is owed. It takes each approval lock without waiting, and records nothing where another
+// transaction holds one: ErrMachineLoginApprovalInFlight.
+func RecordMachineLoginRevocation(ctx context.Context, tx pgx.Tx, emails ...string) error {
+	if len(emails) == 0 {
+		return nil
+	}
+	if err := tryMachineLoginApprovals(ctx, tx, emails...); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into machine_login_revocations (email) values (lower(btrim($1)))
+		insert into machine_login_revocations (email)
+		select distinct lower(btrim(person.email)) from unnest($1::text[]) as person (email)
 		on conflict (email) do update
 		set generation = machine_login_revocations.generation + 1, recorded_at = clock_timestamp(), done_at = null
-	`, email); err != nil {
+	`, emails); err != nil {
 		return fmt.Errorf("record the revocation of a person's machine logins: %w", err)
 	}
 	return nil
@@ -50,9 +66,9 @@ func RecordMachineLoginRevocation(ctx context.Context, tx pgx.Tx, email string) 
 
 var ErrMachineLoginApprovalInFlight = errors.New("store: another holder has the person's machine-login approval lock")
 
-func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
+func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, emails ...string) error {
 	var held bool
-	if err := tx.QueryRow(ctx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_try_advisory_xact_lock"), email).Scan(&held); err != nil {
+	if err := tx.QueryRow(ctx, `select bool_and(pg_try_advisory_xact_lock(approvals.key)) `+machineLoginApprovalsSQL, emails).Scan(&held); err != nil {
 		return fmt.Errorf("take a person's machine-login approval lock: %w", err)
 	}
 	if !held {

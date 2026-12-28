@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: callerRule{Kind: callerExclusionRosterReader}, Versions: onlyV2,
 		Sight:       sightUntilPrivate,
 		Read:        readNoHistory,
-		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
+		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
 		Handler:     s.getProjectExclusionRoster,
 		Resource:    "exclusion-roster", Kind: kindReport,
 		CacheControl: "no-store",
@@ -41,7 +41,6 @@ const projectExclusionRosterSQL = `
 			union
 			select member.person from project_access listed
 			join access_group_members member on member.group_name = listed.principal
-			join people full_member on full_member.email = member.person and full_member.member_kind = 'full'
 			where listed.project_key = p.key and listed.principal_kind = 'group'
 		) roster order by email collate "C"
 	) from projects p where p.key = $1`

@@ -809,6 +809,31 @@ func TestAnAdminListsARestrictedMemberAndMakesThemFull(t *testing.T) {
 	wantAccess(t, "a person nobody signed in as", mark(accessAdmin, "nobody@example.com", "full"), http.StatusNotFound, apicode.MemberNotFound)
 }
 
+func TestARemovalByNameOwesTheMachineLoginsOfAPersonAGroupStillHolds(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	issue := f.project(t, "SHARED")
+	f.makePrivate(t, "SHARED")
+	by := model.Actor{Kind: "user", ID: accessOwner}
+	accessWrite(t, f.database, "list a group that holds the restricted member", func(tx pgx.Tx) error {
+		if _, _, err := access.PutGroup(t.Context(), tx, f.deps.Events, "operators", accessOwner, []string{accessRestricted}, by); err != nil {
+			return err
+		}
+		_, _, err := access.AddPrincipal(t.Context(), tx, f.deps.Events, "SHARED", access.PrincipalGroup, "operators", by)
+		return err
+	})
+	const person = "/api/v2/projects/SHARED/access/persons/" + accessRestricted
+	wantAccess(t, "the owner lists the restricted member", f.send(t, http.MethodPut, person, nil, accessOwner), http.StatusOK, apicode.Code{})
+	wantAccess(t, "the owner takes them off the list", f.send(t, http.MethodDelete, person, nil, accessOwner), http.StatusOK, apicode.Code{})
+	wantAccess(t, "the restricted member still reads SHARED's issue through the group",
+		f.send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, accessRestricted), http.StatusOK, apicode.Code{})
+	var owed bool
+	if err := f.database.Pool.QueryRow(t.Context(),
+		`select exists (select 1 from machine_login_revocations where email = $1 and done_at is null)`, accessRestricted).Scan(&owed); err != nil || !owed {
+		t.Errorf("a revocation of the machine logins of the person taken off by name is owed=%t (%v), want owed", owed, err)
+	}
+}
+
 // A restricted member's token lists the projects it reads, each one they see, and reads one of them
 // once it turns private; a full member's token that does not list it does not.
 func TestALimitedMembersTokenListsItsProjects(t *testing.T) {

@@ -53,7 +53,7 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 					Project, Name string
 					Emails        []string
 				}](t, got)
-				if body.Project != "ACME" || body.Name != "Acme Work" || !slices.Equal(body.Emails, []string{"group@example.org", "guest@example.org", "owner@example.org"}) {
+				if body.Project != "ACME" || body.Name != "Acme Work" || !slices.Equal(body.Emails, []string{"group@example.org", "guest@example.org", "owner@example.org", "restricted@example.org"}) {
 					t.Fatalf("wrong roster: %+v", body)
 				}
 			} else if code, _ := refusalOf(t, got); code != tc.code.Name() || strings.Contains(got.Body.String(), "@example.org") || strings.Contains(got.Body.String(), "Outside scope") {

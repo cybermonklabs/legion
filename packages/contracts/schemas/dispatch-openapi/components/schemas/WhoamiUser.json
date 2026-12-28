@@ -10,7 +10,7 @@
       "type": "string"
     },
     "member_kind": {
-      "description": "full: the person sees every public project and the private projects whose lists name them. restricted: they see only the projects whose lists name them. Absent from a Dispatch older than the field.",
+      "description": "full: the person sees every public project and the private projects whose lists name them or a group that holds them. restricted: they see only the projects whose lists name them or a group that holds them. Absent from a Dispatch older than the field.",
       "enum": [
         "full",
         "restricted"

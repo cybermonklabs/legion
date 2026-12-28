@@ -108,7 +108,7 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Each
 // project they no longer see once restricted stays, on every session tied to them, a project it
 // reached (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
-// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
+// logins is owed (store.RecordMachineLoginRevocation), as a loss through a group owes it.
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
@@ -156,22 +156,8 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, string(kind)); err != nil {
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
 	}
-	if len(seen) > 0 {
-		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {
-			return model.Member{}, err
-		}
-		var lost bool
-		if err := tx.QueryRow(ctx, `
-			select exists (select 1 from projects p where p.key = any($2) and not coalesce(`+
-			accessrule.PersonSeesProjectSQL("$1", "'restricted'", "p")+`, false))
-		`, login, seen).Scan(&lost); err != nil {
-			return model.Member{}, fmt.Errorf("read whether a member made restricted lost a project: %w", err)
-		}
-		if lost {
-			if err := store.RecordMachineLoginRevocation(ctx, tx, login); err != nil {
-				return model.Member{}, err
-			}
-		}
+	if err := recordLosses(ctx, tx, seen, []string{login}); err != nil {
+		return model.Member{}, err
 	}
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.Member{}, err

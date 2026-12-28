@@ -13,7 +13,7 @@
       "type": "string"
     },
     "member_kind": {
-      "description": "The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field.",
+      "description": "The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them or a group that holds them, restricted only the projects whose lists name them or a group that holds them. Absent for a credential that acts for no person, and from a Dispatch older than the field.",
       "enum": [
         "full",
         "restricted"

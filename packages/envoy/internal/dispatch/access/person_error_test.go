@@ -203,7 +203,7 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		}},
 		// A removal's read before its locks, and the approval lock of the person it takes off, which
 		// it takes where that read finds the list names them and they are a restricted member: the
-		// step makes the person one that PRIV lists, and comes last, since SetOwner and PutGroup above
+		// step makes the person one that PRIV lists, and comes after SetOwner and PutGroup above, which
 		// need them a full member.
 		{"LockForAccessWrite of a removal of the person, a restricted member PRIV lists", func(tx pgx.Tx) error {
 			for _, statement := range []string{
@@ -216,6 +216,25 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 				}
 			}
 			_, err := LockForAccessWrite(ctx, tx, "PRIV", "", hiddenEmail)
+			return err
+		}},
+		{"LockForAccessWrite of a removal of a group that holds the person", func(tx pgx.Tx) error {
+			if _, err := database.Pool.Exec(ctx, `insert into access_group_members (group_name, person) values ('crew', $1) on conflict do nothing`, hiddenEmail); err != nil {
+				t.Fatalf("put the person in crew: %v", err)
+			}
+			_, err := LockForAccessWrite(ctx, tx, "OTHER", "crew", "")
+			return err
+		}},
+		{"RemovePrincipal of a group that holds the person", func(tx pgx.Tx) error {
+			_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
+			return err
+		}},
+		{"PutGroup that takes the person out", func(tx pgx.Tx) error {
+			_, _, err := PutGroup(ctx, tx, broker, "crew", olga, []string{dave}, by)
+			return err
+		}},
+		{"DeleteGroup of a group that holds the person", func(tx pgx.Tx) error {
+			_, err := DeleteGroup(ctx, tx, broker, "crew", by)
 			return err
 		}},
 	}

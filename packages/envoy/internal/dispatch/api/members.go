@@ -10,7 +10,7 @@ import (
 )
 
 type memberInput struct {
-	MemberKind string `json:"member_kind" enum:"full,restricted" required:"true" description:"full: sees every public project and each private one whose list names them. restricted: sees only the projects whose lists name them; refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release."`
+	MemberKind string `json:"member_kind" enum:"full,restricted" required:"true" description:"full: sees every public project and each private one whose list names them or a group that holds them. restricted: sees only the projects whose lists name them or a group that holds them; refused 409 RESTRICTED_MEMBER_UNAVAILABLE in this release."`
 }
 
 const maxMemberPage = 100

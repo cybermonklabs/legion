@@ -192,7 +192,7 @@ func TestALimitedMemberIsAdmittedThroughAGroup(t *testing.T) {
 			t.Fatalf("Resolve(%s): %v", test.person, err)
 		}
 		if got := slices.Contains(viewer.Sees, "OTHER"); got != test.sees {
-			t.Errorf("%s sees OTHER = %t, want %t: OTHER lists only the group crew, and %s is a member of it", test.person, got, test.sees, test.person)
+			t.Errorf("%s sees OTHER = %t, want %t: OTHER lists only the group crew, which holds bob and dave", test.person, got, test.sees)
 		}
 		var listed bool
 		if err := database.Pool.QueryRow(ctx, `select `+accessrule.PersonSeesProjectSQL("$1", "(select member_kind from people where email = $1)", "p")+` from projects p where p.key = 'OTHER'`,
