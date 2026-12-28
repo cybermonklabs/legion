@@ -72,8 +72,12 @@ func (r *recordReader) keys(required []string, optional ...string) {
 	if found {
 		r.fail("unknown field %s", unknown)
 	}
-	for _, key := range required {
-		if _, ok := r.fields[key]; !ok {
+	r.required(required...)
+}
+
+func (r *recordReader) required(keys ...string) {
+	for _, key := range keys {
+		if !r.has(key) {
 			r.fail("missing field %s", key)
 		}
 	}
