@@ -309,6 +309,28 @@ func TestAnAnswersTTLCountsFromWhenItsCallWasSent(t *testing.T) {
 	}
 }
 
+func TestAQueuedRosterReadAnswersTheRosterItsQueryNamed(t *testing.T) {
+	t.Parallel()
+	roster := &fakeRoster{}
+	roster.set("s1")
+	_, _, served := cachedRouteStatusServer(t, roster)
+	served.rosters.ttl = pastTheRun
+	stored := readRoster(t, served, t.Context())
+	var batch pgx.Batch
+	read := served.queueRouteRoster(&batch)
+	later := buildRouteRoster(nil)
+	later.sent = stored.sent.Add(time.Second)
+	served.rosters.keep(later)
+	if err := served.deps.Store.Pool.SendBatchInOneTrip(t.Context(), &batch).Close(); err != nil {
+		t.Fatalf("read the stored answer: %v", err)
+	}
+	got, err := read.finish(t.Context(), served)
+	if err != nil || !got.sent.Equal(stored.sent) || got.state("s1") != envoy.StateLive {
+		t.Fatalf("a roster kept between the read's query and its answer gave the answer sent at %s with s1 %s (%v), want the stored one sent at %s with s1 live",
+			got.sent, got.state("s1"), err, stored.sent)
+	}
+}
+
 type heldSnapshot struct {
 	armed atomic.Bool
 	act   func()
