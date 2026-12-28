@@ -729,7 +729,8 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 }
 
 func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
-	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+	// The server's own read (All) is projected afterwards for each subscriber of the feed.
+	if viewer, held := viewerFrom(ctx); held && !viewer.All && viewerSeesEveryRow(viewer) {
 		return nil
 	}
 	ids := []int64{}
