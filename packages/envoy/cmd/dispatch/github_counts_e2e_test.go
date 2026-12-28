@@ -556,3 +556,7 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 		}
 	})
 }
+
+func planted() { fmt.Printf("%d", "x") }
+
+var _ = planted
