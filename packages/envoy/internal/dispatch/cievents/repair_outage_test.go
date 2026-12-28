@@ -18,9 +18,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -117,7 +119,8 @@ func newOutageRig(t *testing.T, lost ...int64) *outageRig {
 	}); err != nil {
 		t.Fatalf("record the lost copies: %v", err)
 	}
-	r.github = newReaderRig(t, r.answer)
+	// The repair's permit admits a read only on a count the client's Counter keeps, as in Dispatch.
+	r.github = newReaderRig(t, r.answer, githubapp.WithRateCounter(githubrate.NewCounter()))
 	r.step = NewRepairStep(pool, &lanerepair.Publisher{Bus: r.client, GitHub: r.github.client, Readers: Readers(), RawStream: cievidence.CopiesStream},
 		slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
