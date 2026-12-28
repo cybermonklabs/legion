@@ -58,6 +58,25 @@ func (s actionsSuite) follows(st State, run Check) bool {
 	return read && at.Before(s.began)
 }
 
+func lacksCounterpart(st State, suite actionsSuite, all []Check, run Check) bool {
+	if placedAttempt(st, run) > 0 || !(classify(run) == catFailed) {
+		return false
+	}
+	unplaced, placed := 0, 0
+	for _, other := range all {
+		if other.SuiteID != run.SuiteID || other.Name != run.Name {
+			continue
+		}
+		switch placedAttempt(st, other) {
+		case 0:
+			unplaced++
+		case suite.attempt:
+			placed++
+		}
+	}
+	return unplaced > placed
+}
+
 func currentRuns(st State) []projectedRun {
 	return projectRuns(st).runs
 }
@@ -98,7 +117,7 @@ func projectedOf(st State, all []Check) runView {
 		}
 		suite := suites[run.SuiteID]
 		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
-		if outside && suite.whole && suite.follows(st, run) {
+		if outside && suite.whole && suite.follows(st, run) && !lacksCounterpart(st, suite, all, run) {
 			superseded = append(superseded, run.CheckRunID)
 			continue
 		}
