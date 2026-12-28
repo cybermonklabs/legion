@@ -235,22 +235,14 @@ func sizingPoolName(name string) string {
 	switch name {
 	case "requests":
 		return "shared"
-	case "rooms":
-		return "document rooms"
 	case "room-appends":
-		return "document room appends"
-	case "health":
-		return "health probe"
+		return "room appends"
 	case "listen":
 		return "listener"
 	case "leases":
-		return "loop leases"
-	case "outbox":
-		return "events outbox"
+		return "lease"
 	case "relay":
 		return "delivery relay"
-	case "compaction":
-		return "document compaction"
 	case "horizon":
 		return "event horizon"
 	case "text-trees":
