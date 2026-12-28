@@ -446,18 +446,31 @@ A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch,
 ### Stored privacy answer
 
 `envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry whose one key, `answer`, says `open` while nothing in Dispatch is private and `restricted` otherwise.
-No server of this release reads or writes it.
-A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+Every listener reads it from the stream leader every two seconds, edge, static-user and webhook listeners among them, and no Dispatch of this release writes it.
+While no answer was ever stored, or it is `open`, a listener delivers Dispatch's items without asking Dispatch.
+A missing bucket counts as no stored answer, except with `ENVOY_STREAMS_OPERATOR_MADE=1`: there the listener cannot tell the answer until the topology Job has made the bucket.
+While it is `restricted`, Dispatch authorizes each item, and an item waits while no Dispatch answers: up to the notification stream's 72 hours for a session, and one hour by default for a comment or message that is kept for a role.
+A listener holds Dispatch's items and answers `503 private_projects_unknown` to a request that needs the answer while the hub refuses the read, while the stored value is no valid answer, once an answer it has read is gone, and once its last read is 30 seconds old.
+`envoy_privacy_answer_unknown` then reads 1, and the log line `listener holds no privacy answer it may act on` gives the reason, with the name of a bucket that is missing and the step that makes it.
+So give every hub the bucket and the grants before you deploy a listener of this release:
 
 1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
 
-2. Run `envoy-infra topology apply`.
+2. Run `envoy-infra topology apply`, and check that `envoy_privacy_answer` exists.
+   With `ENVOY_STREAMS_OPERATOR_MADE=1` a listener of this release that starts before it holds Dispatch's items and answers `503`, also while every project is public.
 
 3. Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
+   Then read each deployed listener's grant and check that it holds the read of the bucket and, unless it is an edge listener or a host's, the subscription of `_INBOX_envoy._privacy_answer.>`.
 
-Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
-Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
+4. Deploy the listeners, and check that each reports `envoy_privacy_answer_unknown 0`.
+
+To go back, follow [the rollback page](../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md): no listener goes back while the stored answer is `restricted`.
+
+Until the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)), a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
+Each of them already reads every message of Dispatch on the stream.
+A host user is shared by the sessions of its host, so split a hub that has one into accounts before you make a project private.
+Before you make a project private, check that the hub's users hold the grants of `natsgrant` and no wider ones: `TestOnlyTheNamedLoginsCanMakeAListenerReadOpen` judges those alone.
 
 ### Listener settings
 

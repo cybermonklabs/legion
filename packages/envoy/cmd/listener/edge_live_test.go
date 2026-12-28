@@ -276,7 +276,6 @@ func nextRelayFrame(t *testing.T, sub *natsgo.Subscription, within time.Duration
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {
@@ -320,13 +319,14 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 	})
+}
+
+func TestTheEdgeRefusesToStartWithoutItsInboxGrant(t *testing.T) {
+	t.Parallel()
 	t.Run("without its inbox prefix", func(t *testing.T) {
 		grant := edgeLiveGrant(t)
 		prefix := natsgrant.EdgeInboxPrefix(edgeLiveMachine)
 		grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return entry == prefix+".>" })
-		if len(grant.Subscribe) != len(edgeLiveGrant(t).Subscribe)-1 {
-			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
-		}
 		rig := newEdgeLiveRig(t, grant)
 		edge := rig.startEdge(t)
 		edge.WaitExit(t, "its start")

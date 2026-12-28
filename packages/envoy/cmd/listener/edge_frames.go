@@ -251,7 +251,7 @@ func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bo
 		slices.ContainsFunc(text.Undelivered, func(project string) bool { return !held(project) }):
 		return frameDrops(withheldProjectNotHeld), true
 	}
-	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held})
+	cut := cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: held, LeavesUnknownQuote: scope.dispatchJudges})
 	return cut, cut.action != framePass
 }
 

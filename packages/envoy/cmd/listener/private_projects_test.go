@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,7 @@ type privateRigOptions struct {
 	noBucket     bool
 	nakDelay     time.Duration
 	url          string
+	deliveryURL  string
 	operatorMade bool
 }
 
@@ -83,7 +85,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	if options.url == "" {
 		rig = newEdgeRigServing(t, nil, configure)
 	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+		consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, options.url), options.url, cmp.Or(options.deliveryURL, options.url), nil, nil)
+		rig = newEdgeRigServingOn(t, nil, relayRigOver(t, consumers, options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	if options.operatorMade {
@@ -101,6 +104,8 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
+	rig.deps.delivery.private = private
+	rig.relays.cfg.private = private
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),
@@ -521,6 +526,34 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				}
 			}
 		})
+	}
+}
+
+func TestARoleThatGivesAPrivateProjectAnywhereInItsNameIsRefused(t *testing.T) {
+	t.Parallel()
+	const service = "ses_service_roles"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	token := rig.namedToken(privIntruder, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the registration")
+	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1", "notifications.github.acme.widgets.pr")), http.StatusOK, "the service session's registration")
+	hidden := []string{"PRIV.reviewer", "legion-priv-controller", "legion-infra-priv-7-tester"}
+	shown := []string{"legion-infra-infra-7-tester", "legion-infra-pub-7-tester"}
+	for _, role := range slices.Concat(hidden, shown) {
+		requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, role)), http.StatusOK, "the service session's claim of "+role)
+	}
+	row := listed(t, rig.call(t, http.MethodGet, token, "/v1/sessions", ""))[service]
+	for _, role := range hidden {
+		requireEdgeRefusal(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+role, ""), http.StatusForbidden, edgeRoleNotInProject, "a read of "+role)
+		if slices.ContainsFunc(row.Roles, func(listed string) bool { return strings.HasSuffix(listed, role) }) {
+			t.Errorf("the list shows the role %s in %q", role, row.Roles)
+		}
+	}
+	for _, role := range shown {
+		requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/roles/"+role, ""), http.StatusOK, "a read of "+role)
+		if !slices.ContainsFunc(row.Roles, func(listed string) bool { return strings.HasSuffix(listed, role) }) {
+			t.Errorf("the list lacks the role %s in %q", role, row.Roles)
+		}
 	}
 }
 

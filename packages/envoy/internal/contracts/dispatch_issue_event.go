@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -25,6 +26,22 @@ func DispatchPayloadSummary(owner, kind, detail string) string {
 		runes++
 	}
 	return summary
+}
+
+// DispatchInReplyTo is the item that the envelope of an event of kind names in in_reply_to: the question that an
+// answer settles or that a reply is on, else the comment or the message that it replies to. It is empty where the
+// event's payload names none.
+func DispatchInReplyTo(kind string, payload map[string]any) string {
+	switch kind {
+	case "ask.answered", "ask.resolved":
+		return nestedString(payload, "id")
+	case "comment.created", "comment.answered":
+		return cmp.Or(nestedString(payload, "ask_id"), nestedString(payload, "reply_to"))
+	case "message.created", "message.answered":
+		return nestedString(payload, "in_reply_to")
+	default:
+		return ""
+	}
 }
 
 func IsDispatchIssueEvent(kind string) bool { return strings.HasPrefix(kind, "issue.") }
@@ -54,7 +71,12 @@ func DispatchApprovalAskEvent(kind string) bool {
 }
 
 func dispatchAskFollowerEvent(kind string) bool {
-	return kind == "ask.follower_added" || kind == "ask.follower_removed"
+	switch kind {
+	case "ask.follower_added", "ask.follower_removed", "subscription.remove_requested", "subscription.removed":
+		return true
+	default:
+		return false
+	}
 }
 
 // DispatchWorkflowActorScoped reports whether an event can name a foreign project actor.
@@ -559,6 +581,15 @@ func redactEventReferences(payload map[string]json.RawMessage, sees func(string)
 	}
 	payload[referencesChanged], _ = json.Marshal(kept)
 	return true, nil
+}
+
+// HideReferenceCuts takes the kinds that a payload names as cut at the limit out of it, but for those whose items in the
+// projects that sees accepts pass the limit alone. It reports whether the payload named any.
+func HideReferenceCuts(payload map[string]json.RawMessage, sees func(string) bool) (bool, error) {
+	if _, cut := payload[referencesChangedTruncated]; !cut {
+		return false, nil
+	}
+	return true, keepPublicCuts(payload, sees)
 }
 
 func keepPublicCuts(payload map[string]json.RawMessage, sees func(string) bool) error {

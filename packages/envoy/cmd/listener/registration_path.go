@@ -58,6 +58,12 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if state != session.Live || entry.MachineID != machineID {
 		return registeredSession{}, nil, nil
 	}
+	if credential := receivingFromContext(ctx); credential != nil {
+		held, known := entry.ReceivingCredential()
+		if !known || !held.Equal(credential.Credential) {
+			return registeredSession{}, nil, nil
+		}
+	}
 	row, revision, found := d.registry.CachedWithRevision(body.SessionID)
 	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
 		return registeredSession{}, nil, nil
@@ -97,6 +103,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		notice.found()
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
+	entry.Receiving = receivingFromContext(ctx)
 	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))

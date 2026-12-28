@@ -242,8 +242,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
+	var refused bool
 	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
-		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
+		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed, refused: &refused,
 	}, s.record, s.sender, &s.item)
 	switch {
 	case err != nil:
@@ -254,6 +255,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		s.holder = handed.TargetSession
 		s.settle(sendHandedOff)
 		return
+	case refused:
+		result = roles.Resolution{State: roles.Unclaimed}
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
@@ -580,6 +583,15 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				if send.settledBeforeForward(ctx, resolved.Entry) {
 					return
 				}
+			}
+			allowed, authErr := d.delivery.recipientAllows(ctx, send.holder, send.item)
+			if authErr != nil {
+				send.refused(authErr)
+				return
+			}
+			if !allowed {
+				send.noHolder(roles.Resolution{State: roles.Unclaimed})
+				return
 			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {

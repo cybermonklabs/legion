@@ -35,7 +35,7 @@ const withheldFrameUnread = "frame_unread"
 
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name; recipient_refused, an event on a followed topic that Dispatch refuses to the session's credential")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -49,7 +49,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	return privateFrameVerdict(held, m.private.current, m.private.hidesNothing, messageScope(sessionID, msg))
+	return privateFrameVerdict(held, m.private.placed, m.private.hidesNothing, m.scopeOf(sessionID, msg))
 }
 
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), hidesNothing func() bool, scope copyScope) frameVerdict {
@@ -112,7 +112,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			return frameDrops(withheldDispatchProjectUnread)
 		}
 	}
-	public := readable && len(private) == 0
+	public := readable && len(private) == 0 && !scope.restricted
 	if public && kind != frameprojects.CheckStateEventType {
 		return framePasses()
 	}
@@ -145,11 +145,14 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 			return public
 		},
 		SeesUnknownQuote: func() bool {
+			if scope.dispatchJudges {
+				return true
+			}
 			if !readable {
 				pending = true
 				return false
 			}
-			return held.known && !slices.ContainsFunc(private, func(project string) bool {
+			return held.known && !scope.restricted && !slices.ContainsFunc(private, func(project string) bool {
 				return !slices.Contains(held.projects, project)
 			})
 		},

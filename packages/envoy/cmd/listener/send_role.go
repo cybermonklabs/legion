@@ -142,9 +142,10 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
 	if result.State != roles.Live {
+		var refused bool
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			optedOut: optedOutOfHandoff(request.MessageBody), refused: &refused,
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -153,6 +154,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		if handed != nil {
 			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
 			return
+		}
+		if refused {
+			result = roles.Resolution{State: roles.Unclaimed}
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)

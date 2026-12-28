@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -30,7 +31,8 @@ const (
 )
 
 // ReadPrivacyAnswer reads the existing answer from the bucket's leader without creating storage. LeaderAbsent means that
-// there is no bucket, or that the leader lists no answer in it: one that it lists and cannot read is an error.
+// there is no bucket, or that the leader lists no answer in it: one that it lists and cannot read is an error. So is a
+// missing bucket for a client with StreamsOperatorMadeEnvVar set, since only an operator's step makes it there.
 func ReadPrivacyAnswer(ctx context.Context, client *Client) (LeaderEntry, error) {
 	return readPrivacyAnswer(ctx, client, repliesUnder(PrivacyAnswerReplyPrefix))
 }
@@ -47,6 +49,8 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 	defer cancel()
 	entry, err := readPrivacyAnswerOnce(ctx, client, replies)
 	switch {
+	case errors.Is(err, nats.ErrStreamNotFound) && client.StreamsOperatorMade():
+		err = MissingStore(privacyAnswerStream, true, false, err)
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case errors.Is(err, nats.ErrMsgNotFound):
@@ -76,6 +80,7 @@ func readPrivacyAnswerOnce(ctx context.Context, client *Client, replies replyPre
 		return LeaderEntry{}, err
 	}
 	stored, err := readStoredMessage[fullStoredMessage](privacyAnswerStream, answer.Data)
+	eventline.APIError("readPrivacyAnswerOnce", "STREAM.MSG.GET", err)
 	if err != nil {
 		return LeaderEntry{}, err
 	}

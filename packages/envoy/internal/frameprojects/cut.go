@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -24,11 +25,21 @@ type Reader struct {
 	// Nil answers as Sees does, and leaves it whole.
 	SeesResult     func(project string) bool
 	KeepsUnsourced bool
+	// LeavesUnknownQuote keeps such a quoted reply for Dispatch, which judges the message after this cut.
+	LeavesUnknownQuote bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-var followerEventTypes = []string{"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"}
+const (
+	messageAccepted             = "message.accepted"
+	subscriptionRemoveRequested = "subscription.remove_requested"
+)
+
+var followerEventTypes = []string{
+	"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed",
+	subscriptionRemoveRequested, "subscription.removed",
+}
 
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
@@ -60,8 +71,15 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 		follower = payload["session_id"]
 	}
 	originalBody, sessions := payload["body"], payload["ask_sessions"]
+	seesUnknownQuote, cutsHidden := reader.SeesUnknownQuote, false
+	if reader.LeavesUnknownQuote {
+		seesUnknownQuote = func() bool { return true }
+		if cutsHidden, err = contracts.HideReferenceCuts(payload, reader.Sees); err != nil {
+			return nil, ErrDispatchProjectUnread
+		}
+	}
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, source, reader.Sees,
-		reader.SeesUnknownQuote, func(string, string) bool { return reader.seesUnplaced() })
+		seesUnknownQuote, func(string, string) bool { return reader.seesUnplaced() })
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -79,7 +97,15 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 			return nil, ErrDispatchProjectUnread
 		}
 	}
-	if followersChanged || resultsChanged {
+	recipientsChanged, err := reader.keepOwnDelivery(kind, payload)
+	if err != nil {
+		return nil, ErrDispatchProjectUnread
+	}
+	if recipientsChanged && kind == messageAccepted {
+		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
+		actorHidden = true
+	}
+	if followersChanged || resultsChanged || recipientsChanged || cutsHidden {
 		if projected, err = contracts.EncodeInStoredOrder(event["payload"], payload); err != nil {
 			return nil, ErrDispatchProjectUnread
 		}
@@ -105,7 +131,7 @@ func (t Text) Cut(reader Reader) ([]byte, error) {
 				owner = source + "/" + slug
 			}
 			detail := roleframe.JSONText(body)
-			if followerEvent {
+			if followerEvent && kind != subscriptionRemoveRequested {
 				detail = roleframe.JSONText(payload["session_id"])
 			}
 			envelope["payload_summary"], _ = json.Marshal(contracts.DispatchPayloadSummary(owner, kind, detail))
@@ -237,4 +263,94 @@ func (r Reader) keepOwnFollower(payload map[string]json.RawMessage, follower, se
 	}
 	payload["ask_sessions"] = sessions
 	return true, nil
+}
+
+const hiddenDeliveryErrorJSON = `"the delivery failed"`
+
+func (r Reader) keepOwnDelivery(kind string, payload map[string]json.RawMessage) (bool, error) {
+	shown := maps.Clone(payload)
+	changed, err := r.hideDeliveries(kind, payload)
+	if err != nil || !changed {
+		return false, err
+	}
+	if r.seesUnplaced() {
+		maps.Copy(payload, shown)
+		return false, nil
+	}
+	return true, nil
+}
+
+func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) (bool, error) {
+	switch {
+	case kind == "message.delivery" || kind == messageAccepted || kind == "message.withdrawn":
+		return r.hideDelivery(payload, `""`), nil
+	case kind == "comment.delivery":
+		return r.hideDelivery(payload, `null`), nil
+	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
+		return false, nil
+	}
+	changed := false
+	if session := roleframe.JSONText(payload["suppressed_route_session_id"]); session != "" && session != r.Session {
+		delete(payload, "suppressed_route_session_id")
+		changed = true
+	}
+	none := `null`
+	if strings.HasPrefix(kind, "message.") {
+		none = `""`
+	}
+	deliveriesHidden, err := r.hideEach(payload, "deliveries", none, func(map[string]json.RawMessage) bool { return true })
+	if err != nil {
+		return false, err
+	}
+	mentionsHidden, err := r.hideEach(payload, "mentions", `null`, func(mention map[string]json.RawMessage) bool {
+		return strings.HasPrefix(roleframe.JSONText(mention["target"]), "role:")
+	})
+	return changed || deliveriesHidden || mentionsHidden, err
+}
+
+func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string, holds func(map[string]json.RawMessage) bool) (bool, error) {
+	var entries []json.RawMessage
+	if raw := payload[field]; raw == nil || json.Unmarshal(raw, &entries) != nil {
+		return false, nil
+	}
+	changed := false
+	for index, raw := range entries {
+		entry, err := roleframe.JSONObject(raw)
+		if err != nil {
+			return false, err
+		}
+		if !holds(entry) || !r.hideDelivery(entry, none) {
+			continue
+		}
+		if entries[index], err = contracts.EncodeInStoredOrder(raw, entry); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if changed {
+		payload[field], _ = json.Marshal(entries)
+	}
+	return changed, nil
+}
+
+func (r Reader) hideDelivery(delivery map[string]json.RawMessage, none string) bool {
+	if session := roleframe.JSONText(delivery["session_id"]); session != "" && session == r.Session {
+		return false
+	}
+	changed := false
+	hide := func(field, shape string) {
+		if raw, held := delivery[field]; held && string(raw) != shape {
+			delivery[field] = json.RawMessage(shape)
+			changed = true
+		}
+	}
+	hide("session_id", none)
+	hide("title", `""`)
+	hide("envelope_id", `null`)
+	for _, field := range [...]string{"error", "resolve_error"} {
+		if roleframe.JSONText(delivery[field]) != "" {
+			hide(field, hiddenDeliveryErrorJSON)
+		}
+	}
+	return changed
 }

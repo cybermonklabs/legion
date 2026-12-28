@@ -18,6 +18,7 @@ type HandlerOption func(*handlerWaits)
 type handlerWaits struct {
 	slackAnswer, slackRoom       time.Duration
 	slackClock, slackAnswerClock clock.Clock
+	slackEventGate               func() error
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
@@ -47,6 +48,11 @@ func WithSlackAnswerClock(c clock.Clock) HandlerOption {
 
 func WithSlackRoomWait(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackRoom = wait }
+}
+
+// WithSlackEventGate holds each authenticated Slack event before its publish or success answer.
+func WithSlackEventGate(gate func() error) HandlerOption {
+	return func(w *handlerWaits) { w.slackEventGate = gate }
 }
 
 type Publisher interface {

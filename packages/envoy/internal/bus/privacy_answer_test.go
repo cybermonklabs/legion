@@ -28,6 +28,21 @@ func TestPrivacyAnswerNeverCreatesAMissingBucket(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 }
 
+func TestAMissingPrivacyAnswerBucketIsAnErrorWhereAnOperatorMakesTheStores(t *testing.T) {
+	t.Parallel()
+	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithEnvironment(operatorMade))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	_, err = bus.ReadPrivacyAnswer(testnats.Context(t), client)
+	require.ErrorIs(t, err, bus.ErrStreamNotMade)
+	require.ErrorContains(t, err, "KV_"+bus.PrivacyAnswerBucket+notMadeWords+topologyJobRepair)
+	_, err = client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	entry, err := bus.ReadPrivacyAnswer(testnats.Context(t), client)
+	require.NoError(t, err)
+	require.Equal(t, bus.LeaderAbsent, entry.Kind)
+}
+
 func TestPrivacyAnswerPreservesValuesAndFencesEveryWriteAtItsRevision(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)

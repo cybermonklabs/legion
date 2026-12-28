@@ -22,6 +22,10 @@ type copyScope struct {
 
 	text   frameprojects.Text
 	direct bool
+
+	restricted bool
+
+	dispatchJudges bool
 }
 
 func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
@@ -38,6 +42,23 @@ func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
 
 func messageScope(reader string, msg bus.SessionMessage) copyScope {
 	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
+}
+
+func (m *sessionRelays) scopeOf(reader string, msg bus.SessionMessage) copyScope {
+	scope := messageScope(reader, msg)
+	scope.restricted = m.private.restricted()
+	scope.dispatchJudges = m.dispatchJudges()
+	return scope
+}
+
+func (m *sessionRelays) dispatchJudges() bool {
+	return m.cfg.sessionAccess != nil && m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
+}
+
+func (socket *relaySocket) scopeOf(subject, origin string, data []byte) copyScope {
+	scope := copyScopeOf(socket.session, subject, origin, data)
+	scope.dispatchJudges = socket.sockets.dispatchJudges != nil && socket.sockets.dispatchJudges()
+	return scope
 }
 
 func scopeDecides(stored bus.SessionMessage, scope string) bool {

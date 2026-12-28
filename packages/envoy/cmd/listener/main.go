@@ -73,6 +73,9 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	sessionAccess                *bus.DispatchSessionAccess
+	privacy                      *privacyAnswer
+	receivingReports             *receivingReports
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -1108,6 +1111,7 @@ func main() {
 	mux.Handle("/metrics", met.Handler())
 
 	var startingClient atomic.Pointer[bus.Client]
+	var privacy *privacyAnswer
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
@@ -1118,7 +1122,13 @@ func main() {
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
 		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
-		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
+		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}),
+		webhook.WithSlackEventGate(func() error {
+			if privacy.current() == "" {
+				return errPrivacyAnswerUnknown
+			}
+			return nil
+		}))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1151,6 +1161,12 @@ func main() {
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, os.Exit)
 	startingClient.Store(client)
 	starting := context.Background()
+	privacy = newPrivacyAnswer(client, logger)
+	if edge != nil || cfg.HostListener {
+		privacy.read = bus.ReadPrivacyAnswerOnOwnInbox
+	}
+	privacy.refresh(context.Background())
+	privacy.start()
 	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait()), withProofsGivenBack(len(trustedProxies) > 0)); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
@@ -1387,12 +1403,45 @@ func main() {
 		wakes.store = wakeStorage
 	}
 
+	var sessionAccess *bus.DispatchSessionAccess
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		sessionAccess = bus.NewDispatchSessionAccess(client)
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents,
+			sessionAccess: sessionAccess, privacy: privacy, logger: logger}
+	} else {
+		sessionAccess = bus.NewEdgeDispatchSessionAccess(client, cfg.MachineID)
 	}
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
+	var stopPrivate func()
+	var privateDone chan struct{}
+	if private != nil {
+		private.privacy = privacy
+		private.refresh(context.Background())
+		var privateCtx context.Context
+		privateCtx, stopPrivate = context.WithCancel(context.Background())
+		privateDone = make(chan struct{})
+		go func() {
+			defer close(privateDone)
+			ticker := time.NewTicker(privateProjectsRefresh)
+			defer ticker.Stop()
+			private.run(privateCtx, ticker.C)
+		}()
+		met.NewGaugeFunc("envoy_private_projects_unknown",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			private.unknown)
+		met.NewGaugeFunc("envoy_private_projects_absent",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			private.absent)
+	}
+	met.NewGaugeFunc("envoy_privacy_answer_unknown",
+		"1 while the listener holds no valid privacy answer younger than 30 s on both the monotonic and wall clocks, so requests that need it are answered 503 private_projects_unknown and Dispatch frames wait; 0 while it holds one",
+		privacy.unknown)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		sessionAccess:         sessionAccess,
+		privacy:               privacy,
+		private:               private,
 		edge:                  edge,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
@@ -1501,6 +1550,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
+		sockets.recipient, sockets.dispatchJudges = relays.recipientWithholds, relays.dispatchJudges
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1510,28 +1560,7 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
-	var stopPrivate func()
-	var privateDone chan struct{}
-	if private != nil {
-		private.refresh(context.Background())
-		var privateCtx context.Context
-		privateCtx, stopPrivate = context.WithCancel(context.Background())
-		privateDone = make(chan struct{})
-		go func() {
-			defer close(privateDone)
-			ticker := time.NewTicker(privateProjectsRefresh)
-			defer ticker.Stop()
-			private.run(privateCtx, ticker.C)
-		}()
-		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
-		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
-			private.unknown)
-		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
-			private.absent)
-	}
+	relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
@@ -1556,6 +1585,8 @@ func main() {
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
 		client:        client,
+		sessionAccess: sessionAccess,
+		privacy:       privacy,
 		roleLane:      lane.client,
 		consumers:     delivery,
 		registry:      registry,

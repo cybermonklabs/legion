@@ -155,6 +155,14 @@ func TestDispatchAgentsAreHiddenWhereverATextNamesThem(t *testing.T) {
 	if got, changed := files.Hide(hides); changed || string(got) != sent {
 		t.Errorf("a file that a person sent to a hidden agent lost its address: %t %s", changed, got)
 	}
+	const audience = `{"author":` + system + `,"write_recipients":{"known":false,"items":[{"kind":"session","id":"private-writer","state":"routed"}]}}`
+	written, err := FindDispatchAgents([]byte(`{"author":` + hidden + `,"write_recipients":{"known":false,"items":[{"kind":"session","id":"private-writer","state":"routed"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, changed := written.Hide(hides); !changed || string(got) != audience {
+		t.Errorf("a write that addressed a hidden agent: changed=%t\n got %s\nwant %s", changed, got, audience)
+	}
 	const visible = `{"session":"public-writer","agent":{"session":"public-writer"},"authors":[` + shown + `],"user":"bob","act":{"session":"public-writer","session_proven":true}}`
 	agents, err := FindDispatchAgents([]byte(visible))
 	if err != nil {

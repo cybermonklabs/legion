@@ -38,7 +38,7 @@ func TestEdgeHoldsRolesToTheTokensProjects(t *testing.T) {
 	claim := func(role string) *httptest.ResponseRecorder {
 		return rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, sessionID, role))
 	}
-	for _, role := range []string{"legion-infra-infra-1-tester", "INFRA.legion-infra-infra-1-tester", "lead-reviewer", "INFRA.lead-reviewer"} {
+	for _, role := range []string{"legion-infra-infra-1-tester", "INFRA.legion-infra-infra-1-tester", "lead-reviewer", "INFRA.lead-reviewer", "legion-priv-infra-1-tester"} {
 		requireEdgeRefusal(t, claim(role), http.StatusForbidden, "role_not_in_project", "a claim of "+role)
 	}
 	const own = "legion-priv-priv-1-tester"

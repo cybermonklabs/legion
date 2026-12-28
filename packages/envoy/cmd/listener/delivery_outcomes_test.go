@@ -2584,6 +2584,9 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			privateRefusalRow(withheldPrivateProject)},
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
+		"refusal/" + withheldRecipientRefused: {"Dispatch's refusal of an event on a followed topic to the session's credential (acknowledgeWithheld)", recipientRefusalRow},
+		"refusal/" + withheldRecipientPartHidden: {"Dispatch's verdict on an edge frame that still holds what the session may not read (acknowledgeWithheld)",
+			recipientPartHiddenRow},
 		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
 		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
 		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
@@ -2786,6 +2789,24 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	}
+}
+
+func recipientRefusalRow(t *testing.T) {
+	rig := newPrivateRig(t)
+	listenerAccessService(t, rig, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
+		return bus.DispatchSessionAccessAnswer{Allowed: request.Item == nil, Settled: true}, nil
+	})
+	const sessionID = "ses_outcome_recipient"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	token := listenerCredentialToken(t, rig, sessionID, "outside@example.com", "INFRA")
+	requireStatus(t, rig.subscribe(t, token, sessionID, infraEvent), http.StatusOK, "the registration of "+sessionID)
+	item := listenerTestEnvelope(infraEvent, "refused-event")
+	item.Source = "dispatch"
+	publishItem(t, rig, infraEvent, item)
+	marker, _ := rig.storeEvent(t, infraEvent)
+	standIn.noneBefore(t, marker)
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldRecipientRefused): 1})
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 }
 
 func ownSubjectRefusalRow(reason string) func(t *testing.T) {
