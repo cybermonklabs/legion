@@ -39,6 +39,7 @@ import {
   type Placement,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
@@ -2094,7 +2095,7 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
@@ -2795,6 +2796,13 @@ test(
   })
 );
 
+async function theLookupAnswers(known: Mock<typeof api.getKnownSessions>): Promise<void> {
+  await waitFor(() => expect(known).toHaveBeenCalled());
+  await act(async () => {
+    await known.mock.results[0]?.value;
+  });
+}
+
 test.each([
   ["[@Planner](dispatch://agent/worker-session)", "Planner"],
   ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
@@ -2810,16 +2818,16 @@ test.each([
       body_tree: displayTree(body),
     };
     const stub = stubLists({ agents: [], comments: [stored] });
-    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const known = stubKnownSessions();
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
+      await theLookupAnswers(known);
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
           `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
         )
       );
-      await waitFor(() => expect(known).toHaveBeenCalled());
     } finally {
       view.unmount();
       stub.restore();
@@ -2840,13 +2848,14 @@ test("a mention's Retry write keeps the stored recipient title when no session i
     body_tree: displayTree(body),
   };
   const stub = stubLists({ agents: [], comments: [stored] });
-  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const known = stubKnownSessions();
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await theLookupAnswers(known);
     await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
     await user.click(within(list).getByRole("button", { name: "Retry" }));
     expect(

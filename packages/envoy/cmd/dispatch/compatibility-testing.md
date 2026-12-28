@@ -164,7 +164,8 @@ Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this ch
 
 `//packages/envoy/cmd/dispatch:dispatch_basebuild_test` runs `TestNoReadReachesTheDecisionsDocument`.
 Bazel builds the pinned `BASE_COMMIT` and the runner links it at `$TMPDIR/base-dispatch`.
-The test writes data through that release, then cold-boots this tree's stamped candidate over the upgraded database.
+The test applies one migration baseline (`baseReleaseSchema`) to an empty database, since the release is older than every baseline and would otherwise apply its migrations one file at a time.
+It writes data through that release, applies the migrations that the baseline does not name over that data, then cold-boots this tree's stamped candidate.
 It runs the held-step checks against this tree's HTTP routes without starting two more candidate processes.
 Other `basebuild` proofs run only through explicitly named targets or native commands.
 

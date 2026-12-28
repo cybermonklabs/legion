@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-const ServingFloor = 46
+const ServingFloor = 193
 
 func SupportedContracts() []int { return registry().supported }
 
-var frozenContracts = []int{46, 48, 49, 51, 52, 53, 54, 55, 56, 57, 58, 59, 62, 64, 68, 73, 75, 85, 86, 87, 94, 98, 104, 111, 123, 132, 133, 137, 141, 144, 146, 151, 152, 160, 168, 178, 188, 189, shapedAnswersContract, 199, repositoriesLiveContract, childRouteRemovedContract, cachesSourceContract, 217, OwnerPlanContract, assignmentPlanContract, intakeGiveUpsContract, 232, podHoldContract, priorityContract, causeTimesContract, dispatchCredentialContract}
+var frozenContracts = []int{shapedAnswersContract, 199, repositoriesLiveContract, childRouteRemovedContract, cachesSourceContract, 217, OwnerPlanContract, assignmentPlanContract, intakeGiveUpsContract, 232, podHoldContract, priorityContract, causeTimesContract, dispatchCredentialContract}
 
 type AnswerID string
 
@@ -60,9 +60,8 @@ type TypedSetting struct {
 func typedSettings() []TypedSetting { return registry().typedSettings }
 
 var frozenTypedSettings = []TypedSetting{
-	{Key: "max_fix_attempts", Since: ServingFloor, Until: fixAttemptsContract - 1},
 	{Key: "worker_boot_timeout_seconds", Since: ServingFloor},
-	{Key: "review_round_cap", Since: stateMachineContract},
+	{Key: "review_round_cap", Since: ServingFloor},
 }
 
 func Answers() []Answer { return registry().answers }
@@ -79,7 +78,7 @@ var frozenAnswers = []Answer{
 		"POST /legion/v1/claims/exit",
 		"POST /legion/v1/claims/activity",
 	}, Since: ServingFloor, NoBody: true},
-	{ID: AnswerReleaseRecords, Routes: []string{"POST /legion/v1/claims/release-records"}, Since: 48},
+	{ID: AnswerReleaseRecords, Routes: []string{"POST /legion/v1/claims/release-records"}, Since: ServingFloor},
 	{ID: AnswerGrant, Routes: []string{"POST /legion/v1/grants"}, Since: ServingFloor},
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
 	{ID: AnswerEmptyObject, Routes: []string{
@@ -92,13 +91,13 @@ var frozenAnswers = []Answer{
 		"POST /legion/v1/roots/close",
 		"POST /legion/v1/children/rerun",
 	}, Since: ServingFloor},
-	{ID: AnswerFreshSession, Routes: []string{"POST /legion/v1/claims/fresh-session"}, Since: 59},
-	{ID: AnswerCompact, Routes: []string{"POST /legion/v1/claims/compact"}, Since: 59},
-	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
+	{ID: AnswerFreshSession, Routes: []string{"POST /legion/v1/claims/fresh-session"}, Since: ServingFloor},
+	{ID: AnswerCompact, Routes: []string{"POST /legion/v1/claims/compact"}, Since: ServingFloor},
+	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: ServingFloor},
 	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},
-	{ID: AnswerProjectPause, Routes: []string{"POST /legion/v1/project/pause"}, Since: pauseContract},
-	{ID: AnswerProjectResume, Routes: []string{"POST /legion/v1/project/resume"}, Since: pauseContract},
+	{ID: AnswerProjectPause, Routes: []string{"POST /legion/v1/project/pause"}, Since: ServingFloor},
+	{ID: AnswerProjectResume, Routes: []string{"POST /legion/v1/project/resume"}, Since: ServingFloor},
 	{ID: AnswerPlanRegister, Routes: []string{"POST /legion/v1/plans/register"}, Since: OwnerPlanContract},
 	{ID: AnswerIntakeReplay, Routes: []string{"POST /legion/v1/intake/replay"}, Since: intakeGiveUpsContract},
 	{ID: AnswerIntakeDiscard, Routes: []string{"POST /legion/v1/intake/discard"}, Since: intakeGiveUpsContract},
@@ -173,7 +172,7 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.part", Values: lineParts},
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.kind", Values: lineKinds},
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
-	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
+	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(ServingFloor, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	{Answer: AnswerState, KeyPath: "issues.*.holdReason", Values: holdReasons},
 	{Answer: AnswerState, KeyPath: "intakeGiveUps.newest.*.reason", Values: intakeGiveUpReasons},
@@ -193,7 +192,7 @@ var waitAnswers = []EnumeratedValue{
 	{Value: string(record.AnsweredByAsk), Since: ServingFloor},
 	{Value: string(record.AnsweredByChanges), Since: ServingFloor},
 	{Value: string(record.AnsweredByClosed), Since: ServingFloor},
-	{Value: string(record.AnsweredByDecline), Since: 68},
+	{Value: string(record.AnsweredByDecline), Since: ServingFloor},
 	{Value: string(record.AnsweredByReply), Since: ServingFloor},
 	{Value: string(record.AnsweredByRetraction), Since: ServingFloor},
 	{Value: string(record.AnsweredByTurn), Since: ServingFloor},
@@ -202,7 +201,7 @@ var waitAnswers = []EnumeratedValue{
 
 var strandedStates = []EnumeratedValue{
 	{Value: string(supervise.StateFailed), Since: ServingFloor},
-	{Value: "retired", Since: retiredStrandedContract},
+	{Value: "retired", Since: ServingFloor},
 	{Value: "suspended", Since: ServingFloor},
 }
 
@@ -223,52 +222,52 @@ var phases = []EnumeratedValue{
 }
 
 var workflowPhases = []EnumeratedValue{
-	{Value: "accepting", Since: recordFieldsContract},
-	{Value: "admitted", Since: recordFieldsContract},
-	{Value: "awaiting_person", Since: recordFieldsContract},
-	{Value: "done", Since: recordFieldsContract},
-	{Value: "held", Since: recordFieldsContract},
-	{Value: "implementing", Since: recordFieldsContract},
-	{Value: "integrating", Since: recordFieldsContract},
-	{Value: "merging", Since: recordFieldsContract},
-	{Value: "planning", Since: recordFieldsContract},
-	{Value: "retro", Since: recordFieldsContract},
-	{Value: "reviewing", Since: recordFieldsContract},
-	{Value: "testing", Since: recordFieldsContract},
+	{Value: "accepting", Since: ServingFloor},
+	{Value: "admitted", Since: ServingFloor},
+	{Value: "awaiting_person", Since: ServingFloor},
+	{Value: "done", Since: ServingFloor},
+	{Value: "held", Since: ServingFloor},
+	{Value: "implementing", Since: ServingFloor},
+	{Value: "integrating", Since: ServingFloor},
+	{Value: "merging", Since: ServingFloor},
+	{Value: "planning", Since: ServingFloor},
+	{Value: "retro", Since: ServingFloor},
+	{Value: "reviewing", Since: ServingFloor},
+	{Value: "testing", Since: ServingFloor},
 }
 
-var failureCauses = valuesFrom(recordFieldsContract,
+var failureCauses = valuesFrom(ServingFloor,
 	supervise.CauseLaunchRefused, supervise.CauseDied, supervise.CauseNeverRegistered,
 	supervise.CauseStalePlugin, supervise.CausePromptRetiresExhausted, supervise.CauseProviderError,
 	supervise.CauseUnrecorded)
 
-var lineParts = valuesFrom(whyAndLineFieldsContract, "returned", "starting")
-var whyStates = valuesFrom(whyAndLineFieldsContract, "claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted)
+var lineParts = valuesFrom(ServingFloor, "returned", "starting")
+var whyStates = valuesFrom(ServingFloor, "claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted)
 
 var lineKinds = []EnumeratedValue{
-	{Value: "answered", Since: whyAndLineFieldsContract},
-	{Value: "first_phase", Since: whyAndLineFieldsContract},
-	{Value: "queued_root", Since: whyAndLineFieldsContract},
-	{Value: "returning", Since: whyAndLineFieldsContract},
-	{Value: "waiting_on_issue", Since: waitingOnIssueContract},
+	{Value: "answered", Since: ServingFloor},
+	{Value: "first_phase", Since: ServingFloor},
+	{Value: "queued_root", Since: ServingFloor},
+	{Value: "returning", Since: ServingFloor},
+	{Value: "waiting_on_issue", Since: ServingFloor},
 }
 
 const heldChildrenBeforeRetro record.HeldReason = "children_before_retro"
 
 var heldReasons = []EnumeratedValue{
-	{Value: "accepted_ancestor", Since: heldContract},
-	{Value: string(record.HeldAncestry), Since: heldContract},
-	{Value: string(record.HeldAtWork), Since: heldContract},
+	{Value: "accepted_ancestor", Since: ServingFloor},
+	{Value: string(record.HeldAncestry), Since: ServingFloor},
+	{Value: string(record.HeldAtWork), Since: ServingFloor},
 	{Value: string(heldChildrenBeforeRetro), Since: OwnerPlanContract},
-	{Value: string(record.HeldChildrenFirst), Since: heldContract},
-	{Value: string(record.HeldDesignGate), Since: heldContract},
-	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
-	{Value: string(record.HeldLabelOff), Since: heldContract},
-	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
+	{Value: string(record.HeldChildrenFirst), Since: ServingFloor},
+	{Value: string(record.HeldDesignGate), Since: ServingFloor},
+	{Value: string(record.HeldDispatchBlocker), Since: ServingFloor},
+	{Value: string(record.HeldLabelOff), Since: ServingFloor},
+	{Value: string(record.HeldRootAwaitingPerson), Since: ServingFloor},
 	{Value: string(record.HeldTaskStopped), Since: OwnerPlanContract},
-	{Value: string(record.HeldTreeClosed), Since: heldContract},
-	{Value: string(record.HeldTreeParked), Since: heldContract},
-	{Value: string(record.HeldUnclassified), Since: heldContract},
+	{Value: string(record.HeldTreeClosed), Since: ServingFloor},
+	{Value: string(record.HeldTreeParked), Since: ServingFloor},
+	{Value: string(record.HeldUnclassified), Since: ServingFloor},
 }
 
 var holdReasons = []EnumeratedValue{
@@ -290,9 +289,9 @@ var floorRoles = []claim.Role{
 
 var claimRoles = valuesFrom(ServingFloor, floorRoles...)
 
-var wakeRoles = valuesFrom(wakesWaitingContract, floorRoles...)
+var wakeRoles = valuesFrom(ServingFloor, floorRoles...)
 
-var pauseStopRoles = valuesFrom(pauseContract, floorRoles...)
+var pauseStopRoles = valuesFrom(ServingFloor, floorRoles...)
 
 var updateStates = valuesFrom(shapedAnswersContract,
 	UpdateStateNone, UpdateStateOpen, UpdateStateAsked, UpdateStateAnswered)
@@ -308,21 +307,21 @@ var (
 
 var pullRequestStates = valuesFrom(ServingFloor, pullRequestStateWords...)
 
-var mergeStates = valuesFrom(stateMachineContract, mergeStateWords...)
+var mergeStates = valuesFrom(ServingFloor, mergeStateWords...)
 
-var mergeWaitStates = valuesFrom(mergeWaitContract, mergeStateWords...)
+var mergeWaitStates = valuesFrom(ServingFloor, mergeStateWords...)
 
-var designSteps = valuesFrom(gatedStepsContract,
+var designSteps = valuesFrom(ServingFloor,
 	record.DesignStep("decisions"), record.DesignStepCriteria, record.DesignStepSpec)
 var gatedStepStatuses = []EnumeratedValue{
-	{Value: string(GatedStepApproved), Since: gatedStepsContract},
-	{Value: string(GatedStepChangesRequested), Since: gatedStepsContract},
-	{Value: string(GatedStepUnregistered), Since: gatedStepsContract},
-	{Value: string(GatedStepWaiting), Since: gatedStepsContract},
+	{Value: string(GatedStepApproved), Since: ServingFloor},
+	{Value: string(GatedStepChangesRequested), Since: ServingFloor},
+	{Value: string(GatedStepUnregistered), Since: ServingFloor},
+	{Value: string(GatedStepWaiting), Since: ServingFloor},
 }
 
-var memoryGroups = valuesFrom(memoryContract, config.MemoryVariantMemory, config.MemoryVariantNone)
-var memoryDrawModes = valuesFrom(memoryContract, config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom)
+var memoryGroups = valuesFrom(ServingFloor, config.MemoryVariantMemory, config.MemoryVariantNone)
+var memoryDrawModes = valuesFrom(ServingFloor, config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom)
 
 var controllerRuntimes = valuesFrom(ServingFloor, "tmux", "kubernetes")
 

@@ -586,6 +586,9 @@ func sightNotFound(route apiRoute) (apicode.Code, string) {
 	if !held {
 		return apicode.NotFound, "row"
 	}
+	if route.Method == http.MethodPut && route.Pattern == "/api/v1/me/issues/{key}/state" {
+		return apicode.NotFound, row.noun
+	}
 	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
 		return ids.NotFound, row.noun
 	}
