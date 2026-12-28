@@ -350,7 +350,7 @@ func (t backlinkTarget) addressed() string {
 // or, for a target of moved nodes, the comment block's spelling of a message block's address.
 func (t backlinkTarget) countedAt(expr string) string {
 	if t.movedNodes {
-		return `'` + string(ItemComment) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemMessage)+2) + `)`
+		return commentBlockSpelling(expr)
 	}
 	return expr
 }
@@ -359,6 +359,12 @@ func (t backlinkTarget) countedAt(expr string) string {
 // names is (movedPostBlockNode), the address a link written at that message's block names.
 func messageBlockSpelling(expr string) string {
 	return `'` + string(ItemMessage) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemComment)+2) + `)`
+}
+
+// commentBlockSpelling is the node id of the comment block that the message's block the SQL expr
+// names is, messageBlockSpelling's inverse.
+func commentBlockSpelling(expr string) string {
+	return `'` + string(ItemComment) + `/' || substr(` + expr + `, ` + strconv.Itoa(len(ItemMessage)+2) + `)`
 }
 
 // backlinkSeen is the parameter the acting credential is bound at, which every arm's

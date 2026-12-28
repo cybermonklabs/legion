@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -62,7 +61,7 @@ var itemBlockHeld = func() string {
 				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
 	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
-				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = 'comment/' || substr(r.to_id, `+strconv.Itoa(len(ItemMessage)+2)+`)
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
 				and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
@@ -232,16 +231,6 @@ var linksInQuery = sync.OnceValue(func() string {
 		blockLinks = append(blockLinks, byKeys(columns, from, blockNames))
 		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
 	}
-	targets = append(targets,
-		`select '`+string(ItemMessage)+`', o.id::text from own_comments o`,
-		`select '`+ItemMessage.BlockKind()+`', b.message_node
-			from own_comments o
-			cross join lateral (
-				select b.node_id, `+messageBlockSpelling(`b.node_id`)+` from comment_blocks b
-				where b.comment_id = o.id and `+itemBlockCurrent+`
-				offset 0
-			) b (node_id, message_node)
-			where `+unhiddenKind(ItemComment.BlockKind(), `b.node_id`, closureSeen))
 	ranges = append(ranges, `select '`+ItemMessage.BlockKind()+`', `+nodeIDRange(`'`+string(ItemMessage)+`/' || o.id::text`)+`, '`+string(ItemComment)+`', o.id::text from own_comments o`)
 	return `
 		with own_documents as (
@@ -257,6 +246,8 @@ var linksInQuery = sync.OnceValue(func() string {
 		),
 		keys (kind, ids) as (
 			select t.kind, array_agg(t.id) from targets t group by t.kind
+			union all
+			select '` + string(ItemMessage) + `', array_agg(o.id::text) from own_comments o
 		),
 		ranges (kind, low, high, via_kind, via_id) as (
 			` + strings.Join(ranges, `
@@ -319,15 +310,19 @@ func ownBlock(kindExpr, idExpr string) string {
 				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
 				offset 0
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
-	for _, item := range itemKinds {
+	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
-		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
+		arms = append(arms, `when '`+kind+`' then exists (
 				select 1 from `+tables.blocks+` b
 				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
-				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 				offset 0
-			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
+			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))
 	}
+	for _, item := range itemKinds {
+		arm(item.BlockKind(), item, idExpr)
+	}
+	arm(ItemMessage.BlockKind(), ItemComment, commentBlockSpelling(idExpr))
 	return `case ` + kindExpr + `
 			` + strings.Join(arms, `
 			`) + `
