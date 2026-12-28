@@ -72,7 +72,8 @@ var publicStates = []publicState{
 // other as the state has it.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
-	world := newDriveWorld(t)
+	var sent storetest.ServerStatements
+	world := newDriveWorldOn(t, sent.Store(t, storetest.Open(t)))
 	writer := world.brokerSend("the drive's writing token", world.writer)
 	login := storetest.Login(t, world.raw)
 	drives := maps.Clone(readRowDrives)
@@ -100,6 +101,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 						request := writer.request(t, target)
 						response := server.serve(t, request.WithContext(roles.Watch(request.Context(), name)))
 						server.awaitWork(t)
+						sent.Judge()
 						return response
 					}
 					baseline, request := answer(pair.owner, &asOwner), answer(pair.request, &asRequest)
@@ -119,6 +121,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			t.Logf("%s, compared all %d GET rows for current-source owner/request RLS parity; this is not an earlier-source compatibility oracle", state.name, compared)
 		})
 	}
+	sent.Require(t, "the reads", 1+len(publicStates))
 }
 
 func allPublicDifference(got, want *httptest.ResponseRecorder, volatile []volatileMember) string {

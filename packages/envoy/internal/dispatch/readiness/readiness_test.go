@@ -168,7 +168,7 @@ const unmarkedAsk = `
 
 func requireMissing(t *testing.T, database *store.Store, build readiness.Build, want ...string) {
 	t.Helper()
-	report, err := readiness.Check(t.Context(), database.Pool, build)
+	report, err := readiness.Check(t.Context(), storetest.JudgedStore(t, database).Pool, build)
 	if err != nil {
 		t.Fatal(err)
 	}
