@@ -1470,6 +1470,7 @@ function startCodexThreadRuntime(
               bound.session_id,
               marker,
               Number(process.env["LEGION_GENERATION"]),
+              stopping.signal,
             )
         : undefined
     const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
@@ -1617,7 +1618,15 @@ function startCodexThreadRuntime(
           ? async (sessionId, inbox, entry) =>
               sessionId === managedSession &&
               bound.codex_home === process.env["CODEX_HOME"] &&
-              (await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry))
+              (await hasConfirmedCodexHookTake(
+                {
+                  home: bound.codex_home,
+                  sessionID: sessionId,
+                  retryLockedUntil: stopping.signal,
+                },
+                inbox,
+                entry,
+              ))
           : undefined,
       prepareManagedHandoff:
         phaseRole === undefined

@@ -18,6 +18,7 @@ async function preparedHandoff() {
     sessionID: Bun.randomUUIDv7(),
     claimToken: "legion-fixture-managed-codex-implementer",
     generation: 1,
+    retryLockedUntil: new AbortController().signal,
   }
   const messageId = crypto.randomUUID()
   const { clientId } = await prepareManagedCodexHandoff(
@@ -52,9 +53,8 @@ test("a queue attempt leaves the thread to the connection that has to give up th
   holder.exec("BEGIN IMMEDIATE")
   let asked = false
   const waits: unknown[] = []
-  using _ = spyOn(performance, "now").mockReturnValue(performance.now())
-  using _tries = beforeExec((database, sql) => {
-    if (sql === "BEGIN IMMEDIATE")
+  using _ = beforeExec((database, sql) => {
+    if (sql === "BEGIN EXCLUSIVE")
       waits.push(database.query("PRAGMA busy_timeout").values()[0]?.[0])
   })
 
@@ -100,7 +100,6 @@ test("a queue that closes while the attempt waits for the lock leaves the messag
   holder.exec("BEGIN IMMEDIATE")
   let checks = 0
   const place = mock(() => undefined)
-  using _ = spyOn(performance, "now").mockReturnValue(performance.now())
 
   const attempt = attemptManagedCodexAdmission(
     source,
