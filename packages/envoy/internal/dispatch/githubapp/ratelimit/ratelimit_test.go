@@ -18,8 +18,13 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
+// scope is the one scope these tests strike: the webhook redelivery sweep's own, which its
+// doubling backoff strikes.
 const scope = "redelivery"
 
+// quiet moves a scope's last strike back by age, which is how these tests reach an hour ago
+// without waiting an hour. It writes struck_at and updated_at, exactly as a strike of that age
+// and nothing since would have left them, and leaves until where it is.
 func quiet(t *testing.T, store *Store, age time.Duration) {
 	t.Helper()
 	tag, err := store.pool.Exec(t.Context(), `
@@ -35,6 +40,9 @@ func quiet(t *testing.T, store *Store, age time.Duration) {
 	}
 }
 
+// strikeNow is one strike with no wait of GitHub's own, so the wait the row carries is the
+// doubling alone. It reads the row back, fails where the wait the strike answered and the row's
+// differ by more than five seconds, and answers the row.
 func strikeNow(t *testing.T, store *Store) limitstate.Limit {
 	t.Helper()
 	strike, err := store.Strike(t.Context(), scope, 0, githubrate.CauseOwnBackoff)
@@ -55,6 +63,7 @@ func strikeNow(t *testing.T, store *Store) limitstate.Limit {
 // the reset below must leave alone, and it is written out here because nothing else held it.
 func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
+	// The wait each strike leaves: a minute, doubled by every strike before it.
 	waits := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}
 	for i, want := range waits {
 		limit := strikeNow(t, store)
@@ -115,6 +124,7 @@ func TestAStrikeAfterAnHourOfQuietStartsTheCountAgain(t *testing.T) {
 		t.Fatalf("eight strikes recorded %d strikes waiting %s, want 8 at the 64-minute ceiling", at64.Strikes, at64.Wait)
 	}
 
+	// An hour and a minute with no strike, and the limit this run left ended a minute ago.
 	quiet(t, store, StrikeReset+time.Minute)
 	if _, err := store.pool.Exec(t.Context(), `update github_rate_limits set until = now() - interval '1 minute' where scope = $1`, scope); err != nil {
 		t.Fatalf("let the last limit pass: %v", err)
@@ -157,6 +167,8 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
 	strikeNow(t, store)
 	quiet(t, store, StrikeReset+time.Minute)
+	// An ordinary REST limit of that scope, recorded an hour after the strike and a moment
+	// before the next one.
 	if _, err := store.Record(t.Context(), scope, time.Minute, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit of %s: %v", scope, err)
 	}
@@ -175,6 +187,7 @@ func TestARecordedLimitDoesNotKeepTheStrikeCountGoing(t *testing.T) {
 // GitHub has already given, because the wait the row carries is the later of the two.
 func TestTheResetNeverShortensALimitStillInForce(t *testing.T) {
 	store := New(storetest.Open(t).Pool)
+	// A limit of two hours, which is longer than the quiet hour that follows it.
 	if _, err := store.Strike(t.Context(), scope, 2*time.Hour, githubrate.CauseOwnBackoff); err != nil {
 		t.Fatalf("strike %s: %v", scope, err)
 	}
@@ -347,6 +360,7 @@ func TestAFailedCleanupOfEndedWindowRowsStillRecordsTheLimit(t *testing.T) {
 	}
 }
 
+// rowHeldBy reads the cause and the process the row of scope names.
 func rowHeldBy(t *testing.T, store *Store) (cause, setBy string) {
 	t.Helper()
 	var c, s *string
@@ -521,9 +535,13 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 		ratelimittest.HoldLimits(t, database, 3*time.Hour)
 	}
 	for _, row := range []struct {
-		name                   string
-		writes                 []write
-		wait, shared           time.Duration
+		name   string
+		writes []write
+		// wait is what Wait and the earlier release's read answer, and shared what SharedWait
+		// answers, each within a minute below.
+		wait, shared time.Duration
+		// exactWait and exactShared say the last write set that end, which RecordedWait or
+		// RecordedSharedWait then reads exactly.
 		exactWait, exactShared bool
 	}{
 		{name: "a REST primary limit", writes: []write{primary}, wait: time.Hour, exactWait: true},
@@ -749,6 +767,8 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 	}
 }
 
+// within is whether got, a wait read after it was recorded with want, is want less at most the
+// minute a slow machine can take between the two; a want of zero is no wait at all.
 func within(got, want time.Duration) bool {
 	if want == 0 {
 		return got == 0

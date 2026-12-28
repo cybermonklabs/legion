@@ -26,7 +26,8 @@ import (
 
 // Store reads and writes github_rate_limits on a pool.
 type Store struct {
-	pool  *store.Pool
+	pool *store.Pool
+	// setBy is the process each row this Store writes names as the one that set its hold.
 	setBy string
 }
 
@@ -54,18 +55,25 @@ func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bo
 
 type Row struct {
 	limitstate.Limit
+	// revision is the row's revision as read (migration 20261222194400), zero on a row no write
+	// has touched since that migration.
 	revision int64
 }
 
+// columns is what a read or write returns, in the order scan reads it, but where it reads
+// sharedColumns.
 const columns = `scope, until, extract(epoch from until - now()), strikes, struck_at, updated_at, coalesce(cause, ''), started_at, ` + restOnly
 const revisionColumn = `, coalesce(revision, 0)`
 
+// sharedEnd is the end of the part of a row's hold that holds every transport (migration
+// 20261222194400): until on a row whose shared_until no write has set.
 const sharedEnd = `coalesce(shared_until, until)`
 const restOnly = `until > ` + sharedEnd
 
 const (
 	sharedCause   = `case when ` + restOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else cause end`
 	sharedStarted = `case when ` + restOnly + ` then shared_started_at else started_at end`
+	// sharedColumns is columns with the hold that holds every transport in until's place.
 	sharedColumns = `scope, ` + sharedEnd + `, extract(epoch from ` + sharedEnd + ` - now()), strikes, struck_at, updated_at, coalesce(` + sharedCause + `, ''), ` + sharedStarted + `, false`
 )
 
@@ -92,6 +100,8 @@ func scan(row pgx.Row, revision *int64) (limitstate.Limit, error) {
 }
 
 func waitDuration(seconds float64) time.Duration {
+	// At the duration limit, rounding the database's seconds to float64 can push
+	// the nanoseconds just past MaxInt64. Saturate before converting to Duration.
 	nanos := seconds * float64(time.Second)
 	switch {
 	case nanos >= math.MaxInt64:
@@ -185,6 +195,10 @@ func (s *Store) Get(ctx context.Context, scope string) (row Row, found bool, err
 	return row, true, nil
 }
 
+// setsEnd is, in a write's update of a row that exists, whether the write sets the end the row
+// holds after it: an end at or after the one recorded, newUntil being the write's own. A row with
+// no cause, which an older build wrote, takes the write's too. The update's expressions read the
+// row as it was, so l.until is the end recorded before the write.
 func setsEnd(newUntil string) string { return newUntil + ` >= l.until or l.cause is null` }
 
 const (
@@ -216,6 +230,18 @@ func heldByREST(newUntil string) string {
 		shared_started_at = case when greatest(l.until, ` + newUntil + `) > ` + oldSharedEnd + ` then ` + oldSharedStarted + ` end`
 }
 
+// Record records that GitHub asked for wait before the next request under scope, from every
+// transport, for cause. The limit ends at the later of now() plus wait and a limit already
+// recorded: two processes meeting one limit moments apart never shorten it. It writes in a
+// transaction of its own, as every write a keyed request makes is: a request whose GitHub call
+// meets a limit is one, and the transaction's commit step marks that request's Idempotency-Key
+// committed with the write. It returns the hold that holds every transport, the one it set or
+// extended, with the write's cause, process and start where it sets that end (heldBy), whose hold
+// its caller reports (limitstate.HoldOf).
+//
+// Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
+// 20261222194400's trigger makes a write that does not, one of an earlier release that knows
+// nothing of the limit's kind, hold every transport for the whole hold.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	return s.record(ctx, scope, wait, cause, `
 		insert into github_rate_limits as l (scope, until, shared_until_writes, updated_at, cause, set_by, started_at)
@@ -229,6 +255,10 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, ca
 		returning `+sharedColumns)
 }
 
+// RecordRESTPrimary is Record for the primary limit of a REST call, which GitHub counts apart from
+// GraphQL points: it holds the scope's REST calls (Wait) and leaves the part of the hold that holds
+// every transport (SharedWait) where it was. It returns the REST hold, whose RESTOnly says whether
+// it holds past that part.
 func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	return s.record(ctx, scope, wait, cause, `
 		insert into github_rate_limits as l (scope, until, shared_until, shared_until_writes, updated_at, cause, set_by, started_at)
@@ -242,6 +272,11 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 		returning `+columns)
 }
 
+// record runs statement, one write of a limit that returns its row, for Record and
+// RecordRESTPrimary. The rate limit is independent of the settings write, so the controller
+// binding's request-write check does not apply to it; the ordinary keyed-write commit step still
+// does. After the commit it deletes the window rows, the scopes with a '/', whose limit ended more
+// than a day ago; a delete that fails is logged, and the next record deletes them.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause, statement string) (limitstate.Limit, error) {
 	ctx = store.WithoutRequestWriteCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
@@ -275,6 +310,32 @@ func (s *Store) record(ctx context.Context, scope string, wait time.Duration, ca
 // the next strike starts at one minute again without shortening any hold GitHub named.
 const StrikeReset = time.Hour
 
+// strike is Strike's statement: one more strike, and the latest of now() plus GitHub's wait, one
+// minute doubled for each strike before this one (up to 64 minutes), and a limit already recorded,
+// with the write's cause and process where it sets that end (heldBy).
+//
+// A scope whose last strike is older than StrikeReset starts again: its count goes to one and
+// its wait to a minute, exactly as the insert writes a scope that has no row at all. The clock
+// is struck_at (migration 20261110132532), which Strike alone writes, rather than updated_at,
+// which every write of the row moves. The two part on a scope that is both struck and recorded:
+// an installation's scope holds the secondary limits its queries meet, which are struck because
+// GitHub shares them with that installation's REST calls (githubapp.Client.recordGraphQLLimit),
+// and every ordinary REST limit of that installation, which Record and RecordRESTPrimary write.
+// Read from updated_at, a busy installation's REST limits would hold its run of strikes open for
+// ever, and a secondary limit days after the one before it would wait the full 64 minutes for
+// limits unrelated to it. The reset is an hour with no strike, which is what StrikeReset says it
+// is.
+//
+// A null struck_at is a scope no strike has been recorded for: every row Record or
+// RecordRESTPrimary created and nothing has struck -- an installation's scope that has met the
+// ordinary REST limits alone -- and every row struck before the migration added the column, which
+// nothing backfilled. The first strike of such a scope begins its run at one minute, which is what
+// '-infinity' says in the reset condition below: a scope never struck is further back than any
+// hour, so the one condition reads the same in both the places it appears. For a row struck by the
+// release before the column, that costs one shorter wait, which the strike after it doubles again.
+//
+// A strike is a secondary limit, which holds every transport for at least its own wait
+// (strikeEnd): shared_until and until each move to it, or stay at a later end already recorded.
 var strike = `
 	insert into github_rate_limits as l (scope, until, shared_until_writes, strikes, struck_at, updated_at, cause, set_by, started_at)
 	values ($1, now() + greatest(make_interval(secs => $2), interval '1 minute'), 1, 1, now(), now(), $4, $5, now())
@@ -288,6 +349,8 @@ var strike = `
 		updated_at = now()
 	returning ` + sharedColumns
 
+// strikeEnd is a strike's own end: now() plus GitHub's wait, or one minute doubled for each strike
+// before this one, up to 64 minutes, whichever is later.
 const strikeEnd = `now() + greatest(make_interval(secs => $2),
 			interval '1 minute' * power(2, case when coalesce(l.struck_at, '-infinity') < now() - make_interval(secs => $3) then 0 else least(l.strikes, 6) end))`
 
