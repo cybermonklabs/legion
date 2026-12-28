@@ -124,18 +124,34 @@ func clearBoundStart(t *testing.T, r *outbox) {
 	}
 }
 
-// unmaskedFloor is the time the clear recorded on the start for the gauge to age it from. A clear
-// that took the grant of a lease it should have read as expired reports a time before after.
-func unmaskedFloor(t *testing.T, r *outbox, id int64, after time.Time) time.Time {
+// assertUnmaskedAge checks the time the clear recorded on the start for the gauge to age it from,
+// on a clock independent of that stamp. after is a PostgreSQL clock read taken before the clear;
+// a fresh clock_timestamp() read after it closes the window. The stamp must lie inside the window,
+// and the gauge read 20 s after the window closes must give an age the window allows. A clear that
+// took the grant of a lease it should have read as expired stamps a time before after; a clear
+// that stamps a later floor than its own clock stamps a time after the window and ages too little.
+func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, after time.Time) {
 	t.Helper()
-	var floor time.Time
-	if err := r.pool.QueryRow(t.Context(), `select hold_released_at from outbox where id = $1`, id).Scan(&floor); err != nil {
+	var floor, before time.Time
+	if err := r.pool.QueryRow(t.Context(), `select hold_released_at, clock_timestamp() from outbox where id = $1`, id).
+		Scan(&floor, &before); err != nil {
 		t.Fatal(err)
 	}
-	if floor.Before(after) {
-		t.Fatalf("the unmasked start ages from %s, want the moment its binding cleared, at or after %s", floor, after)
+	if floor.Before(after) || floor.After(before) {
+		t.Fatalf("the unmasked start ages from %s, want the moment its binding cleared, between %s and %s", floor, after, before)
 	}
-	return floor
+	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+		*now = floor.Add(elapsed)
+		assertOutboxAge(t, r, elapsed.Seconds())
+	}
+	*now = before.Add(20 * time.Second)
+	if !r.sweep(t.Context()) {
+		t.Fatal("sweep did not finish")
+	}
+	least, most := 20.0, now.Sub(after).Seconds()
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got < least || got > most {
+		t.Fatalf("20 s after the clear's clock window closed, oldest overdue = %g seconds, want between %g and %g", got, least, most)
+	}
 }
 
 // openedPullClock witnesses the transaction's clock independently of the overdue stamp.
@@ -322,11 +338,7 @@ func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, 
 	if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
 		t.Fatalf("start after clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v", waitsForSlot, unleased, recorded, failure)
 	}
-	floor := unmaskedFloor(t, r, id, clearedAt)
-	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-		*now = floor.Add(elapsed)
-		assertOutboxAge(t, r, elapsed.Seconds())
-	}
+	assertUnmaskedAge(t, r, now, id, clearedAt)
 }
 
 func TestAStartUnmaskedWhileLeasedKeepsItsAgeAfterExpiry(t *testing.T) {
@@ -451,11 +463,7 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 				t.Fatalf("start after clear: unmarked=%t lease live=%t grant recorded=%t, want it unmarked and still leased with no grant",
 					unmarked, leaseLive, grantRecorded)
 			}
-			floor := unmaskedFloor(t, r, id, clearedAt)
-			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-				*now = floor.Add(elapsed)
-				assertOutboxAge(t, r, elapsed.Seconds())
-			}
+			assertUnmaskedAge(t, r, now, id, clearedAt)
 		})
 	}
 }
@@ -497,9 +505,5 @@ func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *te
 		t.Fatalf("the crossing lease: live at the transaction's start = %t, expired at the clear = %t, no current slot = %t; want all three",
 			liveAtStart, expiredAtClear, slotless)
 	}
-	floor := unmaskedFloor(t, r, id, began)
-	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-		*now = floor.Add(elapsed)
-		assertOutboxAge(t, r, elapsed.Seconds())
-	}
+	assertUnmaskedAge(t, r, now, id, began)
 }

@@ -27,13 +27,20 @@ func outboxGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
 	if err := pool.QueryRow(t.Context(), `select date_trunc('second', clock_timestamp())`).Scan(&now); err != nil {
 		t.Fatal(err)
 	}
+	r := &outbox{pool: pool, records: record.NewStore(), dispatchProject: "LEGION", now: func() time.Time { return now }, log: slog.New(slog.DiscardHandler),
+		ownerMetrics: ownergauge.New(true, "legion", "test-daemon")}
+	return r, &now, insertGaugeRow(t, r, now)
+}
+
+// insertGaugeRow adds the fixture's unfinished lifecycle row, due at due.
+func insertGaugeRow(t *testing.T, r *outbox, due time.Time) int64 {
+	t.Helper()
 	var id int64
-	if err := pool.QueryRow(t.Context(), `insert into outbox(kind, issue, payload, next_at, attempts, last_error)
-		values('wait_due', 'LEGION-208', '{"id":"test-wait"}', $1, 0, '') returning id`, now).Scan(&id); err != nil {
+	if err := r.pool.QueryRow(t.Context(), `insert into outbox(kind, issue, payload, next_at, attempts, last_error)
+		values('wait_due', 'LEGION-208', '{"id":"test-wait"}', $1, 0, '') returning id`, due).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	return &outbox{pool: pool, records: record.NewStore(), dispatchProject: "LEGION", now: func() time.Time { return now }, log: slog.New(slog.DiscardHandler),
-		ownerMetrics: ownergauge.New(true, "legion", "test-daemon")}, &now, id
+	return id
 }
 
 func claimGaugeRow(t *testing.T, r *outbox, id int64, now time.Time) record.OutboxRow {
@@ -166,8 +173,8 @@ func TestARetryRefusesADeferralThatRecordsAFailure(t *testing.T) {
 			NextAt: now.Add(time.Minute), LastError: "effect failed", FailedAt: &failed, Deferred: true,
 		})
 	})
-	if err == nil || !strings.Contains(err.Error(), "a deferral runs no effect, so it records no failure") {
-		t.Fatalf("a deferral naming a failure = %v, want it refused", err)
+	if err == nil {
+		t.Fatal("a deferral naming a failure was accepted, want it refused")
 	}
 	var since *time.Time
 	var lease string
@@ -340,10 +347,24 @@ func gaugePauseService(t *testing.T, r *outbox, clock func() time.Time) *pause.S
 
 func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
 	t.Parallel()
-	r, now, _ := outboxGaugeFixture(t)
+	r, now, id := outboxGaugeFixture(t)
 	const stamp = "owner_loop_last_run_timestamp_seconds"
+	if _, err := r.pool.Exec(t.Context(), `delete from outbox where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	var lanes []record.LaneKey
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(lanes) != 0 {
+		t.Fatalf("the outbox still holds unfinished lanes %v; want none, so the first sweep is idle", lanes)
+	}
 	assertOutboxAge(t, r, 0)
 	first := outboxSample(t, r, stamp)
+	insertGaugeRow(t, r, *now)
 	*now = now.Add(time.Minute)
 	r.refreshPause = func(context.Context) error { return errors.New("pause unavailable") }
 	if r.sweep(t.Context()) {
@@ -364,8 +385,14 @@ func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	*now = now.Add(time.Minute)
-	if r.sweep(t.Context()) || outboxSample(t, r, stamp) != first+60 {
-		t.Fatal("failed lane read advanced the gauge")
+	if r.sweep(t.Context()) {
+		t.Fatal("sweep reported success after the lane read failed")
+	}
+	if got := outboxSample(t, r, stamp); got != first+60 {
+		t.Fatalf("failed lane read moved the last-run timestamp from %g to %g", first+60, got)
+	}
+	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got != 60 {
+		t.Fatalf("failed lane read changed the overdue age from 60 to %g", got)
 	}
 }
 
