@@ -1,4 +1,0 @@
-kind: Added
-body: |-
-  `CheckResultDryRun {line}`, the answer of `POST /api/v1/issues/{key}/results/dry-run`, and a
-  `dispatch_result` description that says `--dry-run` prints the pull-request body line.
