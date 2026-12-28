@@ -73,7 +73,7 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last had its consumer made again or its messages put back there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
