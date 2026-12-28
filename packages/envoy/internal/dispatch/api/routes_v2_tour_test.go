@@ -339,17 +339,15 @@ type tourCheck struct {
 }
 
 func newTourGroupWalk(names ...string) *tourGroupWalk {
-	walk := &tourGroupWalk{
-		names: names, order: names[1:], live: map[string]*tourGroup{}, claimed: map[[2]string]bool{},
+	return &tourGroupWalk{
+		names:   names,
+		order:   names[1:],
+		steps:   tourSteps(),
+		live:    map[string]*tourGroup{},
+		claimed: map[[2]string]bool{},
 		checked: map[[2]string]int{},
 		runs:    make([]bool, len(names)),
 	}
-	walk.steps = walk.arrange(tourSteps())
-	return walk
-}
-
-func (walk *tourGroupWalk) arrange(steps []tourStep) []tourStep {
-	return steps
 }
 
 func (walk *tourGroupWalk) run(t *testing.T, name string) {
