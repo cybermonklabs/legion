@@ -23,6 +23,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
+import { appKeymap } from "../features/shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
 
 beforeAll(async () => {
@@ -521,5 +522,37 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     client.clear();
     collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+test("of the app's shortcuts, only the ones that go to another page leave it: Shift+M, which closes Details, does not", async () => {
+  const user = userEvent.setup();
+  const client = renderShellAt(
+    1440,
+    0,
+    0,
+    [],
+    "/issues/CORE-1?issue_page=new",
+    () => new Promise(() => {})
+  );
+  const reads = stubReads();
+  const leaves = (init: KeyboardEventInit) =>
+    appKeymap.leavesPage(new KeyboardEvent("keydown", init));
+  try {
+    await screen.findByText("Loading issue…");
+    const alone = ["/", "?", "c", "i"].map((key): KeyboardEventInit => ({ key }));
+    const closesDetails = { code: "KeyM", key: "M", shiftKey: true };
+    expect([...alone, closesDetails].map(leaves)).toEqual([false, false, false, false, false]);
+    expect(appKeymap.effectOf(new KeyboardEvent("keydown", closesDetails))).toBe(
+      "moves the reader"
+    );
+
+    await user.keyboard("g");
+    const afterG = ["i", "a", "s", "d", "p"].map((key) => [key, leaves({ key })]);
+    expect(Object.fromEntries(afterG)).toEqual({ a: true, d: true, i: true, p: false, s: true });
+  } finally {
+    cleanup();
+    client.clear();
+    for (const read of reads) read.mockRestore();
   }
 });

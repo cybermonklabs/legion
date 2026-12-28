@@ -24,6 +24,8 @@ export interface KeyBinding {
   label: string;
   run: (event: KeyboardEvent) => void;
   effect: ShortcutEffect;
+  /** Whether the shortcut goes to another page, whose drawing takes this page's controls away. */
+  leavesPage?: true;
   when?: () => boolean;
   inEditable?: boolean;
   fallback?: boolean;
@@ -291,6 +293,8 @@ export interface Keymap {
   pushScope(scope: KeymapScope): () => void;
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
   subscribe(listener: () => void): () => void;
+  /** Whether `event` runs a shortcut that goes to another page (`KeyBinding.leavesPage`). */
+  leavesPage(event: KeyboardEvent): boolean;
 }
 
 interface Resolution {
@@ -610,6 +614,9 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return () => {
         listeners.delete(listener);
       };
+    },
+    leavesPage(event) {
+      return readThePress(event)?.resolution.exact?.binding.leavesPage === true;
     },
   };
 }

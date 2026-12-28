@@ -247,6 +247,19 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
   expect(keymap.pending()).toBe("t");
 });
 
+test("leavesPage answers for a shortcut that goes to another page, once its chord is complete, and for no other", () => {
+  const { keymap, press } = harness();
+  keymap.register("global", [
+    binding("go-inbox", "g i", { effect: "moves the reader", leavesPage: true }).definition,
+    binding("close-details", "m", { effect: "moves the reader" }).definition,
+  ]);
+  const leaves = (key: string) => keymap.leavesPage(new KeyboardEvent("keydown", { key }));
+
+  expect(["g", "i", "m", "q"].filter(leaves)).toEqual([]);
+  press("g");
+  expect(["g", "i", "m", "q"].filter(leaves)).toEqual(["i"]);
+});
+
 test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
   const { keymap } = harness();
   const leave = binding("tree-leave-caret", "Escape", {

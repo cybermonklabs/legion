@@ -401,7 +401,10 @@ test("Send hands the focus on once its write lands", async () => {
   }
 });
 
-test("Send hands the focus on when an earlier read of the replies was paused at its landing", async () => {
+test.each([
+  "an earlier read of the replies was paused at its landing",
+  "its own read of the replies got no answer",
+])("Send hands the focus on when %s, more than a minute later", async (reads) => {
   const user = userEvent.setup();
   const store = questions(0);
   const row = fixtures().replies.rows?.find((entry) => entry.kind === "comment");
@@ -432,21 +435,36 @@ test("Send hands the focus on when an earlier read of the replies was paused at 
     act(() => send.focus());
     const read = client.getQueryCache().findAll({ queryKey: myRepliesKey, type: "active" })[0];
     if (read === undefined) throw new Error("no replies read is drawn");
-    await pauseRead(client, read.queryKey);
-    store.replies = { ...store.replies, rows: [] };
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(api.createComment).toHaveBeenCalledTimes(1));
-    await afterFrameAndTasks();
-    await afterFrameAndTasks();
+    const paused = reads.startsWith("an earlier");
+    const answered = { ...store.replies, rows: [] };
+    if (paused) {
+      await pauseRead(client, read.queryKey);
+      store.replies = answered;
+    } else {
+      spies.push(
+        spyOn(api, "listMyReplies").mockRejectedValueOnce(new ApiError(503, { error: "down" }))
+      );
+    }
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(90_000, 5_000);
+    expect(api.createComment).toHaveBeenCalledTimes(1);
     expect(item).toBeInTheDocument();
     expect(document.activeElement).not.toBe(document.body);
+    expect(client.getQueryState(read.queryKey)?.fetchStatus).toBe(paused ? "paused" : "idle");
+    expect(client.getQueryState(read.queryKey)?.status).toBe(paused ? "success" : "error");
 
-    resumeReads();
-    await expectCount(0);
-    await afterFrameAndTasks();
+    if (paused) resumeReads();
+    else {
+      store.replies = answered;
+      await act(async () => client.invalidateQueries({ queryKey: myRepliesKey }));
+    }
+    await tick(2_000);
+    expect(item).not.toBeInTheDocument();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dashboard control" }));
   } finally {
     resumeReads();
+    realClock();
     view.unmount();
     client.clear();
     stopFixup();

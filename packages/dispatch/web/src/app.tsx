@@ -795,6 +795,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-inbox",
       keys: "g i",
       label: "Go to Inbox",
+      leavesPage: true,
       run: () => navigate("/"),
     },
     {
@@ -802,6 +803,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-agents",
       keys: "g a",
       label: "Go to Agents",
+      leavesPage: true,
       run: () => navigate("/agents"),
     },
     {
@@ -809,6 +811,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-settings",
       keys: "g s",
       label: "Go to Settings",
+      leavesPage: true,
       run: () => navigate("/settings"),
     },
     {
@@ -816,6 +819,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       id: "go-documents",
       keys: "g d",
       label: "Go to Documents",
+      leavesPage: true,
       run: () => {
         if (routeProject !== undefined) {
           navigate(buildProjectPath({ kind: "documents", project: routeProject }));

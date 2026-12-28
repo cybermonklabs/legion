@@ -1259,62 +1259,117 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
 test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Approve"));
 
+test("a late read after Approve leaves the Request changes that the reader has opened since, and its words", async () => {
+  jest.useFakeTimers();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const key = ["artifact", awaiting.id];
+  client.setQueryData(key, awaiting);
+  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const user = userOnFakeClock();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <NoTooltips>
+        <HeaderChip />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await tick(1_000, 100);
+    expect(review).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const words = within(screen.getByRole("dialog")).getByRole("textbox");
+    await user.type(words, "One more point");
+
+    read.mockResolvedValue(awaiting);
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await tick(1_000, 100);
+    expect(words).toBeInTheDocument();
+    expect(words).toHaveValue("One more point");
+  } finally {
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+    read.mockRestore();
+    realClock();
+  }
+});
+
 test.each([
-  ["on an issue page", true, "Approved v3"],
-  ["off an issue page", false, "Request changes"],
-] as const)(
-  "Approve %s hands the focus on when an earlier read of the document was paused at its landing",
-  async (_where, onPage, next) => {
-    const user = userEvent.setup();
-    const awaiting = artifact({ latest_version: 3, state: "awaiting" });
-    const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
-    const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
-    const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
-    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-    const key = ["artifact", awaiting.id];
-    function HeaderChip(): ReactNode {
-      const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
-      return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
-    }
-    const stopFixup = emulateChromiumFocusFixup();
-    const view = render(
-      <QueryClientProvider client={client}>
-        <main>
-          {onPage ? (
-            <NoTooltips>
-              <HeaderChip />
-            </NoTooltips>
-          ) : (
+  ["on an issue page", "an earlier read of the document was paused at its landing"],
+  ["off an issue page", "an earlier read of the document was paused at its landing"],
+  ["on an issue page", "its own read of the document got no answer"],
+  ["off an issue page", "its own read of the document got no answer"],
+] as const)("Approve %s hands the focus on when %s", async (where, reads) => {
+  const onPage = where === "on an issue page";
+  const next = onPage ? "Approved v3" : "Request changes";
+  const paused = reads.startsWith("an earlier");
+  const user = userEvent.setup();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ["artifact", awaiting.id];
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        {onPage ? (
+          <NoTooltips>
             <HeaderChip />
-          )}
-        </main>
-      </QueryClientProvider>
-    );
-    try {
-      const button = await screen.findByRole("button", { name: "Approve" });
-      act(() => button.focus());
+          </NoTooltips>
+        ) : (
+          <HeaderChip />
+        )}
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    if (paused) {
       read.mockResolvedValue(approved);
       await pauseRead(client, key);
-      await user.keyboard("{Enter}");
-      await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
-      await afterFrameAndTasks();
-      await afterFrameAndTasks();
-      expect(button).toHaveFocus();
+    } else read.mockRejectedValue(new ApiError(503, { error: "down" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
 
-      resumeReads();
-      await waitFor(() => expect(button).not.toBeInTheDocument());
-      await afterFrameAndTasks();
-      expect(document.activeElement).toBe(screen.queryByRole("button", { name: next }));
-    } finally {
-      resumeReads();
-      view.unmount();
-      client.clear();
-      stopFixup();
-      review.mockRestore();
-      read.mockRestore();
+    expect(button).not.toHaveAttribute("aria-disabled");
+
+    if (paused) resumeReads();
+    else {
+      read.mockResolvedValue(approved);
+      await act(async () => client.invalidateQueries({ queryKey: key }));
     }
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: next }));
+  } finally {
+    resumeReads();
+    view.unmount();
+    client.clear();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
   }
-);
+});
 
 test("guard: Request changes that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Request changes"));

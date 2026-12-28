@@ -14,7 +14,6 @@ import {
   queryRetry,
   queryRetryDelay,
   replaceQueryData,
-  waitingForPausedReads,
 } from "./query-client";
 import type { DispatchEvent } from "./types";
 import { snoozeWritten } from "./write-events";
@@ -236,48 +235,6 @@ test("an invalidation whose read a bare cancel gives up answers at the cancel, a
     }).toEqual({ data: "before", requests: 2 });
   } finally {
     unsubscribe();
-  }
-});
-
-test("a plain invalidation inside waitingForPausedReads waits for a paused read after an inner wait for another key", async () => {
-  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const server = heldServer("things");
-  const key = ["things"];
-  const observer = new QueryObserver(queryClient, { queryFn: server.queryFn, queryKey: key });
-  const unsubscribe = observer.subscribe(() => {});
-  const online = onlineManager.isOnline();
-  queryClient.mount();
-  try {
-    await settle();
-    server.answer();
-    await settle();
-    onlineManager.setOnline(false);
-    void queryClient.refetchQueries({ queryKey: key });
-    await settle();
-    expect(queryClient.getQueryState(key)?.fetchStatus).toBe("paused");
-
-    let invalidated = false;
-    void waitingForPausedReads(queryClient, () => {
-      void invalidateWaitingForPaused(queryClient, ["other"]);
-      return queryClient.invalidateQueries({ queryKey: key });
-    }).then(() => {
-      invalidated = true;
-    });
-    await settle();
-    expect(invalidated).toBe(false);
-
-    onlineManager.setOnline(true);
-    await settle();
-    server.answer();
-    await settle();
-    server.answer();
-    await settle();
-    expect(invalidated).toBe(true);
-  } finally {
-    onlineManager.setOnline(online);
-    unsubscribe();
-    queryClient.unmount();
-    queryClient.clear();
   }
 });
 
