@@ -269,7 +269,9 @@ func writeFiles(dir string, files map[string]string) error {
 type process struct {
 	name, log string
 	cmd       *exec.Cmd
-	ended     chan error
+	// ended closes once the process has exited, and err is then what its Wait returned.
+	ended chan struct{}
+	err   error
 }
 
 func start(name, dir string, cmd *exec.Cmd) (*process, error) {
@@ -282,10 +284,11 @@ func start(name, dir string, cmd *exec.Cmd) (*process, error) {
 		_ = log.Close()
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
-	p := &process{name: name, log: log.Name(), cmd: cmd, ended: make(chan error, 1)}
+	p := &process{name: name, log: log.Name(), cmd: cmd, ended: make(chan struct{})}
 	go func() {
-		p.ended <- cmd.Wait()
+		p.err = cmd.Wait()
 		_ = log.Close()
+		close(p.ended)
 	}()
 	return p, nil
 }
@@ -296,6 +299,9 @@ func (p *process) stop() error {
 	}
 	select {
 	case <-p.ended:
+		if p.err != nil {
+			return fmt.Errorf("%s exited with %w after SIGTERM; its log ends: %s", p.name, p.err, p.logTail())
+		}
 		return nil
 	case <-time.After(2 * time.Minute):
 		_ = p.cmd.Process.Kill()
@@ -325,8 +331,8 @@ func await(ctx context.Context, p *process, fact string, holds func(context.Cont
 	defer cancel()
 	for !holds(ctx) {
 		select {
-		case err := <-p.ended:
-			return fmt.Errorf("%s ended while waiting for %s: %v; its log ends: %s", p.name, fact, err, p.logTail())
+		case <-p.ended:
+			return fmt.Errorf("%s ended while waiting for %s: %v; its log ends: %s", p.name, fact, p.err, p.logTail())
 		case <-ctx.Done():
 			return fmt.Errorf("wait for %s: %w; its log ends: %s", fact, ctx.Err(), p.logTail())
 		case <-time.After(100 * time.Millisecond):

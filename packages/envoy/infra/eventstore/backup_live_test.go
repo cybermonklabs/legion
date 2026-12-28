@@ -85,10 +85,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
 	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
 	// each replica starts after the quorum.
-	launchReplica := func(i int) *server {
-		return launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(i)), eventstoretest.ReplicaFiles(i, backup, backupUsers))
-	}
-	writer := launchReplica(1)
+	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), eventstoretest.ReplicaFiles(1, backup, backupUsers))
 	writer.ready(t)
 	writer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, writer)
@@ -108,7 +105,11 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	applied := built.Destination
 	// The second replica starts now and joins the destination while the backups run on the source.
-	restorer := launchReplica(0)
+	// It keeps its name, replica-0, and takes the ports at offset 2, since the source, at offset 0,
+	// still runs (main started it at offset 0 once the source had stopped).
+	restorerFiles := eventstoretest.ReplicaFiles(0, backup, backupUsers)
+	restorerFiles.Offset = 2
+	restorer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(0)), restorerFiles)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -315,7 +316,9 @@ func (s *server) ready(t *testing.T) {
 		select {
 		case <-s.exited:
 			log, _ := os.ReadFile(s.log)
-			require.FailNowf(t, "the server exited before it answered /ping", "%s exited (%s); its log ends:\n%s", s.name, s.cmd.ProcessState, tail(string(log), 4000))
+			stdout, _ := os.ReadFile(filepath.Join(filepath.Dir(s.log), "stdout.log"))
+			require.FailNowf(t, "the server exited before it answered /ping", "%s exited (%s); its log ends:\n%s\nits output ends:\n%s",
+				s.name, s.cmd.ProcessState, tail(string(log), 3000), tail(string(stdout), 3000))
 		default:
 		}
 		response, err := http.Get(s.url + "/ping")
