@@ -10,8 +10,11 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/conf"
+	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 type staticUser struct {
@@ -40,8 +43,17 @@ func (u staticUser) publishesOn(subject string) bool {
 
 const globalAccount = "$G"
 
+const serviceReplies = "_R_.>"
+
 func staticUsersOf(text string) ([]staticUser, error) {
-	parsed, err := conf.ParseWithChecks(text)
+	if natscred.HoldsSeed(text) {
+		return nil, errors.New("it holds a private key's seed")
+	}
+	prepared, err := natslayout.PrepareConf([]byte(text), natslayout.ConfAllowance{})
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := conf.ParseWithChecks(string(prepared))
 	if err != nil {
 		return nil, errors.New("nats-server's configuration parser refuses it")
 	}
@@ -54,7 +66,7 @@ func staticUsersOf(text string) ([]staticUser, error) {
 		accounts[name] = blockOf(&faults, "accounts."+name, declared[name], "jetstream", "users", "exports", "imports")
 	}
 	paths := importPathsOf(&faults, accounts)
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(string(prepared), "\n")
 	var users []staticUser
 	collect := func(where, account string, block map[string]any) {
 		for i, entry := range listOf(&faults, where+".users", block["users"]) {
@@ -62,9 +74,11 @@ func staticUsersOf(text string) ([]staticUser, error) {
 			fields := blockOf(&faults, at, entry, "nkey", "permissions", "allowed_connection_types")
 			permissions := blockOf(&faults, at+".permissions", fields["permissions"], "publish", "subscribe")
 			publish := blockOf(&faults, at+".permissions.publish", permissions["publish"], "allow", "deny")
+			blockOf(&faults, at+".permissions.subscribe", permissions["subscribe"], "allow", "deny")
+			nkey := textOf(&faults, at+".nkey", fields["nkey"], "public user key", nkeys.IsValidPublicUserKey)
 			user := staticUser{
-				name:  nameAbove(lines, fields["nkey"]),
-				nkey:  textOf(&faults, at+".nkey", fields["nkey"]),
+				name:  nameAbove(lines, fields["nkey"], nkey),
+				nkey:  nkey,
 				allow: subjectsOf(&faults, at+".permissions.publish.allow", publish["allow"]),
 				deny:  subjectsOf(&faults, at+".permissions.publish.deny", publish["deny"]),
 			}
@@ -85,18 +99,15 @@ func staticUsersOf(text string) ([]staticUser, error) {
 	return users, nil
 }
 
-func nameAbove(lines []string, nkey any) string {
-	token, ok := nkey.(interface {
-		Line() int
-		SourceFile() string
-	})
-	if !ok || token.SourceFile() != "" || token.Line() < 2 || token.Line() > len(lines) {
+func nameAbove(lines []string, token any, nkey string) string {
+	placed, ok := token.(interface{ Line() int })
+	if !ok || placed.Line() < 2 {
 		return ""
 	}
-	comment, isComment := strings.CutPrefix(strings.TrimSpace(lines[token.Line()-2]), "#")
+	comment, isComment := strings.CutPrefix(strings.TrimSpace(lines[placed.Line()-2]), "#")
 	words := strings.Fields(comment)
 	var user map[string]any
-	if !isComment || len(words) != 1 || json.Unmarshal([]byte(lines[token.Line()-1]), &user) != nil {
+	if !isComment || len(words) != 1 || json.Unmarshal([]byte(lines[placed.Line()-1]), &user) != nil || user["nkey"] != any(nkey) {
 		return ""
 	}
 	return words[0]
@@ -110,44 +121,34 @@ func importPathsOf(faults *[]error, accounts map[string]map[string]any) []import
 		where := "accounts." + name + ".imports"
 		for i, entry := range listOf(faults, where, accounts[name]["imports"]) {
 			at := fmt.Sprintf("%s[%d]", where, i)
-			fields := blockOf(faults, at, entry, "service", "stream", "to", "prefix")
-			kind := "service"
-			if fields["stream"] != nil {
-				kind = "stream"
+			kind, known := "service", []string{"service", "to"}
+			if fields, _ := plain(entry).(map[string]any); fields["stream"] != nil {
+				kind, known = "stream", []string{"stream", "to", "prefix"}
 			}
+			fields := blockOf(faults, at, entry, known...)
 			source := blockOf(faults, at+"."+kind, fields[kind], "account", "subject")
-			exporter := textOf(faults, at+"."+kind+".account", source["account"])
-			subject := textOf(faults, at+"."+kind+".subject", source["subject"])
-			if kind == "stream" && fields["service"] != nil {
-				*faults = append(*faults, fmt.Errorf("%s imports both a service and a stream", at))
-			}
+			exporter := textOf(faults, at+"."+kind+".account", source["account"], "account that auth.conf declares", func(account string) bool {
+				_, declared := accounts[account]
+				return declared
+			})
+			subject := subjectOf(faults, at+"."+kind+".subject", source["subject"])
 			onto := subject
 			if fields["to"] != nil {
-				onto = textOf(faults, at+".to", fields["to"])
+				onto = subjectOf(faults, at+".to", fields["to"])
 			}
 			if kind == "service" {
-				paths = append(paths, importPath{from: name, on: widened(onto), into: exporter, onto: widened(subject)})
+				paths = append(paths,
+					importPath{from: name, on: onto, into: exporter, onto: subject},
+					importPath{from: exporter, on: serviceReplies, into: name, onto: ">"})
 				continue
 			}
 			if fields["prefix"] != nil {
-				onto = strings.TrimSuffix(textOf(faults, at+".prefix", fields["prefix"]), ".") + "." + subject
+				onto = subjectOf(faults, at+".prefix", fields["prefix"]) + "." + subject
 			}
-			paths = append(paths, importPath{from: exporter, on: widened(subject), into: name, onto: widened(onto)})
+			paths = append(paths, importPath{from: exporter, on: subject, into: name, onto: onto})
 		}
 	}
 	return paths
-}
-
-var placeholder = regexp.MustCompile(`^\$[+-]?\d+$|\{\{`)
-
-func widened(subject string) string {
-	tokens := strings.Split(subject, ".")
-	for i, token := range tokens {
-		if placeholder.MatchString(token) {
-			return strings.Join(append(tokens[:i:i], ">"), ".")
-		}
-	}
-	return subject
 }
 
 func carriedOf(user staticUser, account string, paths []importPath) []string {
@@ -206,18 +207,24 @@ func listOf(faults *[]error, where string, raw any) []any {
 	return list
 }
 
-func textOf(faults *[]error, where string, raw any) string {
+func textOf(faults *[]error, where string, raw any, form string, valid func(string) bool) string {
 	text, _ := plain(raw).(string)
-	if text == "" {
-		*faults = append(*faults, fmt.Errorf("%s is no text", where))
+	if !valid(text) {
+		*faults = append(*faults, fmt.Errorf("%s is no %s", where, form))
 	}
 	return text
+}
+
+var subjectForm = regexp.MustCompile(`^((\*|(\$[A-Za-z_]|[^\s\pC\pZ.*>{$])[^\s\pC\pZ.*>{]*)\.)*(\*|>|(\$[A-Za-z_]|[^\s\pC\pZ.*>{$])[^\s\pC\pZ.*>{]*)$`)
+
+func subjectOf(faults *[]error, where string, raw any) string {
+	return textOf(faults, where, raw, "subject in the form that the render writes", subjectForm.MatchString)
 }
 
 func subjectsOf(faults *[]error, where string, raw any) []string {
 	var subjects []string
 	for i, subject := range listOf(faults, where, raw) {
-		subjects = append(subjects, textOf(faults, fmt.Sprintf("%s[%d]", where, i), subject))
+		subjects = append(subjects, subjectOf(faults, fmt.Sprintf("%s[%d]", where, i), subject))
 	}
 	return subjects
 }

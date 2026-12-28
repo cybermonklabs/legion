@@ -118,7 +118,6 @@ go_test(
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
-        "static_census_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -149,7 +148,6 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
-        "//packages/envoy/staticcensus",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",

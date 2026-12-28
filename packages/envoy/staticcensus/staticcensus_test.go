@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nkeys"
+
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 )
@@ -56,7 +58,7 @@ func storeOf(rules string) string {
 }
 
 func serviceImport(account, subject, to string) string {
-	return `    imports: [{service: {account: ` + account + `, subject: "` + subject + `"}, to: "` + to + `"}]` + "\n"
+	return `    imports: [{service: {account: "` + account + `", subject: "` + subject + `"}, to: "` + to + `"}]` + "\n"
 }
 
 func exportOf(kind, subject string) string {
@@ -106,24 +108,24 @@ func refusedOf(capture string, users ...string) []string {
 	return refused
 }
 
-// The census of one stack's rendered static users judges each row of the family table whose
-// capture overlaps a subject the stack captures, a wider capture included, and no other row: a
-// user that allows notifications.> is judged on no row of the captures of legion-envoy-v45.0.0,
-// which hold no protected family, and on the mailbox row where notifications.envoy.mailbox.> or
+// The census of one stack's rendered static users judges each row of the family table whose capture
+// overlaps a subject the stack captures, a wider capture included, and no other row: a user that
+// allows notifications.> is judged on no row of the captures of legion-envoy-v45.0.0, which hold no
+// protected family, and on the mailbox row where notifications.envoy.mailbox.> or
 // notifications.envoy.> is captured. For each judged row it lists each static user that can publish
 // on it: whose publish allow minus its denies, taken together, reaches the capture, or reaches the
 // local subject of a service import of its account whose subject reaches it, or the subject of a
-// stream import another account takes from its account onto it, or a chain of those; an import's
-// placeholder widens the subject from that token on. It refuses each one the row does not name a
-// writer, and a user auth.conf names no one whatever the row names, and still returns the census; a
-// user each row names, a deny that covers the captures, denies that cover a capture or an import's
-// local subject only together, a user whose only rights on a capturing stream are its configuration
-// calls ($JS.API.STREAM.CREATE, UPDATE and INFO of the stream), which publish under no capture, and
-// an import whose local subject the user cannot publish on pass. A user has the name of the comment
-// above it only where its whole line is its one object. An empty table, no captured subject, and an
-// auth.conf that holds no user, a key the census does not know or a value of another form than the
-// hub's render writes are refused, with no value quoted. Each case's break is the rule it names
-// dropped from the census.
+// stream import another account takes from its account onto it, or is a reply (_R_) to a service
+// import another account takes from its account, or a chain of those. It refuses each one the row
+// does not name a writer, and a user auth.conf names no one whatever the row names, and still
+// returns the census; a user each row names, a deny that covers the captures, denies that cover a
+// capture or an import's local subject only together, a user whose only rights on a capturing
+// stream are its configuration calls ($JS.API.STREAM.CREATE, UPDATE and INFO of the stream), which
+// publish under no capture, and an import whose local subject the user cannot publish on pass. A
+// user has the name of the comment above it only where its whole line is its own object. An empty
+// table, no captured subject, and an auth.conf that holds a seed, no user, a key the census does
+// not know, or a text or a value of another form than the hub's render writes are refused, with no
+// value quoted. Each case's break is the rule it names dropped from the census.
 func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T) {
 	t.Parallel()
 	edgeB := namedUser("edge-b", userC, `">"`)
@@ -148,8 +150,8 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			want: map[string][]string{hold: {"static:holder", "nkey:" + userC}, control: {"nkey:" + userC}},
 			refused: append(refusedOf(hold, "the static user of nkey "+userC+", whose name auth.conf does not give"),
 				refusedOf(control, "the static user of nkey "+userC+", whose name auth.conf does not give")...)},
-		{name: "a deny that covers the captures", families: censusTable(),
-			authConf: stackUsers("    # edge-b\n    {\"nkey\": \"" + userC + "\", \"permissions\": {\"publish\": {\"allow\": [\">\"], \"deny\": [\"notifications.envoy.>\"]}}}"),
+		{name: "a deny that covers the captures, beside one that holds a percent sign", families: censusTable(),
+			authConf: stackUsers("    # edge-b\n    {\"nkey\": \"" + userC + "\", \"permissions\": {\"publish\": {\"allow\": [\">\"], \"deny\": [\"$JS.ACK._.*.EXAMPLE.example%2.>\", \"notifications.envoy.>\"]}}}"),
 			want:     map[string][]string{hold: {"static:holder"}, control: nil}},
 		{name: "two denies that cover a capture only together", families: censusTable(),
 			authConf: stackUsers(grantedUser("edge-b", userC, natsgrant.Permissions{Publish: []string{"notifications.envoy.control.>"},
@@ -181,7 +183,7 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			want: map[string][]string{hold: {"static:holder"}, control: nil}},
 		{name: "a stream import another account takes from the user's account", families: censusTable(),
 			authConf: stackUsers() + accountsOf(clientsOf(`"events.>"`, exportOf("stream", "events.>")),
-				storeOf(`    imports: [{stream: {account: CLIENTS, subject: "events.>"}, prefix: "notifications.envoy.control"}]`+"\n")),
+				storeOf(`    imports: [{stream: {account: "CLIENTS", subject: "events.>"}, prefix: "notifications.envoy.control"}]`+"\n")),
 			want:    map[string][]string{hold: {"static:holder"}, control: {"static:edge-c"}},
 			refused: refusedOf(control, "the static user edge-c")},
 		{name: "a chain of service imports", families: censusTable(),
@@ -191,16 +193,11 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 				accountOf("RELAY", exportOf("service", "relay.in")+serviceImport("JETSTREAM", hold, "relay.in"))),
 			want:    map[string][]string{hold: {"static:holder", "static:edge-c"}, control: nil},
 			refused: refusedOf(hold, "the static user edge-c")},
-		{name: "a service import whose subject takes a wildcard of its local subject, widened past it", families: censusTable(),
-			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, serviceImport("JETSTREAM", "notifications.envoy.$+1.barrier", "harmless.*")),
-				storeOf(exportOf("service", "notifications.envoy.*.barrier"))),
-			want:    map[string][]string{hold: {"static:holder", "static:edge-c"}, control: {"static:edge-c"}},
-			refused: append(refusedOf(hold, "the static user edge-c"), refusedOf(control, "the static user edge-c")...)},
-		{name: "a stream import whose local subject takes a wildcard by a function, widened past it", families: censusTable(),
-			authConf: stackUsers() + accountsOf(clientsOf(`"events.>"`, exportOf("stream", "events.*")),
-				storeOf(`    imports: [{stream: {account: CLIENTS, subject: "events.*"}, to: "notifications.envoy.{{wildcard(1)}}.barrier"}]`+"\n")),
-			want:    map[string][]string{hold: {"static:holder", "static:edge-c"}, control: {"static:edge-c"}},
-			refused: append(refusedOf(hold, "the static user edge-c"), refusedOf(control, "the static user edge-c")...)},
+		{name: "the reply to a service import, which reaches any subject of the importing account", families: censusTable(),
+			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, serviceImport("JETSTREAM", "jobs.run", "harmless.run")),
+				accountOf("JETSTREAM", exportOf("service", "jobs.run"), namedUser("store", userE, `"_R_.>"`))),
+			want:    map[string][]string{hold: {"static:holder", "static:store"}, control: {"static:store"}},
+			refused: append(refusedOf(hold, "the static user store"), refusedOf(control, "the static user store")...)},
 		{name: "a user whose line holds the text nkey twice", families: censusTable(),
 			authConf: authConfOf("# holder\n" + `{"nkey": "` + userA + `", "permissions": {"publish": {"allow": ["` + hold + `"]}, "subscribe": {"allow": ["events.monkey"]}}}`),
 			want:     map[string][]string{hold: {"static:holder"}, control: nil}},
@@ -214,13 +211,14 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			want:     map[string][]string{hold: {"nkey:" + userA}, control: nil},
 			refused:  refusedOf(hold, "the static user of nkey "+userA+", whose name auth.conf does not give")},
 		{name: "a line of one word that is no comment, which names no user", families: censusTable(),
-			authConf: "authorization { users:\n[\n" + onHold(userA) + "\n] }\n",
+			authConf: "authorization {\nusers:[\n" + onHold(userA) + "\n]}\n",
 			want:     map[string][]string{hold: {"nkey:" + userA}, control: nil},
 			refused:  refusedOf(hold, "the static user of nkey "+userA+", whose name auth.conf does not give")},
-		{name: "a comment of one word above a user's text in a string, which does not name that user", families: censusTable(),
-			authConf: "server_tags: (\n# holder\n" + onHold(userA) + "\n)\n" + authConfOf(onHold(userA)),
-			want:     map[string][]string{hold: {"nkey:" + userA}, control: nil},
-			refused:  refusedOf(hold, "the static user of nkey "+userA+", whose name auth.conf does not give")},
+		{name: "a comment of one word above a file of one line, which names none of its users", families: censusTable(),
+			authConf: "# holder\n" + `{"authorization": {"users": [` + onHold(userA) + ", " + onHold(userB) + "]}}\n",
+			want:     map[string][]string{hold: {"nkey:" + userA, "nkey:" + userB}, control: nil},
+			refused: refusedOf(hold, "the static user of nkey "+userA+", whose name auth.conf does not give",
+				"the static user of nkey "+userB+", whose name auth.conf does not give")},
 		{name: "legion-envoy-v45.0.0 captures no protected family, so a user that allows notifications.> is judged on no row",
 			families: mailboxTable, authConf: stackUsers(listener), captured: v45Captured, want: map[string][]string{}},
 		{name: "a captured notifications.envoy.mailbox.> judges the mailbox row alone",
@@ -260,7 +258,15 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			}
 		})
 	}
-	const read = "read the static users of auth.conf: "
+	const read, form = "read the static users of auth.conf: ", " is no subject in the form that the render writes"
+	pair, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, err := pair.Seed()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name, authConf string
 		families       []staticcensus.Family
@@ -271,43 +277,77 @@ func TestTheStaticUserCensusRefusesEachPublisherTheTableDoesNotName(t *testing.T
 			refusal: "the family table is empty, so the census judges no capture's writers"},
 		{name: "no captured subject", authConf: stackUsers(listener), families: mailboxTable, captured: []string{},
 			refusal: "no subject is captured, so the census judges no capture's writers"},
+		{name: "a seed as the comment above a user", families: censusTable(), captured: bothRows, authConf: authConfOf(namedUser(string(seed), userA, `">"`)),
+			refusal: read + "it holds a private key's seed"},
+		{name: "a form of text that the render does not write", families: censusTable(), captured: bothRows, authConf: "include \"other.conf\"\n" + stackUsers(),
+			refusal: read + "line 1: an include of a file the allowance does not name"},
 		{name: "an auth.conf that nats-server's parser refuses, whose text the refusal does not quote", families: censusTable(), captured: bothRows,
 			authConf: `authorization { users: [{user: "edge-b", password: 99999999999999999999}] }`,
 			refusal:  read + "nats-server's configuration parser refuses it"},
 		{name: "an auth.conf of no user", families: censusTable(), captured: bothRows, authConf: authConfOf(),
 			refusal: read + "auth.conf declares no user, in its authorization block or in any account"},
 		{name: "a user of no nkey", families: censusTable(), captured: bothRows, authConf: authConfOf(`{"permissions": {"publish": {"allow": [">"]}}}`),
-			refusal: read + "authorization.users[0].nkey is no text"},
-		{name: "users that are no list", families: censusTable(), captured: bothRows, authConf: "authorization { users: {nkey: " + userA + "} }\n",
+			refusal: read + "authorization.users[0].nkey is no public user key"},
+		{name: "users that are no list", families: censusTable(), captured: bothRows, authConf: "authorization { users: {nkey: \"" + userA + "\"} }\n",
 			refusal: read + "authorization.users is no list"},
 		{name: "a permission in nats-server's short form", families: censusTable(), captured: bothRows,
 			authConf: authConfOf(`{"nkey": "` + userA + `", "permissions": {"publish": ">"}}`),
 			refusal:  read + "authorization.users[0].permissions.publish is no object"},
-		{name: "a list of account names", families: censusTable(), captured: bothRows, authConf: stackUsers() + "accounts: [CLIENTS]\n",
+		{name: "a list of account names", families: censusTable(), captured: bothRows, authConf: stackUsers() + "accounts: [\"CLIENTS\"]\n",
 			refusal: read + "accounts is no object"},
 		{name: "an import of neither a service nor a stream", families: censusTable(), captured: bothRows,
 			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, `    imports: [{to: "harmless.jobs"}]`+"\n")),
-			refusal:  read + "accounts.CLIENTS.imports[0].service.account is no text\naccounts.CLIENTS.imports[0].service.subject is no text"},
-		{name: "an import of both", families: censusTable(), captured: bothRows,
-			authConf: stackUsers() + accountsOf(clientsOf(`"harmless.>"`, `    imports: [{service: {account: RELAY, subject: "a"}, stream: {account: RELAY, subject: "b"}}]`+"\n")),
-			refusal:  read + "accounts.CLIENTS.imports[0] imports both a service and a stream"},
+			refusal:  read + "accounts.CLIENTS.imports[0].service.account is no account that auth.conf declares\naccounts.CLIENTS.imports[0].service.subject" + form},
+		{name: "a value of another form than the render writes, in each field it reads", families: censusTable(), captured: bothRows,
+			authConf: `accounts { CLIENTS: {
+  users: [{"nkey": "example-key", "permissions": {"publish": {
+    "allow": ["safe.*.$1x", "safe.$+1", "safe.$", "safe.{{wildcard(1)}}", "safe..a", "safe a", "safe*", ">.safe", 7, ""], "deny": ["$1"]}}}]
+  imports: [{service: {account: "RELAY", subject: "safe.$1"}, to: "safe.$1x"}, {stream: {account: 7, subject: "safe.{{x"}, prefix: "safe."}]
+}}
+`,
+			refusal: read + strings.Join([]string{
+				"accounts.CLIENTS.imports[0].service.account is no account that auth.conf declares",
+				"accounts.CLIENTS.imports[0].service.subject" + form,
+				"accounts.CLIENTS.imports[0].to" + form,
+				"accounts.CLIENTS.imports[1].stream.account is no account that auth.conf declares",
+				"accounts.CLIENTS.imports[1].stream.subject" + form,
+				"accounts.CLIENTS.imports[1].prefix" + form,
+				"accounts.CLIENTS.users[0].nkey is no public user key",
+				"accounts.CLIENTS.users[0].permissions.publish.allow[0]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[1]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[2]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[3]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[4]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[5]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[6]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[7]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[8]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.allow[9]" + form,
+				"accounts.CLIENTS.users[0].permissions.publish.deny[0]" + form,
+			}, "\n")},
 		{name: "a key it does not know, in each block it reads", families: censusTable(), captured: bothRows,
 			authConf: `leafnodes: {}
 authorization { default_permissions: {}, Users: [], users: [
-  {"nkey": "` + userA + `", "password": "p", "permissions": {"allow_responses": true, "publish": {"Allow": [">"]}}}
+  {"nkey": "` + userA + `", "password": "p", "permissions": {"allow_responses": true, "publish": {"Allow": [">"]}, "subscribe": {"Deny": []}}}
 ] }
-accounts { CLIENTS { mappings: {}, imports: [{service: {account: RELAY, subject: "a", latency: "b"}, share: true}] } }
+accounts { CLIENTS { mappings: {}, imports: [
+  {service: {account: "CLIENTS", subject: "a", latency: "b"}, prefix: "b"}
+  {stream: {account: "CLIENTS", subject: "a", latency: "b"}, service: {account: "CLIENTS", subject: "b"}}
+] } }
 `,
 			refusal: read + strings.Join([]string{
 				"auth.conf holds the key leafnodes, which the census does not know",
 				"authorization holds the key Users, which the census does not know",
 				"authorization holds the key default_permissions, which the census does not know",
 				"accounts.CLIENTS holds the key mappings, which the census does not know",
-				"accounts.CLIENTS.imports[0] holds the key share, which the census does not know",
+				"accounts.CLIENTS.imports[0] holds the key prefix, which the census does not know",
 				"accounts.CLIENTS.imports[0].service holds the key latency, which the census does not know",
+				"accounts.CLIENTS.imports[1] holds the key service, which the census does not know",
+				"accounts.CLIENTS.imports[1].stream holds the key latency, which the census does not know",
 				"authorization.users[0] holds the key password, which the census does not know",
 				"authorization.users[0].permissions holds the key allow_responses, which the census does not know",
 				"authorization.users[0].permissions.publish holds the key Allow, which the census does not know",
+				"authorization.users[0].permissions.subscribe holds the key Deny, which the census does not know",
 			}, "\n")},
 	} {
 		t.Run(c.name, func(t *testing.T) {

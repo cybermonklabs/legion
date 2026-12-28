@@ -9,8 +9,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/staticcensus",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
 
@@ -22,5 +25,6 @@ go_test(
     deps = [
         ":staticcensus",
         "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

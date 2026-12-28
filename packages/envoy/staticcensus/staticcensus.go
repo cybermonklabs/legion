@@ -35,8 +35,9 @@ type CapturePublishers struct {
 // subject where its publish allow minus deny reaches it, or where that allow minus deny reaches
 // the local subject of an import that carries the publish onto it: a service import of the user's
 // account, onto its subject in the exporting account; a stream import another account takes from
-// the user's account, onto its local subject there; and every chain of those. An import's token that
-// holds a placeholder ($1 or {{...}}) widens its subject to every subject from that token on.
+// the user's account, onto its local subject there; and every chain of those. A user whose allow
+// minus deny reaches _R_.> answers the service imports other accounts take from its account, and an
+// answer lands on whatever subject the requester chose, so it can publish on every subject there.
 //
 // Its error names each such user of a judged row that the row's Writers do not name, and a user
 // whose name auth.conf does not give is named by no row; with that error it still returns the
@@ -77,14 +78,20 @@ func ReleasedFamilies() []Family { return natsgrant.ProtectedFamilies() }
 type StaticUsers struct{ users []staticUser }
 
 // ReadStaticUsers reads the static users of an auth.conf that the envoy-infra module's hub
-// components rendered. It knows the keys that they write, and refuses any other, since nats-server
-// reads more of them than this package does, and one passed over could hide a publisher: a key the
-// render gains is added here. It refuses as well an auth.conf that declares no user, and a value of
-// another form than they write. A refusal names the block and the key, and quotes no value, since
-// auth.conf can hold a credential.
+// components rendered, and refuses a file of another form, since nats-server reads more forms than
+// this package does and one passed over could hide a publisher. It refuses a text that
+// natslayout.PrepareConf refuses, a text that holds a seed, and a file that declares no user. In
+// each block it reads it knows the keys that the components write, and refuses any other: a key the
+// render gains there is added here. It refuses each value it reads that is not of the form they
+// write: an nkey that is no public user key, an import from an account that the file does not
+// declare, and a subject with a placeholder ($1 or {{...}}), which nats-server reads as a wildcard.
+// A refusal names the block and the key, and quotes no value, since auth.conf can hold a credential.
+//
+// It does not read what an account's jetstream and exports hold, or auth_callout.
 //
 // nats-server keeps no name for an nkey user. A user's name is the comment line of one word that
-// the render writes above it, where the user's line is that one JSON object; another user has none.
+// the render writes above it, where the user's line is its own JSON object and nothing else; another
+// user has none.
 func ReadStaticUsers(authConf string) (StaticUsers, error) {
 	users, err := staticUsersOf(authConf)
 	return StaticUsers{users: users}, err

@@ -71,16 +71,18 @@ It returns each judged row's capture with each static user that can publish on i
 one the row does not name a writer.
 Where no row is captured, it returns no row and no error.
 It refuses an empty table and no captured subject.
-It knows the keys that this module's hub components write in `auth.conf`, and refuses a file that
-holds any other key, declares no user, or gives a value another form, since nats-server reads forms
-that the census does not.
+It reads an `auth.conf` only as this module's hub components write it, since nats-server reads forms
+that the census does not. It refuses a file that holds a seed or declares no user, a key that the
+components do not write in each block it reads, and a value of another form, such as a subject with a
+placeholder (`$1`, `{{...}}`).
 A user can publish on a subject that its publish allow reaches outside its denies, taken together,
 and on one that an import carries such a publish onto: a service import of its account, onto the
 imported subject, a stream import another account takes from its account, and chains of those.
-A token of an import that holds a placeholder (`$1`, `{{...}}`) widens its subject to every subject
-from that token on.
+A user that can publish on `_R_.>` answers the service imports other accounts take from its account,
+and so can publish on every subject of those accounts.
 A static user whose name `auth.conf` does not give is a writer of no row. A user's name is the comment
-line of one word above it, where its own line is one JSON object, as the components write it.
+line of one word above it, where its line is its own JSON object and nothing else, as the components
+write it.
 `ReleasedFamilies` of the same package returns the rows of the release's own family table
 (`natsgrant.ProtectedFamilies`), to pass as that table.
 
