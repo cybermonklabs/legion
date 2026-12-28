@@ -795,6 +795,9 @@ func (h *held) answered(x item, a rolemailruns.Answer, done func()) int {
 			h.put = slices.Insert(h.put, i, x)
 		default:
 			h.reread = true // another session may have handled it meanwhile
+			if c.breaks("P12") {
+				h.reread, h.read, h.fromStart = false, true, true // and what comes later comes from memory
+			}
 		}
 	} else {
 		done()

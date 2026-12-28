@@ -29,7 +29,7 @@ func TestEachScriptAsItStands(t *testing.T) {
 	runs := read(t)
 	for _, s := range runs.Scripts {
 		t.Run(s.Name, func(t *testing.T) {
-			out := rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 20*time.Second, start(os.Getenv("BREAKS")))
+			out := rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, bound(), client(os.Getenv("BREAKS")))
 			if len(out.Broken) > 0 || os.Getenv("LOG") != "" {
 				t.Log("\n" + strings.Join(out.Log, "\n"))
 			}
@@ -56,7 +56,7 @@ func TestTheFaultRuns(t *testing.T) {
 		}
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
-			out := rolemailruns.Play(t, runs, r, 20*time.Second, start(broken))
+			out := rolemailruns.Play(t, runs, r, bound(), client(broken))
 			if os.Getenv("LOG") != "" {
 				t.Log("\n" + strings.Join(out.Log, "\n"))
 			}
@@ -66,4 +66,21 @@ func TestTheFaultRuns(t *testing.T) {
 		})
 	}
 	t.Logf("%d runs", len(list))
+}
+
+// realClient starts the real library, where this tree has it.
+var realClient rolemailruns.Start
+
+func client(broken string) rolemailruns.Start {
+	if os.Getenv("CLIENT") == "library" {
+		return realClient
+	}
+	return start(broken)
+}
+
+func bound() time.Duration {
+	if os.Getenv("CLIENT") == "library" {
+		return 10 * time.Second
+	}
+	return 20 * time.Second
 }

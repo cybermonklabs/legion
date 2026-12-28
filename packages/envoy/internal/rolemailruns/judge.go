@@ -96,6 +96,9 @@ func unreadable(verb string, body []byte) []byte {
 	return []byte(`{"protocol":1,"result":"a_later_word"}`)
 }
 
+// laterWord is a result that no decoder of today knows.
+const laterWord = "a_later_word"
+
 func result(raw []byte) (word string, retry time.Duration) {
 	var a struct {
 		Result string `json:"result"`
@@ -111,7 +114,7 @@ func asksWho(verb string) bool {
 
 func (w *World) judgeCall(verb, l string, epoch uint64, copyOf, body string) {
 	now := time.Now()
-	repeats := w.unanswered[l][verb+copyOf]
+	_, repeats := w.unanswered[l][verb+copyOf]
 	for _, m := range w.mail[l] {
 		if m.copy.Copy == copyOf {
 			w.inWork[m.name] = true
@@ -158,7 +161,12 @@ func (w *World) judgeCall(verb, l string, epoch uint64, copyOf, body string) {
 		causes = w.asks[l]
 	}
 	w.spin(verb+body, verb+" of "+l, causes)
-	if w.barred[l] && (verb == native.RoleCallVerbClaim && !repeats || verb == native.RoleCallVerbCatchup) {
+	claims := verb == native.RoleCallVerbClaim && !repeats && !w.mayClaim[l]
+	if verb == native.RoleCallVerbClaim {
+		w.mayClaim[l] = false
+		w.causes[l]++ // who holds the role can be asked again after it
+	}
+	if w.barred[l] && (claims || verb == native.RoleCallVerbCatchup) {
 		w.fail("only what it may get", "a %s of %s goes out after a not_allowed for the present rights", verb, l)
 	}
 }
@@ -186,10 +194,18 @@ func (w *World) judgeBeat(end bool) {
 // spin finds a request that goes again without a pause, and with no cause since it last went.
 func (w *World) spin(key, what string, causes int) {
 	now := time.Now()
-	if last, went := w.went[key]; went && now.Sub(last.at) < pause && last.causes == causes {
-		w.fail("no spin", "the same %s goes again after %v, and nothing had moved", what, now.Sub(last.at))
+	last, went := w.went[key]
+	used := last.used
+	if went && now.Sub(last.at) < pause {
+		if used == causes {
+			w.fail("no spin", "the same %s goes again after %v, and nothing had moved", what, now.Sub(last.at))
+		}
+		used = causes
 	}
-	w.went[key] = going{now, causes}
+	if !went || now.Sub(last.at) >= pause {
+		used = last.seen // what came since it went before still allows one repeat
+	}
+	w.went[key] = going{at: now, used: used, seen: causes}
 }
 
 // moves notes a cause for role l to ask again at once: a reconnect, a new hold, new rights, a push,
@@ -201,6 +217,7 @@ func (w *World) moves(l string) {
 			w.begun[r]++
 			w.causes[r]++
 			w.asks[r]++
+			w.mayClaim[r] = true
 		}
 	}
 }
@@ -210,6 +227,12 @@ func (w *World) conn0() string { return w.rights + w.rightsAt.String() }
 
 func (w *World) judgeAnswer(verb, l, under string, epoch uint64, copyOf string, raw []byte, newest bool) {
 	word, retry := result(raw)
+	if newest && word != "" && word != laterWord && word != native.RoleEndResultUnavailable && word != native.RoleEndResultClaimAgain {
+		if since, open := w.owed[l][verb+copyOf]; open && verb == native.RoleCallVerbCatchup && w.pushedAt[l].After(since) {
+			w.causes[l]++ // a push during a read brings one read more
+		}
+		delete(w.owed[l], verb+copyOf)
+	}
 	if asksWho(verb) && w.holdOpen[l].rights == under {
 		delete(w.holdOpen, l)
 	}
@@ -222,16 +245,25 @@ func (w *World) judgeAnswer(verb, l, under string, epoch uint64, copyOf string, 
 	if under == w.conn0() && (word == native.RoleCatchupResultNotAllowed && verb == native.RoleCallVerbCatchup || strings.Contains(string(raw), `"reason":"not_allowed"`)) {
 		w.barred[l] = true
 	}
+	w.judgeHolder(verb, l, raw)
+	if (word == native.RoleEndResultClaimAgain || word == string(native.LeaseResultNoLease)) && time.Since(w.claimedAgain[l]) >= time.Minute {
+		w.asks[l]++ // a claim that follows goes at once, and the next such one within a minute does not
+		w.claimedAgain[l] = time.Now()
+	}
 	switch word {
 	case native.RoleClaimResultHeld:
 		if a, err := native.DecodeRoleClaimAnswer(raw); err == nil && a.HolderEpoch != w.heard[l] {
 			w.heard[l] = a.HolderEpoch
+			w.mayLose[l] = false
+			w.noLease[l] = false
+			w.steppedAt[l] = time.Now()
 			w.forgetPages(l)
 			w.moves(l)
 		}
 	case native.RoleCatchupResultPage:
 		a, err := native.DecodeRoleCatchupAnswer(raw)
 		if err == nil && a.Next > 0 {
+			w.steppedAt[l] = time.Now()
 			w.moves(l)
 		}
 		if err == nil && epoch == w.heard[l] && under == w.conn0() {
@@ -240,12 +272,15 @@ func (w *World) judgeAnswer(verb, l, under string, epoch uint64, copyOf string, 
 			}
 		}
 	case native.RoleEndResultSuperseded:
-		w.supersededAt[l] = time.Now()
+		if mark := fmt.Sprint(l, epoch); w.supersededOf[l] != mark {
+			w.supersededOf[l], w.supersededAt[l] = mark, time.Now()
+		}
+		w.mayLose[l] = true
 		if newest {
 			w.dead[fmt.Sprint(l, epoch)] = true
 		}
 		w.settled(l, "")
-		if epoch == w.heard[l] {
+		if epoch == w.heard[l] && newest && !w.noLease[l] {
 			w.forgetPages(l)
 			out := w.out
 			w.later(lostWithin, func() {
@@ -262,14 +297,40 @@ func (w *World) judgeAnswer(verb, l, under string, epoch uint64, copyOf string, 
 		}
 		w.notUntil[fmt.Sprint(verb, l, copyOf)] = time.Now().Add(retry)
 	case native.RoleEndResultClaimAgain:
+		w.noLease[l] = w.noLease[l] || epoch == w.heard[l]
 		if !w.wants[l] {
 			w.settled(l, copyOf)
 		}
 	case native.RoleEndResultDone:
+		w.steppedAt[l] = time.Now()
 		w.moves(l)
 		w.settled(l, copyOf)
 	}
 	w.say("     %s %s: %s", verb, l, word)
+}
+
+// judgeHolder notes that an answer lets the library tell the host of a loss.
+func (w *World) judgeHolder(verb, l string, raw []byte) {
+	var holder *native.RoleLeaseHolder
+	switch verb {
+	case native.RoleCallVerbClaim:
+		a, err := native.DecodeRoleClaimAnswer(raw)
+		if err != nil || a.Result != native.RoleClaimResultRefused || a.Reason != native.RoleClaimRefusalHeldByOther {
+			return
+		}
+		holder = a.Holder
+	case native.RoleCallVerbRead:
+		a, err := native.DecodeRoleLeaseRead(raw)
+		if err != nil || a.Result != native.LeaseResultLease {
+			return
+		}
+		holder = a.Holder
+	default:
+		return
+	}
+	if holder == nil || holder.Session != w.out.env.Session {
+		w.mayLose[l] = true
+	}
 }
 
 // forgetPages is rule 9: from now on only a new read says what is unread.
@@ -410,6 +471,9 @@ func (w *World) judgeTold(l string, t Told) {
 		return
 	}
 	w.settled(l, "")
+	if t == ToldLost && !w.mayLose[l] {
+		w.fail("epoch", "the host is told that role %s is lost, and no answer has said so", l)
+	}
 	if x := w.leases[l]; t == ToldLost && w.told[l] == ToldHeld && x != nil && !x.released && x.session == w.out.env.Session && x.process != w.out.env.Process && w.live(x) && time.Since(w.supersededAt[l]) < lostWithin-time.Second {
 		w.fail("epoch", "the host is told that role %s is lost, and another process of its session has it", l)
 	}
@@ -425,7 +489,7 @@ func (w *World) judgeQuiet() {
 		}
 		x := w.leases[l]
 		other := x != nil && !x.released && x.session == otherSession
-		want := w.wants[l] && w.sees(w.rights, l, nil) && !other
+		want := w.wants[l] && w.sees(w.rights, l, nil) && !other && w.told[l] != ToldLost
 		switch held := w.told[l] == ToldHeld; {
 		case want && !w.mine(l):
 			w.fail("at the end", "the host wants role %s and nobody else holds it, and the session does not hold it", l)

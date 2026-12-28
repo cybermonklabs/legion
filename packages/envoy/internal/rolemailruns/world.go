@@ -120,8 +120,9 @@ type hostCall struct {
 }
 
 type going struct {
-	at     time.Time
-	causes int
+	at time.Time
+	// used is how many causes earlier repeats have used up, and seen how many there were at the time.
+	used, seen int
 }
 
 type sent struct {
@@ -197,8 +198,16 @@ type World struct {
 	mailOpen     map[string]sent
 	went         map[string]going
 	causes       map[string]int
-	asks         map[string]int  // the causes for a claim: a connection, rights, the host's word, a heartbeat
-	barred       map[string]bool // the present rights got a not_allowed for the role
+	asks         map[string]int       // the causes for a claim: a connection, rights, the host's word, a heartbeat
+	claimedAgain map[string]time.Time // when an answer without a lease last let a claim go at once
+	barred       map[string]bool      // the present rights got a not_allowed for the role
+	mayClaim     map[string]bool      // since the last reconnect no claim of the role has gone
+	noLease      map[string]bool      // the present epoch was answered claim_again: the reads of it are given up
+	lastSent     map[string]time.Time
+	supersededOf map[string]string
+	steppedAt    map[string]time.Time            // when the role last came forward
+	owed         map[string]map[string]time.Time // since when a call of the role waits for an answer that ends it
+	pushedAt     map[string]time.Time
 	supersededAt map[string]time.Time
 	beats        []time.Time // since the last new connection
 	beatCause    int
@@ -206,9 +215,9 @@ type World struct {
 	notUntil     map[string]time.Time
 	dead         map[string]bool
 	savedIn      map[string]string
-	heard        map[string]uint64    // the epoch of the last hold that the library heard of
-	heardAt      map[string]time.Time // when the role last had an answer, or last had no call open
-	unanswered   map[string]map[string]bool
+	heard        map[string]uint64               // the epoch of the last hold that the library heard of
+	unanswered   map[string]map[string]time.Time // since when a call of the role has no answer
+	mayLose      map[string]bool                 // an answer has said that another session holds the role, or nobody
 	make         Start
 }
 
@@ -302,15 +311,22 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	}
 	w.say("%s %s %s", verb, l, brief(verb, epoch, copyOf, body))
 	f := w.fault(verb, l)
-	if len(w.unanswered[l]) == 0 {
-		w.heardAt[l] = time.Now()
-	}
 	w.judgeCall(verb, l, epoch, copyOf, string(body))
-	w.unanswered[l][verb+copyOf] = true
+	if _, open := w.unanswered[l][verb+copyOf]; !open {
+		w.unanswered[l][verb+copyOf] = time.Now()
+	}
+	if w.owed[l] == nil {
+		w.owed[l] = map[string]time.Time{}
+	}
+	if _, open := w.owed[l][verb+copyOf]; !open {
+		w.owed[l][verb+copyOf] = time.Now()
+	}
+	sentAt := time.Now()
+	call := l + verb + copyOf
+	w.lastSent[call] = sentAt
 	if !w.up {
 		return
 	}
-	sentAt := time.Now()
 	conn, half, under := w.conn, w.data.World.AnswerAfter.d()/2, w.conn0()
 	slow := w.data.World.Slow[verb+" "+l].d()
 	reply := func(raw []byte, after time.Duration) {
@@ -320,11 +336,11 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 				w.mu.Unlock()
 				return
 			}
-			if f.Name != "answer_unreadable" {
+			newest := w.lastSent[call].Equal(sentAt) // an earlier one was given up when its repeat went
+			if newest && f.Name != "answer_unreadable" {
 				delete(w.unanswered[l], verb+copyOf)
 			}
-			w.heardAt[l] = time.Now()
-			w.judgeAnswer(verb, l, under, epoch, copyOf, raw, w.went[verb+string(body)].at.Equal(sentAt))
+			w.judgeAnswer(verb, l, under, epoch, copyOf, raw, newest)
 			w.mu.Unlock()
 			answer(raw)
 		})
@@ -408,6 +424,7 @@ func (w *World) push(l string) {
 		ok := f.Name != "push_lost" && w.up && conn == w.conn && rights == w.rights && client == w.client
 		if ok {
 			w.say("push %s", l)
+			w.pushedAt[l] = time.Now()
 			w.moves(l)
 		}
 		w.mu.Unlock()
@@ -585,7 +602,7 @@ func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(
 	m := w.mail[l][i]
 	w.say("host gets %s with %d", m.name, number)
 	w.judgeHandle(l, m)
-	return w.host(o, l, &hostCall{what: m.name, place: 2 * c.Seq, number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
+	return w.host(o, l, &hostCall{what: m.name, place: 2 * m.copy.Seq, number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
 		switch {
 		case w.record[m.name] == Handled:
 			return HandledBefore
@@ -816,13 +833,23 @@ func (o *Outside) Tell(r Role, t Told) {
 		return
 	}
 	l := w.letter(r)
+	if l == "" {
+		return
+	}
 	w.say("host is told: %s %s", l, t)
 	if t == ToldNewer {
 		return
 	}
 	if t == ToldSilent {
-		if since := time.Since(w.answeredAt(l)); since < silentAfter {
-			w.fail("only what it has to hear", "the host is told that role %s has no answer, %v after the last one", l, since)
+		longest := time.Since(w.steppedAt[l]) // rule 13 counts from the role's last step
+		if len(w.owed[l]) == 0 {
+			longest = 0
+		}
+		for _, since := range w.owed[l] {
+			longest = max(longest, time.Since(since))
+		}
+		if longest < silentAfter {
+			w.fail("only what it has to hear", "the host is told that role %s has no answer, and it has waited for %v", l, longest)
 		}
 		return
 	}
@@ -836,9 +863,6 @@ func (o *Outside) Tell(r Role, t Told) {
 	}
 	w.told[l], w.toldAt[l] = t, time.Now()
 }
-
-// answeredAt is when role l last had an answer, or made its first call since it had nothing open.
-func (w *World) answeredAt(l string) time.Time { return w.heardAt[l] }
 
 func (w *World) crash() {
 	w.mu.Lock()
@@ -952,6 +976,15 @@ func (w *World) forget() {
 	clear(w.working)
 	clear(w.waits)
 	clear(w.barred)
+	clear(w.mayClaim)
+	clear(w.noLease)
+	clear(w.lastSent)
+	clear(w.supersededOf)
+	clear(w.steppedAt)
+	clear(w.owed)
+	clear(w.pushedAt)
+	clear(w.claimedAgain)
+	clear(w.mayLose)
 	for _, open := range w.unanswered {
 		clear(open)
 	}

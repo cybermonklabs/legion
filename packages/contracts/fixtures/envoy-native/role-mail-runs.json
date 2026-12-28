@@ -132,7 +132,10 @@
         { "at": 0, "do": "store", "role": "b", "messages": ["plain", "put_off"] },
         { "at": 1, "do": "start" },
         { "at": 28, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
-        { "at": 29.7, "do": "lose_leases" },
+        { "at": 29.2, "do": "lose_leases" },
+        { "at": 60, "do": "store", "role": "a", "messages": ["long", "plain"] },
+        { "at": 88, "do": "lose_leases" },
+        { "at": 94, "do": "store", "role": "a", "messages": ["plain"] },
         { "at": 200, "do": "lose_leases", "for": 100 },
         { "at": 205, "do": "store", "role": "b", "messages": ["plain", "plain"] }
       ],
@@ -144,26 +147,30 @@
         "catchup a 3",
         "receipt a 1",
         "receipt a 2",
-        "receipt a 3",
+        "receipt a 4",
         "read a 1",
         "read b 1",
         "host a 2",
+        "host a 4",
+        "host a 5",
         "host b 4",
         "push a 1",
         "heartbeat 2"
       ],
-      "host": { "a": "a1-a3 handled", "b": "b1 handled, b2 not now, b2 not now, b2-b4 handled" }
+      "host": { "a": "a1-a6 handled", "b": "b1 handled, b2 not now, b2 not now, b2-b4 handled" }
     },
     {
       "name": "the holder changes",
       "steps": [
         { "at": 0, "do": "take", "role": "b" },
-        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "long", "plain", "plain"] },
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain"] },
         { "at": 0, "do": "store", "role": "b", "messages": ["plain"] },
         { "at": 1, "do": "start" },
         { "at": 5, "do": "let_go", "role": "b" },
         { "at": 6, "do": "host_claim", "role": "b" },
-        { "at": 8, "do": "take", "role": "a" },
+        { "at": 7, "do": "store", "role": "a", "messages": ["long", "plain"] },
+        { "at": 8, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 8.06, "do": "take", "role": "a" },
         { "at": 9.2, "do": "let_go", "role": "a" },
         { "at": 9.5, "do": "host_claim", "role": "a" },
         { "at": 10, "do": "store", "role": "b", "messages": ["plain"] },
@@ -172,9 +179,11 @@
         { "at": 12, "do": "host_claim", "role": "b" },
         { "at": 13, "do": "store", "role": "b", "messages": ["plain"] },
         { "at": 60, "do": "store", "role": "a", "messages": ["plain"] },
-        { "at": 70, "do": "take", "role": "b" },
+        { "at": 70, "do": "store", "role": "b", "messages": ["plain"] },
+        { "at": 70.06, "do": "take", "role": "b" },
         { "at": 74, "do": "host_claim", "role": "b", "by_force": true },
-        { "at": 76, "do": "take", "role": "b" },
+        { "at": 76, "do": "store", "role": "b", "messages": ["plain"] },
+        { "at": 76.06, "do": "take", "role": "b" },
         { "at": 80, "do": "store", "role": "b", "messages": ["plain"] }
       ],
       "hit": [
@@ -199,7 +208,7 @@
         "claim b 4",
         "catchup b 5"
       ],
-      "host": { "a": "a1-a5 handled", "b": "b3 handled" }
+      "host": { "a": "a1-a2 handled, a3-a4 not now, a6 handled", "b": "b3 handled" }
     },
     {
       "name": "the host gives a role up",
@@ -209,8 +218,8 @@
         { "at": 12, "do": "host_release", "role": "b" },
         { "at": 12.05, "do": "host_claim", "role": "b" },
         { "at": 30, "do": "store", "role": "a", "messages": ["long", "plain"] },
-        { "at": 33, "do": "host_hand_back", "role": "a" },
-        { "at": 35, "do": "host_claim", "role": "a" },
+        { "at": 75, "do": "host_hand_back", "role": "a" },
+        { "at": 77, "do": "host_claim", "role": "a" },
         { "at": 118.5, "do": "store", "role": "b", "messages": ["plain", "plain"] },
         { "at": 119.2, "do": "host_release", "role": "b" },
         { "at": 122, "do": "lose_leases" },
@@ -490,6 +499,71 @@
         "push a 1"
       ],
       "host": { "a": "a1-a3 handled", "b": "b1 handled" }
+    },
+    {
+      "name": "hidden mail in front",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 5, "do": "rights", "rights": "narrow" },
+        {
+          "at": 20,
+          "do": "store",
+          "role": "a",
+          "messages": ["hidden", "hidden", "hidden", "off_late"]
+        },
+        { "at": 22, "do": "break" },
+        { "at": 23, "do": "store", "role": "a", "messages": ["put_off", "plain", "plain"] },
+        {
+          "at": 60,
+          "do": "store",
+          "role": "a",
+          "messages": ["hidden", "hidden", "off_late", "plain"]
+        },
+        { "at": 62, "do": "rights", "rights": "other" },
+        { "at": 62.5, "do": "store", "role": "a", "messages": ["put_off", "plain"] }
+      ],
+      "hit": [
+        "claim a 2",
+        "push a 1",
+        "catchup a 3",
+        "catchup a 4",
+        "host a 1",
+        "heartbeat 3",
+        "catchup a 5",
+        "catchup a 6",
+        "catchup a 7",
+        "host a 2",
+        "host a 3",
+        "catchup a 8",
+        "host a 4",
+        "catchup a 9",
+        "catchup a 10",
+        "host a 5",
+        "catchup a 11",
+        "host a 6",
+        "host a 7",
+        "catchup a 12",
+        "host a 8",
+        "receipt a 1",
+        "host a 9",
+        "host a 10",
+        "host a 11",
+        "host a 12",
+        "host a 13",
+        "host a 14",
+        "receipt a 2",
+        "receipt a 3",
+        "receipt a 4",
+        "push a 5",
+        "catchup a 13",
+        "catchup a 14",
+        "host a 15",
+        "host a 16",
+        "claim a 3"
+      ],
+      "host": {
+        "a": "a4-a7 not now, a4 handled, a5-a7 not now, a5-a7 not now, a5-a7 handled, a1-a3 handled, a8-a9 handled, a10-a13 not now, a10-a11 handled, a12-a13 not now, a12-a13 not now, a12-a13 handled"
+      }
     }
   ],
   "faults": [
