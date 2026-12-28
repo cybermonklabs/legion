@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -95,6 +96,23 @@ func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 
 type RunningCheck struct {
 	Name, Evidence string
+}
+
+const ownCIApp int64 = 15368
+
+// OwnCIAfterCutover applies to Legion once its rules no longer require ci.
+func OwnCIAfterCutover(repo string, required []string) bool {
+	return strings.EqualFold(repo, "cybermonklabs/legion") && !slices.Contains(required, contracts.CIJob)
+}
+
+// WaitingOwnCI reads the same check-run view used for ordinary required checks.
+// The caller also checks the merge bot's own-ci fact.
+func WaitingOwnCI(pr PullRequest) RunningCheck {
+	standing, evidence := requiredCheckStanding(pr, contracts.CIJob, []int64{ownCIApp})
+	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread || standing != checkRuns {
+		return RunningCheck{}
+	}
+	return RunningCheck{Name: contracts.CIJob, Evidence: evidence}
 }
 
 type checkStanding int
@@ -281,7 +299,7 @@ func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]
 	return runs
 }
 
-func RequiredCheckStartedAt(reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
+func RequiredCheckStartedAt(repo string, reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
 	var start time.Time
 	found := false
 	take := func(at time.Time, read bool) {
@@ -316,6 +334,12 @@ func RequiredCheckStartedAt(reads CheckReads, required []string, apps map[string
 			at, read = reads.Running[app]
 			take(at, read)
 		}
+	}
+	if OwnCIAfterCutover(repo, required) {
+		at, read := reads.Runs[contracts.CIJob][ownCIApp]
+		take(at, read)
+		at, read = reads.Running[ownCIApp]
+		take(at, read)
 	}
 	return start, found
 }

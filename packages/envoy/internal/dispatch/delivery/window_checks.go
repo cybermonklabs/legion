@@ -400,7 +400,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 		return false, err
 	}
 	var start *time.Time
-	if at, started := mergewindow.RequiredCheckStartedAt(read, required, apps); known && started {
+	if at, started := mergewindow.RequiredCheckStartedAt(repo, read, required, apps); known && started {
 		start = &at
 	}
 	tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
@@ -420,7 +420,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	}
 	merged := held.Merge(read)
 	if heldStart == nil && known {
-		if at, started := mergewindow.RequiredCheckStartedAt(merged, required, apps); started {
+		if at, started := mergewindow.RequiredCheckStartedAt(repo, merged, required, apps); started {
 			start = &at
 		}
 	}

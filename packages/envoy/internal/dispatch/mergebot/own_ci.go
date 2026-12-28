@@ -41,8 +41,8 @@ const LeftOutFactOwnCI = "own_ci"
 // OwnCIUnfinished is the reason for an own CI run at the head that has not completed.
 const OwnCIUnfinished = "unfinished"
 
-func ownCIWaiting(ci *OwnCI, ciRequired bool) bool {
-	return ci != nil && ci.State == OwnCINotPassed && (ci.Why == OwnCIUnfinished || ciRequired && ci.Run == 0 && ci.Why == "no_run")
+func ownCIWaiting(ci *OwnCI) bool {
+	return ci != nil && ci.State == OwnCINotPassed && (ci.Why == OwnCIUnfinished || ci.Run == 0 && ci.Why == "no_run")
 }
 
 func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {

@@ -30,6 +30,7 @@ type BotFacts struct {
 type BotTake struct {
 	Take, Running bool
 	Checks        []string
+	OwnCI         RunningCheck
 	Unread        string
 }
 

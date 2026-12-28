@@ -675,3 +675,44 @@ func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
 		t.Fatalf("required check start = %v, want the earlier valid read at %v", stored, start)
 	}
 }
+
+func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, head = "cybermonklabs/legion", "head"
+	cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
+	before := windowCheckRules{repo: repo, required: []string{"title", "ci"}, apps: map[string][]int64{"title": {17}, "ci": {15368}}}
+	now := time.Unix(1700000000, 0).UTC()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	write := func(number int, rules windowCheckRules, name string, app int64, at time.Time) {
+		t.Helper()
+		read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: name, App: app, Running: true}}, nil, at)
+		if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(number int, want time.Time) {
+		t.Helper()
+		var started *time.Time
+		if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
+			t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
+		}
+	}
+	write(1, cutover, "ci", 18, now)
+	expect(1, time.Time{})
+	write(1, cutover, "another Workflow", 15368, now.Add(time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(1, cutover, "ci", 15368, now.Add(2*time.Minute))
+	expect(1, now.Add(time.Minute))
+	write(2, before, "ci", 15368, now)
+	write(2, cutover, "ci", 15368, now.Add(time.Minute))
+	expect(2, now)
+}

@@ -708,7 +708,7 @@ func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	} {
 		runs := []mergewindow.CheckRun{{Name: checknames.MergeBotCheck, App: row.app, Conclusion: "failure", Failed: true}}
 		apps := map[string][]int64{"ci-ok": {holderActions}, checknames.MergeBotCheck: {row.app}}
-		start, started := mergewindow.RequiredCheckStartedAt(mergewindow.CheckReads{}.Add(runs, nil, read), required, apps)
+		start, started := mergewindow.RequiredCheckStartedAt(mergewindowtest.Repo, mergewindow.CheckReads{}.Add(runs, nil, read), required, apps)
 		if started != row.started || started && !start.Equal(read) {
 			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want %t, at the run's read %s", row.name, start, started, row.started, read)
 		}
@@ -735,7 +735,7 @@ func TestRequiredCheckStartedAtIsTheEarliestReadThatCounts(t *testing.T) {
 		{"ci-ok pinned to another App: nothing of that App was read", []string{"ci-ok"}, map[string][]int64{"ci-ok": {holderActions + 1}}, time.Time{}, false},
 		{"control: only lint, which no rule requires, was read first", nil, nil, time.Time{}, false},
 	} {
-		if start, started := mergewindow.RequiredCheckStartedAt(reads, row.required, row.apps); started != row.started || !start.Equal(row.want) {
+		if start, started := mergewindow.RequiredCheckStartedAt(mergewindowtest.Repo, reads, row.required, row.apps); started != row.started || !start.Equal(row.want) {
 			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want %s, %t", row.name, start, started, row.want, row.started)
 		}
 	}
@@ -753,7 +753,7 @@ func TestCheckReadsKeepTheEarlierReadInEitherOrder(t *testing.T) {
 		{"the earlier read committed first", early.Merge(late)},
 		{"the earlier read committed after the later one", late.Merge(early)},
 	} {
-		if start, started := mergewindow.RequiredCheckStartedAt(row.reads, []string{"ci-ok"}, map[string][]int64{"ci-ok": {holderActions}}); !started || !start.Equal(t0) {
+		if start, started := mergewindow.RequiredCheckStartedAt(mergewindowtest.Repo, row.reads, []string{"ci-ok"}, map[string][]int64{"ci-ok": {holderActions}}); !started || !start.Equal(t0) {
 			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want the earlier read %s", row.name, start, started, t0)
 		}
 	}

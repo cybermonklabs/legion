@@ -551,3 +551,43 @@ func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
 		})
 	}
 }
+
+func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		check                 mergewindow.CheckRun
+		ownCI                 mergebot.OwnCI
+		required, take, holds bool
+	}{
+		{name: "queued ci", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, holds: true},
+		{name: "eligible substitute", check: mergewindow.CheckRun{Name: "other-workflow", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "no_run"}, holds: true},
+		{name: "other App", check: mergewindow.CheckRun{Name: "ci", App: actionsApp + 1, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}},
+		{name: "timeout before cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, required: true},
+		{name: "timeout after cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, take: true},
+		{name: "standing failure", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pr := readyPull(1, 1)
+			pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+			pr.CheckRuns = append(pr.CheckRuns, row.check)
+			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{"ci-ok"},
+				Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {actionsApp}, "ci": {actionsApp}}}}
+			pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: "ci-ok", App: actionsApp, Conclusion: "success"})
+			if row.required {
+				s.RequiredChecks = append(s.RequiredChecks, "ci")
+			}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true}, nil
+				},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
+			}
+			got := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, pr)
+			if got.Take != row.take || got.Running != row.holds || got.Unread != "" {
+				t.Fatalf("WouldTake = %+v, want take=%t and running=%t", got, row.take, row.holds)
+			}
+		})
+	}
+}

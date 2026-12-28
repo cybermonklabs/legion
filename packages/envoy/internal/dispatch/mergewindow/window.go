@@ -349,6 +349,11 @@ func runningHoldOf(s Snapshot, p PullRequest, required []string) runningHold {
 	if !ok {
 		return runningHold{}
 	}
+	if s.Bot != nil {
+		if own := s.Bot.Takes[p.Number].OwnCI; own.Name != "" {
+			checks = append(checks, own)
+		}
+	}
 	return runningHold{ok: true, checks: checks, ends: p.RequiredCheckStart.Add(s.RunningHolderLimit)}
 }
 

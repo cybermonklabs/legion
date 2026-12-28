@@ -273,7 +273,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)}
 	}
-	issueAllowsHold := canHold && (len(waitingChecks) > 0 || len(results.NotCompleted) > 0) && issueReadinessWithWait(results, true).Ready
+	issueAllowsHold := canHold && issueReadinessWithWait(results, true).Ready
 	if v.Bot.OwnCI != nil && (issueReadiness(results).Ready || issueAllowsHold) {
 		results.CI = v.Bot.readOwnCI(ctx, s.Repo, pr, pr.Head)
 	}
@@ -286,10 +286,26 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	case r.Ready:
 	case issueAllowsHold:
 		ciRequired := slices.Contains(s.RequiredChecks, CICheck)
-		if own, refused := ownCIReadiness(results.CI, ciRequired); !refused || ownCIWaiting(results.CI, ciRequired) {
-			take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns)}
-		} else {
-			take = takeOf(own, pr)
+		own, refused := ownCIReadiness(results.CI, ciRequired)
+		var waitingOwnCI mergewindow.RunningCheck
+		if refused {
+			if !ownCIWaiting(results.CI) {
+				take = takeOf(own, pr)
+				break
+			}
+			requiredCIWaits := ciRequired && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
+				return check.Name == CICheck
+			})
+			if mergewindow.OwnCIAfterCutover(s.Repo, s.RequiredChecks) {
+				waitingOwnCI = mergewindow.WaitingOwnCI(pr)
+			}
+			if !requiredCIWaits && waitingOwnCI.Name == "" {
+				take = takeOf(own, pr)
+				break
+			}
+		}
+		if len(waitingChecks) > 0 || len(results.NotCompleted) > 0 || waitingOwnCI.Name != "" {
+			take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompletedRuns), OwnCI: waitingOwnCI}
 		}
 	default:
 		if issue := issueReadiness(results); issue.Reason == LeftOutFactNotRead {
