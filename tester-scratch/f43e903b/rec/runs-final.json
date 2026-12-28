@@ -1,0 +1,10 @@
+{
+ "CTL": "T(200) = 4.48, 4.45, 4.45 s, want at most 1 s. T(200)-T(50) = 3.37, 3.35, 3.35 s, want less than 750 ms.",
+ "ORBIT": "PASSED (TestOnlyTheBusImportsOrbit, uncached).",
+ "STREAM": "10 of 10 passed, none skipped, no data race.",
+ "LEGACY": "PASSED (TestTheListenerServesTheStreamOnA210ServerAsAtTheBase, TestOwningStreamHandlesTheLegacyConsumerCap).",
+ "NAMED": "303 of the 303 that v50 names passed, and with them this change's new test of the unsubscribe request: outbox 78 and that test, bus 105, duty 90, cmd/dispatch 20, natsgrant 3, containment 2, infra/aws 3, infra/gcp 2. TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox passed too, with two real processes.",
+ "MAIN": "345 of 345 passed, and the two that #14688 adds; with the 45 that the 78 above hold, that is every one of main's. main's seven outbox cases with two Dispatch processes on one database passed three times each, 21 of 21. A whole process with each pool at its floor, and main's kill test of a pending delivery, passed.",
+ "ROLL": "passed: an event that one build sent and did not mark is stored once after the other takes the hold. main's own roll of deliveries, TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce, passed too.",
+ "LABEL": "passed (TestAnOldServerGetsNoFastBatchOnA210Server, uncached)."
+}

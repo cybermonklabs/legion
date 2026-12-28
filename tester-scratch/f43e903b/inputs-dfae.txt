@@ -1,0 +1,34 @@
+== outbox: 202 packages, 3 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/cistore/suites_whole.go
+   packages/envoy/internal/testnats/callout_image.go
+== bus: 121 packages, 2 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/testnats/callout_image.go
+== cmd-dispatch: 313 packages, 3 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/cistore/suites_whole.go
+   packages/envoy/internal/testnats/callout_image.go
+== cmd-listener: 272 packages, 3 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/cistore/suites_whole.go
+   packages/envoy/internal/testnats/callout_image.go
+== natsgrant: 54 packages, 2 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/testnats/callout_image.go
+== duty: 113 packages, 2 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/cistore/suites_whole.go
+== textcheck: 2 packages, 0 changed inputs
+== infra-core: 115 packages, 2 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/testnats/callout_image.go
+== infra-aws: 99 packages, 1 changed inputs
+   packages/envoy/internal/bus/bustest/fixture.go
+== infra-gcp: 103 packages, 6 changed inputs
+   packages/envoy/infra/gcp/clusteredhub_callout_live_test.go
+   packages/envoy/infra/gcp/clusteredhub_live_test.go
+   packages/envoy/infra/gcp/clusteredhub_websocket_live_test.go
+   packages/envoy/infra/gcp/clusteredhub_websocket_roll_live_test.go
+   packages/envoy/internal/bus/bustest/fixture.go
+   packages/envoy/internal/testnats/callout_image.go

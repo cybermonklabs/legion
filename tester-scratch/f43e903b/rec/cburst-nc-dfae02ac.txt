@@ -1,0 +1,2 @@
+Ran at f43e903b, in memory as the observation did. The lane's window set to 1 in the test's fixture (a Go overlay; nothing else changes): the test fails on both limits, 3 of 3 rounds. T(200) = 4.48, 4.45, 4.45 s, want at most 1 s. T(200)-T(50) = 3.37, 3.35, 3.35 s, want less than 750 ms. So the fast store does not hide one round trip per event.
+gs://theorem-build-io/out/legion/20261228T124347Z-f43e903be549-ee65/artifacts.tar.gz, sha256 a97a1fef3266fed46d67aa42dc9f84b0794a74332aa8737cfac4e7acfd06f59f.

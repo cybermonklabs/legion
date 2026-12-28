@@ -1,0 +1,57 @@
+{
+ "head": "f43e903be54930b2d09a1a1ac7180814adde2d5a",
+ "tree": "24921dad252dcb1b8e9f578701b319395b5a9317",
+ "positive": [],
+ "controls": [
+  {
+   "label": "c24",
+   "mutant": "c24",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "c28",
+   "mutant": "c28",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x06",
+   "mutant": "x06",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAReadThatOutlastsTheHoldsOldExpiryStillReadsTheLane"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x03",
+   "mutant": "x03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}
