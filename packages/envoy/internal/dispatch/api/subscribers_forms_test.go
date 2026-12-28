@@ -26,11 +26,10 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
-	if response.Code != http.StatusOK {
+	rows, _, ok := s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]subscriber](t, response)
 	got := make(map[string]subscriber, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row

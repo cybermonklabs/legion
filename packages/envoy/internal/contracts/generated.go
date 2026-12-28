@@ -877,6 +877,11 @@ const WebCapabilityDocumentDelete = "document-delete"
 // WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
 const WebCapabilitySendAtCommit = "send-at-commit"
 
+// WebCapabilityUnsubscribeRequest names a page that shows an unsubscribe as requested until the
+// session's own program reports it. A page that names its build and not this one would say
+// "unsubscribed" for a request, so its press is refused.
+const WebCapabilityUnsubscribeRequest = "unsubscribe-request"
+
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
 const DispatchTimingHeader = "Dispatch-Timing"

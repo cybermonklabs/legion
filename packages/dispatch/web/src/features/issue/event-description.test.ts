@@ -685,7 +685,7 @@ test.each([
   expect(eventDescription(event)).toEqual(expected);
 });
 
-test("the issue log keeps the session an unsubscribe or a follower names", () => {
+test("the issue log keeps the session a follower names", () => {
   const sessionEvent = (type: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -699,7 +699,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
     }) as DispatchEvent;
   const agent = { sessionId: "session-two", storedTitle: undefined };
 
-  expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
   expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
     agent,
