@@ -468,9 +468,9 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
 }
 
 /**
- * Whether Dispatch refused a read: a 4xx, but for the 408 and the 429 of a server that is slow or
- * busy. Every other error, such as a lost network, a body that breaks off or a proxy's page, says
- * nothing about what was asked for.
+ * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
+ * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
+ * under a 200, says nothing about what was asked for.
  */
 export function isReadRefusal(error: unknown): boolean {
   return (

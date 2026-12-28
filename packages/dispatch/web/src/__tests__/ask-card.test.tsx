@@ -1645,7 +1645,7 @@ for (const pressed of ["header", "card"] as const) {
     const { view } = renderCard(
       <>
         <div data-testid="header">
-          <ApprovalChip artifact={document} variant="header" />
+          <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
         </div>
         <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
       </>
@@ -1727,7 +1727,7 @@ test("a form refusal of a request of two documents shows in the header of its se
   const { view } = renderCard(
     <>
       <div data-testid="header">
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
       </div>
       <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
     </>
@@ -1846,7 +1846,7 @@ test("a form refusal of the header's Approve with no request open does not reach
   const { view } = renderCard(
     <>
       <div data-testid="header">
-        <ApprovalChip artifact={document} variant="header" />
+        <ApprovalChip read={["artifact", document.id]} artifact={document} variant="header" />
       </div>
       {}
       <div data-testid="card">

@@ -1048,7 +1048,11 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
       <main>
         <button type="button">Back</button>
         {data === undefined ? null : (
-          <ApprovalSteps entries={data} primaryArtifactId="artifact-spec" />
+          <ApprovalSteps
+            read={["issue", issue.key]}
+            entries={data}
+            primaryArtifactId="artifact-spec"
+          />
         )}
       </main>
     );

@@ -16,7 +16,6 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";

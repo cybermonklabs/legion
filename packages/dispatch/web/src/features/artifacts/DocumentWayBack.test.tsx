@@ -70,6 +70,7 @@ test("Name version says it is busy while the version is named", () => {
     <QueryClientProvider client={client}>
       <MemoryRouter>
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={false}
           showVersionPicker={false}
@@ -122,6 +123,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
       </nav>
       {artifact === undefined ? null : (
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={false}
           isClosed={isClosed}
@@ -456,6 +458,7 @@ test("Remove hands the focus on once its write lands", async () => {
     const artifact = issue.data?.artifacts?.[0];
     return artifact === undefined ? null : (
       <ArtifactHeader
+        read={["artifact", artifact.id]}
         artifact={artifact}
         highlight={false}
         showVersionPicker={false}

@@ -16,6 +16,7 @@ import {
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   approvalDocuments,
   approvalRefusalRead,
@@ -255,7 +256,9 @@ export function ApprovalRequestReview({
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
   const mayBeOld = useMayBeOld(artifactQueryOptions(artifact.id).queryKey);
-  const requested = documents.find(({ document }) => document.artifact_id === artifact.id)?.document;
+  const requested = documents.find(
+    ({ document }) => document.artifact_id === artifact.id
+  )?.document;
   const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
   const refused = mayBeOld && requested !== undefined && requested.version !== drawnVersion;
   const { props: refusalProps, words: refusalWords } = useRefusal(

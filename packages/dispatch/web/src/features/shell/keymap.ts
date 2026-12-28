@@ -291,8 +291,6 @@ export interface Keymap {
   pushScope(scope: KeymapScope): () => void;
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
   subscribe(listener: () => void): () => void;
-  /** Whether `event` runs an app-wide shortcut that takes the reader elsewhere, as to another page. */
-  takesReaderAway(event: KeyboardEvent): boolean;
 }
 
 interface Resolution {
@@ -612,10 +610,6 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return () => {
         listeners.delete(listener);
       };
-    },
-    takesReaderAway(event) {
-      const shortcut = readThePress(event)?.resolution.exact;
-      return shortcut?.scope === "global" && shortcut.binding.effect === "moves the reader";
     },
   };
 }

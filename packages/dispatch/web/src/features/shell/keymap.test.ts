@@ -247,26 +247,6 @@ test("effectOf reads a press as the binding it would run declares, and runs noth
   expect(keymap.pending()).toBe("t");
 });
 
-test("takesReaderAway answers for an app-wide shortcut that moves the reader, and for no key of the page itself", () => {
-  const { keymap, press } = harness();
-  keymap.register("global", [
-    binding("go-inbox", "g i", { effect: "moves the reader" }).definition,
-    binding("toggle-sidebar", "s").definition,
-  ]);
-  keymap.register("issue", [binding("next", "j", { effect: "moves the reader" }).definition]);
-  keymap.pushScope("issue");
-  const takesAway = (key: string) => keymap.takesReaderAway(new KeyboardEvent("keydown", { key }));
-
-  expect([takesAway("i"), takesAway("s"), takesAway("j"), takesAway("g")]).toEqual([
-    false,
-    false,
-    false,
-    false,
-  ]);
-  press("g");
-  expect(takesAway("i")).toBe(true);
-});
-
 test("effectOf reads an input method's key, marked composing or sent with keyCode 229, as no binding's", () => {
   const { keymap } = harness();
   const leave = binding("tree-leave-caret", "Escape", {

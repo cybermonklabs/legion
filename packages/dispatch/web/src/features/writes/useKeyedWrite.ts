@@ -182,10 +182,10 @@ function madeNow(made: object): void {
   madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
-const landingReads = new WeakMap<MutationFunctionContext, Set<Promise<void>>>();
+const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
 
 function noteLanding<T>(context: MutationFunctionContext, callback: () => T): T {
-  const reads = landingReads.get(context) ?? new Set<Promise<void>>();
+  const reads = landingReads.get(context) ?? [];
   landingReads.set(context, reads);
   return notingReads(context.client, reads, callback);
 }
@@ -409,14 +409,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     networkMode: "always",
     onError:
       onError &&
-      ((error, press, result, context) => onError(error, press.variables, result, context)),
+      ((error, press, result, context) =>
+        noteLanding(context, () => onError(error, press.variables, result, context))),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
+      const mayHaveLanded =
+        error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
       try {
-        if (
-          reread !== undefined &&
-          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
-        ) {
+        if (reread !== undefined && mayHaveLanded) {
           await noteLanding(context, () => reread(press.variables)).catch(() => undefined);
         }
         return await noteLanding(context, () =>
@@ -425,9 +425,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       } finally {
         const made = madeUnder.get(press);
         madeUnder.delete(press);
-        const refused = error !== null && !endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
-        const reads = refused ? undefined : landingReads.get(context);
-        if (reads === undefined || reads.size === 0) made?.out();
+        const reads = mayHaveLanded ? (landingReads.get(context) ?? []) : [];
+        if (reads.length === 0) made?.out();
         else void Promise.all(reads).then(made?.out);
       }
     },
@@ -463,7 +462,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
             context: MutationFunctionContext
           ) => {
             try {
-              return onError?.(error, press.variables, result, context);
+              return noteLanding(context, () => onError?.(error, press.variables, result, context));
             } finally {
               endHold(context, refusedByDispatch(error));
             }

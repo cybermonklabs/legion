@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
 import type { PendingKey, RowWriter } from "@legion/proof-editor/pending-rows";
 import * as pendingStore from "@legion/proof-editor/pending-store";
@@ -29,9 +29,11 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
@@ -612,6 +614,59 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
   }
 });
 
+test("Apply hands the focus to Discard, and on when the rows are read again more than a minute later", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  const applyKeptRows = spyOn(pendingStore, "applyKeptRows").mockImplementation((keys) =>
+    discardPendingEdits(keys)
+  );
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(404, { error: "not found" })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <main>
+      <KeptEditsPanel artifactId={artifactId} />
+    </main>,
+    transport.runtime,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    const apply = await within(panel).findByRole("button", { name: "Apply to this document" });
+    act(() => apply.focus());
+    await pauseRead(queryClient, ["kept-edits", "rows", artifactId, "alice"]);
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(90_000, 5_000);
+    jest.useRealTimers();
+    expect(applyKeptRows).toHaveBeenCalledTimes(1);
+    expect(apply).not.toBeInTheDocument();
+    const discard = within(panel).getByRole("button", { name: "Discard" });
+    expect(discard).toHaveFocus();
+
+    resumeReads();
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("main")).toHaveFocus();
+  } finally {
+    jest.useRealTimers();
+    resumeReads();
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+    applyKeptRows.mockRestore();
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+  }
+});
+
 test("Discard removes that entry's rows and no other row", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -633,8 +688,7 @@ test("Discard removes that entry's rows and no other row", async () => {
   expect(held?.rows).toHaveLength(1);
 });
 
-test("Discard keeps the focus while its rows are read again over a paused read, then hands it on", async () => {
-  const user = userEvent.setup();
+test("Discard keeps the focus while its rows are read again over a read paused for more than a minute, then hands it on", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" first"]);
   await save(artifactId, alice, [" second"]);
@@ -654,8 +708,10 @@ test("Discard keeps the focus while its rows are read again over a paused read, 
     if (discard === undefined) throw new Error("no second entry offers Discard");
     act(() => discard.focus());
     await pauseRead(queryClient, ["kept-edits", "rows", artifactId, "alice"]);
-    await user.keyboard("{Enter}");
-    await afterFrameAndTasks();
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(90_000, 5_000);
+    jest.useRealTimers();
     expect(discard).toHaveTextContent("Discarding…");
     expect(discard).toHaveFocus();
 
@@ -664,6 +720,7 @@ test("Discard keeps the focus while its rows are read again over a paused read, 
     await afterFrameAndTasks();
     expect(stays).toHaveFocus();
   } finally {
+    jest.useRealTimers();
     resumeReads();
     view.unmount();
     queryClient.clear();

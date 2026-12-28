@@ -8,7 +8,7 @@ import {
   thePagesOwnScrollCount,
   watchPageScroll,
 } from "../features/doc/readers-place";
-import { appKeymap, commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
+import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -1176,7 +1176,18 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
-if (typeof window !== "undefined") window.addEventListener("popstate", () => armed?.end());
+/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
+export function endPressOnLeaving(): void {
+  armed?.end();
+}
+
+let pressedPath = "";
+
+if (typeof window !== "undefined") {
+  window.addEventListener("popstate", () => {
+    if (window.location.pathname !== pressedPath) armed?.end();
+  });
+}
 
 function armPress(
   control: Element,
@@ -1330,10 +1341,6 @@ function armPress(
   };
   const onKey = (event: KeyboardEvent) => {
     pointed = null;
-    if (appKeymap.takesReaderAway(event)) {
-      end();
-      return;
-    }
     if (!isPress(event) || LONE_MODIFIERS[event.key] === true) return;
     const { key, target } = event;
     if (key === "Tab") {
@@ -1487,6 +1494,7 @@ function armPress(
   document.addEventListener("keydown", onKey, true);
   document.addEventListener("keyup", onKeyUp, true);
   document.addEventListener("focusin", onFocus, true);
+  pressedPath = window.location.pathname;
   const focused = document.activeElement;
   if (focused !== null && focused !== document.body) noteFocused(focused);
   read();

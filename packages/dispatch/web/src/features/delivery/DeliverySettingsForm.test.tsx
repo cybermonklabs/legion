@@ -1032,7 +1032,7 @@ for (const [press, name, control, previous] of [
     "Deploy repository",
   ],
 ] as const) {
-  test(`Enter ${press} that lands while an earlier read is paused keeps its press until its own refresh fails, then hands focus to Retry`, async () => {
+  test(`Enter ${press} that lands while an earlier read is paused keeps its press until its own refresh fails, then hands focus to Retry, and on when a later refresh answers`, async () => {
     const user = userEvent.setup();
     const saved = { ...record, updated_at: "2026-10-08T12:00:00Z" };
     const answer = Promise.withResolvers<DeliverySettings>();
@@ -1080,6 +1080,12 @@ for (const [press, name, control, previous] of [
       const retry = within(alert).getByRole("button", { name: "Retry" });
       expect(pressed).not.toBeInTheDocument();
       expect(focusedName(retry, "Retry")).toBe("Retry");
+
+      getDeliverySettings.mockResolvedValue(saved);
+      await act(async () => client.invalidateQueries({ queryKey: ["delivery-settings"] }));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.body).not.toHaveFocus();
     } finally {
       focusManager.setFocused(undefined);
       answer.resolve(saved);

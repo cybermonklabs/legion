@@ -8,6 +8,7 @@ import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock } from "./fake-clock";
@@ -523,3 +524,63 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     for (const read of outlineReads) read.mockRestore();
   }
 });
+
+function answerInboxAndSettings(): void {
+  api.getInbox = async () => [];
+  api.getCredentialCapabilities = async () => ({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  api.getDeliverySettings = async () => null;
+  api.getLegionDaemon = async () => null;
+  api.getPushPublicKey = async () => ({ public_key: null });
+  api.getSignIns = async () => ({ signins: [] });
+  api.listAgentTokens = async () => [];
+  api.listArchitectureSources = async () => [];
+  api.listProjectDefaultAssignees = async () => [];
+}
+
+const GO_TO = [
+  { at: "/", keys: "gi", page: "Inbox", stays: true },
+  { at: "/settings", keys: "gs", page: "Settings", stays: true },
+  { at: "/", keys: "gs", page: "Inbox", stays: false },
+] as const;
+
+for (const { at, keys, page, stays } of GO_TO) {
+  test(`${keys} at ${at}, pressed while a write is out, ${stays ? "leaves the focus to be handed on when the landing takes its control away" : "ends the press before the next page is drawn"}`, async () => {
+    const user = userEvent.setup();
+    answerInboxAndSettings();
+    const client = renderShellAt(1440, 0, 0, [], at);
+    try {
+      await screen.findByRole("heading", { level: 1, name: page });
+      const main = screen.getByRole("main");
+      const line = document.createElement("div");
+      for (const label of ["One", "Two", "Three"]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        line.append(button);
+      }
+      main.append(line);
+      const pressed = within(line).getByRole("button", { name: "Two" });
+      act(() => pressed.focus());
+      expect(pressed).toHaveFocus();
+      armHeldControl(pressed);
+      const landed = pressWriteOut(pressOfWrite());
+
+      await user.keyboard(keys);
+      expect(pressArmed()).toBe(stays);
+
+      await act(async () => {
+        pressed.remove();
+        landed();
+        await nextFrame();
+      });
+      expect(document.activeElement?.textContent === "Three").toBe(stays);
+      line.remove();
+    } finally {
+      cleanup();
+      client.clear();
+    }
+  });
+}

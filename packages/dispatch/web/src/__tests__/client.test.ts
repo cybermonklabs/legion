@@ -599,6 +599,12 @@ test("an upload whose progress events keep coming asks nothing", async () => {
   });
 });
 
+test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server", () => {
+  const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
+  expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
+  expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
 test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
   const breaking = () =>
     new Response(

@@ -2,14 +2,13 @@ import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useCallback, useEffect } from "react";
-import { Link, MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import type { ReactNode } from "react";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName } from "../../__tests__/held-press";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
@@ -18,16 +17,13 @@ import { statesOf } from "../../__tests__/registry-states";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactReview, GraphEdge, Subscriber, Version } from "../../api/types";
-import { pressArmed } from "../../components/focus-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentPage } from "./DocumentPage";
 
@@ -87,7 +83,6 @@ function renderDocumentPage(beside: ReactNode = null) {
             <main>
               <Routes>
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<button type="button">Inbox row 1</button>} path="/inbox" />
               </Routes>
             </main>
           </MarginProvider>
@@ -720,7 +715,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
   }
 });
 
-function openDocument(shown: Artifact, beside?: ReactNode) {
+function openDocument(shown: Artifact) {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(shown);
   const mocks = [
     getProjectArtifact,
@@ -733,7 +728,7 @@ function openDocument(shown: Artifact, beside?: ReactNode) {
       token: "sha256:design-notes",
     }),
   ];
-  const { queryClient, view } = renderDocumentPage(beside);
+  const { queryClient, view } = renderDocumentPage();
   return {
     getProjectArtifact,
     queryClient,
@@ -799,31 +794,7 @@ test("Approve keeps the focus it handed on, and the page, when a live event's re
   }
 });
 
-let pressLiveAtLeaving: boolean | undefined;
-
-function WaysToInbox(): ReactNode {
-  const navigate = useNavigate();
-  const leave = useCallback(() => {
-    pressLiveAtLeaving = pressArmed();
-    navigate("/inbox");
-  }, [navigate]);
-  useKeymap("global", [
-    {
-      effect: "moves the reader",
-      id: "to-inbox",
-      keys: "x",
-      label: "Go to the Inbox",
-      run: leave,
-    },
-  ]);
-  useEffect(() => {
-    window.addEventListener("popstate", leave);
-    return () => window.removeEventListener("popstate", leave);
-  }, [leave]);
-  return null;
-}
-
-async function approveWithNoAnswer(user: UserEvent, settle = afterFrameAndTasks) {
+async function approveWithNoAnswer(user: UserEvent) {
   const stopFocusFixup = emulateChromiumFocusFixup();
   const answer = Promise.withResolvers<ArtifactReview>();
   const review = answerArtifactReviews().mockReturnValue(answer.promise);
@@ -831,19 +802,14 @@ async function approveWithNoAnswer(user: UserEvent, settle = afterFrameAndTasks)
     ...artifact,
     approval: { carries_version: null, latest_version: 1, state: "awaiting" },
   };
-  const page = openDocument(
-    awaiting,
-    <KeymapProvider>
-      <WaysToInbox />
-    </KeymapProvider>
-  );
+  const page = openDocument(awaiting);
   const header = within(await screen.findByTestId("artifact-header"));
   const approve = header.getByRole("button", { name: "Approve" });
   page.getProjectArtifact.mockRejectedValue(noAnswer());
   act(() => approve.focus());
   await user.keyboard("{Enter}");
   await act(async () => answer.resolve(approvedReview));
-  await settle();
+  await afterFrameAndTasks();
   await screen.findByText("Could not refresh this document. Showing what was last loaded.");
   expectKept("this document", approve, "Approve");
   return {
@@ -860,7 +826,7 @@ async function approveWithNoAnswer(user: UserEvent, settle = afterFrameAndTasks)
         approval: { carries_version: null, latest_version: 1, state: "approved" },
       });
       await act(() => page.queryClient.invalidateQueries({ queryKey: ["artifact-ref"] }));
-      await settle();
+      await afterFrameAndTasks();
     },
     review,
   };
@@ -882,26 +848,6 @@ test("Approve stays held, and keeps the focus, when its own read gets no answer,
   }
 });
 
-test("Approve can be pressed again 30 s after a read with no answer, and still hands the focus on when a read takes it away", async () => {
-  await onFakeClock(async () => {
-    const page = await approveWithNoAnswer(userOnFakeClock(), () => tick(100, 20));
-    try {
-      await tick(REQUEST_DEADLINE_MS - 1_000);
-      expect(page.approve).toHaveAttribute("aria-disabled", "true");
-      await tick(2_000);
-      expect(page.approve).not.toHaveAttribute("aria-disabled");
-      await tick(3 * REQUEST_DEADLINE_MS);
-      expect(focusedName(page.approve, "Approve")).toBe("Approve");
-
-      await page.laterRead();
-      expect(page.approve).not.toBeInTheDocument();
-      expect(page.header.getByRole("button", { name: "Request changes" })).toHaveFocus();
-    } finally {
-      page.done();
-    }
-  });
-});
-
 test("a reader who moved the focus off Approve while its read had no answer keeps it where they put it", async () => {
   const user = userEvent.setup();
   const page = await approveWithNoAnswer(user);
@@ -915,32 +861,6 @@ test("a reader who moved the focus off Approve while its read had no answer keep
     page.done();
   }
 });
-
-test.each([
-  ["a shortcut", (user: UserEvent) => user.keyboard("x")],
-  [
-    "the browser's Back",
-    async () => act(async () => void window.dispatchEvent(new PopStateEvent("popstate"))),
-  ],
-] as const)(
-  "nothing moves the focus of a reader who leaves the page by %s while Approve's read has no answer",
-  async (_way, leave) => {
-    const user = userEvent.setup();
-    const page = await approveWithNoAnswer(user);
-    try {
-      expect(pressArmed()).toBe(true);
-      await leave(user);
-      await screen.findByRole("button", { name: "Inbox row 1" });
-      expect(pressLiveAtLeaving).toBe(false);
-      await afterFrameAndTasks();
-      await afterFrameAndTasks();
-      expect(page.approve).not.toBeInTheDocument();
-      expect(document.body).toHaveFocus();
-    } finally {
-      page.done();
-    }
-  }
-);
 
 test("a refused read takes the document's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
   const page = openDocument(artifact);

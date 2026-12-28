@@ -24,7 +24,7 @@ import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
-import { holdReadThrough } from "../../api/read-bound";
+import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -149,7 +149,11 @@ export type HeldSendOutcome =
     }
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
-function refreshAfter(
+function refreshAfter(client: QueryClient, send: Write<ComposerSend>): Promise<void> | void {
+  return pressThroughReads(client, send.detail.focus ?? null, () => rereadAfter(client, send));
+}
+
+function rereadAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
 ): Promise<void> | void {

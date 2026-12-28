@@ -73,11 +73,10 @@ export function ArchitectureSourcesSection(): ReactNode {
       api.putArchitectureSource(input.project, input.repo, { branch: input.branch }, bounds),
     onSettled: () => submitGuard.release(),
     onSuccess: () => {
-      const read = queryClient.invalidateQueries({ queryKey: readKey });
+      void queryClient.invalidateQueries({ queryKey: readKey });
       setProject("");
       setRepository("");
       setBranch("main");
-      return read;
     },
   });
   const [, holdThrough] = useReadBound(readKey);
@@ -98,7 +97,7 @@ export function ArchitectureSourcesSection(): ReactNode {
       `Refresh of ${source.project}'s architecture source ${source.repo}`,
     method: "POST",
     write: (source, bounds) => api.syncArchitectureSource(source.project, source.repo, bounds),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: readKey }),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: readKey }),
   });
   const formHeld = saveSource.isPending || deleteSource.isPending;
   const submit = (event: FormEvent<HTMLFormElement>) => {

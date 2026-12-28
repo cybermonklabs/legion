@@ -100,11 +100,7 @@ function StaleItem({
       </span>
       {}
       <div className="contents" {...authorText}>
-        <ApprovalChip
-          artifact={document}
-          read={issueQuery(issue.key).queryKey}
-          variant="header"
-        />
+        <ApprovalChip artifact={document} read={issueQuery(issue.key).queryKey} variant="header" />
       </div>
     </div>
   );

@@ -204,15 +204,12 @@ export class DispatchQueryClient extends QueryClient {
   }
 
   #note(query: Query, own: Promise<boolean>): void {
-    const reads = notes.get(this);
-    if (reads === undefined) return;
-    const answered = own
-      .then(
+    notes.get(this)?.push(
+      own.then(
         (cancelled) => (cancelled ? nextAnswer(this, query) : untilAnswered(this, query.queryHash)),
         () => undefined
       )
-      .finally(() => reads.delete(answered));
-    reads.add(answered);
+    );
   }
 
   #refetch(query: Query, options: RefetchOptions): Promise<boolean> {
@@ -338,23 +335,21 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
   }
 }
 
-const notes = new WeakMap<QueryClient, Set<Promise<void>>>();
+const notes = new WeakMap<QueryClient, Promise<void>[]>();
 
 /**
- * Runs `read`, and keeps in `reads` a promise for each query that it reads again before its first
- * `await`, until Dispatch has answered. That is the answer to this very read, also where it is
- * queued behind an earlier, paused one, or to a later read when this one got no answer.
+ * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
+ * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
+ * an earlier one, or a later read of the same query when that one got no answer.
  */
-export function notingReads<T>(
-  client: QueryClient,
-  reads: Set<Promise<void>>,
-  read: () => T
-): T {
+export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
+  const outer = notes.get(client);
   notes.set(client, reads);
   try {
     return read();
   } finally {
-    notes.delete(client);
+    if (outer === undefined) notes.delete(client);
+    else notes.set(client, outer);
   }
 }
 
@@ -383,11 +378,11 @@ export function endedUnanswered({ state }: Pick<Query, "state">): boolean {
 
 /**
  * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
- * answer. A value that a write puts into the query is none.
+ * answer. A refusal is an answer; a value that a write puts into the query is none.
  */
 export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
-  return query !== undefined && endedUnanswered(query)
+  return query?.state.status === "error" && !isReadRefusal(query.state.error)
     ? nextAnswer(client, query)
     : Promise.resolve();
 }

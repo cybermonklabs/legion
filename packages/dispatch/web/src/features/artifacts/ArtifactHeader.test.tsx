@@ -30,6 +30,7 @@ function renderHeader(highlight: boolean) {
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
         <ArtifactHeader
+          read={["artifact", artifact.id]}
           artifact={artifact}
           highlight={highlight}
           isClosed={false}

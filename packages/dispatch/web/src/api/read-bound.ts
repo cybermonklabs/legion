@@ -9,7 +9,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import { holdHandOff, pressWriteOut, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
-import { untilAnswered } from "./query-client";
+import { notingReads, untilAnswered } from "./query-client";
 
 export function unsettledReason(deadlineMs: number): string {
   return onlineManager.isOnline() ? requestTimeoutMessage(deadlineMs) : NETWORK_ERROR_MESSAGE;
@@ -27,6 +27,18 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
   };
   read.then(settled, settled);
   return promise;
+}
+
+/**
+ * Runs `read`, the reads after a write that does not go through `useKeyedWrite`. `press` lasts until
+ * each query that it reads again has an answer (`notingReads`), and until its own promise settles.
+ */
+export function pressThroughReads<T>(client: QueryClient, press: WritePress, read: () => T): T {
+  const reads: Promise<void>[] = [];
+  const own = notingReads(client, reads, read);
+  if (own instanceof Promise) reads.push(own.catch(() => undefined));
+  if (reads.length > 0) void Promise.all(reads).then(pressWriteOut(press));
+  return own;
 }
 
 interface BoundHold {

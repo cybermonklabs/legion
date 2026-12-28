@@ -6,6 +6,8 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -117,7 +119,7 @@ function KeptEditEntry({
 }: {
   readonly entry: KeptEntry;
   readonly login: string | undefined;
-  readonly onApply: (() => Promise<void>) | undefined;
+  readonly onApply: ((press: WritePress) => Promise<void>) | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
   const [applying, setApplying] = useState(false);
@@ -133,11 +135,13 @@ function KeptEditEntry({
       : status === "copied"
         ? "Copied"
         : "";
-  const discard = async () => {
+  const discard = async (press: WritePress) => {
     try {
       const { discardPendingEdits } = await loadKeptStore(login);
       await discardPendingEdits(entry.keys);
-      await invalidateWaitingForPaused(queryClient, ["kept-edits"]);
+      await pressThroughReads(queryClient, press, () =>
+        invalidateWaitingForPaused(queryClient, ["kept-edits"])
+      );
     } catch (error) {
       setRefusal(
         `These edits are still here: the browser refused to discard them. ${
@@ -190,7 +194,7 @@ function KeptEditEntry({
             {...heldPress(applyHeld, () => {
               setApplying(true);
               setRefusal(undefined);
-              void onApply().catch((error: unknown) => {
+              void onApply(pressOfWrite()).catch((error: unknown) => {
                 console.error("Could not apply kept edits to the document", error);
                 setApplying(false);
                 setRefusal("These edits could not be applied.");
@@ -206,7 +210,7 @@ function KeptEditEntry({
           {...heldPress(discardHeld, () => {
             setDiscarding(true);
             setRefusal(undefined);
-            void discard();
+            void discard(pressOfWrite());
           })}
           type="button"
         >
@@ -423,11 +427,13 @@ export function KeptEditsPanel({
   if (grouped.length === 0) {
     return null;
   }
-  const apply = async (entry: KeptEntry): Promise<void> => {
+  const apply = async (entry: KeptEntry, press: WritePress): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore(login);
     await applyKeptRows(entry.keys, { deleteCount: answerDeleteCount, login });
     applied();
-    await queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+    await pressThroughReads(queryClient, press, () =>
+      queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
+    );
   };
   const name = recorded?.name ?? dispatchName.data ?? "A removed document";
   return (
@@ -455,7 +461,7 @@ export function KeptEditsPanel({
                 entry={entry}
                 key={entry.keys.map((key) => key.join(":")).join(" ")}
                 login={login}
-                onApply={entry.applies ? () => apply(entry) : undefined}
+                onApply={entry.applies ? (press) => apply(entry, press) : undefined}
               />
             ))}
           </ul>

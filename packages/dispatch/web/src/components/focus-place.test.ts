@@ -957,6 +957,42 @@ test("an armed press whose write is held hands the focus on when the write lands
   expect(landed).toEqual({ "a hold on what answers it": "Three", "its control held": "Three" });
 });
 
+test("Back to another page ends an armed press before the page changes, and Back between two addresses of one page does not", async () => {
+  const start = window.location.href;
+  const live: Record<string, boolean> = {};
+  const router = () => {
+    live[window.location.pathname] = pressArmed();
+  };
+  window.addEventListener("popstate", router);
+  try {
+    for (const [from, to] of [
+      ["/projects/CORE", "/inbox"],
+      ["/?item=ask-a", "/"],
+    ] as const) {
+      window.history.replaceState(null, "", from);
+      await inMain([], async (main) => {
+        const line = armedLineIn(main, { labels: LINE });
+        try {
+          clickPress(line.button("Two"));
+          const landed = pressWriteOut(pressOfWrite());
+          for (const _ of [0, 1, 2]) await frameAndTasks();
+          expect(pressArmed()).toBe(true);
+          window.history.replaceState(null, "", to);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+          landed();
+          return landing();
+        } finally {
+          line.remove();
+        }
+      });
+    }
+    expect(live).toEqual({ "/": true, "/inbox": false });
+  } finally {
+    window.removeEventListener("popstate", router);
+    window.history.replaceState(null, "", start);
+  }
+});
+
 test("an armed press whose landing's redraw has settled leaves the focus on the page when another writer then takes the landing away", async () => {
   const landed = await inMain([], async (main) => {
     const line = armedLineIn(main, { labels: LINE });

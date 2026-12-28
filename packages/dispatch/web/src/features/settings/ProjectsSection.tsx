@@ -14,14 +14,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { holdReadThrough } from "../../api/read-bound";
 import type {
   CreateProjectInput,
   Project,
   ProjectDefaultAssignee,
   ProjectDefaultRepository,
 } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -74,12 +72,11 @@ export function ProjectsSection(): ReactNode {
     write: (input, bounds) => api.createProject(input, bounds),
     onSettled: () => projectSubmitGuard.release(),
     onSuccess: () => {
-      const read = queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
+      void queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey });
       void queryClient.invalidateQueries({ queryKey: projectDefaultAssigneesQuery().queryKey });
       setProjectKey("");
       setProjectName("");
       setProjectAssignee(null);
-      return read;
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
@@ -349,7 +346,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   const method = "PUT";
   const queryClient = useQueryClient();
   const mutationKey = [`project-${setting}`, project];
-  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>, WritePress>({
+  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
     mutationKey,
     scope: { id: `project-${setting}:${project}` },
     gcTime: Number.POSITIVE_INFINITY,
@@ -364,18 +361,14 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
       }
       return save(pick.value, bounds);
     },
-    onMutate: async () => {
-      const press = pressOfWrite();
-      await queryClient.cancelQueries({ queryKey });
-      return press;
-    },
+    onMutate: () => queryClient.cancelQueries({ queryKey }),
     onSuccess: (saved) => {
       if (saved === null || "superseded" in saved) {
         return;
       }
       replaceQueryData<TRows>(queryClient, queryKey, (rows) => store(rows, saved));
     },
-    onSettled: (saved, error, _pick, press) => {
+    onSettled: (saved) => {
       const cache = queryClient.getMutationCache();
       for (const older of findMutations(queryClient, { exact: true, mutationKey })) {
         if (older.state.status !== "pending") {
@@ -383,8 +376,7 @@ function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
         }
       }
       if (saved == null || !("superseded" in saved)) {
-        const read = queryClient.invalidateQueries({ queryKey });
-        if (error === null) void holdReadThrough(queryClient, queryKey, read, press ?? null);
+        void queryClient.invalidateQueries({ queryKey });
       }
     },
   });
