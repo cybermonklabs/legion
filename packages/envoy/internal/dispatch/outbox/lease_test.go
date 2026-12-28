@@ -251,6 +251,28 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts bu
 	return s.Sender.Request(subject, item, opts)
 }
 
+// A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
+// none, and the outbox then sends them one at a time. An outcome answered as the call returns is
+// counted and passed on as such, since the outbox reads that stop at once; a later one is counted
+// before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+	sends := s.Sender.PublishBatchAsync(ctx, items)
+	count := func(answered bus.BatchOutcome) {
+		for _, item := range items[:min(answered.Sent, len(items))] {
+			s.counter.add(item)
+		}
+	}
+	select {
+	case answered := <-sends.Outcome:
+		count(answered)
+		counted := make(chan bus.BatchOutcome, 1)
+		counted <- answered
+		return bus.BatchSends{Answers: sends.Answers, Outcome: counted}
+	default:
+		return relayBatch(sends, count)
+	}
+}
+
 // startProcess runs an outbox on database's own outbox pool, publishing through a client of its own
 // connected to url, until the test ends or stop is called.
 func startProcess(t *testing.T, name string, database *store.Store, url string, counter *sendCounter) *process {
@@ -573,7 +595,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	database, move := databaseMoment(t, storetest.Open(t), fake)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
-	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
+	start := func(name string, database *store.Store, tracer *storetest.StatementArgsRecorder) (*process, func() int64) {
 		var rests func() int64
 		p := startProcessWith(t, name, database, url, counter, func(_ *bus.Client, deps *Deps) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
@@ -583,7 +605,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}, bus.WithWindowClock(fake))
 		return p, rests
 	}
-	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
+	firstSQL, secondSQL := &storetest.StatementArgsRecorder{}, &storetest.StatementArgsRecorder{}
 	first, _ := start("first", database, firstSQL)
 	waitFor(t, "the first process holding the publisher hold", first.outbox.Publishing)
 	second, standbyRest := start("second", storetest.SecondProcess(t, database), secondSQL)
@@ -600,7 +622,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	requireExclusive()
 	lapse := epoch.Add(publisherHoldOptions.TTL)
 	fake.AwaitArmedAt(t, "the standby's timer to the first take's database lapse", lapse)
-	takes := func() int { return len(secondSQL.matching("insert into duty_holds")) }
+	takes := func() int { return len(secondSQL.Matching("insert into duty_holds")) }
 	initial := takes()
 	if initial == 0 {
 		t.Fatal("the standby did not try the live publisher hold before waiting")
@@ -627,7 +649,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}
 		requireExclusive()
 	}
-	if got := len(firstSQL.matching("update duty_holds set expires_at")); got != 10 {
+	if got := len(firstSQL.Matching("update duty_holds set expires_at")); got != 10 {
 		t.Fatalf("the holder sent %d renewals, want 10", got)
 	}
 }
@@ -1000,7 +1022,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	standby := New(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
 		Publisher: client,
@@ -1011,7 +1033,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waits := standbyWaits(standby)
 	t.Cleanup(runOn(t, standby))
 	waitFor(t, "the standby waiting with no LISTEN catch-up wake pending", func() bool { return waits() > 0 })
-	takes, reads := len(tracer.matching("insert into duty_holds")), len(tracer.matching("from duty_holds where name"))
+	takes, reads := len(tracer.Matching("insert into duty_holds")), len(tracer.Matching("from duty_holds where name"))
 	var last model.Event
 	for index := range 100 {
 		last = writeMessage(t, holder, fmt.Sprintf("message %d", index))
@@ -1020,8 +1042,8 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	if standby.Publishing() {
 		t.Fatal("the standby publishes while the holder holds the publisher hold")
 	}
-	takes = len(tracer.matching("insert into duty_holds")) - takes
-	reads = len(tracer.matching("from duty_holds where name")) - reads
+	takes = len(tracer.Matching("insert into duty_holds")) - takes
+	reads = len(tracer.Matching("from duty_holds where name")) - reads
 	if takes != 0 || reads != 0 {
 		t.Fatalf("the standby sent %d takes and %d lapse reads while the holder wrote 100 events, want zero of each", takes, reads)
 	}
@@ -1030,6 +1052,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 // fenceAfterFirstSend is a publisher hold whose deadline passes as the batch's first envelope is
 // sent, as a process that froze mid-batch past its deadline finds when it resumes.
 type fenceAfterFirstSend struct {
+	unfenced
 	recordingPublisher
 	passed atomic.Bool
 }
@@ -1067,7 +1090,9 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 		})
 	}
 	publisher := &fenceAfterFirstSend{}
-	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, uuid.New())
+	holder := uuid.New()
+	holdRow(t, database, holder)
+	batch, err := scanBatch(context.Background(), Deps{Store: database, Publisher: publisher}, publisher, holder)
 	if err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -1104,6 +1129,45 @@ func (p *reconnectedQuietly) Connected() bool { return p.connected.Load() }
 
 func (p *reconnectedQuietly) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+// confirmedAsRead is a publisher whose connection is confirmed just after the outbox's first read
+// found it unconnected. No further change follows, so only a channel taken before that read closes.
+type confirmedAsRead struct {
+	recordingPublisher
+	mu        sync.Mutex
+	connected bool
+	changed   chan struct{}
+}
+
+func (p *confirmedAsRead) Connected() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was := p.connected
+	if !was {
+		p.connected = true
+		close(p.changed)
+		p.changed = make(chan struct{})
+	}
+	return was
+}
+
+func (p *confirmedAsRead) ConnectionChanged() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.changed
+}
+
+func TestAStandbyWhoseConnectionIsConfirmedAsItReadsItTakesTheHold(t *testing.T) {
+	t.Parallel()
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: &confirmedAsRead{changed: make(chan struct{})}})
+	held := make(chan *duty.Hold, 1)
+	go func() { held <- outbox.standby(t.Context()) }()
+	hold := testwait.Receive(t, "the standby to take the hold of its confirmed connection", held)
+	if hold == nil {
+		t.Fatal("the standby ended with no hold")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 }
 
 // A holder whose client reads connected again when natsLossGrace runs out serves on, though no
@@ -1182,7 +1246,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
@@ -1192,7 +1256,8 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: client})
+	other := uuid.New()
+	outbox := New(Deps{Store: tracedStore(t, database, tracer), Publisher: takenOverPublisher{client, sync.OnceFunc(func() { holdRow(t, database, other) })}})
 	outbox.holdClock = renewals
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
@@ -1200,8 +1265,6 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	deadline := hold.Deadline()
-	other := uuid.New()
-	holdRow(t, database, other)
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "recorded under another's hold"},
@@ -1212,7 +1275,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 	returned := renewals.Now()
-	if got := len(tracer.matching("update duty_holds set expires_at")); got != 0 {
+	if got := len(tracer.Matching("update duty_holds set expires_at")); got != 0 {
 		t.Fatalf("%d renewals ran before the record found the hold another's, want none", got)
 	}
 	select {
@@ -1373,8 +1436,11 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	if hold == nil {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
+	rested := make(chan struct{}, 1)
+	outbox.afterServeWait = notify(rested)
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
+	testwait.Receive(t, "the turn's first scan at rest", rested)
 
 	// The row goes, so the next renewal affects no row and the hold is lost there and then.
 	if _, err := database.Pool.Exec(ctx, `delete from duty_holds where name = $1`, publisherHold); err != nil {
@@ -1562,4 +1628,42 @@ func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	if end := testwait.Receive(t, "serve returning once its context ended", served); end != stopping {
 		t.Fatalf("serve ended %q, want it to stop with its context", end)
 	}
+}
+
+type changesAtTheRead struct {
+	Publisher
+	next    chan struct{}
+	between func()
+}
+
+func (p *changesAtTheRead) ConnectionChanged() <-chan struct{} {
+	p.between()
+	return p.next
+}
+
+// TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder has the reply path confirmed
+// between the watcher's take of a change and its next wait, once a scan spent the wake it had. The
+// holder must still get a wake for it: the events that the scan's batches released have no retry of
+// their own.
+func TestAConnectionChangeWhileTheWatcherTakesItsNextChannelWakesTheHolder(t *testing.T) {
+	t.Parallel()
+	wake, taken := make(chan struct{}, 1), make(chan struct{})
+	publisher := &changesAtTheRead{next: make(chan struct{}), between: func() {
+		select {
+		case <-wake:
+		default:
+		}
+		close(taken)
+	}}
+	watcher := &Outbox{deps: Deps{Publisher: publisher}, wake: wake}
+	changed := make(chan struct{})
+	close(changed)
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	var watching sync.WaitGroup
+	watching.Go(func() { watcher.wakeOnConnectionChange(ctx, changed) })
+	defer watching.Wait()
+	defer stop()
+
+	testwait.Receive(t, "the watcher to take its next channel", taken)
+	testwait.Receive(t, "a wake for the change that came while the watcher took its next channel", wake)
 }
