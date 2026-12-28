@@ -2,33 +2,62 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # If this test fails because it is brittle, delete it.
 
-if row s; then
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  run
-  want_status 1 "grade-ci bound to cluster-admin on a fleet member"
-  want_line "FINDING serviceAccount:$grade_ci: create namespaces cluster-wide on cluster example-grade/us-east1/grade-cluster" \
-    "grade-ci bound to cluster-admin on a fleet member"
+member_facts() {
+  local pair right on=" on cluster example-grade/us-east1/grade-cluster"
+  case "$1" in
+    cluster-admin | cluster-admin-of-pairs)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(user_subject "$grade_ci")"
+      wants "FINDING serviceAccount:$grade_ci: create namespaces cluster-wide$on"
+      if [ "$1" = cluster-admin-of-pairs ]; then
+        for pair in envoy-operator/envoy-operator "$route_pair"; do
+          for right in "create serviceaccounts" "create pods"; do
+            wants "FINDING serviceAccount:$grade_ci: $right in ${pair%%/*}, guarding $pair$on"
+          done
+        done
+      fi
+      owns "FINDING serviceAccount:$grade_ci: "
+      ;;
+    person)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(user_subject alice@example.com)"
+      wants_start "PASS $grade_step: "
+      ;;
+    google-group)
+      need_cluster grade-cluster
+      cluster_admin grade-cluster "$(group_subject grade-admins@example.com)"
+      prints_nothing
+      ;;
+    pods)
+      holds edge-cluster apps "create||pods||envoy-operator|"
+      finds "create pods in envoy-operator, guarding envoy-operator/envoy-operator"
+      ;;
+    route-pods)
+      holds edge-cluster apps "create||pods||envoy-route|"
+      finds "create pods in envoy-route, guarding $route_pair"
+      ;;
+  esac
+}
+if row s x; then
+  shared 1 "a holder on a fleet member" member_facts cluster-admin pods
   passed "(s) a Google service account bound to cluster-admin on a fleet member in another project exits 1 naming it and create namespaces"
+  passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
+fi
 
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject alice@example.com)"
-  run
-  want_status 0 "a person bound to cluster-admin on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 0 ] || fail "a person bound to cluster-admin on a fleet member: a finding"
-  want_text "PASS $grade_step: " "a person bound to cluster-admin on a fleet member"
+route_pair_run() { run --guarded "$route_pair"; }
+if row w y; then
+  shared_run=route_pair_run shared 1 "a holder on a fleet member, two guarded pairs" member_facts cluster-admin-of-pairs route-pods
+  passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
+  passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
+fi
+
+if row s; then
+  shared 0 "a person and a Group bound to cluster-admin on a fleet member" member_facts person google-group
   passed "(s) a person's email bound to cluster-admin on a fleet member stays allowed"
-
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(group_subject grade-admins@example.com)"
-  run
-  want_status 0 "a Group bound to cluster-admin on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 0 ] || fail "a Group bound to cluster-admin on a fleet member: a finding"
   passed "(s) a Group bound to cluster-admin on a fleet member with Google Groups for RBAC off is no finding"
+fi
 
+if row s; then
   base_world
   grade_member
   : >"$world/clusters/grade-cluster/refuse-bindings"
@@ -37,44 +66,6 @@ if row s; then
   want_text "UNKNOWN $grade_step: the API server refused the bindings' list (it needs list on clusterrolebindings and rolebindings" \
     "a fleet member whose bindings cannot be listed"
   passed "(s) a fleet member whose bindings cannot be listed exits 2 with UNKNOWN naming the permission"
-fi
-
-if row w; then
-  base_world
-  grade_member
-  cluster_admin grade-cluster "$(user_subject "$grade_ci")"
-  run --guarded "$route_pair"
-  want_status 1 "grade-ci bound to cluster-admin on a fleet member, two guarded pairs"
-  for right in "create serviceaccounts in envoy-operator, guarding envoy-operator/envoy-operator" "create pods in envoy-operator, guarding envoy-operator/envoy-operator" \
-    "create serviceaccounts in envoy-route, guarding $route_pair" "create pods in envoy-route, guarding $route_pair"; do
-    want_line "FINDING serviceAccount:$grade_ci: $right on cluster example-grade/us-east1/grade-cluster" \
-      "grade-ci bound to cluster-admin on a fleet member, two guarded pairs"
-  done
-  passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
-fi
-
-if row x; then
-  base_world
-  edge_member
-  subject_grant edge-cluster "$(sa_subject apps deployer)" create "" pods "" envoy-operator ""
-  run
-  want_status 1 "a ServiceAccount that may create pods in envoy-operator on a fleet member"
-  want_line "FINDING system:serviceaccount:apps:deployer: create pods in envoy-operator, guarding envoy-operator/envoy-operator on fleet member $project/global/edge" \
-    "a ServiceAccount that may create pods in envoy-operator on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 1 ] || fail "a ServiceAccount that may create pods in envoy-operator on a fleet member: want that one finding"
-  passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
-fi
-
-if row y; then
-  base_world
-  edge_member
-  subject_grant edge-cluster "$(sa_subject apps deployer)" create "" pods "" envoy-route ""
-  run --guarded "$route_pair"
-  want_status 1 "a ServiceAccount that may create pods in envoy-route on a fleet member"
-  want_line "FINDING system:serviceaccount:apps:deployer: create pods in envoy-route, guarding $route_pair on fleet member $project/global/edge" \
-    "a ServiceAccount that may create pods in envoy-route on a fleet member"
-  [ "$(count_prefix 'FINDING ')" -eq 1 ] || fail "a ServiceAccount that may create pods in envoy-route on a fleet member: want that one finding"
-  passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
 fi
 
 add_cluster_at() {
