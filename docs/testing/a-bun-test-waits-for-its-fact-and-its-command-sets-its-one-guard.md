@@ -2,7 +2,7 @@
 
 - Under real timers, wait for a fact through `@legion/test-fixtures/wait` (`until`, `settled`), and give the wait no duration.
   Each wait ends at its row's deadline: the newest mark of the row-deadline preload plus the command's `--timeout`, less a margin, so that the wait's own failure prints before Bun's timeout ends the row (`packages/test-fixtures/src/wait.ts`).
-  Under a target's `deadline`, the wait ends instead at the end of the target's budget (`LEGION_DEADLINE_END`, which `bazel/sh/deadline.sh` exports 5 s before its TERM) where that comes first, so a row that starts late, or a file with a guard of its own, still names its fact before the TERM (`packages/test-fixtures/src/deadline.ts`).
+  Under Bazel, the wait ends instead at the end of the target's budget (`LEGION_DEADLINE_END`, 5 s before its TERM, which `bazel/sh/deadline.sh` exports for a target with a `deadline` and `bazel/bun/runner.sh` for any other Bun target) where that comes first, so a row that starts late, or a file with a guard of its own, still names its fact before the TERM (`packages/test-fixtures/src/deadline.ts`).
   A probe that throws ends the wait at once, so a probe that reads a report which makes its fact impossible throws.
   `until` and `settled` refuse to start under `jest.useFakeTimers()`, because those timers hold `performance.now()` and every timer still until the test advances them (`packages/test-fixtures/src/wait.ts`).
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
@@ -61,7 +61,7 @@
   Such a row takes a guard of its own, at least twice its slowest reading on a machine that runs the suite (CI's, or a dev box's); the number lives in its `useRowGuard` and `test` call, and the commit or pull request that sets it gives the readings and their runs.
   `@legion/test-fixtures/row-clock`'s `onRowClock(limitMs, run)` gives a row's own guard to `useRowGuard` and to each process that `spawnWithin` or `spawnWithinAsync` starts in `run`'s async chain until `run` settles (`rowWithLimit` in `packages/pi-legion/scripts/skill-scenarios/test-limit.ts` calls it).
   A file whose rows need a much larger guard than the rest runs in a second `bun test` command of the same script, with its own `--timeout` and the same preload.
-  Bazel ends a `small` target 60 s after it starts, and the rows of one file run one after another, so in a target with no `deadline` a guard of 60 s lets Bazel end the target before a late row's wait can name its fact.
+  Bazel ends a `small` target 60 s after it starts, and the rows of one file run one after another, so a late row's wait ends at the end of the target's budget, sooner than its guard, and names its fact there.
   Where a target's rows start many processes, give each file few rows, so that the files share the target's CPUs under `--parallel`, and pass a guard that fits after a file's earlier rows as the target's own `--timeout` (`_CODEX_ROLE_TESTS` in `packages/claude-envoy/BUILD.bazel`).
   Code under test that syncs small files can wait seconds for a busy disk, so such rows keep their state under `memoryRoot()` of `@legion/test-fixtures/memory-root`.
   Tests written before this rule still set guards of their own (`git grep -n setDefaultTimeout -- '*.ts'` lists the files);
