@@ -252,14 +252,13 @@ describe("parseDispatchFrame", () => {
     expect(frame.quiet).toBeUndefined();
   });
 
-  test("a targeted frame its reader recovers is a rejected delivery, its reply address taken from the delivery", () => {
+  test("a targeted frame its reader recovers is a rejected delivery, addressed from the delivery", () => {
     expect(parseDispatchFrame(verdict("targeted comment: event.actor removed"))).toEqual({
       rejectedDelivery: {
         resource: "comment",
         id: "11111111-1111-4111-8111-111111111111",
         attempt: 1,
         mode: "steer",
-        replyPath: "/api/v1/comments/11111111-1111-4111-8111-111111111111/reply",
         replyFields: { target: "session:ses_target" },
         issueKey: "CORE-1",
         body: "@ses_target please look",
@@ -278,18 +277,22 @@ describe("parseDispatchFrame", () => {
     for (const cut of [{ body_truncated: true }, { payload_omitted: true }]) {
       const frame = parseDispatchFrame(
         wireEvent("comment.created", { id: "c-4", body: "First part", ...cut }),
-        "The whole body."
+        { body: "The whole body.", editedAt: "2026-12-28T01:02:03Z" }
       );
       if (!("event" in frame)) throw new Error("read no event");
 
-      expect(frame.event.payload).toEqual({ id: "c-4", body: "The whole body." });
+      expect(frame.event.payload).toEqual({
+        id: "c-4",
+        body: "The whole body.",
+        edited_at: "2026-12-28T01:02:03Z",
+      });
     }
   });
 
   test("a body read from Dispatch takes the place of a body the event carried whole too", () => {
     const frame = parseDispatchFrame(
       wireEvent("comment.created", { id: "c-4", body: "All of it." }),
-      "The body Dispatch answers."
+      { body: "The body Dispatch answers." }
     );
     if (!("event" in frame)) throw new Error("read no event");
 
@@ -622,7 +625,6 @@ describe("targetedDelivery", () => {
         id: messageID,
         attempt: 1,
         mode: "btw",
-        replyPath: `/api/v1/messages/${messageID}/reply`,
         replyFields: {},
         issueKey: "CORE-1",
         body: "Can this ship?",
@@ -661,7 +663,6 @@ describe("targetedDelivery", () => {
         id: messageID,
         attempt: 1,
         mode: "steer",
-        replyPath: `/api/v1/comments/${messageID}/reply`,
         replyFields: { target: "session:ses_target" },
         issueKey: "CORE-1",
         body: "@ses_target please look",
@@ -797,6 +798,7 @@ describe("dispatchCardPayload", () => {
     const correlated = { ...uncorrelated, correlated: true };
 
     expect(dispatchCardPayload(readDispatchEvent(event, reader, issueTopic), correlated)).toEqual({
+      comment: "c-2",
       question: "Which database?",
       reply: "Which pool size?",
       state: "open",
@@ -804,7 +806,12 @@ describe("dispatchCardPayload", () => {
     });
     expect(
       dispatchCardPayload(readDispatchEvent(event, "session-b", issueTopic), correlated)
-    ).toEqual({ question: "Which database?", reply: "Which pool size?", state: "open" });
+    ).toEqual({
+      comment: "c-2",
+      question: "Which database?",
+      reply: "Which pool size?",
+      state: "open",
+    });
   });
 
   test("any other event shows its payload without Dispatch's bookkeeping, and a target naming the session by the card's to: alone", () => {
@@ -1026,10 +1033,15 @@ describe("dispatchEventCard", () => {
 
     expect(card.card).toEqual({
       type: "message.created",
+      attempt: 1,
       actor: { kind: "user", id: "alice" },
       payload: { id: "11111111-1111-4111-8111-111111111111", body: "Look at the build." },
     });
     expect(card.delivery).toMatchObject({ resource: "message", issueKey: null, mode: "steer" });
+    expect(card.targetedPost).toEqual({
+      attempt: 1,
+      message: "11111111-1111-4111-8111-111111111111",
+    });
     expect(card.reply).toEqual({
       command: "dispatch message --body ... --in-reply-to 11111111-1111-4111-8111-111111111111",
     });

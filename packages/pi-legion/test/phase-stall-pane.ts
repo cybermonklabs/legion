@@ -140,18 +140,16 @@ function askReadKinds(
   );
 }
 
-type OwedGap = { readonly turnEnd?: readonly LegionOwed[] } & (
+type OwedGap = { readonly turnEnd?: LegionOwed | "reported, no read" } & (
   | { readonly firstTimerRead?: LegionOwed; readonly timerReads?: undefined }
   | { readonly timerReads: "none"; readonly firstTimerRead?: undefined }
 );
 
 interface OwedGapReads {
   readonly reported: boolean;
-  readonly turnEnd: readonly LegionOwed[];
+  readonly turnEnd: LegionOwed | undefined;
   readonly timer: readonly LegionOwed[];
 }
-
-const NO_READS: OwedGapReads = { reported: false, turnEnd: [], timer: [] };
 
 function answersTo(
   sent: readonly Walked[],
@@ -160,64 +158,84 @@ function answersTo(
   return sent.flatMap(({ request }) => answerOf.get(request) ?? []);
 }
 
+function isReport({ path, body }: Request): boolean {
+  return (
+    path === ACTIVITY_ROUTE ||
+    path === TURN_OUTCOME_ROUTE ||
+    (path === READY_ROUTE && body.capabilities !== undefined)
+  );
+}
+
+function withoutBoot(sent: readonly Walked[]): Walked[] {
+  const firstRead = sent.findIndex(({ request }) => request.path === OWED_ROUTE);
+  return sent.filter(
+    ({ request: { path } }, index) =>
+      (firstRead >= 0 && index > firstRead) || (path !== REGISTER_ROUTE && path !== READY_ROUTE)
+  );
+}
+
+function readsInGap(
+  gap: number,
+  sent: readonly Walked[],
+  endsAtExit: boolean,
+  answerOf: ReadonlyMap<Request, LegionOwed>
+): OwedGapReads {
+  const outcome = sent.findIndex(({ request }) => request.path === TURN_OUTCOME_ROUTE);
+  const report = (outcome < 0 ? sent : sent.slice(0, outcome)).findLastIndex(
+    ({ request }) => request.path === ACTIVITY_ROUTE
+  );
+  const asked = (gap === 0 ? withoutBoot(sent) : sent).filter(({ request }) => !isReport(request));
+  const [first, second] = asked;
+  const turnEndRead =
+    gap > 0 &&
+    first?.request.path === OWED_ROUTE &&
+    second?.request.path !== TASK_ROUTE &&
+    sent.indexOf(first) < report;
+  const timer = asked.slice(turnEndRead ? 1 : 0);
+  const inPairs = timer.every(
+    ({ request }, index) => request.path === (index % 2 === 0 ? OWED_ROUTE : TASK_ROUTE)
+  );
+  const lastPairCut = timer.length % 2 === 1;
+  if (!inPairs || (lastPairCut && !endsAtExit)) {
+    throw new Error(
+      `after ${gap} model requests, the requests are not at most one turn-end read and then the timer's pairs of an owed read and a task read: ${JSON.stringify(asked.map(({ request }) => request.path))}`
+    );
+  }
+  return {
+    reported: report >= 0,
+    turnEnd: turnEndRead ? answerOf.get(first.request) : undefined,
+    timer: answersTo(timer, answerOf),
+  };
+}
+
 function owedReadsByGap(
   pane: Pick<LegionPaneProgress, "requests" | "turns">,
   answers: readonly LegionOwed[],
   namedGaps: readonly number[]
-): Map<number, OwedGapReads> {
+): [number, OwedGapReads][] {
   const turns = pane.turns();
   const walked = turnsBeforeEach(pane.requests, turns, (path) => path.startsWith("/legion/"));
-  const reads = walked.filter(({ request }) => request.path === OWED_ROUTE);
+  const readGaps = walked
+    .filter(({ request }) => request.path === OWED_ROUTE)
+    .map(({ turnsBefore }) => turnsBefore);
   const answerOf = recordedWith(pane.requests, OWED_ROUTE, answers);
-  const answersOf = (part: readonly Walked[]) => answersTo(part, answerOf);
-  const gaps = new Map<number, OwedGapReads>();
-  for (const gap of new Set([...namedGaps, ...reads.map(({ turnsBefore }) => turnsBefore)])) {
-    const inGap = walked.filter(({ turnsBefore }) => turnsBefore === gap);
-    const outcome = inGap.findIndex(({ request }) => request.path === TURN_OUTCOME_ROUTE);
-    const report = (outcome < 0 ? inGap : inGap.slice(0, outcome)).findLastIndex(
-      ({ request }) => request.path === ACTIVITY_ROUTE
-    );
-    const firstRead = inGap.findIndex(({ request }) => request.path === OWED_ROUTE);
-    const routes = inGap.filter(
-      ({ request: { path, body } }, index) =>
-        path !== ACTIVITY_ROUTE &&
-        path !== TURN_OUTCOME_ROUTE &&
-        !(path === READY_ROUTE && body.capabilities !== undefined) &&
-        !(gap === 0 && index < firstRead && (path === REGISTER_ROUTE || path === READY_ROUTE))
-    );
-    const [first, second] = routes;
-    const settledWithRead =
-      gap > 0 &&
-      first?.request.path === OWED_ROUTE &&
-      second?.request.path !== TASK_ROUTE &&
-      inGap.indexOf(first) < report;
-    const timer = settledWithRead ? routes.slice(1) : routes;
-    const paired = timer.every(
-      ({ request }, index) => request.path === (index % 2 === 0 ? OWED_ROUTE : TASK_ROUTE)
-    );
-    if (!paired || (timer.length % 2 === 1 && gap !== turns.length)) {
-      throw new Error(
-        `after ${gap} model requests, the timer's reads are not whole pairs of an owed read and a task read: ${JSON.stringify(routes.map(({ request }) => request.path))}`
-      );
-    }
-    gaps.set(gap, {
-      reported: report >= 0,
-      turnEnd: settledWithRead ? answersOf([first]) : [],
-      timer: answersOf(timer),
+  return [...new Set([...namedGaps, ...readGaps])]
+    .sort((one, other) => one - other)
+    .map((gap) => {
+      const sent = walked.filter(({ turnsBefore }) => turnsBefore === gap);
+      return [gap, readsInGap(gap, sent, gap === turns.length, answerOf)];
     });
-  }
-  return gaps;
+}
+
+function turnEndHolds(reads: OwedGapReads, turnEnd: OwedGap["turnEnd"]): boolean {
+  if (turnEnd === undefined) return reads.turnEnd === undefined;
+  if (turnEnd === "reported, no read") return reads.reported && reads.turnEnd === undefined;
+  return reads.reported && Bun.deepEquals(reads.turnEnd, turnEnd);
 }
 
 function gapHolds(reads: OwedGapReads, expected: OwedGap | undefined): boolean {
-  if (expected === undefined) return reads.turnEnd.length === 0 && reads.timer.length === 0;
-  if (
-    expected.turnEnd === undefined
-      ? reads.turnEnd.length > 0
-      : !(reads.reported && Bun.deepEquals(reads.turnEnd, expected.turnEnd))
-  ) {
-    return false;
-  }
+  if (expected === undefined) return reads.turnEnd === undefined && reads.timer.length === 0;
+  if (!turnEndHolds(reads, expected.turnEnd)) return false;
   if (expected.timerReads === "none" && reads.timer.length > 0) return false;
   const [first, ...later] = reads.timer;
   if (expected.firstTimerRead !== undefined && !Bun.deepEquals(first, expected.firstTimerRead)) {
@@ -229,14 +247,13 @@ function gapHolds(reads: OwedGapReads, expected: OwedGap | undefined): boolean {
 }
 
 function gapLine(gap: number, reads: OwedGapReads, expected: OwedGap | undefined): string {
-  const after = `after ${gap} model requests`;
-  if (expected?.turnEnd === undefined) {
-    return `${after}, with no turn end named: ${JSON.stringify([...reads.turnEnd, ...reads.timer])}`;
-  }
-  if (!reads.reported) {
-    return `${after}, with no turn-end report: ${JSON.stringify(reads.turnEnd)}`;
-  }
-  return `${after}, turn-end reads: ${JSON.stringify(reads.turnEnd)}; timer reads: ${JSON.stringify(reads.timer)}`;
+  const missing =
+    expected?.turnEnd === undefined
+      ? "with no turn end named, "
+      : reads.reported
+        ? ""
+        : "with no turn-end report, ";
+  return `after ${gap} model requests, ${missing}turn-end read: ${JSON.stringify(reads.turnEnd) ?? "none"}; timer reads: ${JSON.stringify(reads.timer)}`;
 }
 
 export function expectOwedAnswers(
@@ -244,15 +261,12 @@ export function expectOwedAnswers(
   answers: readonly LegionOwed[],
   expected: Readonly<Record<number, OwedGap>>
 ): void {
-  const byGap = owedReadsByGap(pane, answers, Object.keys(expected).map(Number));
-  const gaps = [...new Set([...byGap.keys(), ...Object.keys(expected).map(Number)])].sort(
-    (one, other) => one - other
-  );
-  if (gaps.every((gap) => gapHolds(byGap.get(gap) ?? NO_READS, expected[gap]))) return;
+  const gaps = owedReadsByGap(pane, answers, Object.keys(expected).map(Number));
+  if (gaps.every(([gap, reads]) => gapHolds(reads, expected[gap]))) return;
   throw new Error(
     [
       `expected the owed reads of each gap between model requests to be ${JSON.stringify(expected)}; the reads:`,
-      ...gaps.map((gap) => gapLine(gap, byGap.get(gap) ?? NO_READS, expected[gap])),
+      ...gaps.map(([gap, reads]) => gapLine(gap, reads, expected[gap])),
     ].join("\n  ")
   );
 }
@@ -266,11 +280,7 @@ export function expectNothingOwedAfterLastTurn(
 ): void {
   const turns = pane.turns();
   const sent = turnsBeforeEach(pane.requests, turns, (path) => path.startsWith("/legion/")).filter(
-    ({ request: { path, body }, turnsBefore }) =>
-      turnsBefore === turns.length &&
-      path !== ACTIVITY_ROUTE &&
-      path !== TURN_OUTCOME_ROUTE &&
-      !(path === READY_ROUTE && body.capabilities !== undefined)
+    ({ request, turnsBefore }) => turnsBefore === turns.length && !isReport(request)
   );
   expect(sent.map(({ request }) => request.path).join(" ")).toMatch(TURN_END_READ_THEN_TIMER_READS);
   const answers = answersTo(sent, recordedWith(pane.requests, OWED_ROUTE, pane.owedAnswers()));
@@ -749,9 +759,11 @@ function recordReadsOf(blocks: readonly Block[]): number {
 
 export async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
   const answers = pane.owedAnswers();
-  const reads = turnsBeforeEach(pane.requests, pane.turns(), (path) => path === OWED_ROUTE);
-  expect(reads).toHaveLength(answers.length);
-  expect(new Set(reads.map(({ turnsBefore }) => turnsBefore)).size).toBe(answers.length);
+  const gaps = turnsBeforeEach(pane.requests, pane.turns(), (path) => path === OWED_ROUTE).map(
+    ({ turnsBefore }) => turnsBefore
+  );
+  expect(gaps).toHaveLength(answers.length);
+  expect(gaps).toEqual([...new Set(gaps)]);
   for (const turn of pane.turns()) {
     expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
       "repeats at the end of every turn"

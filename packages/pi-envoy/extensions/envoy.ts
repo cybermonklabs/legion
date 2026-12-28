@@ -603,8 +603,6 @@ const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
-
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
@@ -1122,7 +1120,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const cardsPart = installCards({ ...setup, ...envoyClientPart }, vars, later);
   const messageTakenPart = installMessageTaken(setup, later);
   const unwrittenFramesPart = installUnwrittenFrames(
-    { ...setup, ...envoyClientPart, ...dispatchReplyPart, ...cardsPart },
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...messageTakenPart,
+    },
     vars,
     later
   );
@@ -1416,7 +1420,7 @@ function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExte
   const { pi, logger, notify } = scope;
   const acceptingDispatchAttempts = new Map<
     string,
-    Promise<AcceptedUserTurnDelivery | undefined>
+    Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined>
   >();
   const movedSendReplies = new Set<Promise<void>>();
   const notedSessionIDs = new Set<string>();
@@ -2066,11 +2070,12 @@ function withdrawDispatchTurn(
 }
 
 function installUnwrittenFrames(
-  scope: EnvoyExtensionSetup & EnvoyClientPart & DispatchReplyPart & CardsPart,
+  scope: EnvoyExtensionSetup & EnvoyClientPart & DispatchReplyPart & CardsPart & MessageTakenPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, delivered, typedPictures, handCard, hostSettled, cardNotShown } = scope;
+  const { pi, logger, delivered, typedPictures, handCard, hostSettled, cardNotShown, recordTake } =
+    scope;
   const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
     later.matchStreamTurn(...args);
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
@@ -2084,6 +2089,7 @@ function installUnwrittenFrames(
     },
     handCard,
     cardNotShown,
+    recordTake,
     handNotice: (content) => {
       void pi.sendMessage(
         { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
@@ -2657,7 +2663,7 @@ function installPersonTurns(
     owner: Relay,
     address: CommandAddress,
     frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
@@ -2665,7 +2671,7 @@ function installPersonTurns(
         if (commandKind(rendered.delivery.body) !== undefined) markCommand(address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
-      dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => owner.sessionID),
       frame,
       handle: (key, delivery) => {
         vars.handledDispatchAttempts.add(key);
@@ -2690,6 +2696,13 @@ function installPersonTurns(
         if (refusal.reason === "handled") {
           logger.warn(
             "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
+            fields
+          );
+          return;
+        }
+        if (refusal.reason === "withdrawn") {
+          logger.warn(
+            "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
             fields
           );
           return;
@@ -2846,9 +2859,9 @@ function installPersonTurns(
     key: string,
     held: DeliveryClaim,
     frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> => {
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> => {
     const accepted = await acceptedUserTurn(rendered, owner, address, frame);
-    if (accepted === undefined) return undefined;
+    if (accepted === undefined || accepted === "withdrawn") return accepted;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
       logger.warn("envoy: Dispatch's accept answered for another message", {
@@ -3000,7 +3013,8 @@ function installControllerRequests(
       const thread = await client.getComment(
         delivery.id,
         {},
-        { session, target: delivery.replyFields.target, attempt: delivery.attempt }
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
       );
       const stored =
         thread.comment.id === delivery.id
@@ -3237,6 +3251,7 @@ function* awaited<T>(value: T): Generator<T, Awaited<T>, unknown> {
 
 interface PersonTurnOutcome {
   accepted: AcceptedUserTurnDelivery | undefined;
+  withdrawnPost: string | undefined;
   input: PendingDispatchInput | undefined;
 }
 
@@ -3297,7 +3312,11 @@ function* acceptPersonTurn(
     claim,
     repeat,
   } = scope;
-  const outcome: PersonTurnOutcome = { accepted: undefined, input: undefined };
+  const outcome: PersonTurnOutcome = {
+    accepted: undefined,
+    withdrawnPost: undefined,
+    input: undefined,
+  };
   let resumedCommand: CommandReceipt | undefined;
   let acceptance: Promise<void> | undefined;
   if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
@@ -3386,8 +3405,12 @@ function* acceptPersonTurn(
         acceptance = accepting
           .finally(() => acceptingDispatchAttempts.delete(scoped))
           .then(async (result) => {
-            outcome.accepted = result;
-            if (result === undefined || commandKind(result.turn.body) === "shell") {
+            if (result === "withdrawn") outcome.withdrawnPost = address.message_id;
+            else outcome.accepted = result;
+            if (
+              outcome.accepted === undefined ||
+              commandKind(outcome.accepted.turn.body) === "shell"
+            ) {
               claim.releaseReservation();
               outcome.input = undefined;
             } else if (outcome.input !== undefined && relayOpen(owner)) {
@@ -3646,22 +3669,10 @@ function showLateBtw(
       readonly rendered: RenderInboundResult;
       readonly identity: DedupeIdentity | undefined;
       readonly claim: RelayDeliveryClaim;
-      readonly deliveredMessage: string | undefined;
       readonly cardSession: () => string;
     }
 ): void {
-  const {
-    noteBtw,
-    unwritten,
-    vars,
-    held,
-    relayed,
-    rendered,
-    identity,
-    claim,
-    deliveredMessage,
-    cardSession,
-  } = scope;
+  const { noteBtw, unwritten, vars, held, relayed, rendered, identity, claim, cardSession } = scope;
   if (vars.shuttingDown) {
     held.release();
     relayed.nak("shutdown");
@@ -3674,7 +3685,7 @@ function showLateBtw(
     "inert",
     identity,
     claim,
-    deliveredMessage
+    rendered.delivery
   );
 }
 
@@ -3715,7 +3726,7 @@ function startBtwSideTurn(
       try {
         const reply = await answer({ prompt: delivery.body });
         await postDispatchReply(delivery, { body: reply.replyText }, session);
-        if (delivery.resource === "message") recordTake(session, delivery.id);
+        recordTake(session, delivery.id);
         await taken();
       } catch (error) {
         if (writeStillRunning(error)) {
@@ -4128,6 +4139,15 @@ function installDelivery(
       const handoff = owner.handoff.then(async () => {
         await acceptance;
         if (returnBtw?.() === true) return;
+        if (outcome.withdrawnPost !== undefined && held !== undefined && claim !== undefined) {
+          owner.waitingHandoffs.delete(held);
+          await unwritten.withdrawUnhanded(outcome.withdrawnPost, {
+            sessionID: session,
+            identity,
+            claim,
+          });
+          return;
+        }
         if (
           rendered.delivery === undefined &&
           rendered.envelope?.source === "dispatch" &&
@@ -4207,8 +4227,6 @@ function installDelivery(
     let rendered = initial;
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -4318,7 +4336,6 @@ function installDelivery(
           rendered,
           identity,
           claim,
-          deliveredMessage,
           cardSession,
         });
       } else if (rendered.delivery?.mode === "btw") {
@@ -4378,7 +4395,7 @@ function installDelivery(
             rendered.delivery?.mode === "aside" ? "aside" : "card",
             identity,
             claim,
-            deliveredMessage
+            rendered.delivery
           );
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {

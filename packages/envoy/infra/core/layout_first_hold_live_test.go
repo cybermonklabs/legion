@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -799,8 +800,10 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 	}
 	session := &rigStatic{name: "fixture-session", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: []string{native.CatchupPrefix + ">"}}}
 	r := startStepRig(t, natslayout.StepFirstHold, &in, "", append(added, session)...)
-	sub, err := static(t, r.s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+	client := static(t, r.s.url, session.name, session.seed)
+	sub, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 	require.NoError(t, err)
+	require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 	for _, account := range []string{natslayout.CatchupStoreAccount, natslayout.FanoutAccount} {
 		t.Run(strings.ToLower(account), func(t *testing.T) {
 			requireNoRespondersTo(t, static(t, r.s.url, publishers[account].name, publishers[account].seed).Conn, frame, []byte(account))
@@ -817,8 +820,10 @@ func TestOnlyServingsLiveFramesReachASession(t *testing.T) {
 		none := newRigHub(t, natslayout.StepFirstHold)
 		publisher := publisherIn(natslayout.ServingAccount)
 		s := startRigServer(t, "layout-no-live", "", withStatic(t, none.text(t, none.layout(t, nil)), publisher, session))
-		_, err := static(t, s.url, session.name, session.seed).SubscribeSync(native.CatchupPrefix + "p1.live.>")
+		client := static(t, s.url, session.name, session.seed)
+		_, err := client.SubscribeSync(native.CatchupPrefix + "p1.live.>")
 		require.NoError(t, err)
+		require.NoError(t, client.FlushWithContext(testnats.Context(t)))
 		requireNoRespondersTo(t, static(t, s.url, publisher.name, publisher.seed).Conn, frame, []byte("no pattern"))
 	})
 }
