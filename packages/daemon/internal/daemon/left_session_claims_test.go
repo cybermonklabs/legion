@@ -95,9 +95,9 @@ func (d *leftDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	if err := d.refusedReads[key]; err != nil {
 		return dispatch.Issue{}, err
 	}
-	issue := dispatch.Issue{Key: key, Status: d.statuses[key], ClaimUnread: d.unread[key]}
+	issue := dispatch.Issue{Key: key, Status: d.statuses[key], ClaimUnread: d.unread[key], Eligible: new(true)}
 	if d.labelled[key] {
-		issue.HandedOver, issue.Labels, issue.Eligible = true, []string{dispatch.LegionLabel}, new(true)
+		issue.HandedOver, issue.Labels = true, []string{dispatch.LegionLabel}
 	}
 	if holder, held := d.holders[key]; held {
 		issue.Claim = &holder
