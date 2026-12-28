@@ -3,15 +3,7 @@
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/native_with_no_rights_for_it
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -2,7 +2,6 @@
- 
- import (
- 	"context"
--	"errors"
- 	"fmt"
- 	"time"
- 
-@@ -65,7 +64,7 @@
+@@ -97,7 +97,7 @@
  	case admission.Path == sessionpath.Legacy:
  		return today, nil
  	case deps.NativeGrant == nil:

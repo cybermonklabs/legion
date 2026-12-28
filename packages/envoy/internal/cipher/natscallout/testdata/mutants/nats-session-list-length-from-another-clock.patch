@@ -1,0 +1,14 @@
+# nats-session-list-length-from-another-clock: the length of a login is counted by a clock that did not judge its token.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -68,7 +68,7 @@
+ 	defer cancel()
+ 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.List{
+ 		Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
+-	}, ends.Sub(deps.now()))
++	}, ends.Sub(time.Now()))
+ 	switch {
+ 	case err != nil:
+ 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

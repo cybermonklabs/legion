@@ -612,7 +612,7 @@ func main() {
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Label: login.connectionLabel,
+			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.lists.Hold, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}

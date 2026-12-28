@@ -1,0 +1,14 @@
+# nats-session-list-refuses-the-token-request: a session whose list differs gets no token, so it reaches neither Dispatch nor its secrets.
+# package: ./internal/cipher/oauth/
+# must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/another_list
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -71,7 +71,7 @@
+ 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
+ 	}
+ 	if differs != nil {
+-		told.Problem = sessionpath.AnotherList
++		return oauth2.ErrInvalidGrant
+ 	}
+ 	if !answered {
+ 		return nil

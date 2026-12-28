@@ -69,9 +69,9 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who presents a token, as the broker's answer names them. StoredPath, PathProblem and
-// PathInstall are the answer's members of the same names (oauthwire.Introspection), "" from a
-// verifier that does not ask for them and from a broker built before them.
+// Caller is who presents a token, as the broker's answer names them. StoredPath, PathProblem,
+// PathInstall and ListDiffers are the answer's members of the same names (oauthwire.Introspection),
+// "" from a verifier that does not ask for them and from a broker built before them.
 type Caller struct {
 	Session       string
 	Person        string
@@ -104,6 +104,7 @@ type Caller struct {
 	StoredPath    string
 	PathProblem   string
 	PathInstall   string
+	ListDiffers   string
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

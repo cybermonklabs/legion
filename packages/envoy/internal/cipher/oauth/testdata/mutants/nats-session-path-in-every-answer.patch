@@ -3,7 +3,7 @@
 # must fail: TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion/pod-entry
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -47,7 +47,7 @@
+@@ -52,7 +52,7 @@
  		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
  	}
  	form := request.GetRequestForm()

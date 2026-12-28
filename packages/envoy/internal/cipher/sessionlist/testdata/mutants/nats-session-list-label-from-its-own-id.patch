@@ -1,0 +1,23 @@
+# nats-session-list-label-from-its-own-id: a login answers the id that it brought and not the stored one, so its label leads to no row.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestOfTwoFirstLoginsAtOnceOneListIsHeld/the-same
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -78,7 +78,7 @@
+ }
+ 
+ func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
+-	var id string
++	id, stored := newID(), ""
+ 	err := s.Pool.QueryRow(ctx, `insert into `+s.table()+` as held (session, id, access, projects, identity, ends_at)
+ 		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
+ 		on conflict (session) do update set
+@@ -86,7 +86,7 @@
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+ 		where `+same+` or held.ends_at <= clock_timestamp()
+-		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
++		returning id`, session, id, l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&stored)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return "", nil
+ 	}

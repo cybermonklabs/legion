@@ -69,6 +69,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
+	"internal/cipher/sessionlist/sessionlist.go": {
+		"Sweep": listTableException,
+		"store": listTableException,
+	},
 	"internal/cipher/sessionpath/change.go": {
 		"keepRefusal":        pathTableException,
 		"lockAndTakeTheTime": pathTableException,
@@ -271,6 +275,10 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 const pathTableException = "none, and none to take: the tables are the broker's mail paths of sessions " +
 	"(session_paths, session_path_changes, session_path_refusals), which sessionpath.Store names at run time " +
 	"with its schema, never an item row, in the broker's database, which no item's owner lock reaches"
+
+const listTableException = "none, and none to take: the table is the broker's lists of projects of sessions " +
+	"(session_lists), which sessionlist.Store names at run time with its schema, never an item row, in the " +
+	"broker's database, which no item's owner lock reaches"
 
 const relayClaimException = "none, and none to take: these build a claim statement from the " +
 	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +

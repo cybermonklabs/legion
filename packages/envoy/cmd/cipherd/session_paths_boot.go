@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -60,12 +61,16 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 
 type sessionPaths struct {
 	store sessionpath.Store
+	lists sessionlist.Store
 	rules sessionpath.Rules
 	text  string
 }
 
 func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths) sessionPaths {
-	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install}
+	return sessionPaths{
+		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema},
+		rules: settings.Rules, text: settings.Install,
+	}
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
@@ -76,7 +81,8 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
 			return p.store.Stored(ctx, p.rules, l)
 		},
-		Install: p.text,
+		ListDiffers: p.lists.Differs,
+		Install:     p.text,
 	}
 }
 
@@ -107,15 +113,15 @@ func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	failing := false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := p.store.Sweep(sweeping)
+		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil && !failing:
-			slog.Warn("broker: delete the mail paths that count as none", "error", err)
+			slog.Warn("broker: delete the mail paths and the lists of projects that count as none", "error", err)
 		case err == nil && failing:
-			slog.Info("broker: the mail paths that count as none are deleted again")
+			slog.Info("broker: the mail paths and the lists of projects that count as none are deleted again")
 		}
 		failing = err != nil
 		select {

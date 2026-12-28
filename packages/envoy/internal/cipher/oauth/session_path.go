@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
@@ -31,6 +32,10 @@ type PathSettings struct {
 	// Stored answers the path of a login's session as it is stored now, and why the hub gives the
 	// session's program no mail with the login's token now.
 	Stored func(context.Context, sessionpath.Login) (sessionpath.Standing, error)
+	// ListDiffers answers the parts in which a token's list of projects differs from the one that the
+	// session's connections on sessionpath.Native hold now (sessionlist.Store.Differs). Without it no
+	// list is compared.
+	ListDiffers func(ctx context.Context, session string, list sessionlist.List) ([]string, error)
 	// Install is one line with the versions of the programs that can run sessionpath.Native.
 	Install string
 }
@@ -54,12 +59,19 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	told, err := p.paths.Tell(read, asked)
+	var differs []string
+	if err == nil && answered && told == (sessionpath.Told{Path: sessionpath.Native}) {
+		differs, err = p.listDiffers(read, claims.Session, claims.ProjectScope, claims.Projects, asked.Holder)
+	}
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
+	}
+	if differs != nil {
+		told.Problem = sessionpath.AnotherList
 	}
 	if !answered {
 		return nil
@@ -77,6 +89,9 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	}
 	if told.Problem != "" {
 		response.SetExtra(oauthwire.ExtraPathProblem, string(told.Problem))
+	}
+	if differs != nil {
+		response.SetExtra(oauthwire.ExtraListDiffers, strings.Join(differs, " "))
 	}
 	return nil
 }
@@ -113,7 +128,7 @@ func replacedSessions(form url.Values) []string {
 
 // IntrospectStoredPathAs is IntrospectAs with the path of the token's session as it is stored now,
 // whatever the token was told, and why the hub gives the session's program no mail with this token
-// now (oauthwire.Introspection.StoredPath, PathProblem and PathInstall).
+// now (oauthwire.Introspection.StoredPath, PathProblem, PathInstall and ListDiffers).
 func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	return p.introspectAs(ctx, token, reader, true)
 }
@@ -122,33 +137,47 @@ func (p *Provider) withStoredPath(ctx context.Context, answer oauthwire.Introspe
 	if answer.Session == "" {
 		return answer
 	}
-	stored := p.storedPath(ctx, answer)
+	stored, differs := p.storedPath(ctx, answer)
 	answer.StoredPath = stored.Path
 	if _, err := ciphertoken.SessionCaller(answer); err != nil {
 		return answer
 	}
-	answer.PathProblem = string(stored.Problem)
+	answer.PathProblem, answer.ListDiffers = string(stored.Problem), strings.Join(differs, " ")
 	if stored.Problem == sessionpath.ProgramTooOld {
 		answer.PathInstall = p.paths.Install
 	}
 	return answer
 }
 
-func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection) sessionpath.Standing {
+func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection) (stored sessionpath.Standing, differs []string) {
 	unknown := sessionpath.Standing{Path: sessionpath.StoredUnknown, Problem: sessionpath.TryAgain}
 	if p.paths.Stored == nil {
-		return unknown
+		return unknown, nil
 	}
 	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
 	defer cancel()
-	stored, err := p.paths.Stored(read, sessionpath.LoginOf(answer))
+	login := sessionpath.LoginOf(answer)
+	stored, err := p.paths.Stored(read, login)
+	if err == nil && stored == (sessionpath.Standing{Path: string(sessionpath.Native)}) {
+		differs, err = p.listDiffers(read, answer.Session, answer.ProjectScope, answer.Projects, login.Holder)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Error("broker: an introspection could not read its session's mail path", "session", answer.Session, "error", err)
 		}
-		return unknown
+		return unknown, nil
 	}
-	return stored
+	if differs != nil {
+		stored.Problem = sessionpath.AnotherList
+	}
+	return stored, differs
+}
+
+func (p *Provider) listDiffers(ctx context.Context, session, access string, projects []string, identity string) ([]string, error) {
+	if p.paths.ListDiffers == nil {
+		return nil, nil
+	}
+	return p.paths.ListDiffers(ctx, session, sessionlist.List{Access: access, Projects: projects, Identity: identity})
 }
 
 func registrationRecord(kind, holder, session string) string {

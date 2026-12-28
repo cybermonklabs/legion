@@ -3,7 +3,7 @@
 # must fail: TestWithNoTagEveryUserIsPlacedAsOnMain/hold-census
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -274,7 +274,7 @@
+@@ -277,7 +277,7 @@
  		if !held {
  			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
  		}
