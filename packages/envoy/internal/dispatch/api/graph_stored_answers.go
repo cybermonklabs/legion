@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -45,7 +44,7 @@ func (s *server) authorizeStoredLensInvocation(w http.ResponseWriter, r *http.Re
 	for _, finding := range answer.Findings {
 		addresses = append(addresses, finding.Address, finding.Lens)
 	}
-	return s.authorizeStoredGraphAddresses(w, r, addresses)
+	return s.authorizeStoredGraphAddresses(w, r, status, addresses)
 }
 
 func (s *server) authorizeStoredLensFinding(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -57,7 +56,7 @@ func (s *server) authorizeStoredLensFinding(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return s.authorizeStoredGraphAddresses(w, r, []string{answer.Address, answer.Lens})
+	return s.authorizeStoredGraphAddresses(w, r, status, []string{answer.Address, answer.Lens})
 }
 
 func (s *server) authorizeStoredRiskWrite(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -72,7 +71,7 @@ func (s *server) authorizeStoredRiskWrite(w http.ResponseWriter, r *http.Request
 	addresses := make([]string, 0, 2+len(answer.PreventedBy))
 	addresses = append(addresses, answer.Address, answer.Lens)
 	addresses = append(addresses, answer.PreventedBy...)
-	return s.authorizeStoredGraphAddresses(w, r, addresses)
+	return s.authorizeStoredGraphAddresses(w, r, status, addresses)
 }
 
 func (s *server) authorizeStoredConstraintWrite(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -84,7 +83,7 @@ func (s *server) authorizeStoredConstraintWrite(w http.ResponseWriter, r *http.R
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return s.authorizeStoredGraphAddresses(w, r, []string{answer.Address})
+	return s.authorizeStoredGraphAddresses(w, r, status, []string{answer.Address})
 }
 
 func (s *server) authorizeStoredPointerWrite(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -100,7 +99,7 @@ func (s *server) authorizeStoredPointerWrite(w http.ResponseWriter, r *http.Requ
 	if answer.From != nil {
 		addresses = append(addresses, answer.From.Address)
 	}
-	return s.authorizeStoredGraphAddresses(w, r, addresses)
+	return s.authorizeStoredGraphAddresses(w, r, status, addresses)
 }
 
 func (s *server) authorizeStoredNodeStateWrite(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -112,7 +111,7 @@ func (s *server) authorizeStoredNodeStateWrite(w http.ResponseWriter, r *http.Re
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return s.authorizeStoredGraphAddresses(w, r, []string{answer.Node.Address})
+	return s.authorizeStoredGraphAddresses(w, r, status, []string{answer.Node.Address})
 }
 
 func (s *server) authorizeStoredPremortemConvert(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
@@ -137,10 +136,13 @@ func (s *server) authorizeStoredPremortemConvert(w http.ResponseWriter, r *http.
 		}
 		addresses = append(addresses, risk.PreventedBy...)
 	}
-	return s.authorizeStoredGraphAddresses(w, r, addresses)
+	return s.authorizeStoredGraphAddresses(w, r, status, addresses)
 }
 
-func (s *server) authorizeStoredGraphAddresses(w http.ResponseWriter, r *http.Request, addresses []string) bool {
+func (s *server) authorizeStoredGraphAddresses(w http.ResponseWriter, r *http.Request, status int, addresses []string) bool {
+	if !s.callerMissesRows(r) {
+		return true
+	}
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return false
@@ -167,7 +169,7 @@ func (s *server) authorizeStoredGraphAddresses(w http.ResponseWriter, r *http.Re
 	for _, address := range addresses {
 		kind, id, valid := decodeNodeAddress(address)
 		if !valid {
-			writeError(w, r, apicode.NotFound, "node not found")
+			withholdStoredAnswer(w, r, status)
 			return false
 		}
 		target := refs.Target{Kind: refs.StoredKindOf(kind), ID: id}
@@ -188,7 +190,7 @@ func (s *server) authorizeStoredGraphAddresses(w http.ResponseWriter, r *http.Re
 			return false
 		}
 		if !visible {
-			writeError(w, r, apicode.NotFound, "node not found")
+			withholdStoredAnswer(w, r, status)
 			return false
 		}
 	}

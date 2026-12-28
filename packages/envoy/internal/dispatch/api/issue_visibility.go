@@ -122,9 +122,10 @@ func collectIssueSummary(ctx context.Context, issue *displaymodel.IssueSummary) 
 // belongs to no project, and a revision would hint that there is one.
 var unreadPriorities = map[string]string{"advances": `[]`, "advances_revision": `0`}
 
+// hidesPriorities reports whether the priorities of an issue are kept from ctx's reader, which they are where ctx has none.
 func hidesPriorities(ctx context.Context) bool {
 	viewer, held := viewerFrom(ctx)
-	return held && !viewer.Open
+	return !held || !viewer.Open
 }
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {

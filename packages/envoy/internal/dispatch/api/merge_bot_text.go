@@ -63,3 +63,19 @@ func mergeBotStagingText(report *mergeBotStagingsV2) []*string {
 	}
 	return texts
 }
+
+// mergeBotStagingCauses are the texts of the departures in named. A line of the merge window among them names issues with
+// their board ranks: the one of each pull request in it, and the one that lends its rank.
+func mergeBotStagingCauses(report *mergeBotStagingsV2, named map[mergeBotDeparture][]int) []*string {
+	var texts []*string
+	for i := range report.Stagings {
+		row := &report.Stagings[i]
+		for j := range row.Left {
+			left := &row.Left[j]
+			if _, may := named[mergeBotDeparture{row.ID, left.Number, left.Head}]; may {
+				texts = append(texts, &left.Test)
+			}
+		}
+	}
+	return texts
+}

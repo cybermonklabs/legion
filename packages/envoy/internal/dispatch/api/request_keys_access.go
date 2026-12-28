@@ -411,12 +411,33 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", source))
 		return false
 	}
+	// The path of a create names no issue, so a missing one would read as a create that was never made.
+	if pathRelation, _ := keyedPathSource(r); relation == "issues" && pathRelation == "" && held.status != nil {
+		withholdStoredAnswer(w, r, *held.status)
+		return false
+	}
 	code, noun := apicode.NotFound, "row"
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		code, noun = sightNotFound(*route)
 	}
 	writeError(w, r, code, noun+" not found")
 	return false
+}
+
+// callerMissesRows reports whether a row can be hidden from the caller of r. Only such a caller's repeat is
+// judged again: for everybody else the kept answer stands, whatever became of the rows that it names.
+func (s *server) callerMissesRows(r *http.Request) bool {
+	_, viewer, resolved, err := s.requestViewerOf(r)
+	return err != nil || resolved && !viewerSeesEveryRow(viewer)
+}
+
+// withholdStoredAnswer answers a repeat whose first answer, a success of status, names a row that its caller
+// cannot read now. It is the same for a hidden row and for one that is gone, and it says that the write was
+// made, so that nobody makes it again.
+func withholdStoredAnswer(w http.ResponseWriter, r *http.Request, status int) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	writeErrorAt(w, r, apicode.AnswerNotKept, status, fmt.Sprintf(
+		"Dispatch ran this request and answered %d, but that answer is not replayed, since something that it names is not readable now: what the request wrote stands, and it is not run again", status))
 }
 
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {

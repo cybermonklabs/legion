@@ -28,6 +28,8 @@ type linkedCountCase struct {
 	reserved int
 	// session is a target that nobody but a member of HUSH may see while HUSH is private.
 	session bool
+	// targetHidden is a target in HUSH, which the count itself leaves out for a reader who may not see it.
+	targetHidden bool
 }
 
 func (c linkedCountCase) String() string { return c.arm + " to a " + c.targetKind }
@@ -268,7 +270,7 @@ func newLinkedCountWorld(t *testing.T) *linkedCountWorld {
 		w.reserve(ItemComment.BlockKind(), w.blockLink(ItemComment, w.item(ItemComment, storedCountOpen), targetKind, reservedBlock))
 
 		w.cases = append(w.cases,
-			linkedCountCase{arm: "a reference into HUSH", targetKind: targetKind, target: hidden, hidden: 1},
+			linkedCountCase{arm: "a reference into HUSH", targetKind: targetKind, target: hidden, hidden: 1, targetHidden: true},
 			linkedCountCase{arm: "the reference of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undelivered, hidden: 1},
 			linkedCountCase{arm: "the block of a message on OPEN that tells of HUSH", targetKind: targetKind, target: undeliveredBlock, hidden: 1},
 			linkedCountCase{arm: "the reference of a reserved comment", targetKind: targetKind, target: reserved, reserved: 1},
@@ -314,7 +316,7 @@ func (w *linkedCountWorld) differences(ctx context.Context, who model.Actor, vie
 		targets[c.targetKind] = append(targets[c.targetKind], c.target)
 	}
 	for kind, ids := range targets {
-		counted, err := BacklinkCounts(store.WithViewer(ctx, viewer), w.request.Pool, who, kind, ids, nil)
+		counted, err := countedByATest(store.WithViewer(ctx, viewer), w.request.Pool, who, kind, ids, nil)
 		if err != nil {
 			w.t.Fatalf("%s counts the links to %d targets of kind %s: %v", who.ID, len(ids), kind, err)
 		}
@@ -387,10 +389,22 @@ func TestABacklinkCountLeavesOutEachHiddenSourceOfALink(t *testing.T) {
 	} {
 		w.exec("take the policies off "+table, `alter table `+table+` disable row level security`)
 	}
-	if different := w.differences(t.Context(), who, viewer, func(c linkedCountCase) int {
-		return c.want(storedCountOutsider, !c.session, false)
-	}); len(different) > 0 {
-		t.Errorf("control, without the policies: an outsider does not count every hidden source in %d of %d cases:\n  %s",
-			len(different), len(w.cases), strings.Join(different, "\n  "))
+	control := func(taken string, ctx context.Context, counted func(linkedCountCase) bool) {
+		t.Helper()
+		if different := w.differences(ctx, who, viewer, func(c linkedCountCase) int {
+			return c.want(storedCountOutsider, counted(c), false)
+		}); len(different) > 0 {
+			t.Errorf("control, without %s: an outsider counts otherwise in %d of %d cases:\n  %s",
+				taken, len(different), len(w.cases), strings.Join(different, "\n  "))
+		}
 	}
+	control("the policies", t.Context(), func(c linkedCountCase) bool { return !c.session && !c.targetHidden })
+	unasked := WithCountStatement(t.Context(), func(statement, toKind string, _ []string, _ bool) string {
+		asked := ` having ` + nothingLimited + ` or ` + VisibleKind(toKind, "edge.to_id", backlinkSeen)
+		if strings.Count(statement, asked) != 1 {
+			t.Fatalf("the count of a %s does not ask once whether the reader may see its target", toKind)
+		}
+		return strings.Replace(statement, asked, "", 1)
+	})
+	control("the policies and the question about the target", unasked, func(linkedCountCase) bool { return true })
 }

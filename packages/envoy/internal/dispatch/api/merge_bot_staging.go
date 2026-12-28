@@ -157,6 +157,10 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visible.staging(&answer, named)
+	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := s.projectRelationshipText(ctx, tx, mergeBotStagingText(&answer)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

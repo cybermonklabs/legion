@@ -12,61 +12,42 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
-	var keys []string
-	switch {
-	case status >= http.StatusOK && status < http.StatusMultipleChoices:
-		var issue struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(body, &issue); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if issue.Key == "" {
-			s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
-			return false
-		}
-		keys = []string{issue.Key}
-	case status == http.StatusConflict:
-		var refusal issueDuplicateError
-		if err := json.Unmarshal(body, &refusal); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if refusal.Code != apicode.PossibleDuplicate.Name() {
-			return true
-		}
-		for _, candidate := range refusal.Candidates {
-			keys = append(keys, candidate.Key)
-		}
-	default:
+	if status < http.StatusOK || status >= http.StatusMultipleChoices || !s.callerMissesRows(r) {
 		return true
+	}
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if issue.Key == "" {
+		s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
+		return false
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, keys)
-	if err == nil && !readable {
-		err = pgx.ErrNoRows
-	}
+	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, []string{issue.Key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return true
+	if !readable {
+		withholdStoredAnswer(w, r, status)
+	}
+	return readable
 }
 
 const (

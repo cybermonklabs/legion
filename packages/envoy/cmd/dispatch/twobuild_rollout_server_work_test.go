@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema runs the server's own work of the release before on this release's
+// TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork runs the server's own work of the release before on this release's
 // schema: the intake of GitHub's events, the merge window, the merge bot and the outbox. That work is the tables' owner in
 // every state, so what can break it is a column, a constraint or a trigger, and not a policy.
-func TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema(t *testing.T) {
+func TestAServerOfTheReleaseBeforeKeepsItsAnswersInItsOwnWork(t *testing.T) {
 	t.Parallel()
 	older := openPreviousBuild(t)
 	if _, commit := twoBuildCurrentSource(t); older.commit == commit {
@@ -23,6 +23,7 @@ func TestTheMergeBotOfTheReleaseBeforeRunsOnThisSchema(t *testing.T) {
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "release-before", Failure: "one", EventCI: true, Server: &older,
 		BeforePublish: func(h *mergeBotRuntime) { before = rolloutActivity(t, h.database) }})
 	h.awaitStaging("the staging with a failed run to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	h.process.call(t, http.MethodGet, "/api/v1/merge-window/repos/"+runtimeRepo+"/tail", "", http.StatusOK)
 	requireRolloutReaches(t, h.database, before, rolloutBotTables)
 
 	message := seededID(t, "a message to a role that nobody holds", h.process.call(t, http.MethodPost, "/api/v1/issues/ACME-1/messages",

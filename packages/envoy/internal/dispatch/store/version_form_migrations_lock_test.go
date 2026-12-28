@@ -19,10 +19,15 @@ import (
 
 const taskRunStartsMigration = "20261224144057_version_task_run_starts.up.sql"
 
+// readerColumnsMigration grants columns of tables that it names, so no database without one of those tables has run it.
+const readerColumnsMigration = "20261224052013_dispatch_reader_columns.up.sql"
+
+// versionFormMigrations are the migrations that the release before has not run, in the order they run.
 var versionFormMigrations = []string{
 	"20261222010748_artifact_versions_text_form.up.sql",
 	"20261222010749_artifact_version_text_functions.up.sql",
 	"20261222010750_server_processes_version_forms.up.sql",
+	readerColumnsMigration,
 	taskRunStartsMigration,
 }
 

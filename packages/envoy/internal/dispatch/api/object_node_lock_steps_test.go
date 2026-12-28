@@ -96,10 +96,15 @@ func objectNodeSteps(object, table, insert string) []storeStep {
 	}
 }
 
+// messageSteps takes the message's row before its node. No column of messages names the node, so the row can stand
+// first and give the node its keys. A build that writes the node first needs those keys too, so the insert of the row
+// also updates graph_nodes, and waits there before the node's own insert does.
 func messageSteps(object string) []storeStep {
-	steps := objectNodeSteps(object, "messages", "insert into messages (")
+	const insert = "insert into messages ("
+	steps := objectNodeSteps(object, "messages", insert)
 	node, row := steps[0], steps[1]
 	row.names = ""
+	node.at = insert
 	return append([]storeStep{row, node}, steps[2:]...)
 }
 
@@ -238,7 +243,11 @@ func (r *storeWriterRig) documentRemoval() storeWriter {
 	}
 }
 
-const keptCauseMoveStatement = "with incoming as ("
+const (
+	keptCauseMoveStatement = "with incoming as ("
+	// graphInputLockStatement takes the stored nodes that a graph write names, by kind and id as the write itself does.
+	graphInputLockStatement = "select public.dispatch_lock_graph_inputs("
+)
 
 func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 	var refKey, lens, finding string
@@ -251,12 +260,12 @@ func (r *storeWriterRig) lensedDocumentRemoval() storeWriter {
 			ownerLockStep(store.IssueOwner(r.issue)), node, row,
 			{
 				name: "the finding's node row", order: nodeStep,
-				hold: holdNodeRow(refs.BlockNodeKind, &finding), at: nodeWriteStatement,
+				hold: holdNodeRow(refs.BlockNodeKind, &finding), at: graphInputLockStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
 				name: "the lens's node row", order: nodeStep,
-				hold: holdNodeRow(graphstore.KindLens, &lens), at: nodeWriteStatement,
+				hold: holdNodeRow(graphstore.KindLens, &lens), at: graphInputLockStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{

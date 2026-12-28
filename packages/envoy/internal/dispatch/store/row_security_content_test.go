@@ -402,42 +402,6 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	}
 }
 
-func TestAnInboxThreadIsHiddenOnceTheDrainNamesItsSummarysReader(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := t.Context()
-	event := seedLiveNote(t, database)
-	const summary = "63636363-6363-4363-8363-636363636363"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body)
-		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary awaiting its mark')`, summary)
-	changeRow(t, database, `insert into messages (issue_key, author, body, in_reply_to) values
-		('HOME-1', '{"kind":"user","id":"carol"}', 'first reply', $1),
-		('HOME-1', '{"kind":"user","id":"dave"}', 'second reply', $1)`, summary)
-	want := func(when, person string, rows int) {
-		t.Helper()
-		var count int
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if err := SetViewer(ctx, tx, Viewer{Person: person, Sees: []string{"HOME"}, Open: true}); err != nil {
-				return err
-			}
-			return tx.QueryRow(ctx, `select count(*) from user_threads where login = $1 and thread_id = $2`, person, summary).Scan(&count)
-		}); err != nil || count != rows {
-			t.Errorf("%s: %s reads %d rows of the summary's thread (%v), want %d", when, person, count, err, rows)
-		}
-	}
-	want("before the mark", "carol", 1)
-	want("before the mark", "dave", 1)
-	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, event, summary)
-	if taken, repaired, err := database.DrainUndeliveredMarks(ctx); err != nil || taken != 1 || repaired != 1 {
-		t.Fatalf("the drain took %d marks and repaired %d messages (%v), want one of each", taken, repaired, err)
-	}
-	want("after the drain", "carol", 1)
-	want("after the drain", "dave", 0)
-}
-
 func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

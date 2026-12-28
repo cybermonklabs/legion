@@ -3166,7 +3166,7 @@
 ["TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay"]	300
 ["TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList"]	300
 ["TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay"]	300
-["TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject"]	300
+["TestMergeBotStagingRouteHidesAStagingOfAnUnseenPullRequest"]	300
 ["TestMergeBotStagingRouteShowsAnIntendedPushNotYetSent"]	300
 ["TestMergeBotTellPrintsTheBuildFailuresLogLine"]	300
 ["TestMergeBotTellerCapsUntrustedEvidence"]	300

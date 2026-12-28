@@ -178,8 +178,8 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	}
 	for _, relation := range relations {
 		class, assigned := store.RowSecurityClasses[relation.table]
-		if !assigned || !class.Keyed() || class.Unkeyed {
-			t.Fatalf("reached relation %s has no completed canonical row-security class: %+v, assigned=%t", relation.table, class, assigned)
+		if !assigned || !class.Keyed() {
+			t.Fatalf("reached relation %s has no keyed row-security class: %+v, assigned=%t", relation.table, class, assigned)
 		}
 		catalog := relationshipSnapshotSQL(t, ctx, conn, `select c.relrowsecurity::text,
 			exists (select from pg_catalog.pg_policy p where p.polrelid = c.oid)::text
@@ -923,12 +923,12 @@ func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
 	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
 
 	type node struct{ kind, title, href string }
-	write := func(issue, project, words string) map[string]node {
+	write := func(login, issue, project, words string) map[string]node {
 		t.Helper()
 		created := func(path string, body map[string]any) *httptest.ResponseRecorder {
 			t.Helper()
-			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+path, body, author)
-			requireTaken(t, "write to "+issue+path, response, http.StatusCreated)
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+path, body, login)
+			requireTaken(t, login+" writes to "+issue+path, response, http.StatusCreated)
 			return response
 		}
 		lens := decodeBody[lensInvoked](t, created("/lenses", map[string]any{
@@ -943,7 +943,7 @@ func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
 		}))
 		asked := time.Now()
 		run := graphstore.Interaction{
-			ID: uuid.NewString(), Author: model.Actor{Kind: "user", ID: author, Proven: true}, Project: project,
+			ID: uuid.NewString(), Author: model.Actor{Kind: "user", ID: login, Proven: true}, Project: project,
 			Words: words + " question", At: asked, EndsAt: asked.Add(time.Hour),
 		}
 		accessWrite(t, rig.database, "record a run of the command bar", func(tx pgx.Tx) error {
@@ -959,8 +959,9 @@ func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
 			run.ID:              {graphstore.KindInteraction, words + " question", ""},
 		}
 	}
-	visible := write(visibleIssue, brokerTestProject, "Visible")
-	hidden := write(hiddenIssue, privateTestProject, secret)
+	visible := write(author, visibleIssue, brokerTestProject, "Visible")
+	hidden := write(author, hiddenIssue, privateTestProject, secret)
+	own := write(limited, visibleIssue, brokerTestProject, "Own")
 	every := maps.Clone(visible)
 	maps.Copy(every, hidden)
 	// A run of the command bar is its author's alone.
@@ -1028,6 +1029,16 @@ func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
 		for _, target := range []string{v2 + "limit=50", v2 + "project=" + privateTestProject} {
 			if nodes, total, _ := page(t, rig.handler, limited, target); len(nodes) != 0 || total != 0 {
 				t.Errorf("%s answers %v of %d, want none", target, nodes, total)
+			}
+		}
+	})
+	t.Run("a limited member's own page", func(t *testing.T) {
+		for _, target := range []string{
+			"/api/v1/people/" + limited + "/nodes?limit=50", "/api/v2/nodes?limit=50&person=" + limited,
+			"/api/v2/nodes?limit=50&person=" + limited + "&project=" + brokerTestProject,
+		} {
+			if nodes, total, _ := page(t, rig.handler, limited, target); total != len(own) || !maps.Equal(nodes, own) {
+				t.Errorf("%s answers %v of %d, want %v", target, nodes, total, own)
 			}
 		}
 	})

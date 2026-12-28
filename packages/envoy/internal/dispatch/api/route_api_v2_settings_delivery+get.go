@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{delivery.OwnerReadsDeliverySettings, store.OwnerReadsAccess},
+		OwnerRules: []store.OwnerRule{delivery.OwnerReadsDeliverySettings},
 		Method:     http.MethodGet, Pattern: "/settings/delivery", Caller: callerRule{Kind: callerSignedIn},
 		Sight:       sightOpenOnly,
 		Read:        readNoHistory,

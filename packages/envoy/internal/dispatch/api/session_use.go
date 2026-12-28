@@ -42,6 +42,7 @@ func (s *server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 }
 
 func (s *server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
+	noteNamedAgent(ctx, session)
 	if _, past := asof.CutFrom(ctx); past || credentialProvesSession(caller) {
 		return nil
 	}

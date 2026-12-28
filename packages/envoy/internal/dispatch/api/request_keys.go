@@ -983,7 +983,7 @@ func (s *server) claimRequestKey(
 			relation, source = agentMarkRecoverySource, r.PathValue("id")
 			// The commit step passes over a mark that wrote nothing, so its repeat runs again. A caller from
 			// whom rows can be hidden must not count twice, so theirs is marked in either case.
-			if s.agentMarkHidesRows(r) {
+			if s.callerMissesRows(r) {
 				claim.agentMarkID = source
 			}
 			claim.agentMarkRefusal = new(*agentMarkRecovery)
@@ -1290,15 +1290,14 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-			fresh := &keyedAnswer{w: w, request: r}
-			route.reread(s, fresh, r, id, *held.status, held.response)
-			if !fresh.passed && (!hidesRows || fresh.finalStatus() < http.StatusBadRequest) {
+			if !hidesRows {
 				recordStoredSuccessorValues(r, held.linkValues)
-				headers := held.headers.Clone()
-				headers.Del("Content-Length")
-				maps.Copy(headers, fresh.Header())
-				fresh.header = headers
+				maps.Copy(w.Header(), held.headers)
+				route.reread(s, w, r, id, *held.status, held.response)
+				return
 			}
+			fresh := &keyedAnswer{w: w, request: r, rereads: &held}
+			route.reread(s, fresh, r, id, *held.status, held.response)
 			fresh.deliver()
 			return
 		}
@@ -1727,6 +1726,7 @@ type keyedAnswer struct {
 	passed     bool
 	recipients *model.WriteRecipients
 	items      refusalItems
+	rereads    *heldRequestKey
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1753,6 +1753,7 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	a.takeStoredHeaders()
 	if a.recipients != nil {
 		body := append(a.body.Bytes(), p...)
 		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body, a.recipients)
@@ -1789,7 +1790,21 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
+	a.takeStoredHeaders()
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
+}
+
+// takeStoredHeaders gives a reread the headers of the answer that it stands in for. A refusal gets none of
+// them, since they can name what the first answer named.
+func (a *keyedAnswer) takeStoredHeaders() {
+	if a.rereads == nil || a.finalStatus() >= http.StatusBadRequest {
+		return
+	}
+	recordStoredSuccessorValues(a.request, a.rereads.linkValues)
+	headers := a.rereads.headers.Clone()
+	headers.Del("Content-Length")
+	maps.Copy(headers, a.Header())
+	a.header = headers
 }
 
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {

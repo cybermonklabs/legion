@@ -1867,17 +1867,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	_, atCut := asof.CutFrom(ctx)
-	_, itemViewer := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if parts.pullRequest && !atCut && !itemViewer {
-		first.Queue(issuePullRequestStatement, key, []string(nil), []int(nil), true).QueryRow(func(row pgx.Row) error {
-			pullRequest, err := scanIssuePullRequest(row)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			read.pullRequest = pullRequest
-			return err
-		})
-	}
 	if parts.designGates && !atCut {
 		first.Queue(issueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueDesignGates(rows)
@@ -1910,7 +1899,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
 	}
-	if parts.pullRequest && !atCut && itemViewer {
+	if parts.pullRequest && !atCut {
 		pullRequest, err := s.readVisibleIssuePullRequest(ctx, key)
 		if err != nil {
 			return issueRead{}, err

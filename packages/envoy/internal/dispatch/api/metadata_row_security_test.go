@@ -339,6 +339,51 @@ func TestSpecResultsAndRunReadsKeepTheirProjectPrivacy(t *testing.T) {
 	}
 }
 
+func TestARunRefusedForSeveralProjectsIsAnsweredToAReaderOfThemAll(t *testing.T) {
+	t.Parallel()
+	rig := newSpecResultsRig(t)
+	// These are the words that the releases before the policy stored.
+	const refused = `example-org/example-repo, the repository GitHub names run 701 by, is the default repository of the projects ACME, OTHER: a run's results are recorded for the one project whose default repository the run's repository is, so Dispatch records them for none of these until one of them defaults to another repository`
+	const unpaired = "the run is of neither pair of workflow and event"
+	const refusedAlone, unread = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	seedExec(t, rig.database, "three refused runs", `
+		insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results)
+		values ($1, 701, 1, $2, $3, 'push', $4, 'refused', 'REPOSITORY_NOT_THE_PROJECTS', $5, 0),
+			($1, 702, 1, $2, $3, 'push', $4, 'refused', 'RUN_NOT_THE_PAIRS', $6, 0),
+			($1, 703, 1, $2, $3, 'push', $7, 'refused', 'REPOSITORY_NOT_THE_PROJECTS', $5, 0)`,
+		specResultsRepository, specResultsProject, specResultsWorkflowPath, specResultsCommit, refused, unpaired, refusedAlone)
+	outsider := "refused-run-outsider@example.com"
+	seedMember(t, rig.database, rig.deps, outsider, "full", "")
+	path := "/api/v1/projects/" + specResultsProject + "/results?commit=" + specResultsCommit
+	answer := func(who string, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		requireTaken(t, who, response, http.StatusOK)
+		if !strings.Contains(response.Body.String(), unpaired) {
+			t.Fatalf("%s: the refusal that names no other project is gone: %s", who, response.Body)
+		}
+		return response.Body.String()
+	}
+	public := answer("a full member while both are public", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, outsider))
+	if !strings.Contains(public, refused) {
+		t.Fatalf("while both are public the answer changes the stored words: %s", public)
+	}
+
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, "OTHER")
+	if inside := answer("a reader of both", rig.asPerson(t, http.MethodGet, path, nil)); inside != public {
+		t.Errorf("a reader of both gets\n%s\nwant\n%s", inside, public)
+	}
+	if outside := answer("a reader outside OTHER", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, outsider)); strings.Contains(outside, "OTHER") || strings.Contains(outside, `"run_id":"701"`) {
+		t.Errorf("a reader outside OTHER reads its name or the run that names it: %s", outside)
+	}
+	results := "/api/v1/projects/" + specResultsProject + "/results?commit="
+	hidden := dispatchRequest(t, rig.handler, http.MethodGet, results+refusedAlone, nil, outsider)
+	never := dispatchRequest(t, rig.handler, http.MethodGet, results+unread, nil, outsider)
+	requireTaken(t, "a commit whose one read is hidden", hidden, http.StatusOK)
+	if hidden.Body.String() != never.Body.String() || strings.TrimSpace(hidden.Body.String()) != `{"results":[],"run_reads":[]}` {
+		t.Errorf("a commit whose one read is hidden answers %s, want the answer of one that Dispatch never read: %s", hidden.Body, never.Body)
+	}
+}
+
 func TestSuggestionReportsRequireBothTheirSourceAndTargetProjects(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "METS", "METT", 1)

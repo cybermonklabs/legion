@@ -21,6 +21,8 @@ func rowSecurity(table, alias string) string {
 const viewerSeesEveryProject = `(select public.dispatch_viewer_sees_every_project())`
 
 // sourceVisibility admits such a reader without the source row: a mention of something that does not exist is listed.
+// Where kind is one of these kinds as a literal, the condition names that kind's tables alone: whoever compares the
+// tables that a statement reads with those that a trigger watches then finds no other kind's.
 func sourceVisibility(kind, address string) string {
 	read := func(table, column, key string) string {
 		return `exists (select 1 from (select ` + key + ` as key offset 0) source_key
@@ -41,29 +43,39 @@ func sourceVisibility(kind, address string) string {
 			join ` + parent + ` source_parent on source_parent.id = source_row.` + column + `
 			where ` + rowSecurity(table, "source_row") + ` and ` + rowSecurity(parent, "source_parent") + ` offset 0)`
 	}
-	return `(current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or case ` + kind + `
-		when 'issue' then ` + read("issues", "key", `(`+address+`)::text`) + `
-		when 'artifact' then ` + read("artifacts", "ref_key", `(`+address+`)::text`) + `
-		when 'ask' then ` + uuidRead("asks") + `
-		when 'comment' then ` + uuidRead("comments") + `
-		when 'message' then ` + uuidRead("messages") + `
-		when 'component' then exists (select 1 from (
+	sources := []struct{ kind, readable string }{
+		{"issue", read("issues", "key", `(`+address+`)::text`)},
+		{"artifact", read("artifacts", "ref_key", `(`+address+`)::text`)},
+		{"ask", uuidRead("asks")},
+		{"comment", uuidRead("comments")},
+		{"message", uuidRead("messages")},
+		{"component", `exists (select 1 from (
 			select split_part(raw.address, '/', 1) as project_key,
 				case when strpos(raw.address, '/') > 0 then substr(raw.address, strpos(raw.address, '/') + 1) end as id
 			from (select (` + address + `)::text as address offset 0) raw offset 0
 		) source_key
 			join components source_row on source_row.project_key = source_key.project_key and source_row.id = source_key.id
-			where ` + rowSecurity("components", "source_row") + ` offset 0)
-		when 'result' then ` + uuidRead("check_results") + `
-		when 'project' then ` + read("projects", "key", `(`+address+`)::text`) + `
-		when 'handoff' then ` + uuidRead("handoffs") + `
-		when 'block' then case when ` + address + ` like 'lens/%' then true else ` +
-		`exists (select 1 from (select split_part((` + address + `)::text, '#', 1) as key offset 0) source_key
+			where ` + rowSecurity("components", "source_row") + ` offset 0)`},
+		{"result", uuidRead("check_results")},
+		{"project", read("projects", "key", `(`+address+`)::text`)},
+		{"handoff", uuidRead("handoffs")},
+		{"block", `case when ` + address + ` like 'lens/%' then true else ` +
+			`exists (select 1 from (select split_part((` + address + `)::text, '#', 1) as key offset 0) source_key
 				join artifacts source_parent on source_parent.ref_key = source_key.key
-				where ` + rowSecurity("artifacts", "source_parent") + ` offset 0) end
-		when 'ask_block' then ` + blockRead("ask_blocks", "asks", "ask_id") + `
-		when 'comment_block' then ` + blockRead("comment_blocks", "comments", "comment_id") + `
-		when 'message_block' then ` + blockRead("message_blocks", "messages", "message_id") + `
+				where ` + rowSecurity("artifacts", "source_parent") + ` offset 0) end`},
+		{"ask_block", blockRead("ask_blocks", "asks", "ask_id")},
+		{"comment_block", blockRead("comment_blocks", "comments", "comment_id")},
+		{"message_block", blockRead("message_blocks", "messages", "message_id")},
+	}
+	readable := `case ` + kind
+	for _, source := range sources {
+		if kind == `'`+source.kind+`'` {
+			return `(current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or ` + source.readable + `)`
+		}
+		readable += `
+		when '` + source.kind + `' then ` + source.readable
+	}
+	return `(current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or ` + readable + `
 		else true end)`
 }
 

@@ -102,15 +102,8 @@ func (s *server) ownAgentMarkKey(r *http.Request, held heldRequestKey) bool {
 	return held.sourceRelation == "" && held.sourceID == ""
 }
 
-// agentMarkHidesRows reports whether a row can be hidden from the caller. Only such a caller's stored mark
-// needs evidence of what it counted, and only their repeat is judged again.
-func (s *server) agentMarkHidesRows(r *http.Request) bool {
-	_, viewer, resolved, err := s.requestViewerOf(r)
-	return err != nil || resolved && !viewerSeesEveryRow(viewer)
-}
-
 func (s *server) answerAgentMarkControl(w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute) bool {
-	if !s.ownAgentMarkKey(r, held) || !s.agentMarkHidesRows(r) {
+	if !s.ownAgentMarkKey(r, held) || !s.callerMissesRows(r) {
 		return false
 	}
 	switch state {
@@ -135,7 +128,7 @@ func (s *server) answerAgentMarkControl(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *server) answerUndigestedAgentMark(w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, found bool, route keyedRoute) bool {
-	if !ownAgentMarkRoute(r) || !s.agentMarkHidesRows(r) {
+	if !ownAgentMarkRoute(r) || !s.callerMissesRows(r) {
 		return false
 	}
 	if !found || !s.ownAgentMarkKey(r, held) {
@@ -231,7 +224,7 @@ func agentMarkProtectionSQL(alias string, columns []string) string {
 func (s *server) captureAgentMark(r *http.Request, actor model.Actor) (markV2, error) {
 	claim, keyed := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim)
 	// The mark is already stored, and a message that the key fill has not reached can give no evidence.
-	if !keyed || !ownAgentMarkRoute(r) || !s.agentMarkHidesRows(r) {
+	if !keyed || !ownAgentMarkRoute(r) || !s.callerMissesRows(r) {
 		return s.markOf(r.Context(), actor, "agent", r.PathValue("id"))
 	}
 	columns, metadata, err := agentMarkProtectionColumns()
@@ -455,7 +448,7 @@ func (s *server) agentMarkAnswerVisible(r *http.Request, held heldRequestKey) (h
 	if !newFormat && !own {
 		return false, false, nil
 	}
-	if !s.agentMarkHidesRows(r) {
+	if !s.callerMissesRows(r) {
 		return true, true, nil
 	}
 	if !own {

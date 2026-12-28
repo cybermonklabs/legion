@@ -105,3 +105,32 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAttributionEventShowsNoWordsAboutAnIssueOutsideItsReadersProjects(t *testing.T) {
+	t.Parallel()
+	sees := func(project string) bool { return project == "PUB" }
+	event := func(from, to, reason string) string {
+		return `{"repo":"acme/widgets","number":7,"from":` + from + `,"to":` + to + `,"source":"title_body","reason":"` + reason + `"}`
+	}
+	const general = hiddenAttributionReason
+	for _, test := range []struct{ name, stored, shown string }{
+		{"a move to a hidden issue", event(`"PUB-1"`, `"PRIV-1"`, "PRIV-1 mentioned in the title"), event(`"PUB-1"`, `null`, general)},
+		{"a branch in lower case", event(`null`, `"PRIV-1"`, "the head branch priv-1-fix"), event(`null`, `null`, general)},
+		{"a move from a hidden issue", event(`"PRIV-1"`, `"PUB-1"`, "PUB-1 mentioned in the title"), event(`null`, `"PUB-1"`, "PUB-1 mentioned in the title")},
+		{
+			"a hidden issue of another repository", event(`"PUB-1"`, `null`, "PRIV-1 mentioned in the title, but PRIV-1 is not an issue of acme/widgets"),
+			event(`"PUB-1"`, `null`, general),
+		},
+		{"a trailer with two issues", event(`null`, `"PUB-1"`, `the body's trailer \"Dispatch: PUB-1, PRIV-1\"`), event(`null`, `"PUB-1"`, general)},
+		{"no hidden issue", event(`"PUB-2"`, `"PUB-1"`, "the head branch PUB-1-fix"), ""},
+	} {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(test.stored), &payload); err != nil {
+			t.Fatal(err)
+		}
+		shown, err := ProjectableDispatchEvent("issue.pull_request_attribution_changed").Apply(json.RawMessage(test.stored), payload, "PUB", sees, func() bool { return true }, nil)
+		if err != nil || string(shown) != test.shown {
+			t.Errorf("%s: the event becomes %s (%v), want %s", test.name, shown, err, test.shown)
+		}
+	}
+}

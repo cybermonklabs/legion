@@ -118,6 +118,13 @@ func leaveAgentTraces(t *testing.T, rig *privateProjectRig, title string) agentT
 	left.ask = createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, path+"/asks", map[string]any{"question": "Which way?"}, "alice"))
 	requireTaken(t, "answer for a person as "+behindPersonAgent.session, rig.send(t, behindPersonAgent.token(), http.MethodPost,
 		"/api/v1/asks/"+left.ask+"/answer", map[string]any{"text": "This way.", "expected_edited_at": nil}), http.StatusOK)
+	comment := createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, path+"/comments", map[string]any{"body": "It holds."}, "alice"))
+	left.comments = append(left.comments, comment)
+	const throughAgent = ` || jsonb_build_object('act', jsonb_build_object('session', $2::text, 'session_proven', true)) where `
+	seedExec(t, rig.database, "write a comment through an agent", `update comments set author = author`+throughAgent+`id = $1`,
+		comment, behindPersonAgent.session)
+	seedExec(t, rig.database, "create the issue through an agent", `update issues set created_by = created_by`+throughAgent+`key = $1`,
+		left.issue, behindPersonAgent.session)
 	return left
 }
 
@@ -150,11 +157,17 @@ func (left agentTraces) reads() []agentRead {
 		{v2 + "/step-tasks", fields(hiddenStepWorkers...)},
 		{v1 + "/events", append(fields(hiddenStepWorkers...), behindPersonAgent.field())},
 		{v2 + "/events", append(fields(hiddenStepWorkers...), behindPersonAgent.field())},
+		{"/api/v1/issues?project=" + brokerTestProject, []string{behindPersonAgent.field()}},
+		{v1 + "/comments", []string{behindPersonAgent.field()}},
+		{v2 + "/comments", []string{behindPersonAgent.field()}},
+		{"/api/v1/asks/" + left.ask, []string{behindPersonAgent.field()}},
+		{"/api/v2/asks/" + left.ask, []string{behindPersonAgent.field()}},
 		{v1 + "/references", files},
 		// While any project is private, this page leaves out the files of conversations for the agent's own project too.
 		{v2 + "/references?relation=members", nil},
 	}
-	for index, comment := range left.comments {
+	for index := range hiddenEntryWriters {
+		comment := left.comments[index]
 		from := url.QueryEscape("dispatch://" + left.issue + "/comment/" + comment)
 		reads = append(reads, agentRead{"/api/v1/references?from=" + from, files[index : index+1]},
 			agentRead{"/api/v2/references?from=" + from, files[index : index+1]})
@@ -165,7 +178,7 @@ func (left agentTraces) reads() []agentRead {
 // everyPath is each mounted read of the issue, its document and its comments that needs no other name.
 func (left agentTraces) everyPath(t *testing.T, rig *privateProjectRig) []string {
 	t.Helper()
-	paths := []string{"/api/v1/asks/" + left.ask, "/api/v2/asks/" + left.ask}
+	var paths []string
 	for _, read := range left.reads() {
 		paths = append(paths, read.path)
 	}
@@ -254,8 +267,12 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 		for _, login := range []string{fullOutsider, limitedOutsider} {
 			t.Run(login+"/"+left.issue, func(t *testing.T) {
 				for _, read := range left.reads() {
-					if answer := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, login); answer.Code != http.StatusOK {
+					answer := dispatchRequest(t, rig.handler, http.MethodGet, read.path, nil, login)
+					if answer.Code != http.StatusOK {
 						t.Errorf("%s answers %d %s, want the issue that everybody reads", read.path, answer.Code, answer.Body)
+					}
+					if slices.Contains(read.shows, behindPersonAgent.field()) {
+						requireAgentsShown(t, read.path, answer.Body.String(), []string{`"act":{"session":"dispatch"`})
 					}
 				}
 				for _, path := range left.everyPath(t, rig) {

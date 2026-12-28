@@ -54,7 +54,8 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=reference-test", header).
 			servedBy(rig.database).read()
 	}
-	after := eventHead(t, rig.database)
+	// An issue's list counts in the issue's own sequence, the log in the ids of every event.
+	after, issueAfter := eventHead(t, rig.database), int64(issueLastSeq(t, rig.database, issue))
 	inside, outside := dial(true), dial(false)
 	subscribeEvents(t, inside, "events", nil)
 	subscribeEvents(t, outside, "events", nil)
@@ -170,11 +171,11 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 		}
 		assert(readSocket(client), authorized, false)
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events", "/api/v1/issues/" + issue + "/events", "/api/v2/issues/" + issue + "/events"} {
-			from := after
-			if strings.Contains(base, "/issues/") {
-				from = 0
+			ofIssue, position := strings.Contains(base, "/issues/"), after
+			if ofIssue {
+				position = issueAfter
 			}
-			path := fmt.Sprintf("%s?after=%d&limit=%d", base, from, maxEventPage)
+			path := fmt.Sprintf("%s?after=%d&limit=%d", base, position, maxEventPage)
 			var response *httptest.ResponseRecorder
 			if authorized {
 				response = rig.asPerson(t, http.MethodGet, path, nil)
@@ -188,7 +189,7 @@ func TestEventReferencesUseTheSameProjectionOnListsReplayAndLive(t *testing.T) {
 			} else {
 				rows = decodeBody[struct{ Items []json.RawMessage }](t, response).Items
 			}
-			assert(rows, authorized, strings.Contains(base, "/issues/"))
+			assert(rows, authorized, ofIssue)
 		}
 	}
 }

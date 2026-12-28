@@ -640,6 +640,10 @@ func (l *commentList) gzipped() []byte {
 }
 
 func (s *server) writeCommentListAnswer(w http.ResponseWriter, key listAnswerKey, answer *commentList, ownerHeld bool) {
+	acts := func(row *commentListRow) bool { return len(actingAgents(row.encoded)) != 0 }
+	if key.sight != "" && slices.ContainsFunc(answer.rows, acts) && s.writeListOfActs(w, answer.plain()) {
+		return
+	}
 	if key.gzip && answer.size >= compressibleMinimum {
 		s.writeKeptListAnswer(w, key, answer.gzipped(), true, ownerHeld)
 		return

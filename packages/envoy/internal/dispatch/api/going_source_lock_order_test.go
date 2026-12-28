@@ -89,8 +89,8 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 			}
 			hits := []going.Hit{{Kind: "comment", ID: later}, {Kind: "comment", ID: earlier}}
 			texts := map[string]going.Body{
-				hits[0].Key(): {Passage: "The later comment."},
-				hits[1].Key(): {Passage: "The earlier comment."},
+				hits[0].Key(): {Passage: "One passage."},
+				hits[1].Key(): {Passage: "Another passage."},
 			}
 			startWriter := func() <-chan error {
 				return startRemovalLockBackground(t, context.WithValue(writerCtx, goingSourceWriterKey{}, true), "the source writer", func(ctx context.Context) error {

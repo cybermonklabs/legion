@@ -750,6 +750,14 @@ func relationshipGraphArmProofs(t *testing.T) {
 	consumers := relationshipConsumers(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
+			if arm.Table == "refs" {
+				// The shared arm cites the issue that its own comment stands on, which a project hides together with the comment.
+				arm.FromID = uuid.NewString()
+				seedExec(t, tour.database, "a comment on another issue than the one it cites", `insert into comments (id, issue_key, author, body)
+					values ($1::uuid, 'CORE-4', '{"kind":"user","id":"alice"}', 'A comment that cites another issue')`, arm.FromID)
+				relationshipInsertMention(t, tour, arm, arm.ToKind, arm.ToID, false)
+				relationshipNode(t, tour, arm.FromKind, arm.FromID, false)
+			}
 			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.FromKind, arm.FromID, false)
 			if err != nil || !sourceFound {
 				t.Fatalf("shared source endpoint is not resolvable: %+v %v", arm, err)

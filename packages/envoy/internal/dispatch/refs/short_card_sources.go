@@ -132,8 +132,8 @@ func inShortCardSnapshot(ctx context.Context, q store.Queryer, who model.Actor, 
 	if who.Credential == nil {
 		return access.ErrUnresolvedActor
 	}
-	if tx, ok := q.(pgx.Tx); ok {
-		return read(ctx, tx, who)
+	if _, ok := q.(pgx.Tx); ok {
+		return read(ctx, q, who)
 	}
 	pool, ok := q.(interface {
 		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)

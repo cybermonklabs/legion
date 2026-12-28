@@ -47,7 +47,7 @@ case	request	reader	verdict	slice
 7	GET /api/v1/events/log	bob	hidden	3
 7	GET /api/v2/events	bob	hidden	3
 7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	hidden	3
-7	GET /ws/live (the events view, resumed from the start of the log)	bob	leaks	E3
+7	GET /ws/live (the events view, resumed from the start of the log)	bob	leaks	INFRA-10021
 7a	GET /api/v2/events?after= (the log's head, and one past it)	bob	residual	-
 9	POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)	bob	hidden	9
 9	POST /api/v1/issues/{key}/risks (a lens of the private project in the body)	bob	hidden	9

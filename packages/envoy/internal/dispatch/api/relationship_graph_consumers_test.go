@@ -229,6 +229,57 @@ type relationshipConsumerProbe struct {
 	parent               model.GraphNode
 	family               string
 	before               int
+	// hiddenSource is true of a count's target that an item of ARMHIDDEN points at too.
+	hiddenSource bool
+}
+
+// counted is how many sources of the probe a reader counts, with that end of it hidden.
+func (probe relationshipConsumerProbe) counted(hiddenEnd string, visible bool) int {
+	switch {
+	case visible && probe.hiddenSource:
+		return 2
+	case visible, hiddenEnd == "source" && probe.hiddenSource:
+		return 1
+	}
+	return 0
+}
+
+// relationshipHiddenSources writes the items of one issue of ARMHIDDEN and answers, by the table of a citation, the one
+// that can hold it. A count reads the projects of the link's own row, which hiding the node of its source leaves as they are.
+func relationshipHiddenSources(t *testing.T, tour *routeTour) map[string]refstest.GraphArmFixture {
+	t.Helper()
+	issue := createdIssue(t, "file the issue of the hidden sources", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "ARMHIDDEN", "title": "Hidden sources", "spec": "A hidden passage.\n", "force": true,
+	}, "alice"))
+	awaitSettledDocuments(t, tour.database)
+	comment := createReferenceAPIComment(t, tour.handler, issue.Key, "A hidden comment.").ID
+	ask := createReferenceAPIAsk(t, tour.handler, issue.Key, "Which hidden question is this?").ID
+	read := func(what, statement, argument string) string {
+		t.Helper()
+		var id string
+		if err := tour.database.Pool.QueryRow(t.Context(), statement, argument).Scan(&id); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return id
+	}
+	message := read("post the hidden message", `insert into messages (issue_key, author, body)
+		values ($1, '{"kind":"user","id":"alice"}', 'A hidden message.') returning id::text`, issue.Key)
+	sources := map[string]refstest.GraphArmFixture{}
+	for _, source := range []struct{ table, kind, id string }{
+		{"refs", "comment", comment},
+		{"block_refs", "block", read("read the block of the hidden document", `select b.node_id from document_blocks b
+			join artifacts a on a.id = b.artifact_id where a.issue_key = $1 and a.is_primary order by b.node_id limit 1`, issue.Key)},
+		{"comment_block_refs", "comment_block", read("read the block of the hidden comment",
+			`select node_id from comment_blocks where comment_id = $1::uuid order by position limit 1`, comment)},
+		{"message_block_refs", "message_block", read("write the block of the hidden message", `insert into message_blocks
+			(message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 0, 'paragraph', 'sha', 'excerpt', now(), now()) returning node_id`, message)},
+		{"ask_block_refs", "ask_block", read("read the part of the hidden question",
+			`select node_id from ask_blocks where ask_id = $1::uuid order by position limit 1`, ask)},
+	} {
+		sources[source.table] = refstest.GraphArmFixture{Table: source.table, FromKind: source.kind, FromID: source.id, Kind: "mentions"}
+	}
+	return sources
 }
 
 func relationshipCompleteSeed(t *testing.T, tour *routeTour) {
@@ -342,9 +393,10 @@ func relationshipGraphConsumerProofs(t *testing.T) {
 	t.Run("projected-totals-and-event-headers", func(t *testing.T) {
 		relationshipProjectionProofs(t, tour, consumers)
 	})
+	hiddenSources := relationshipHiddenSources(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d-%s-%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
-			probes := relationshipConsumerProbes(t, tour, arm, index)
+			probes := relationshipConsumerProbes(t, tour, arm, index, hiddenSources)
 			for _, consumer := range consumers {
 				needed := relationshipConsumerApplies(consumer.family, arm)
 				found := consumer.family == "architecture" && needed
@@ -495,7 +547,7 @@ func relationshipMentionArm(arm refstest.GraphArmFixture) bool {
 	return arm.Kind == "mentions" || arm.Table == "graph_tuples" && arm.FromKind != "lens_block"
 }
 
-func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.GraphArmFixture, index int) []relationshipConsumerProbe {
+func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.GraphArmFixture, index int, hiddenSources map[string]refstest.GraphArmFixture) []relationshipConsumerProbe {
 	t.Helper()
 	var probes []relationshipConsumerProbe
 	if relationshipMentionArm(arm) {
@@ -503,6 +555,7 @@ func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.Grap
 		if arm.Table == "graph_tuples" {
 			source.FromKind, source.FromID, source.Kind = "block", relationshipTupleBlock(t, tour), "mentions"
 		}
+		hidden, hiddenSource := hiddenSources[arm.Table]
 		issue := createdIssue(t, "create the independent consumer ask owner", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "ARMREAD", "title": "Block index", "spec": ":::ask{#consumer}\nWhich reader sees this edge?\n:::\n", "force": true,
 		}, "alice"))
@@ -517,12 +570,18 @@ func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.Grap
 		documentAsk := decodeBody[writtenRecord](t, opened).ID
 		for _, target := range []struct{ ask, issue, document string }{{ask, issue.Key, ""}, {documentAsk, "", document.ID}} {
 			relationshipInsertMention(t, tour, source, "ask", target.ask, false)
-			probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "ask", target.ask, true), issue: target.issue, document: target.document, ask: target.ask, family: "ask-count"})
+			if hiddenSource {
+				relationshipInsertMention(t, tour, hidden, "ask", target.ask, false)
+			}
+			probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "ask", target.ask, true), issue: target.issue, document: target.document, ask: target.ask, family: "ask-count", hiddenSource: hiddenSource})
 		}
 		countIssue := createReferenceAPIIssue(t, tour.handler, "ARMREAD")
 		before := relationshipViewCount(t, tour, "issue", countIssue.Key)
 		relationshipInsertMention(t, tour, source, "issue", countIssue.Key, false)
-		probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "issue", countIssue.Key, true), issue: countIssue.Key, family: "issue-count", before: before})
+		if hiddenSource {
+			relationshipInsertMention(t, tour, hidden, "issue", countIssue.Key, false)
+		}
+		probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "issue", countIssue.Key, true), issue: countIssue.Key, family: "issue-count", before: before, hiddenSource: hiddenSource})
 		{
 			closureIssue := createReferenceAPIIssue(t, tour.handler, "ARMREAD")
 			far := uploadDocument(t, tour.handler, "/api/v1/issues/"+closureIssue.Key, fmt.Sprintf("closure-%d.md", index), "The far citation target.")
@@ -556,14 +615,20 @@ func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.Grap
 	if arm.ToKind == "issue" && arm.Kind != "mentions" {
 		issue := createReferenceAPIIssue(t, tour.handler, "ARMREAD")
 		before := relationshipViewCount(t, tour, "issue", issue.Key)
-		source := arm
+		source, hiddenSource := arm, arm.Table == "issues" || arm.Table == "issue_links"
+		file := func(what, title, member string, value any) string {
+			t.Helper()
+			var visible string
+			for _, project := range []string{"ARMHIDDEN", "ARMREAD"} {
+				visible = createdIssue(t, what+" in "+project, dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title, member: value, "force": true}, "alice")).Key
+			}
+			return visible
+		}
 		switch arm.Table {
 		case "issues":
-			child := createdIssue(t, "create the independently counted child", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ARMREAD", "title": "Counted child", "parent": issue.Key, "force": true}, "alice"))
-			source.FromID = child.Key
+			source.FromID = file("create the independently counted child", "Counted child", "parent", issue.Key)
 		case "issue_links":
-			blocked := createdIssue(t, "create the independently counted blocker", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ARMREAD", "title": "Counted blocker", "blocked_by": []string{issue.Key}, "force": true}, "alice"))
-			source.FromID = blocked.Key
+			source.FromID = file("create the independently counted blocker", "Counted blocker", "blocked_by", []string{issue.Key})
 		case "artifacts":
 			document := uploadDocument(t, tour.handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("attachment-%d.md", index), "An independently counted attachment.")
 			source.FromID = document.Artifact.ID
@@ -572,7 +637,7 @@ func relationshipConsumerProbes(t *testing.T, tour *routeTour, arm refstest.Grap
 		default:
 			t.Fatalf("issue-targeting arm has no real source writer: %+v", arm)
 		}
-		probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "issue", issue.Key, true), issue: issue.Key, family: "issue-count", before: before})
+		probes = append(probes, relationshipConsumerProbe{arm: source, source: relationshipNode(t, tour, source.FromKind, source.FromID, false), target: relationshipNode(t, tour, "issue", issue.Key, true), issue: issue.Key, family: "issue-count", before: before, hiddenSource: hiddenSource})
 	}
 	if arm.Table == "block_refs" || arm.Table == "graph_tuples" && arm.FromKind != "lens_block" {
 		source := arm
@@ -657,7 +722,7 @@ func relationshipRunConsumerProbe(t *testing.T, tour *routeTour, consumer relati
 	}
 	for _, end := range ends {
 		t.Run(end+"/"+probe.target.ID, func(t *testing.T) {
-			if end == "source" || attached {
+			if end == "source" && !probe.hiddenSource || attached {
 				defer hide(t, probe.source)()
 			}
 			if end == "target" {
@@ -839,10 +904,7 @@ func relationshipReadConsumerProbe(t *testing.T, tour *routeTour, consumer relat
 		if err := json.Unmarshal(answer.Body.Bytes(), &row); err != nil {
 			t.Fatal(err)
 		}
-		want := probe.before
-		if visible {
-			want++
-		}
+		want := probe.before + probe.counted(hiddenEnd, visible)
 		if !visible && hiddenEnd == "target" {
 			want = 0
 		}
@@ -854,10 +916,7 @@ func relationshipReadConsumerProbe(t *testing.T, tour *routeTour, consumer relat
 		if !visible && hiddenEnd == "target" && len(counts) == 0 {
 			return
 		}
-		want := 0
-		if visible {
-			want = 1
-		}
+		want := probe.counted(hiddenEnd, visible)
 		if len(counts) == 0 || slices.ContainsFunc(counts, func(count int) bool { return count != want }) {
 			t.Errorf("%s as %s: ask %s counts=%v want=%d: %s", path, login, probe.ask, counts, want, answer.Body.String())
 		}

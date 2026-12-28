@@ -152,6 +152,7 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
+	acting                 map[string]bool
 	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
 }
@@ -169,7 +170,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, posts []string
+	var sessions, acting, posts []string
 	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
 		event := eventAt(index)
@@ -183,6 +184,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		sessions = append(sessions, named...)
+		acting = append(acting, eventActingAgents(event)...)
 		raw, _ := event.Payload.(json.RawMessage)
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
@@ -207,6 +209,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		if reader.posts, err = s.readablePosts(ctx, viewer, posts); err != nil {
 			return eventReader{}, err
 		}
+	}
+	if reader.acting, err = s.projectVisibleSessions(ctx, acting, viewer); err != nil {
+		return eventReader{}, err
 	}
 	if len(sessions) == 0 {
 		return reader, nil
@@ -392,6 +397,9 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 		payload, changed = projected, true
 	}
 	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts); blanked {
+		payload, changed = shown, true
+	}
+	if shown, hidden := reader.hideActs(event, payload); hidden {
 		payload, changed = shown, true
 	}
 	redacted, hidden, err := contracts.RedactDispatchActors(payload, event.Project, reader.sees)

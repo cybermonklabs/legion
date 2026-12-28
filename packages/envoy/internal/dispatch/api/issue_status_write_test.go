@@ -475,6 +475,41 @@ func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
 	}
 }
 
+// TestADaemonsTokenClosesAPrivateProjectsIssueOnlyWhereItNamesTheProject: Legion's daemon closes
+// an issue through this route with a job's token, which names no person.
+func TestADaemonsTokenClosesAPrivateProjectsIssueOnlyWhereItNamesTheProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	named := liveJobNamedToken(rig.caller.jkt)
+	named.Projects = []string{privateTestProject}
+	const namedJob, listingJob, unlistedJob = "a-job-naming-the-project", "a-public-job-listing-it", "a-public-job-listing-nothing"
+	rig.broker.Says(namedJob, named)
+	rig.broker.Says(listingJob, liveJobPublicToken(rig.caller.jkt, privateTestProject))
+	rig.broker.Says(unlistedJob, liveJobPublicToken(rig.caller.jkt))
+	issues := map[string]string{}
+	for _, token := range []string{namedJob, listingJob, unlistedJob} {
+		issues[token] = rig.issue(t, privateTestProject, "Closed by "+token, nil)
+	}
+	rig.makePrivate(t)
+	closing := func(token, key string) func() *httptest.ResponseRecorder {
+		body := map[string]any{"status": "done", "write_id": uuid.NewString(),
+			"expected_sequence": readMarkedIssueState(t, rig.database, issues[token]).lastSeq}
+		return func() *httptest.ResponseRecorder {
+			return rig.send(t, token, http.MethodPost, markedStatusWritePath("v2", key), body)
+		}
+	}
+
+	for _, token := range []string{namedJob, listingJob} {
+		requireTaken(t, "the close by "+token, closing(token, issues[token])(), http.StatusOK)
+		if state := readMarkedIssueState(t, rig.database, issues[token]); state.status != "done" {
+			t.Errorf("the close by %s left %s %s, want done", token, issues[token], state.status)
+		}
+	}
+	hidden := issues[unlistedJob]
+	rig.refusedAsMissing(t, []string{hidden}, http.StatusNotFound, apicode.IssueNotFound.V1Name(), hidden, missingIssue,
+		closing(unlistedJob, hidden), closing(unlistedJob, missingIssue))
+}
+
 func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

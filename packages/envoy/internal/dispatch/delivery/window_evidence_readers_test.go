@@ -31,8 +31,9 @@ func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context
 		t.Fatal(err)
 	}
 	t.Cleanup(request.Close)
+	// The rules that the route of the window's tail declares.
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
-		store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps,
+		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches,
 	})
 	return request, ctx
 }
@@ -154,8 +155,9 @@ func TestWindowFilesReadHiddenInvalidationWithoutElevatingContent(t *testing.T) 
 	}
 }
 
-// TestTheWindowAnswersTheSameOnceItsServerTablesClose reads the window as a request, as a request's role that no policy
-// takes for one, and through the views as the read login. The control gives the closed tables back.
+// TestTheWindowAnswersTheSameOnceItsServerTablesClose reads the window through the request pool, whose reads of the merge
+// queue run as the owner, and the window's views under two roles: a request's role that no policy takes for one, and the
+// read login. The control gives the closed tables back.
 func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 	t.Parallel()
 	w := newEventWindowTest(t)
@@ -171,63 +173,89 @@ func TestTheWindowAnswersTheSameOnceItsServerTablesClose(t *testing.T) {
 			('acme/widgets', 8, 'h8', 'main', '{new.go}', '', '2026-12-03')`, w.sha)
 	w.exec(`insert into merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at)
 		values ('acme/widgets', 'main', '2026-12-02', '2026-12-02')`)
-	tx, err := w.pool.Begin(w.ctx)
+	w.exec(`insert into merge_bot_queue_reads (repo, read_at, groups, entries)
+		select 'acme/widgets', $1::timestamptz, public.merge_window_queue_groups(entries), entries
+		from jsonb_build_array(jsonb_build_object('number', 7, 'head', $2::text, 'position', 1, 'state', 'QUEUED')) entries`, w.at, w.sha)
+	const views = `select concat(
+		(select string_agg(number || ' ' || array_to_string(files, ','), ';' order by number) from merge_window_current_file_lists),
+		' checks:', (select string_agg(number || ' ' || head_sha, ';' order by number) from pull_request_serving_window_checks))`
+	const reopened = `alter table ci_lane_covers disable row level security; grant select on ci_lane_covers to dispatch_app;
+		alter table ci_receipt_debts disable row level security; grant select on ci_receipt_debts to dispatch_app;
+		alter table merge_window_base_force_pushes disable row level security; grant select on merge_window_base_force_pushes to dispatch_app`
+	requireWindow := func(who, closed, before string) {
+		t.Helper()
+		if closed != before {
+			t.Errorf("%s reads %s, and %s while the tables were open", who, closed, before)
+		}
+		if !strings.Contains(closed, "8 new.go checks:") || strings.Contains(closed, "old.go") || strings.Contains(closed, "checks:7") {
+			t.Errorf("%s reads %s, want the file list of #8 alone and no checks of #7", who, closed)
+		}
+	}
+
+	open := "window_open_" + uuid.NewString()[:8]
+	err := pgx.BeginFunc(w.ctx, w.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(w.ctx, `create role `+open+` nologin nosuperuser nobypassrls in role dispatch_app;
+			grant `+open+`, dispatch_reader to current_user with set true, inherit false;
+			set local dispatch.viewer_sees = ''; set local dispatch.viewer_person = 'reader'; set local dispatch.viewer_session = '';
+			set local dispatch.viewer_project = ''; set local dispatch.viewer_open = 'true'`); err != nil {
+			return err
+		}
+		read := func(role, before string) (seen string, err error) {
+			probe, err := tx.Begin(w.ctx)
+			if err != nil {
+				return "", err
+			}
+			defer probe.Rollback(w.ctx)
+			if _, err := probe.Exec(w.ctx, before+`; set local role `+role); err != nil {
+				return "", err
+			}
+			err = probe.QueryRow(w.ctx, views).Scan(&seen)
+			return seen, err
+		}
+		for _, role := range []string{open, "dispatch_reader"} {
+			closed, err := read(role, `select`)
+			if err != nil {
+				return fmt.Errorf("read the window's views as %s: %w", role, err)
+			}
+			before, err := read(role, reopened)
+			if err != nil {
+				return fmt.Errorf("read the window's views as %s while the tables were open: %w", role, err)
+			}
+			requireWindow(role, closed, before)
+		}
+		_, err := tx.Exec(w.ctx, `drop role `+open)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(w.ctx)
-	open := "window_open_" + uuid.NewString()[:8]
-	if _, err := tx.Exec(w.ctx, `create role `+open+` nologin nosuperuser nobypassrls in role dispatch_app;
-		grant `+open+`, dispatch_reader to current_user with set true, inherit false;
-		set local dispatch.viewer_sees = ''; set local dispatch.viewer_person = 'reader'; set local dispatch.viewer_session = '';
-		set local dispatch.viewer_project = ''; set local dispatch.viewer_open = 'true'`); err != nil {
-		t.Fatal(err)
-	}
-	read := func(role, before string) string {
+
+	request := func() string {
 		t.Helper()
-		probe, err := tx.Begin(w.ctx)
+		var seen string
+		if err := w.reader.QueryRow(w.readCtx, views).Scan(&seen); err != nil {
+			t.Fatalf("read the window's views as a request: %v", err)
+		}
+		window, err := ReadWindow(w.readCtx, w.reader, "acme/widgets")
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("read the window as a request: %v", err)
 		}
-		defer probe.Rollback(w.ctx)
-		if _, err := probe.Exec(w.ctx, before+`; set local role `+role); err != nil {
-			t.Fatal(err)
+		if len(window.Queue) != 1 || window.Queue[0].Number != 7 {
+			t.Fatalf("a request reads the queue %+v, want #7 alone", window.Queue)
 		}
-		var views string
-		if err := probe.QueryRow(w.ctx, `select concat(
-			(select string_agg(number || ' ' || array_to_string(files, ','), ';' order by number) from merge_window_current_file_lists),
-			' checks:', (select string_agg(number || ' ' || head_sha, ';' order by number) from pull_request_serving_window_checks))`).Scan(&views); err != nil {
-			t.Fatalf("read the window's views as %s: %v", role, err)
-		}
-		if role == "dispatch_reader" {
-			return views
-		}
-		window, err := ReadWindow(w.ctx, probe, "acme/widgets")
+		tail, err := ReadWindowTail(w.readCtx, w.reader, "acme/widgets", mergewindow.QueueCaps{}, w.at)
 		if err != nil {
-			t.Fatalf("read the window as %s: %v", role, err)
+			t.Fatalf("read the window's tail as a request: %v", err)
 		}
-		tail, err := ReadWindowTailIn(w.ctx, probe, "acme/widgets", mergewindow.QueueCaps{}, w.at)
-		if err != nil {
-			t.Fatalf("read the window's tail as %s: %v", role, err)
-		}
-		answer, err := json.Marshal([]any{views, window, tail})
+		answer, err := json.Marshal([]any{seen, window, tail})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(answer)
 	}
-	const reopened = `alter table ci_lane_covers disable row level security; grant select on ci_lane_covers to dispatch_app;
-		alter table ci_receipt_debts disable row level security; grant select on ci_receipt_debts to dispatch_app;
-		alter table merge_window_base_force_pushes disable row level security; grant select on merge_window_base_force_pushes to dispatch_app`
-	for _, role := range []string{"dispatch_app", open, "dispatch_reader"} {
-		closed, before := read(role, `select`), read(role, reopened)
-		if closed != before {
-			t.Errorf("%s reads %s, and %s while the tables were open", role, closed, before)
-		}
-		if !strings.Contains(closed, "8 new.go checks:") || strings.Contains(closed, "old.go") || strings.Contains(closed, "checks:7") {
-			t.Errorf("%s reads %s, want the file list of #8 alone and no checks of #7", role, closed)
-		}
-	}
+	closed := request()
+	w.exec(reopened)
+	requireWindow("a request", closed, request())
 }
 
 func TestCIEvidenceDefinersGrantOnlyOpaqueRequestReads(t *testing.T) {

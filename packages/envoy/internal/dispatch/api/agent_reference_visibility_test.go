@@ -176,11 +176,11 @@ func TestAConstraintARiskAndAFindingNameNoIssueThatTheirReaderMayNotSee(t *testi
 	rig := newAgentReferenceRig(t)
 	const hiddenTitle = "HIDDENISSUETITLE"
 	type standing struct {
-		issue, own string
+		issue      string
 		addresses  []string
 		constraint string
 	}
-	place := func(project, own, title string) standing {
+	place := func(project, title string) standing {
 		t.Helper()
 		issue := rig.issue(t, project, title, map[string]any{"spec": "# " + title + "\n"})
 		base := "/api/v1/issues/" + issue
@@ -199,13 +199,9 @@ func TestAConstraintARiskAndAFindingNameNoIssueThatTheirReaderMayNotSee(t *testi
 		constraint := decodeBody[constraintRead](t, created("write a constraint", "/constraints", map[string]any{
 			"standard": "Every read answers in a second", "reference": "the service's own target",
 		}))
-		finding := lens.Findings[0].Address
-		seedExec(t, rig.database, "a project of the nodes' own", `update graph_nodes set project_key = $1 where id = any($2)`,
-			own, []string{lens.ID, risk.ID, constraint.ID, strings.TrimPrefix(finding, "dispatch://")})
-		return standing{issue: issue, own: own, addresses: []string{constraint.Address, risk.Address, finding, lens.Address}, constraint: constraint.ID}
+		return standing{issue: issue, addresses: []string{constraint.Address, risk.Address, lens.Findings[0].Address, lens.Address}, constraint: constraint.ID}
 	}
-	onHidden := place(privateTestProject, brokerTestProject, hiddenTitle)
-	onOpen := place(brokerTestProject, privateTestProject, "An issue that everybody sees")
+	onHidden, onOpen := place(privateTestProject, hiddenTitle), place(brokerTestProject, "An issue that everybody sees")
 
 	get := func(login, path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -216,7 +212,24 @@ func TestAConstraintARiskAndAFindingNameNoIssueThatTheirReaderMayNotSee(t *testi
 		escaped := url.QueryEscape(address)
 		return []string{"/api/v1/references?from=" + escaped, "/api/v2/references?from=" + escaped}
 	}
-	names := func(login string) {
+	namesIssueOf := func(login string, side standing) {
+		t.Helper()
+		for _, address := range side.addresses {
+			for _, path := range reads(address) {
+				answer := get(login, path)
+				requireTaken(t, login+" reads "+path, answer, http.StatusOK)
+				if !strings.Contains(answer.Body.String(), `"issue_key":"`+side.issue+`"`) {
+					t.Errorf("%s reads %s without the issue %s: %s", login, path, side.issue, answer.Body)
+				}
+			}
+		}
+		answer := get(login, "/api/v1/issues/"+side.issue+"/constraints")
+		requireTaken(t, login+" reads the constraints of "+side.issue, answer, http.StatusOK)
+		if !strings.Contains(answer.Body.String(), side.constraint) {
+			t.Errorf("%s reads the constraints of %s without its one: %s", login, side.issue, answer.Body)
+		}
+	}
+	seesEverything := func(login string) {
 		t.Helper()
 		for _, path := range lists {
 			answer := get(login, path)
@@ -227,53 +240,33 @@ func TestAConstraintARiskAndAFindingNameNoIssueThatTheirReaderMayNotSee(t *testi
 				}
 			}
 		}
-		for _, side := range []standing{onHidden, onOpen} {
-			for _, address := range side.addresses {
-				for _, path := range reads(address) {
-					answer := get(login, path)
-					requireTaken(t, login+" reads "+path, answer, http.StatusOK)
-					if !strings.Contains(answer.Body.String(), `"issue_key":"`+side.issue+`"`) {
-						t.Errorf("%s reads %s without the issue %s: %s", login, path, side.issue, answer.Body)
-					}
-				}
-			}
-			answer := get(login, "/api/v1/issues/"+side.issue+"/constraints")
-			requireTaken(t, login+" reads the constraints of "+side.issue, answer, http.StatusOK)
-			if !strings.Contains(answer.Body.String(), side.constraint) {
-				t.Errorf("%s reads the constraints of %s without its one: %s", login, side.issue, answer.Body)
-			}
-		}
+		namesIssueOf(login, onHidden)
+		namesIssueOf(login, onOpen)
 	}
 
-	names(agentProjectMember)
+	seesEverything(agentProjectMember)
 	for _, login := range []string{agentOutsider, otherProjectMember, agentLimitedMember} {
-		for _, path := range lists {
-			answer := get(login, path)
-			for _, secret := range []string{onHidden.issue, hiddenTitle, onOpen.constraint} {
+		hides := func(path string, answer *httptest.ResponseRecorder, secrets ...string) {
+			t.Helper()
+			for _, secret := range secrets {
 				if strings.Contains(answer.Body.String(), secret) {
-					t.Errorf("%s reads %s, which names %s", login, path, secret)
+					t.Errorf("%s reads %s, which names %s: %s", login, path, secret, answer.Body)
 				}
 			}
+		}
+		for _, path := range lists {
+			hides(path, get(login, path), onHidden.issue, hiddenTitle, onHidden.constraint)
 		}
 		for _, address := range onHidden.addresses {
 			for _, path := range reads(address) {
 				answer := get(login, path)
-				requireTaken(t, login+" reads "+path, answer, http.StatusOK)
-				if body := answer.Body.String(); strings.Contains(body, onHidden.issue) || strings.Contains(body, hiddenTitle) {
-					t.Errorf("%s reads %s, which names the hidden issue: %s", login, path, body)
-				}
+				requireTaken(t, login+" reads "+path, answer, http.StatusNotFound)
+				hides(path, answer, onHidden.issue, hiddenTitle)
 			}
 		}
-		for _, address := range onOpen.addresses {
-			for _, path := range reads(address) {
-				requireTaken(t, login+" reads "+path, get(login, path), http.StatusNotFound)
-			}
-		}
-		if answer := get(login, "/api/v1/issues/"+onOpen.issue+"/constraints"); strings.Contains(answer.Body.String(), onOpen.constraint) {
-			t.Errorf("%s reads a hidden project's constraint on %s: %s", login, onOpen.issue, answer.Body)
-		}
+		namesIssueOf(login, onOpen)
 	}
 
 	seedExec(t, rig.database, "nothing private", `update projects set visibility = 'public'`)
-	names(agentOutsider)
+	seesEverything(agentOutsider)
 }

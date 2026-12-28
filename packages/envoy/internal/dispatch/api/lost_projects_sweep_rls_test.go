@@ -11,11 +11,14 @@ import (
 
 const everyProjectsHolder = "holder-of-every-project@example.com"
 
-func untilPrivateRoutes(t *testing.T, served *server, read bool, driven func(name string) bool) map[string]bool {
+// statementHeldRoutes names the mounted rows of the classes, whose hidden rows only their own statements
+// withhold from a full member, of reads or of writes. A row that drives leaves out fails, so a route added
+// later joins the sweep.
+func statementHeldRoutes(t *testing.T, served *server, read bool, driven func(name string) bool, classes ...sightClass) map[string]bool {
 	t.Helper()
 	routes := map[string]bool{}
 	for _, route := range served.routes() {
-		if route.Sight != sightUntilPrivate || (route.Method == http.MethodGet) != read {
+		if !slices.Contains(classes, route.Sight) || (route.Method == http.MethodGet) != read {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -37,7 +40,8 @@ func TestNoReadFailsForACallerWhoLostEveryProject(t *testing.T) {
 	served := newAllPublicPair(t, world).request
 	drives := maps.Clone(readRowDrives)
 	maps.Copy(drives, getWriteDrives)
-	routes := untilPrivateRoutes(t, served.served, true, func(name string) bool { _, driven := drives[name]; return driven })
+	routes := statementHeldRoutes(t, served.served, true, func(name string) bool { _, driven := drives[name]; return driven },
+		sightUntilPrivate, sightOpenOnly)
 	seedExec(t, world.raw, "admit the projects' new holder", `insert into people (email, member_kind) values ($1, 'full')`, everyProjectsHolder)
 	var projects []string
 	if err := world.raw.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from projects`).Scan(&projects); err != nil {
@@ -76,7 +80,7 @@ func TestNoWriteFailsForACallerWhoLostItsTarget(t *testing.T) {
 			drives[name] = append(drives[name], drive)
 		}
 	}
-	routes := untilPrivateRoutes(t, world.tour.served, false, func(name string) bool { return len(drives[name]) > 0 })
+	routes := statementHeldRoutes(t, world.tour.served, false, func(name string) bool { return len(drives[name]) > 0 }, sightUntilPrivate)
 	seedMember(t, world.tour.database, world.tour.served.deps, everyProjectsHolder, string(model.MemberFull), "")
 	reached := 0
 	for _, name := range slices.Sorted(maps.Keys(routes)) {

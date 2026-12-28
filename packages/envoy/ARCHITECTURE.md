@@ -302,6 +302,9 @@ The three share one module, which pins their dependency versions, and one image;
   Deploy reads and writes and delivery-settings reads retain their full-member admission.
   The delivery settings answer their configured names as they were typed, since a save sends back the whole form that was read; the time of the last GitHub event and the reconcile error are about no project that the server can name, so a caller who does not see every project gets neither.
   Delivery timeline, measures and pipeline subscriptions refuse restricted members and end when an admitted reader becomes restricted; other live subscriptions retain their own admission.
+  Each change of access costs a live view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
+  A view whose reader sees what it saw is not made again, since the access of every open socket is read anew every five seconds while a project is private.
+  A reader whose access cannot be read waits for its retry, and no other reader waits for it.
   A deploy post returns one neutral conflict before comparing stored deploys or reading GitHub where the caller cannot read the repository's records or one of the program's deploys, except for that program's configured recorder.
   A recorded deploy leaves its event on each project that uses the repository, whether or not its writer sees the project, and the writer's answer names none that it does not see.
   The program lock serializes the admission recheck with deploy writes.

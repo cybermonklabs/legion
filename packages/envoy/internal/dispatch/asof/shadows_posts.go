@@ -295,8 +295,8 @@ func messagesShadow(cut string) string {
 		m.copied_project_keys, m.copied_owner_required, m.copied_parties,
 		m.writer_project, m.writer_person, m.writer_recorded, m.writer_decides,
 		m.writer_project_known, m.writer_origin, m.recipient_project,
-		m.undelivered_role, m.undelivered_event_ids,
-		m.recipient_person, m.recipient_decided
+		m.recipient_person, m.recipient_decided,
+		m.undelivered_role, m.undelivered_event_ids
 	from public.messages m
 	left join lateral (
 		select r.id, r.payload from (` + messageStates.events(itemID("m.id")) + `) r
