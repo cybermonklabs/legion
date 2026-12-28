@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -138,7 +138,7 @@
+ 	}
+ 	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload}
+ 	var read legionEntryRead
+-	if request.Project == nil {
++	if true {
+ 		duty.handOff = legionHandOff(d, request.SessionID, request.Envelope, !request.Handoff || request.ConnectedOnly, &read)
+ 	}
+ 	decision, err := decideSend(ctx, d, target, duty)

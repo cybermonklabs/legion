@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -125,6 +125,9 @@
+ 		return framePasses()
+ 	}
+ 	private, readable := p.current()
++	if readable && unread != "" {
++		return frameDrops(unread)
++	}
+ 	return namedProjectsVerdict(sessionScope{known: true}, private, readable, named, unread)
+ }
+ 

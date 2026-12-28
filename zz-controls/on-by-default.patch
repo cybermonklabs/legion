@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -1116,10 +1116,11 @@
+ 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
+ 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
+ 	start.extra = dialOptions
+-	endpointsOn, endpointsErr := onOffSetting(dispatchEndpointsEnv, os.Getenv(dispatchEndpointsEnv))
++	_, endpointsErr := onOffSetting(dispatchEndpointsEnv, os.Getenv(dispatchEndpointsEnv))
+ 	if endpointsErr != nil {
+ 		log.Fatal(endpointsErr)
+ 	}
++	endpointsOn := os.Getenv(dispatchEndpointsEnv) != "off"
+ 	endpointSeries := newDispatchEndpointSeries(met)
+ 	var endpoints atomic.Pointer[dispatchEndpoints]
+ 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) {

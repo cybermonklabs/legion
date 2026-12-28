@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/bus/queue_subscriptions.go
++++ b/packages/envoy/internal/bus/queue_subscriptions.go
+@@ -91,16 +91,14 @@
+ 		return nil, err
+ 	}
+ 	if !taken {
+-		refusal := conn.LastError()
+-		q.client.releaseAttempt(conn, sub)
+-		return nil, refusal
++		return sub, nil
+ 	}
+ 	return sub, nil
+ }
+ 
+ // refused drops the subscription that the server ended, or did not take again after a reconnect.
+ func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {
+-	if !refusal.revoked && refusal.queue != q.queue {
++	if refusal.subject != "" {
+ 		return
+ 	}
+ 	q.mu.Lock()

@@ -95,6 +95,7 @@ type listenerDeliveryHandlerConfig struct {
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
 	handoff                    *legionHandoff
+	privateProjects            *privateProjects
 	handoffGiveUpWindow        time.Duration
 	handoffGiveUpClock         clock.Timeouts
 	now                        func() time.Time

@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -136,6 +136,7 @@
+ 	case target.hasEntry && !target.holdsProject(request.Project):
+ 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
+ 	}
++	request.Envelope.DedupeKey = contracts.AgentSendEnvelope(request.SessionID, "", contracts.Message{}).DedupeKey
+ 	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload}
+ 	var read legionEntryRead
+ 	if request.Project == nil {

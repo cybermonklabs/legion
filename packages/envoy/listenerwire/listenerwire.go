@@ -13,7 +13,9 @@
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
 // Legion daemon's publisher, controller probe and agent registry writer, which are another module
 // and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
-// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
+// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet. The bodies of
+// the listener's endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they
+// are NATS requests and their answers.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -508,15 +510,18 @@ const (
 )
 
 type Health struct {
-	Bucket               string   `json:"bucket,omitempty"`
-	CICache              string   `json:"ci_cache,omitempty"`
-	ConsumerNames        string   `json:"consumer_names,omitempty"`
-	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
-	Cutover              *string  `json:"cutover,omitempty"`
-	Error                string   `json:"error,omitempty"`
-	Google               *bool    `json:"google"`
-	Key                  string   `json:"key,omitempty"`
-	MissingBuckets       []string `json:"missing_buckets,omitempty"`
+	Bucket               string  `json:"bucket,omitempty"`
+	CICache              string  `json:"ci_cache,omitempty"`
+	ConsumerNames        string  `json:"consumer_names,omitempty"`
+	ConsumerNamesUnknown string  `json:"consumer_names_unknown,omitempty"`
+	Cutover              *string `json:"cutover,omitempty"`
+	// DispatchEndpoints says whether the listener answers its endpoints for Dispatch. It is absent
+	// where ENVOY_DISPATCH_ENDPOINTS is off, and false changes no status: the routes still answer.
+	DispatchEndpoints *bool    `json:"dispatch_endpoints,omitempty"`
+	Error             string   `json:"error,omitempty"`
+	Google            *bool    `json:"google"`
+	Key               string   `json:"key,omitempty"`
+	MissingBuckets    []string `json:"missing_buckets,omitempty"`
 	*DurableLag
 	OIDC            *bool            `json:"oidc"`
 	Reason          string           `json:"reason,omitempty"`

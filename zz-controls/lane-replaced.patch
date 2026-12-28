@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/main.go
++++ b/packages/envoy/cmd/listener/main.go
+@@ -1463,7 +1463,11 @@
+ 	deliveryConfig = wireRoleForwarder(deliveryConfig)
+ 	roleForwards := deliveryConfig.roleForwards
+ 
+-	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
++	laneHandler := coreNATSDeliveryHandler(deliveryConfig)
++	if endpointsOn {
++		laneHandler = func(*nats.Msg) {}
++	}
++	lane, err := startRoleLane(cfg, edge, laneHandler, roleForwards, met, logger, start)
+ 	if err != nil {
+ 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
+ 		client.Conn.Close()

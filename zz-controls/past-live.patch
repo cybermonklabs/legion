@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/listener/send_target.go
++++ b/packages/envoy/cmd/listener/send_target.go
+@@ -30,6 +30,7 @@
+ // readSendTarget answers nats.ErrKeyNotFound beside a target with no entry that accept takes. Such a
+ // target still holds the entry it has, past the gone horizon.
+ func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
++	accept = func(session.State) bool { return true }
+ 	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+ 	target := sendTarget{sessionID: sessionID, entry: entry, state: state, hasEntry: err == nil}
+ 	if errors.Is(err, nats.ErrKeyNotFound) {

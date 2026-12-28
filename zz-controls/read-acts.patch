@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -47,6 +47,8 @@
+ 			return call.badRequest(err)
+ 		case form.Read != nil:
+ 			call.sessionID = form.Read.SessionID
++			item := contracts.AgentSendEnvelope(form.Read.SessionID, "", contracts.Message{Source: "dispatch", Text: "a read"})
++			_, _, _ = resolveSend(ctx, d, logger, listenerwire.SendsResolveRequest{SessionID: form.Read.SessionID, Subject: item.Topic, Envelope: item, Handoff: true})
+ 			return call.settle(readSendSession(ctx, d, *form.Read))
+ 		case form.Move != nil:
+ 			call.sessionID = form.Move.SessionID

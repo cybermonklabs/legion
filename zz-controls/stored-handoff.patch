@@ -1,0 +1,16 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -120,12 +120,7 @@
+ 	if p == nil {
+ 		return framePasses()
+ 	}
+-	named, unread, _ := privateFrameProjects(scope)
+-	if len(named) == 0 && unread == "" {
+-		return framePasses()
+-	}
+-	private, readable := p.current()
+-	return namedProjectsVerdict(sessionScope{known: true}, private, readable, named, unread)
++	return framePasses()
+ }
+ 
+ func privateFrameProjects(scope copyScope) (named []string, unread string, issue dispatchProjectableFrame) {
