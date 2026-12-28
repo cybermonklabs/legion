@@ -281,7 +281,7 @@ func (s *RepairStep) endClaimLease(ctx context.Context, o lanerepair.Object, epo
 // claim (lease_through is not its claimed_through), as an older release leaves the claims it takes,
 // since it writes claimed_through alone. It gives the claim no answer_after, which the row may hold
 // from another boundary: the claim's read may have stored its answer before this pass timed it.
-const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through, answer_after = null
+const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestamp(), lease_through = claimed_through, answer_after = clock_timestamp()
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 		and (claimed_at is null or lease_through is distinct from claimed_through)`
 
