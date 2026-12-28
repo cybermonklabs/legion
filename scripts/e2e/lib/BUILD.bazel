@@ -655,6 +655,42 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "v36_forward_repair_judges_stop_lift_test",
+    size = "small",
+    src = "v36-forward-repair-judges-stop-lift.test.sh",
+    data = [
+        "daemon-rig.sh",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "v36-forward-repair-judges-harness.sh",
+        "v36-workflow.sh",
+        "//scripts:e2e/v36-forward-repair.sh",
+    ],
+    tools = ["jq"],
+)
+
+tool_harness_test(
+    name = "v36_forward_repair_judges_stop_readings_test",
+    size = "small",
+    src = "v36-forward-repair-judges-stop-readings.test.sh",
+    data = [
+        "daemon-rig.sh",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "v36-forward-repair-judges-harness.sh",
+        "v36-workflow.sh",
+        "//scripts:e2e/v36-forward-repair.sh",
+    ],
+    tools = ["jq"],
+)
+
+tool_harness_test(
     name = "v36_forward_repair_judges_stop_rule_test",
     size = "small",
     src = "v36-forward-repair-judges-stop-rule.test.sh",

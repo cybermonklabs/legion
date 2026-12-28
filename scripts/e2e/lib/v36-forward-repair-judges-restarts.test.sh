@@ -38,13 +38,29 @@ fence_row='{"token":"t","state":"queued","generation":1,"session":"s1","locator"
 expect 'the stopped owner reads its stop record from the store: a plain queued row keeps no stop' "$(
   claim_row() { printf '%s\n' "$quiet"; }
   standins_for() { printf '[]\n'; }
+  stop_forms_of() { printf '{"column":true,"operator":false}\n'; }
   sql() { case $2 in *to_regclass*) echo f ;; *jsonb_build_object*retired_at_write_mark*) echo "$quiet" ;; esac; }
   workflow_judged n db stopped "$marked" | jq -c '[.stopKept, .boot]')" '[false,false]'
 expect 'the stopped owner reads its stop record from the store: a stop fence keeps the stop' "$(
   claim_row() { printf '%s\n' "$fence_row"; }
   standins_for() { printf '[]\n'; }
+  stop_forms_of() { printf '{"column":true,"operator":false}\n'; }
   sql() { case $2 in *to_regclass*) echo f ;; *jsonb_build_object*retired_at_write_mark*) echo "$fence_row" ;; esac; }
   workflow_judged n db stopped "$marked" | jq -c '[.stopKept, .boot]')" '[true,true]'
+expect 'the stopped owner on an image that serves convertedStopRow reads it through the operator read' "$(
+  claim_row() { printf '%s\n' "$fence_row"; }
+  standins_for() { printf '[]\n'; }
+  stop_forms_of() { printf '{"column":true,"operator":true}\n'; }
+  cli() { [ "$1:$2:$3" = n:claims:list ] && jq -cn --arg t "$(workflow_token stopped)" '{claims: [{token: $t, convertedStopRow: 1}]}'; }
+  sql() { case $2 in *to_regclass*) echo f ;; *jsonb_build_object*retired_at_write_mark*) echo "$fence_row" ;; esac; }
+  workflow_judged n db stopped "$marked" | jq -c '[.stopKept, .boot]')" '[true,true]'
+expect 'the stopped owner whose operator read serves no convertedStopRow beside its fence keeps no stop' "$(
+  claim_row() { printf '%s\n' "$fence_row"; }
+  standins_for() { printf '[]\n'; }
+  stop_forms_of() { printf '{"column":true,"operator":true}\n'; }
+  cli() { [ "$1:$2:$3" = n:claims:list ] && jq -cn --arg t "$(workflow_token stopped)" '{claims: [{token: $t}]}'; }
+  sql() { case $2 in *to_regclass*) echo f ;; *jsonb_build_object*retired_at_write_mark*) echo "$fence_row" ;; esac; }
+  workflow_judged n db stopped "$marked" | jq -c '[.stopKept, .boot]')" '[false,false]'
 expect 'a retry that left the stopped owner as it was sees no restart, though its stop record reads gone' \
   "$(judge_sees_restart accepted "$(
     claim_row() { printf '%s\n' "$marked"; }
