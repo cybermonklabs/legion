@@ -28,8 +28,6 @@ var (
 
 const askTimeout = 3 * time.Second
 
-// After this ask the NATS auth service reads the writer hold's row, for up to natshold.ReadDeadline,
-// and the session's path and list of projects, for up to natscallout's pathLimit and listLimit.
 const readReserve = 900 * time.Millisecond
 
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")

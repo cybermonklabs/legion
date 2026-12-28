@@ -4,7 +4,7 @@
 # must fail: TestARefusalThatCanEndIsNotKept/program-too-old-on-the-way-back
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -251,9 +251,9 @@
+@@ -243,9 +243,9 @@
  	case RefusedNoPath, RefusedOtherPath:
  		return true
  	case RefusedProgramTooOld, RefusedNotOffered:
@@ -16,4 +16,4 @@
 +	return true
  }
  
- // refusedBefore answers the code of the kept refusal of r's move, "" without one. It stands for both
+ func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (string, error) {

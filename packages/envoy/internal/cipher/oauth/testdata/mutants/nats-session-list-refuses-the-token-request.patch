@@ -3,7 +3,7 @@
 # must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/another_list
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -84,7 +84,7 @@
+@@ -71,7 +71,7 @@
  		told = sessionpath.Told{Problem: sessionpath.TryAgain}
  	}
  	if differs != nil {

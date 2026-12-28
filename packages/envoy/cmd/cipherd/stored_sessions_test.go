@@ -44,7 +44,6 @@ func countUnusable(t *testing.T, db *pgxpool.Pool) (int, error) {
 	return n, err
 }
 
-// loginIn is the login's tables in db, which are ready.
 func loginIn(db *pgxpool.Pool) *loginDatabase {
 	login := &loginDatabase{Store: &store.Store{Pool: db}, ready: make(chan struct{})}
 	close(login.ready)

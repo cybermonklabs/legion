@@ -255,8 +255,6 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	}
 }
 
-// The server counts the seconds to a login's end from a time that it rounds down, so it can end the
-// login one second late by its own rule.
 const serverEndsWithin = 2 * time.Second
 
 //nolint:paralleltest // it writes sessionLife, and it holds the server to a second on the wall clock.

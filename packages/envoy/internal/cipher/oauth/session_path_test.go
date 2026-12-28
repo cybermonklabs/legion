@@ -32,8 +32,6 @@ var (
 	bothPaths     = []sessionpath.Path{sessionpath.Legacy, sessionpath.Native}
 )
 
-// pathQuestion is a stand-in for the store of the sessions' paths (oauth.PathSettings.Tell): it
-// answers what answers set last, and keeps each request it was asked since then.
 type pathQuestion struct {
 	mu    sync.Mutex
 	told  sessionpath.Told
@@ -69,7 +67,6 @@ func (q *pathQuestion) wasAsked(t *testing.T, want ...sessionpath.TokenRequest) 
 	}
 }
 
-// pathFields are the members of a token's answer that name its session's path.
 func pathFields(body map[string]any) map[string]any {
 	fields := map[string]any{}
 	for name, value := range body {
@@ -154,11 +151,8 @@ func TestANarrowedTokenCarriesItsSessionsPath(t *testing.T) {
 	f.carriesPath(t, token, oauthwire.SessionPath{Path: "native", Programs: []string{"native"}})
 }
 
-// perMint are the values that no two answers of the token endpoint share.
 var perMint = regexp.MustCompile(`"(access_token|credential_id|credential_expires_at|expires_in)":("[^"]+"|[0-9]+)`)
 
-// wholeAnswer is everything the token endpoint answers tr, but for the values of perMint and the
-// time and the length of the response, and the token beside it.
 func wholeAnswer(t *testing.T, f *signInFixture, tr narrowingTrade) (whole, token string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, f.url+"/token", strings.NewReader(tr.form.Encode()))
@@ -184,8 +178,6 @@ func wholeAnswer(t *testing.T, f *signInFixture, tr narrowingTrade) (whole, toke
 	return fmt.Sprintf("%d %v\n%s", resp.StatusCode, resp.Header, perMint.ReplaceAll(raw, []byte(`"$1":0`))), token
 }
 
-// answerWithoutAPath is the whole answer (wholeAnswer) that a client gets for a trade of kind where
-// neither side knows of a session's path. It is written out, so a member added to every answer shows.
 func answerWithoutAPath(kind string) string {
 	credential, scope := "", ""
 	switch kind {
@@ -675,7 +667,6 @@ func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) 
 	}
 }
 
-// storedPaths is a stand-in for the question of a session's stored path (oauth.PathSettings.Stored).
 type storedPaths struct {
 	stands sessionpath.Standing
 	err    error

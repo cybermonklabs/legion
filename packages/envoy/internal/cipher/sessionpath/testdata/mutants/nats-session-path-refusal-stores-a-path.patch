@@ -3,7 +3,7 @@
 # must fail: TestARefusalThatEndsAMoveIsKept/no-path
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -96,9 +96,6 @@
+@@ -100,9 +100,6 @@
  	if err != nil || !v.ends {
  		return v, err
  	}

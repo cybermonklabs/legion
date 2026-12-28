@@ -40,8 +40,6 @@ func (s *pathStand) movePathTables(t *testing.T, away bool) {
 	}
 }
 
-// releasedProgram is a program from before the paths: it presents the token that held names at each
-// login, for as long as the hub refuses it, and asks for no other.
 func (p pathSession) releasedProgram(t *testing.T, held *atomic.Pointer[string], options ...nats.Option) *nats.Conn {
 	t.Helper()
 	token := func() string { return *held.Load() }
@@ -75,7 +73,6 @@ func awaitRefusals(t *testing.T, what string, refusals *atomic.Int64, want int64
 	})
 }
 
-// requireNoPathCanBeTold requires what both auth processes answer while the paths' tables are away.
 func (s *pathStand) requireNoPathCanBeTold(t *testing.T, p pathSession, before string) {
 	t.Helper()
 	p.refused(t, before, "with its token from before the outage")

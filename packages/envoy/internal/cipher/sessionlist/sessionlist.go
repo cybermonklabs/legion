@@ -38,11 +38,8 @@ const (
 	DiffersInIdentity = "identity"
 )
 
-// The linker sets reserveBuild in a test build, so that a test need not wait that long.
 var reserveBuild = "2m"
 
-// The login ends by the hub's clock and lasts is counted by the auth service's, so a list is held for
-// reserve after the login's end.
 var reserve = parseReserve(reserveBuild)
 
 func parseReserve(value string) time.Duration {
@@ -55,7 +52,6 @@ func parseReserve(value string) time.Duration {
 
 func (s Store) table() string { return pgx.Identifier{s.Schema, "session_lists"}.Sanitize() }
 
-// projects is never nil: a nil slice is stored as null, which the column refuses.
 func (l List) projects() []string {
 	keys := append([]string{}, l.Projects...)
 	slices.Sort(keys)

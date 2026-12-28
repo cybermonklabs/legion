@@ -5,7 +5,7 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/began-on-native
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -150,6 +150,8 @@
+@@ -146,6 +146,8 @@
  	switch {
  	case transfer.elsewhere:
  		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil

@@ -3,7 +3,7 @@
 # must fail: TestTheGlobalSourceRowsAreOnlyTheAdditions
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -341,7 +341,7 @@
+@@ -265,7 +265,7 @@
  			phase = natsgrant.OperatorPhasePrepare
  		}
  		grant = natsgrant.Operator(phase)

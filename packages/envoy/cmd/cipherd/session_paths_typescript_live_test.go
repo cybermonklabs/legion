@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// pathHostBundle names the directory that holds the host program's bundle under Bazel. Where it is
-// not set, a test runs the program's source with the checkout's own install.
 const pathHostBundle = "CIPHERD_SESSION_PATH_HOST"
 
 func pathHostProgram(t *testing.T) string {
@@ -32,14 +30,10 @@ func pathHostProgram(t *testing.T) string {
 	return filepath.Join(testcheckout.RepositoryRoot(t), "scripts", "e2e", "session-path-host.ts")
 }
 
-// pathHost is one process of scripts/e2e/session-path-host.ts, which keeps one session's connection
-// with the TypeScript client and tells each event of it on a line of its own.
 type pathHost struct {
 	*cmdtest.Process
 }
 
-// pathHostEvent is one line of a pathHost. Trade counts the tokens that the host was given, and
-// PublishesNative is null where the connection ended before the hub answered.
 type pathHostEvent struct {
 	Event           string `json:"event"`
 	Path            string `json:"path"`
@@ -49,8 +43,6 @@ type pathHostEvent struct {
 
 func (e pathHostEvent) admitted() bool { return e.Event == "connected" || e.Event == "reconnected" }
 
-// startHost starts a host for the session that asks broker for its tokens. One that keepsRefusedToken
-// presents its first token for as long as that lives, whatever the hub answers.
 func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefusedToken bool) *pathHost {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -100,8 +92,6 @@ func pathHostEvents(t *testing.T, log string) []pathHostEvent {
 	return events
 }
 
-// await waits until find answers the index of one of the host's events, and answers that index with
-// the events so far. It fails the test at once where the host ends before.
 func (h *pathHost) await(t *testing.T, what string, find func([]pathHostEvent) int) (int, []pathHostEvent) {
 	t.Helper()
 	var at int
@@ -124,8 +114,6 @@ func (h *pathHost) await(t *testing.T, what string, find func([]pathHostEvent) i
 	return at, events
 }
 
-// admittedOn waits for the host's first connection on path after its event number after, requires that
-// the connection may publish on a subject of the native grant on native alone, and answers its number.
 func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []pathHostEvent) {
 	t.Helper()
 	at, events := h.await(t, "the host's connection on "+path, func(events []pathHostEvent) int {
@@ -142,8 +130,6 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 	return at, events
 }
 
-// backOn requires that the host, whose connection number from had the path before a change, is refused
-// with that connection's token and is then back on path by itself.
 func (h *pathHost) backOn(t *testing.T, path string, from int) int {
 	t.Helper()
 	at, events := h.admittedOn(t, path, from)
@@ -153,7 +139,6 @@ func (h *pathHost) backOn(t *testing.T, path string, from int) int {
 	return at
 }
 
-// end stops a host that has kept its connection until now.
 func (h *pathHost) end(t *testing.T) {
 	t.Helper()
 	if slices.ContainsFunc(pathHostEvents(t, h.Output.String()), func(e pathHostEvent) bool { return e.Event == "closed" }) {

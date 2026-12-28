@@ -3,7 +3,7 @@
 # must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -90,7 +90,7 @@
+@@ -86,7 +86,7 @@
  			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
  			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
  		where `+same+` or held.ends_at <= clock_timestamp()

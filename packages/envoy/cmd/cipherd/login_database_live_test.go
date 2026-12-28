@@ -109,8 +109,6 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	})
 }
 
-// awayFrom is the login's address through a forwarder that has no way to the database until it gets a
-// route.
 func awayFrom(t *testing.T, databaseURL string) (through *forwarder, address, database string) {
 	t.Helper()
 	parsed, err := url.Parse(databaseURL)
@@ -241,7 +239,6 @@ func TestAStartRefusesALoginDatabaseThatRecordsOtherMigrations(t *testing.T) {
 	}
 }
 
-// holdClient is the operator's client of the writers' hold in a process that has just started.
 func (s *pathStand) holdClient(t *testing.T, broker *brokerProcess, key ed25519.PrivateKey) *holdrecord.Client {
 	t.Helper()
 	client, err := holdrecord.New(holdrecord.Config{
@@ -257,7 +254,6 @@ func (s *pathStand) holdClient(t *testing.T, broker *brokerProcess, key ed25519.
 
 const loginStop = "restore-1"
 
-// stopWriters holds the writers by the steps of the operator's `hold set`.
 func stopWriters(t *testing.T, client *holdrecord.Client) holdrecord.Row {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -285,7 +281,6 @@ func stopWriters(t *testing.T, client *holdrecord.Client) holdrecord.Row {
 	return held
 }
 
-// endStop frees the writers by the steps of the operator's `hold release`.
 func endStop(t *testing.T, client *holdrecord.Client) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -310,8 +305,6 @@ func endStop(t *testing.T, client *holdrecord.Client) {
 	}
 }
 
-// operatorMayWrite is whether the operator's new login has the right of a held stop: to create the
-// stream of the hold's barrier.
 func (s *pathStand) operatorMayWrite(t *testing.T) bool {
 	t.Helper()
 	operator, err := nats.Connect(s.hub, nats.UserInfo(natscred.ServiceUser, s.operatorToken(t)), nats.CustomInboxPrefix(natsgrant.OperatorInbox),

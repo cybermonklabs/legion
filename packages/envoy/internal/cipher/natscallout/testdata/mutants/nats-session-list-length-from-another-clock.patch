@@ -3,7 +3,7 @@
 # must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -70,7 +70,7 @@
+@@ -68,7 +68,7 @@
  	defer cancel()
  	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.List{
  		Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),

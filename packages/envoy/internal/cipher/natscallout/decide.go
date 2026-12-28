@@ -397,7 +397,6 @@ func openDirectionReason(direction string) string {
 
 const sessionNamePrefix = "session/"
 
-// The linker sets sessionLifeBuild in a test build. Every other build has sessionpath.LoginLasts.
 var sessionLifeBuild string
 
 var sessionLife = parseSessionLife(sessionLifeBuild)

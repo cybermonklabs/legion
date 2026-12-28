@@ -3,7 +3,7 @@
 # must fail: TestTheWayBackAndItsUndoNeedNoOffer
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -189,7 +189,7 @@
+@@ -278,7 +278,7 @@
  		return RefusedTransferUsed
  	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
  		return RefusedProgramTooOld

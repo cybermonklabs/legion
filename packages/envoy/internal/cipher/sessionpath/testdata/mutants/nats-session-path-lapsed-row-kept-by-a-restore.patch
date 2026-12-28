@@ -4,9 +4,9 @@
 # must fail: TestAPathStoredOverOneThatLapsedIsANewSessions/a-restores-request-of-a-move
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -331,8 +331,7 @@
- // setPath stores a path in the session's row. A row that did not count is a new session's: nobody
- // stands behind it, and nothing is known of its program.
+@@ -318,8 +318,7 @@
+ }
+ 
  func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {
 -	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` as p set path = $2, link = $3, set_at = $4, used_at = $4,
 -			holder = case when `+counts+` then p.holder end, programs = case when `+counts+` then p.programs end, actor = p.actor and `+counts+`

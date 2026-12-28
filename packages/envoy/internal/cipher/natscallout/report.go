@@ -12,7 +12,6 @@ import (
 
 const logInterval = time.Minute
 
-// Ten times the hub's sessions sign in at once after its restart, and each can be refused.
 const maxRefusedSessions = 1 << 15
 
 type refusedSessions struct {

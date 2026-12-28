@@ -60,8 +60,6 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 	return admission, nil
 }
 
-// holdList stores the token's list of projects as the session's until the login's end, and answers the
-// stored list's id.
 func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time) (string, error) {
 	if deps.Lists == nil {
 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))

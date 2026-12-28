@@ -3,7 +3,7 @@
 # must fail: TestARefusalOfOneSessionEndsNoMoveOfAnother
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -262,7 +262,7 @@
+@@ -251,7 +251,7 @@
  func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (string, error) {
  	var code string
  	err := tx.QueryRow(ctx, `select error from `+s.table("session_path_refusals")+`

@@ -3,7 +3,7 @@
 # must fail: TestOfTwoFirstLoginsAtOnceOneListIsHeld/another
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -69,6 +69,9 @@
+@@ -65,6 +65,9 @@
  // parts that differ. It answers an id, or the parts, or an error, and never none of them: where the
  // other list goes between the two statements it starts again, until ctx ends.
  func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Duration) (id string, differs []string, err error) {
@@ -13,7 +13,7 @@
  	for {
  		id, err := s.store(ctx, session, l, lasts)
  		if err != nil || id != "" {
-@@ -89,7 +92,6 @@
+@@ -85,7 +88,6 @@
  			id = case when `+same+` then held.id else excluded.id end,
  			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
  			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end

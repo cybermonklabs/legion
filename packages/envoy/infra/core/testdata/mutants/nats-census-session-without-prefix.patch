@@ -3,7 +3,7 @@
 # must fail: TestTheCensusReadsTheDefaultRender
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -460,7 +460,7 @@
+@@ -473,7 +473,7 @@
  	if longest := now.Add(sessionLife); expires.After(longest) {
  		expires = longest
  	}

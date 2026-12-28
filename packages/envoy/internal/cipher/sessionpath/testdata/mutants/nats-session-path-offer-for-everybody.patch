@@ -4,7 +4,7 @@
 # must fail: TestANewSessionKeepsThePathThatItsFirstTokenTold/named-new-native/both
 --- a/packages/envoy/internal/cipher/sessionpath/sessionpath.go
 +++ b/packages/envoy/internal/cipher/sessionpath/sessionpath.go
-@@ -52,7 +52,7 @@
+@@ -59,7 +59,7 @@
  
  // Offers reports whether the stack offers Native to session.
  func (r Rules) Offers(session string) bool {

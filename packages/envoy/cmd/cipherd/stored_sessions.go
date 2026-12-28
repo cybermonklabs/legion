@@ -38,7 +38,6 @@ var storedSessionColumns = []storedSessionColumn{
 	{"approve_grants", "session", `concat('id=', id, ' credential=', credential_id, ' expires=', ` + utcText("expires_at") + `, ' created=', ` + utcText("created_at") + `)`},
 }
 
-// The columns of the same kind in the NATS login's database (internal/cipher/logindb).
 var loginStoredSessionColumns = []storedSessionColumn{
 	{"session_paths", "session", `concat('path=', path, ' used=', ` + utcText("used_at") + `)`},
 	{"session_path_changes", "session", `concat('place=', place, ' transfer=', transfer, ' at=', ` + utcText("at") + `)`},
@@ -66,7 +65,6 @@ func sessionDigest(name string) string {
 
 type storedSessionColumn struct{ table, column, row string }
 
-// storedSessions is the columns of one database.
 type storedSessions struct {
 	db      *pgxpool.Pool
 	columns []storedSessionColumn
@@ -174,9 +172,6 @@ func describeUnusableStoredSession(ctx context.Context, r refusedStoredSession) 
 	return d, rows.Err()
 }
 
-// A slow or failed census must not delay broker startup or publish a zero it did not read. The
-// count and the gauge come first; a name that cannot be described gets a warning of its own and
-// leaves the count standing. It waits for the login's database, so the count covers both.
 func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login *loginDatabase, registry *metrics.Registry, log *slog.Logger) {
 	var value atomic.Int64
 	value.Store(-1)

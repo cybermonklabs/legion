@@ -3,7 +3,7 @@
 # must fail: TestAnotherListIsRefusedByTheWordsOfItsParts
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -75,7 +75,7 @@
+@@ -73,7 +73,7 @@
  	case err != nil:
  		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
  	case len(differs) > 0:

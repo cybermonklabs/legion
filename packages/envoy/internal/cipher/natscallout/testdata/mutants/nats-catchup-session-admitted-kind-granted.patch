@@ -3,7 +3,7 @@
 # must fail: TestNoAdmittedKindPublishesACatchupSession
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -258,7 +258,9 @@
+@@ -171,7 +171,9 @@
  		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
  		return grant
  	case config.NATSDaemon:

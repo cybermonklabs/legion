@@ -3,7 +3,7 @@
 # must fail: TestWhileAListIsHeldOnlyTheSameOneIsTaken
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -62,7 +62,7 @@
+@@ -58,7 +58,7 @@
  	return slices.Compact(keys)
  }
  

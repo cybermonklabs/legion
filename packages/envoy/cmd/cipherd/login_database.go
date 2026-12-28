@@ -27,8 +27,6 @@ const (
 	loginDatabaseDial = 5 * time.Second
 )
 
-// loginDatabase is the database of internal/cipher/logindb as this process uses it: the one that
-// BROKER_NATS_LOGIN_DATABASE_URL names, or else the broker's own.
 type loginDatabase struct {
 	*store.Store
 	schema string
@@ -62,11 +60,6 @@ func (l *loginDatabase) close() {
 	}
 }
 
-// start makes the login's tables and reads the key of the labels. In the broker's own database a
-// failure ends the start, as the broker's own migrations do. A database of the login's own may be
-// away: then start answers after loginDatabaseWait, and the attempts go on. Only one that records
-// other migrations than this release has ends the start, since no wait mends that and the pods of
-// the older release go on.
 func (l *loginDatabase) start(ctx context.Context) error {
 	if !l.own {
 		return l.prepare(ctx)
@@ -133,7 +126,6 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 	return nil
 }
 
-// connectionLabel is natscallout.Deps.Label.
 func (l *loginDatabase) connectionLabel() (func(kind, id string) string, bool) {
 	label := l.label.Load()
 	if label == nil {

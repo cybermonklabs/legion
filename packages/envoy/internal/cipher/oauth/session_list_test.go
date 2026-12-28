@@ -26,7 +26,6 @@ type askedList struct {
 	list    sessionlist.List
 }
 
-// listQuestion is a stand-in for the store of the sessions' lists (oauth.PathSettings.ListDiffers).
 type listQuestion struct {
 	mu      sync.Mutex
 	differs []string
@@ -57,7 +56,6 @@ func (q *listQuestion) wasAsked(t *testing.T, want ...askedList) {
 	}
 }
 
-// seenBy is the list that the hub compares for a token that is introspected as answer.
 func seenBy(answer oauthwire.Introspection) askedList {
 	return askedList{answer.Session, sessionlist.List{
 		Access: answer.ProjectScope, Projects: append([]string{}, answer.Projects...), Identity: sessionpath.HolderOf(answer.Person, answer.Service),

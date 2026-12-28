@@ -3,7 +3,7 @@
 # must fail: TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds/a_program_that_knows_no_field
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -73,7 +73,7 @@
+@@ -60,7 +60,7 @@
  	read, cancel := projectaccess.ReadContext(ctx, pathReadLimit, exchangeReadReserve)
  	told, err := p.paths.Tell(read, asked)
  	var differs []string

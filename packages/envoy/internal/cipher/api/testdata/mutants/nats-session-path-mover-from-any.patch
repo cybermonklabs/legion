@@ -3,8 +3,8 @@
 # must fail: TestTheMoveToolMovesNoSessionFromAnyPath
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -198,7 +198,7 @@
- // refusedAlone is the refusal of r that needs no look at the store, nil without one.
+@@ -193,7 +193,7 @@
+ 
  func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
  	restoring := rules.Offer == Restoring
 -	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {

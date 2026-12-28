@@ -3,7 +3,7 @@
 # must fail: TestWhileAListIsHeldOnlyTheSameOneIsTaken
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -75,7 +75,7 @@
+@@ -71,7 +71,7 @@
  			return id, nil, err
  		}
  		differs, err := s.Differs(ctx, session, l)
@@ -12,7 +12,7 @@
  			return "", differs, err
  		}
  	}
-@@ -89,7 +89,7 @@
+@@ -85,7 +85,7 @@
  			id = case when `+same+` then held.id else excluded.id end,
  			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
  			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end

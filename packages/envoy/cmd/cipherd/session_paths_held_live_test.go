@@ -28,21 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldRead is one read whose answer an auth process does not get before goOn closes. The database has
-// answered it by the time process names the auth process that asked, so the read holds no lock.
 type heldRead struct {
 	statement []string
 	process   chan int
 	goOn      chan struct{}
 }
 
-// databaseReads stands between each auth process and the database.
 type databaseReads struct {
 	mu   sync.Mutex
 	next *heldRead
 }
 
-// hold holds the next read whose statement has each of these words, whichever process asks it.
 func (d *databaseReads) hold(statement ...string) *heldRead {
 	held := &heldRead{statement: statement, process: make(chan int, 1), goOn: make(chan struct{})}
 	d.mu.Lock()
@@ -177,8 +173,6 @@ func passAnswers(ctx context.Context, process int, server io.Reader, client io.W
 	}
 }
 
-// postgresMessage is one whole message of PostgreSQL's protocol. A connection's first message has no
-// type before its length.
 func postgresMessage(in io.Reader, typed bool) ([]byte, error) {
 	length := 4
 	if typed {
@@ -238,10 +232,8 @@ func (w *loginWire) listen(t *testing.T, hub string) {
 	}
 }
 
-// signedLogin is when the hub asked for a login, by the hub's clock, and the end that the login names.
 type signedLogin struct{ asked, ends time.Time }
 
-// login is the login of this number, from 1, that the auth processes signed for session.
 func (w *loginWire) login(t *testing.T, s *pathStand, session string, number int) signedLogin {
 	t.Helper()
 	key, err := nkeys.FromSeed([]byte(s.keys.XKeySeed))
@@ -293,9 +285,6 @@ func (w *loginWire) signed(t *testing.T, key nkeys.KeyPair, session string) []si
 	return logins
 }
 
-// awaitEndOfSecond waits for the last part of a second and answers when the next one begins. A signed
-// login names whole seconds, so only a sign-in that is held into the next second shows by which clock,
-// and when, its end was fixed.
 func awaitEndOfSecond(t *testing.T) time.Time {
 	t.Helper()
 	return testwait.UntilPolling(t, time.Millisecond, "the last part of a second", func() (time.Time, bool) {

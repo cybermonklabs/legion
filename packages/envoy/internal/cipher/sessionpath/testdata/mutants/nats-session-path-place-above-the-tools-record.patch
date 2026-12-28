@@ -3,7 +3,7 @@
 # must fail: TestWhatRefusesARestoresRequest/a-place-that-the-tools-record-cannot-hold
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -233,7 +233,7 @@
+@@ -227,7 +227,7 @@
  			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
  		}
  	case FromAny:

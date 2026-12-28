@@ -3,7 +3,7 @@
 # must fail: TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow/after_it
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -184,7 +184,7 @@
+@@ -167,7 +167,7 @@
  		}
  		return unknown, nil
  	}

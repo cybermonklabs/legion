@@ -65,8 +65,6 @@ func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Change
 	return v.changed, v.refused, nil
 }
 
-// verdict is what a ChangeRequest gets. stores says that its transaction has something to commit, and
-// ends that its refusal ends the move.
 type verdict struct {
 	changed      Changed
 	refused      *ChangeRefused
@@ -109,8 +107,6 @@ func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReque
 	return v, s.keepRefusal(ctx, tx, r, v.refused.Code)
 }
 
-// judge makes the change that r asks for, or refuses it. Its lock on a session without a path leaves
-// a row that stores none.
 func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
 	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
 	if err != nil {
@@ -195,7 +191,6 @@ func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*Rec
 	return &made, nil
 }
 
-// refusedAlone is the refusal of r that needs no look at the store, nil without one.
 func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
 	restoring := rules.Offer == Restoring
 	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
@@ -212,7 +207,6 @@ func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
 
 func invalid(why string) *ChangeRefused { return &ChangeRefused{Code: RefusedInvalid, Why: why} }
 
-// fault is why no change was ever made by a request like r, "" for any other.
 func (r ChangeRequest) fault() string {
 	move, placed := r.Transfer != "", r.Place != 0
 	switch {
@@ -244,8 +238,6 @@ func (r ChangeRequest) fault() string {
 
 type transferUses struct{ here, back, elsewhere bool }
 
-// endsTheMove reports whether the refusal code stands from then on. A move that has changed the path
-// can still go back, once its program is updated.
 func endsTheMove(code string, moved bool) bool {
 	switch code {
 	case RefusedNoPath, RefusedOtherPath:
@@ -256,9 +248,6 @@ func endsTheMove(code string, moved bool) bool {
 	return false
 }
 
-// refusedBefore answers the code of the kept refusal of r's move, "" without one. It stands for both
-// directions, so a late request there changes no path after the way back was refused. A direction in
-// which the move has made its change never comes here: madeBefore answers it.
 func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (string, error) {
 	var code string
 	err := tx.QueryRow(ctx, `select error from `+s.table("session_path_refusals")+`
@@ -328,8 +317,6 @@ func (s Store) usesOf(ctx context.Context, tx pgx.Tx, r ChangeRequest) (transfer
 	return uses, nil
 }
 
-// setPath stores a path in the session's row. A row that did not count is a new session's: nobody
-// stands behind it, and nothing is known of its program.
 func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` as p set path = $2, link = $3, set_at = $4, used_at = $4,
 			holder = case when `+counts+` then p.holder end, programs = case when `+counts+` then p.programs end, actor = p.actor and `+counts+`

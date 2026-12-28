@@ -44,7 +44,6 @@ const (
 	restores        = "BROKER_NATS_SESSION_PROFILES=restore"
 )
 
-// pathStand is auth processes on one database that answer one real hub.
 type pathStand struct {
 	server                   *testnats.Server
 	hub, databaseURL, binary string
@@ -55,8 +54,6 @@ type pathStand struct {
 	brokers                  []*brokerProcess
 }
 
-// pathBuild is a build with a grant for native, a login that lasts 5 s and a path before a change that
-// ends fromPathLasts after it.
 func pathBuild(fromPathLasts string) cmdtest.Command {
 	return cmdtest.Command{
 		Name: "cipherd-test-native",
@@ -88,7 +85,6 @@ func newPathStandOn(t *testing.T, databaseURL string, build cmdtest.Command, obs
 	return s
 }
 
-// start ends the processes that run and starts one with each of settings.
 func (s *pathStand) start(t *testing.T, settings ...[]string) {
 	t.Helper()
 	for _, broker := range s.brokers {
@@ -138,10 +134,8 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 	return newPlainBroker(broker.Addr).callAs(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", s.operatorToken(t), "application/json", string(body))
 }
 
-// pathAskEvery keeps the repeats below the limit of one address's requests.
 const pathAskEvery = 250 * time.Millisecond
 
-// moved asks for the change again until no login on the path before it is left.
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
 	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
@@ -165,7 +159,6 @@ func (s *pathStand) stored(t *testing.T, session string) string {
 
 type storedPathAnswer struct{ path, problem, install string }
 
-// storedPathOf is what broker answers a listed listener that asks for the stored path with token.
 func (s *pathStand) storedPathOf(t *testing.T, broker *brokerProcess, token string) storedPathAnswer {
 	t.Helper()
 	live := newPlainBroker(broker.Addr)
@@ -200,15 +193,11 @@ func (p pathSession) podToken(t *testing.T) string {
 	return mintPodToken(t, p.cluster, p.key, podAccount, exchangeAudience, "pod-of-"+p.name)
 }
 
-// token is a token of the session from one process for a program that can run both paths, with the
-// path and the problem that the answer names.
 func (p pathSession) token(t *testing.T, broker *brokerProcess) (token, path, problem string) {
 	t.Helper()
 	return p.tokenFor(t, broker, with(exchangeForm(p.podToken(t), p.name), oauthwire.FormPaths, "legacy native"))
 }
 
-// releasedToken is a token for a program from before the paths: its request names none, and it
-// requires that the answer names none either.
 func (p pathSession) releasedToken(t *testing.T, broker *brokerProcess) string {
 	t.Helper()
 	token, path, problem := p.tokenFor(t, broker, exchangeForm(p.podToken(t), p.name))
@@ -239,8 +228,6 @@ func (p pathSession) signIn(token string) (*nats.Conn, error) {
 		nats.Timeout(10*time.Second), nats.NoReconnect())
 }
 
-// refused requires that the hub answers the sign-in with a refusal: one that ran out of time proves
-// nothing about the session's path.
 func (p pathSession) refused(t *testing.T, token, when string) {
 	t.Helper()
 	conn, err := p.signIn(token)
@@ -252,7 +239,6 @@ func (p pathSession) refused(t *testing.T, token, when string) {
 	}
 }
 
-// pathOf is the path whose rights the server gives conn, "" where it gives neither path's.
 func pathOf(conn *nats.Conn, session string) (string, error) {
 	grant, err := natsgrant.Session(session)
 	if err != nil {
@@ -276,7 +262,6 @@ func pathOf(conn *nats.Conn, session string) (string, error) {
 	return "", nil
 }
 
-// admitted signs in with token and requires the rights of the path want.
 func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
 	conn, err := p.signIn(token)
@@ -367,8 +352,6 @@ func TestTwoAuthProcessesKeepOnePathForASessionWhateverTheirSettingsSay(t *testi
 	}
 }
 
-// program is a program that can run both paths: it asks broker for its tokens and keeps its connection
-// by itself.
 func (p pathSession) program(t *testing.T, broker *brokerProcess, options ...nats.Option) (*nats.Conn, *cipherclient.Client) {
 	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
@@ -444,8 +427,6 @@ func (s *pathStand) copyPathTables(t *testing.T, restore bool) {
 	}
 }
 
-// holdWriters stores the operator's signed hold of the hub's writers, without which the operator's
-// grant holds no write. A process reads it with BROKER_NATS_HOLD_READ.
 func (s *pathStand) holdWriters(t *testing.T, key ed25519.PrivateKey) {
 	t.Helper()
 	const holdID = "restore-1"

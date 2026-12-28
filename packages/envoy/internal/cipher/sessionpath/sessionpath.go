@@ -82,9 +82,6 @@ func HolderOf(person, service string) string {
 	return ""
 }
 
-// takesThePlaceOf reports whether holder goes into the row of a session that stored stands behind. A
-// session whose first token was its machine's is its person's once the person has signed in, and a
-// later token of the machine leaves it so.
 func takesThePlaceOf(holder, stored string) bool {
 	return holder != "" && (stored == "" || strings.HasPrefix(stored, "service:") && strings.HasPrefix(holder, "person:"))
 }
@@ -123,8 +120,6 @@ func LoginOf(answer oauthwire.Introspection) Login {
 	return login
 }
 
-// programs is what l's program can run. A token that says nothing of it, or that was told no path, is
-// one of a program that knows Legacy alone.
 func (l Login) programs() []Path {
 	if known := knownOf(l.Programs); l.Actor || l.Told.Path != "" && known != nil {
 		return known
@@ -132,17 +127,11 @@ func (l Login) programs() []Path {
 	return []Path{Legacy}
 }
 
-// judgement is what the hub does with a login: it refuses it with the code refused, or lets it in.
-// problem is why the session's program then gets no mail with this token, "" where it gets its mail
-// and where a new token alone cures the refusal. A login that is let in with ProgramTooOld has the two
-// subscribes alone.
 type judgement struct {
 	refused string
 	problem Problem
 }
 
-// judge is the one judgement of a login on the stored path of its session, "" for none, while no
-// restore stands: Admit does what it says, and Stored tells it.
 func (r Rules) judge(l Login, stored Path) judgement {
 	told, offers := l.Told.Path, r.Offers(l.Session)
 	able := l.Actor || slices.Contains(l.programs(), Native)
@@ -201,8 +190,6 @@ const LoginLasts = 10 * time.Minute
 
 const reserveAfterALogin = 2 * time.Minute
 
-// The linker sets fromPathLastsBuild in a test build, so that a test need not wait that long. It
-// is the whole span, a login's life included, and so not shorter than the login's life of that build.
 var fromPathLastsBuild string
 
 var fromPathLasts = spanAfterAChange(fromPathLastsBuild)

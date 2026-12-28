@@ -3,7 +3,7 @@
 # must fail: TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts/example-moved
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -357,7 +357,7 @@
+@@ -344,7 +344,7 @@
  func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
  	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
  		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()

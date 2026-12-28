@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// sessionPathPoolSize is the connections of the pool that every question about a session's mail path
-// uses, so that a table of paths that does not answer takes none that a secret request waits on.
 const sessionPathPoolSize = 8
 
-// nativeGrantBuild is the subjects, parted by commas, that a session on sessionpath.Native may publish
-// and subscribe to, SESSION standing for its id. The linker sets it in a test build alone: this
-// release has no grant for that path, and so refuses to start where a setting offers it
-// (refuseSessionPathSettings).
 var nativeGrantBuild string
 
 func nativeGrant() func(session string) (natsgrant.Permissions, error) {
@@ -38,8 +32,6 @@ func nativeGrant() func(session string) (natsgrant.Permissions, error) {
 	}
 }
 
-// refuseSessionPathSettings refuses settings that do not go together. While the stack restores its
-// database they stand as they will be afterwards, and none of them is used.
 func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
 	rules := paths.Rules
 	var faults []string
@@ -115,8 +107,6 @@ func (p sessionPaths) log() {
 	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
-// sweep deletes the paths and the lists of projects that count as none, apart from the broker's other clean-ups: those go on
-// while the login's database is away.
 func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()

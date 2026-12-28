@@ -40,21 +40,8 @@ type PathSettings struct {
 	Install string
 }
 
-// pathReadLimit is how long a token request or an introspection waits for a path, and for the list of
-// projects that is held there, before it goes on without them.
 const pathReadLimit = time.Second
 
-// tellPath asks for the path of the session that response's token was given to and writes the answer
-// onto the token and, for an actor and a program that knows the fields, onto response.
-//
-// It runs once the token's transaction has committed. The question stores what the program can run
-// and who stands behind the session, so a request that is refused, as one for a name that another
-// identity holds, must not reach it; and a table of paths that does not answer must hold none of the
-// provider's connections, which every introspection needs.
-//
-// It fails the token request in one case: the claims of the token cannot be written. The hub takes a
-// token that names no path for one of a program that can run sessionpath.Legacy alone, and stores that
-// path for a new session, so such a token would guess it.
 func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester, response oauth2.AccessResponder, actor bool) error {
 	if p.paths.Tell == nil {
 		return nil
@@ -109,8 +96,6 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	return nil
 }
 
-// programPaths is what a token request says that its session's program can run: nil where it does
-// not say, and sessionpath.Legacy alone where it names no path that this release knows.
 func programPaths(form url.Values) []sessionpath.Path {
 	if !form.Has(oauthwire.FormPaths) {
 		return nil
@@ -128,8 +113,6 @@ func programPaths(form url.Values) []sessionpath.Path {
 	return known
 }
 
-// replacedSessions is the newest sessions that a token request says its session replaces, no more
-// than sessionpath.ReplacesLimit of them. A name that no session can have is passed over.
 func replacedSessions(form url.Values) []string {
 	var names []string
 	for name := range strings.FieldsSeq(form.Get(oauthwire.FormReplaces)) {
@@ -197,8 +180,6 @@ func (p *Provider) listDiffers(ctx context.Context, session, access string, proj
 	return p.paths.ListDiffers(ctx, session, sessionlist.List{Access: access, Projects: projects, Identity: identity})
 }
 
-// registrationRecord spells the id of session's registration for the pod or the pane's machine that
-// holder names: the primary key of its row, as a JSON list, so no two registrations are spelled alike.
 func registrationRecord(kind, holder, session string) string {
 	record, _ := json.Marshal([]string{kind, holder, session})
 	return string(record)

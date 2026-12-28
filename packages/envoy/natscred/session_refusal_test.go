@@ -256,8 +256,6 @@ func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 	}
 }
 
-// silentAt passes connections to the server at hub, but for the first ones, times of them: each of
-// those ends once the client has sent its login, before the server has it.
 func silentAt(t *testing.T, hub string, times int64) (url string, ended *atomic.Int64) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -834,9 +834,6 @@ func signInOptions(ctx context.Context, iam bool) ([]store.Option, error) {
 	return []store.Option{store.WithTokenMinter(mint)}, nil
 }
 
-// databaseSignIn is the minter of a database's sign-in tokens: for an IAM-form URL the RDS IAM token
-// minter over the AWS configuration it loads (awssdk.LoadConfig, whose logger is the broker's own);
-// for any other URL nil, with no AWS configuration loaded.
 func databaseSignIn(ctx context.Context, iam bool) (store.TokenMinter, error) {
 	if !iam {
 		return nil, nil
@@ -2086,14 +2083,6 @@ func logEdgeListening(addr string, cfg *config.Config) {
 		"verification_uri", redact.URL(cfg.EdgeMachineLoginURL), "workspace_domains", cfg.WorkspaceDomains())
 }
 
-// versions prints what broker_schema_migrations, and the login's own list (internal/cipher/logindb),
-// record of each version against the migrations this image embeds, and what this image's next boot
-// would do with each row (store.CheckVersions):
-// the check to take, read-only, before an image with a different set rolls out. It reads the same
-// configuration the server does and signs in to the database the same way, the RDS IAM token
-// minter included (openStore), binds no listener and migrates nothing. It exits 0 when every
-// recorded version has a file of this image and the next boot refuses none, 1 when one has no file,
-// a row would be refused or broker_schema_migrations records nothing, and 2 when the check could not be taken.
 func versions(ctx context.Context, stdout, stderr io.Writer) int {
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {

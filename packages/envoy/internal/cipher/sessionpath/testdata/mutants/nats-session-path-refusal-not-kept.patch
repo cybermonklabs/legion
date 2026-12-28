@@ -6,7 +6,7 @@
 # must fail: TestARefusalThatEndsAMoveIsKept/not-offered
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -93,7 +93,7 @@
+@@ -97,7 +97,7 @@
  		return verdict{}, fmt.Errorf("sessionpath: begin the change: %w", err)
  	}
  	v, err := s.judge(ctx, savepoint, rules, r)

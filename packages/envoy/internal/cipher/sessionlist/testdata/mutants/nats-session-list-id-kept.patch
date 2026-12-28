@@ -3,7 +3,7 @@
 # must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/one-login
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -86,7 +86,7 @@
+@@ -82,7 +82,7 @@
  	err := s.Pool.QueryRow(ctx, `insert into `+s.table()+` as held (session, id, access, projects, identity, ends_at)
  		values ($1, $2, $3, $4, $5, clock_timestamp() + $6::interval)
  		on conflict (session) do update set

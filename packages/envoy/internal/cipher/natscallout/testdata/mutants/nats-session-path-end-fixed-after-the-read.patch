@@ -4,21 +4,22 @@
 # must fail: TestALoginJudgedByThePathBeforeAChangeEndsInTime/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -490,9 +490,9 @@
+@@ -483,9 +483,9 @@
  func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
  	left := min(userLife, expires.Sub(now))
  	if issued.IsZero() {
 -		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
-+		issued = now.Truncate(time.Second)
- 	}
+-	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
++		issued = now.Truncate(time.Second)
++	}
 +	return now.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
  }
  
  func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -21,6 +21,7 @@
+@@ -27,6 +27,7 @@
  		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
  			return Decision{}, err
  		}

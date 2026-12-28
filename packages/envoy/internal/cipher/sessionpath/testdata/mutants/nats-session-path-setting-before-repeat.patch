@@ -3,7 +3,7 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/updated-and-moved
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -204,6 +204,9 @@
+@@ -199,6 +199,9 @@
  	if why := r.fault(); why != "" {
  		return invalid(why)
  	}

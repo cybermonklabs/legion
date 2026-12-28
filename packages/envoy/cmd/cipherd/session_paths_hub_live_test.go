@@ -64,7 +64,6 @@ func TestTheListenerIsAnsweredThePathThatIsStoredNow(t *testing.T) {
 	}
 }
 
-// labels are the labels of conn in the hub's own list, by their kinds.
 func (s *pathStand) labels(t *testing.T, conn *nats.Conn) map[string]string {
 	t.Helper()
 	cid, err := conn.GetClientID()
