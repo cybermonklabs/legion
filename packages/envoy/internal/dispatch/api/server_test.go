@@ -97,7 +97,7 @@ func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{C
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the tests
 // (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's, and
-// DISPATCH_API_TEST_TEMPLATES the templates made before them (listedTemplates).
+// DISPATCH_API_TEST_TEMPLATES the template made before them (listedTemplates).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -159,33 +159,15 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-const templatesVariable = "DISPATCH_API_TEST_TEMPLATES"
-
-// listedTemplates answers what makes, before the tests, each template templatesVariable lists,
-// comma-separated, so that a part whose tests share a template pays for its build in TestMain and
-// none of its cases does: broker is the broker store's (brokerstoretest.MakeTemplate). TestMain
-// calls what it answers inside storetest.RunEagerFrom's run, after the binary takes its slots on
-// the server, where a test that built the template would have. A name it does not know is an
-// error.
 func listedTemplates() (func(), error) {
-	listed := os.Getenv(templatesVariable)
-	if listed == "" {
+	switch templates := os.Getenv("DISPATCH_API_TEST_TEMPLATES"); templates {
+	case "":
 		return func() {}, nil
+	case "broker":
+		return brokerstoretest.MakeTemplate, nil
+	default:
+		return nil, fmt.Errorf("DISPATCH_API_TEST_TEMPLATES=%q names no template: want broker", templates)
 	}
-	var makers []func()
-	for _, name := range strings.Split(listed, ",") {
-		switch name {
-		case "broker":
-			makers = append(makers, brokerstoretest.MakeTemplate)
-		default:
-			return nil, fmt.Errorf("%s=%q lists %q, which names no template: want broker", templatesVariable, listed, name)
-		}
-	}
-	return func() {
-		for _, maker := range makers {
-			maker()
-		}
-	}, nil
 }
 
 func sendDefaultLoggerToFile() error {

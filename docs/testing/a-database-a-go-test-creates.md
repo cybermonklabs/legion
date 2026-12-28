@@ -32,7 +32,7 @@ Calls to `testdb.DatabaseOn` always use direct connections so they cannot keep a
 CI gives each job a server of its own; on a server that outlives runs, as a dev box's does, each login, set of migrations and recorded applied texts leaves one broker template.
 The name does not cover other changes to how `Migrate` applies the files, so such a change reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the `broker_test_<hex>` copies a killed test binary left are dropped the same way when no run is going.
-Where the server lacks the broker template, the first test of a binary that opens a broker store builds it, unless the binary's `TestMain` calls `MakeTemplate` before its tests, so that no case pays for the build: the Dispatch server's `internal/dispatch/api` does so in a part whose env lists `broker` in `DISPATCH_API_TEST_TEMPLATES` (`api_broker_store_test`).
+Where the server lacks the broker template, the first test of a binary that opens a broker store builds it, unless the binary's `TestMain` calls `MakeTemplate` before its tests, so that no case pays for the build: the Dispatch server's `internal/dispatch/api` does so in the parts whose env sets `DISPATCH_API_TEST_TEMPLATES` to `broker` (`api_broker_store_test` and `api_broker_delegation_test`).
 `testdb.Database` is still there for a test that wants an empty database:
 `internal/record`'s own tests apply part of the migration set by hand and assert what `Migrate` then returns, which a migrated clone would not let them do.
 `internal/store` cannot import `internal/testpg`, which imports it.

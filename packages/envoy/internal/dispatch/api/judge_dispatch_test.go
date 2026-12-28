@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
@@ -202,6 +203,7 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 func assertPrivateAssigneeFallsBack(t *testing.T, broker *contractRig, dispatch *judge.Dispatch, issue string) {
 	t.Helper()
 	broker.requestMachine.Assignees = dispatch
+	broker.requestMachine.Clock = clocktest.TimeoutsAtGiveUp(t, broker.clock)
 	log := &storetest.LockedLog{}
 	broker.requestMachine.Log = slog.New(slog.NewTextHandler(log, nil))
 

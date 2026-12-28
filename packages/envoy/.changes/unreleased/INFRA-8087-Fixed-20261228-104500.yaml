@@ -1,11 +1,14 @@
 kind: Fixed
 body: |-
   The Dispatch server tests that open the broker store no longer run out of time while the first
-  of them builds the broker store's template. They run in a part of their own,
-  `api_broker_store_test`, whose `TestMain` makes the template before the tests
+  of them builds the broker store's template. They run in two parts of their own,
+  `api_broker_store_test` for the contract and judge tests and `api_broker_delegation_test` for
+  the delegation tests, whose `TestMain` makes the template before the tests
   (`DISPATCH_API_TEST_TEMPLATES=broker`), where it took a second, not the 50 seconds it took inside
-  a test beside a shard's other tests. The judge fixture also renders the OpenAPI document before
-  its first request, and its clients wait until the test's own give-up rather than 10 seconds.
+  a test beside a shard's other tests. The groups of `TestDelegationForbiddenOperations` run side
+  by side. The judge fixture also renders the OpenAPI document before its first request, its
+  clients wait until the test's own give-up rather than 10 seconds, and the broker's read of a
+  private issue's assignee, which the rig's unmoved clock left with no bound, ends at that give-up.
 time: 2026-12-28T10:45:00Z
 custom:
   Issue: INFRA-8087
