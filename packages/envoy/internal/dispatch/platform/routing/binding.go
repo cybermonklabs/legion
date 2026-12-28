@@ -167,6 +167,7 @@ type Binding struct {
 	facts    OperationFacts
 	hooks    Hooks
 	typed    bool
+	handled  bool
 	register func(api huma.API, registered huma.Operation)
 	handler  http.HandlerFunc
 	reader   func(*http.Request) (any, error)
@@ -183,7 +184,7 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 // or an error.
 func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, hooks: hooks, typed: true, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
@@ -198,7 +199,7 @@ func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q,
 // the request and the writer the chain gives it; Huma's own read and write steps never run.
 func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, hooks: hooks, handler: h, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(context.Context, *I) (*O, error) {
 			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
@@ -207,9 +208,16 @@ func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) 
 
 func (binding Binding) Facts() OperationFacts { return binding.facts }
 
+func (binding Binding) Hooks() Hooks { return binding.hooks }
+
+// Handled reports whether the binding was given a handler, for the composition's refusal of one
+// that was not.
+func (binding Binding) Handled() bool { return binding.handled }
+
 // Layer is what the composition gives the policy layer: the chain that api builds for an
 // operation's policy and its binding's hooks, today's routeHandler; api's read of a request into
-// its request value; and which hooks a policy reads.
+// its request value; and which hooks a policy reads. Chain and Request get the operation as it is
+// registered at the version served, since api reads the version and the pattern from its path.
 type Layer struct {
 	Chain   func(OperationFacts, Hooks) func(http.Handler) http.Handler
 	Request func(r *http.Request, facts OperationFacts) *Request
@@ -274,7 +282,9 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 		if registered.Metadata == nil {
 			registered.Metadata = map[string]any{}
 		}
-		registered.Metadata[layerMetadata] = layer.Chain(binding.facts, binding.hooks)(binding.innermost(layer))
+		facts := binding.facts
+		facts.Huma = registered
+		registered.Metadata[layerMetadata] = layer.Chain(facts, binding.hooks)(binding.innermost(layer, facts))
 		binding.register(api, registered)
 		served = append(served, binding.facts.Ref)
 	}
@@ -285,14 +295,14 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 // context and Huma's next step runs on the chain's writer, with Accept: application/json, since
 // the server answers JSON whatever the client accepts; a generated operation's handler takes the
 // chain's request and writer.
-func (binding Binding) innermost(layer Layer) http.Handler {
+func (binding Binding) innermost(layer Layer, facts OperationFacts) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !binding.typed {
 			binding.handler(w, r)
 			return
 		}
 		step := r.Context().Value(nextKey{}).(humaNext)
-		if value := layer.Request(r, binding.facts); value != nil {
+		if value := layer.Request(r, facts); value != nil {
 			if binding.reader != nil {
 				request := r
 				value.ReadInput = func() (any, error) { return binding.reader(request) }
