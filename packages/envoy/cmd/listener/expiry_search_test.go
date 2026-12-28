@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,6 +142,67 @@ func TestAFrontThatMovesDuringASearchIsToldOnce(t *testing.T) {
 			rig.requireNoLoss(t, "at the confirmation, with the front moved during the search", back.confirming(told))
 			rig.requireNoLoss(t, "at the next registration", back)
 		})
+	}
+}
+
+func TestSearchesShareOneLimitThatHoldsNoSessionBack(t *testing.T) {
+	t.Parallel()
+	const besideWalk, inRound = 12, 3
+	probe := &bucketWriteProbe{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.relays.clock = clocktest.New(time.Now())
+	first, next := map[string]uint64{}, map[string]uint64{}
+	join := func(sessionID string) {
+		rig.join(t, sessionID)
+		first[sessionID], next[sessionID] = rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
+	}
+	var searched []string
+	for i := range besideWalk + inRound {
+		searched = append(searched, fmt.Sprintf("ses_expiry_searched_%02d", i))
+		join(searched[i])
+	}
+	const other = "ses_expiry_beside_searches"
+	join(other)
+	rig.pass(t, walkedAge)
+	streamID := rig.streamID(t)
+	for sessionID, sequence := range first {
+		if err := rig.deps.known.UpdateExpiry(testwait.Context(t), sessionID, func(record *session.KnownSession, _ uint64) error {
+			record.Expiry.KeepSettled(session.ExpirySettled{StreamID: streamID, FirstSequence: sequence, Sequence: sequence})
+			return nil
+		}); err != nil {
+			t.Fatalf("settle the owed message of %s: %v", sessionID, err)
+		}
+	}
+
+	var writing atomic.Int32
+	release := make(chan struct{})
+	let := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(let)
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if slices.Contains(searched, key) {
+				writing.Add(1)
+				<-release
+			}
+			return nil
+		}
+	})
+	for _, sessionID := range searched[:besideWalk] {
+		rig.relays.searchBeside(sessionID)
+	}
+	rig.relays.searchRound(true)
+	testwait.Eventually(t, "the first searches to write what they found", func() bool { return writing.Load() >= expirySearchesAtOnce })
+
+	rig.sessionID = other
+	requireStatus(t, rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2"})), http.StatusOK, "a registration beside the searches")
+	rig.leave(t)
+	if testwait.Holds(500*time.Millisecond, 10*time.Millisecond, func() bool { return writing.Load() > expirySearchesAtOnce }) {
+		t.Errorf("%d searches run at once, want %d", writing.Load(), expirySearchesAtOnce)
+	}
+	let()
+	for sessionID, sequence := range next {
+		rig.sessionID = sessionID
+		rig.requireOwed(t, "once the searches have ended", sequence)
 	}
 }
 

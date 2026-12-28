@@ -29,6 +29,7 @@ const expirySearchOverdueLine = "the search for the next message that a session 
 
 type expirySearches struct {
 	mu      sync.Mutex
+	slots   chan struct{}
 	running map[string]bool
 	round   bool
 	undone  map[string]expiryUndone
@@ -41,11 +42,16 @@ type expiryUndone struct {
 
 func (m *sessionRelays) searchBeside(sessionID string) {
 	if m.expiry.searches.begin(sessionID, true) {
-		m.lines.Go(func() { m.searchUntilDone(sessionID) })
+		m.lines.Go(func() { m.searchInTurn(sessionID) })
 	}
 }
 
-func (m *sessionRelays) searchUntilDone(sessionID string) {
+func (m *sessionRelays) searchInTurn(sessionID string) {
+	select {
+	case m.expiry.searches.slots <- struct{}{}:
+		defer func() { <-m.expiry.searches.slots }()
+	case <-m.ctx.Done():
+	}
 	for again := true; again; again = m.expiry.searches.end(sessionID) {
 		m.searchExpiry(m.ctx, sessionID)
 	}
@@ -110,7 +116,7 @@ func (m *sessionRelays) searchRound(walks bool) {
 			wg.Go(func() {
 				for sessionID := range next {
 					if searches.begin(sessionID, false) {
-						m.searchUntilDone(sessionID)
+						m.searchInTurn(sessionID)
 					}
 				}
 			})

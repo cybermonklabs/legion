@@ -849,6 +849,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		wake:              make(chan struct{}, 1),
 		relays:            map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
+		expiry:            expiryWalker{searches: expirySearches{slots: make(chan struct{}, expirySearchesAtOnce)}},
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
 	}
