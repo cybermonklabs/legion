@@ -232,7 +232,7 @@ So before the first serve in a deployment, and before any release that deletes t
    Wherever it runs, the run uses the release builds of the listener and `envoy-dispatch`, the deployed stream topology, and the deployed NATS grants.
    The measured `envoy-dispatch` uses a database of its own, never production's, so production's first `serve` still waits for both proofs.
    Before the outage, on that database, record an activation and run a full CI backfill, as steps 1 to 4 of [Recovery](#recovery) say.
-   Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and one `GET /api/v2/issues/<key>/checks` for an issue whose check names a CI check on a head under test must raise the `envoy_dispatch_github_requests_total` sample with `caller="results"` on `GET /metrics`.
+   Then show that the checks below can fail, with NATS and the App key set: `GET /healthz` must read a state other than `off` in `github.ci_reconcile.state`, and the `dispatch: request` log line of one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, must hold no `ci_heads_whole` field.
    Then run `envoy-dispatch ci-lane serve --generation <N>` on that database, which must print `ci-lane: serving stored CI evidence from activation <N>`, and restart the measured process.
    From then on, `deriveCIResults` reads `ci_lane_serving` on each results read and takes the event-backed reader where it reads true (`packages/envoy/internal/dispatch/api/results_ci.go`), and `runLegacyCIPolling` reads the same view and starts neither the reconcile loop nor the verify loop (`packages/envoy/cmd/dispatch/startup_ci_polling.go`).
    Check in the measured process, at least a minute after each of its starts and at the end of each run, that:
@@ -241,7 +241,10 @@ So before the first serve in a deployment, and before any release that deletes t
 
    - `GET /healthz` reads `off` in `github.ci_reconcile.state`, the entry that covers both loops, and its log holds no `dispatch: read CI serving mode` or `dispatch: open legacy CI polling` line, either of which also leaves that state `off`; any other state, or a `github` of `null`, fails;
 
-   - `GET /metrics` shows no `envoy_dispatch_github_requests_total` sample above 0 with `caller="results"`, which counts the legacy results reader's listing of a head's check runs, or with `caller="ci_reconcile"` or `caller="ci_verify"`, which count the loops' requests.
+   - one `GET /api/v2/issues/<key>/checks`, for an issue whose check names a CI check on a head under test, writes a `dispatch: request` log line that holds `ci_heads_whole`, `ci_heads_not_whole`, `ci_heads_unknown` and `ci_heads_failed`, the counts that only the event-backed reader writes (`accesslog.NoteCIHeads`), never the legacy results reader, which lists the head's check runs on GitHub instead.
+     The `envoy_dispatch_github_requests_total` sample with `caller="results"` on `GET /metrics` cannot show which reader served: it also counts the results routes' reads of a repository and of its default branch, which both readers make, and it leaves out each `304` answer;
+
+   - `GET /metrics` shows no `envoy_dispatch_github_requests_total` sample above 0 with `caller="ci_reconcile"` or `caller="ci_verify"`, which count the loops' requests that GitHub answered with anything but `304`.
 
    Also check, without stopping production's CI reader, that the live path works with the deployed identities: a production delivery's receipt reaches production Dispatch through `dispatch-ci-receipts`, and each GitHub App installation the drain test (below) replays can read an object; read both streams' `MaxAge` from the live hub.
    Dispatch finds a missed object from its receipt; past the receipts' 72 hours it reads nothing and reports the window incomplete.
