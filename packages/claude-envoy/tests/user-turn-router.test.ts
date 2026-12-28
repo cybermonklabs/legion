@@ -1824,6 +1824,59 @@ test("the kept text of a waiting post goes when a Stop withdraws it before its r
   }
 })
 
+test.each(["read", "withdrawn"] as const)(
+  "a Retry of a message that still waits joins it: one message, and both attempts end once it is %s",
+  async (end) => {
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt", waits: true }) })
+    const session = await harness({ link: mod.link, accept: () => accepted("continue") })
+    const ends: unknown[] = []
+    try {
+      for (const attempt of [1, 2]) {
+        const write = await session.router.prepare(
+          frame(personSends("continue", { attempt })),
+          () => undefined,
+          () => undefined,
+        )
+        const outcome = await write?.handoff()
+        if (typeof outcome !== "object" || !("settlement" in outcome)) throw new Error("no wait")
+        void outcome.settlement.then((as) => ends.push([attempt, as]))
+      }
+      expect(mod.madeOf("session.message")).toHaveLength(1)
+      expect(session.accepts).toHaveLength(1)
+      expect(ends).toEqual([])
+      session.observe(
+        end === "read"
+          ? {
+              kind: "append",
+              uuid: "entered",
+              door: "delivery",
+              origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+              message: {
+                content: [{ type: "text", text: "continue" }],
+                role: "user",
+                type: "user",
+              },
+              dispatchMessageId: MESSAGE,
+            }
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      await session.close()
+      const as = end === "read" ? "taken" : "withdrawn"
+      expect(ends).toEqual([
+        [1, as],
+        [2, as],
+      ])
+    } finally {
+      await session.close()
+    }
+  },
+)
+
 test("one post more than the session can hold ends none of those that wait", async () => {
   let held = 0
   const mod = fakeMod({

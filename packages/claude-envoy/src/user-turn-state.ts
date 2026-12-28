@@ -182,7 +182,6 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     messageOf: (row) => rows.get(row),
     delivered(row, messageId) {
       if (rows.get(row) === messageId) return lastWrite
-      dropWaiting(messageId)
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
     },
