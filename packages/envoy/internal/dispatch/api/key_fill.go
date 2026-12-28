@@ -26,7 +26,7 @@ func runKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, lea
 	saidPaused := false
 	wait := func(share float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration {
 		saidPaused = false
-		return FillPacing{Duty: share, WALBytesPerSecond: walBytesPerSecond}.pause(elapsed, walBytes)
+		return keyFillWait(share, walBytesPerSecond, elapsed, walBytes)
 	}
 	runLeasedFill(ctx, c, leases, keyFillLease, fillLoop{
 		fill: func(ctx context.Context) (int64, error) {

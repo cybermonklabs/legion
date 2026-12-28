@@ -15,11 +15,14 @@ var ErrKeyFillPaused = errors.New("the key fill is paused")
 
 type aroundBatch func(ctx context.Context, batch func() (bool, error)) (bool, error)
 
-// FillKeysInBackground is FillKeys under the operator's pause and pace. It reads key_fill_control
-// before each batch, and returns ErrKeyFillPaused while the fill is paused. After each batch, whether or
-// not it failed, it sleeps on c for what wait answers for the duty and the rate that it read before the
-// batch, the batch's duration and the write-ahead log that the whole cluster wrote during it.
-func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration) error {
+// KeyFillWait answers how long to sleep after a batch: for the duty and the write-ahead log rate that key_fill_control held
+// before the batch, the batch's duration and the write-ahead log that the whole cluster wrote during it.
+type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration
+
+// FillKeysInBackground is FillKeys under the operator's pause and pace. It reads key_fill_control before each
+// batch, and returns ErrKeyFillPaused while the fill is paused. After each batch, whether or not it failed, it
+// sleeps on c for what wait answers.
+func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c clock.Clock, wait KeyFillWait) error {
 	fills, around := rowSecurityKeyFills(), s.pausedAndPaced(c, wait)
 	for index := range fills {
 		fills[index].around = around
@@ -27,7 +30,7 @@ func (s *Store) FillKeysInBackground(ctx context.Context, log *slog.Logger, c cl
 	return s.fillKeys(ctx, log, RowSecurityClasses, fills)
 }
 
-func (s *Store) pausedAndPaced(c clock.Clock, wait func(duty float64, walBytesPerSecond int64, elapsed time.Duration, walBytes int64) time.Duration) aroundBatch {
+func (s *Store) pausedAndPaced(c clock.Clock, wait KeyFillWait) aroundBatch {
 	return func(ctx context.Context, batch func() (bool, error)) (bool, error) {
 		var paused bool
 		var duty float64

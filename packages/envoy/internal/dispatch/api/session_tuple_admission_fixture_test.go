@@ -222,7 +222,7 @@ func drainBusySession(t *testing.T, database *store.Store, observe func(store.Se
 		updated += state.Updated
 		return observe(state)
 	})
-	atOnce := func(time.Duration, int64) time.Duration { return 0 }
+	atOnce := func(float64, int64, time.Duration, int64) time.Duration { return 0 }
 	if err := database.DrainSessionTuplesInBackground(ctx, testServerLogger(t), clock.Real(), atOnce); err != nil {
 		t.Fatalf("drain the busy session's mark after %d tuples: %v", updated, err)
 	}

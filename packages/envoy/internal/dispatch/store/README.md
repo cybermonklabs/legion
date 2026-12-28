@@ -1113,7 +1113,7 @@ While the fill is paused, the job fills no row and reads the row again every fiv
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 `store.KeyFillsDone` answers false while the fill is paused, even where every table has its `done_at`.
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
-The pause and the pace belong to the job alone: a direct call of `Store.FillKeys` reads neither.
+The pause and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads neither.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
 
 An agent session from before `agent_sessions` gets its project from its earliest entry in `events` that notes one (`Store.PlaceSessions`).
@@ -1122,12 +1122,13 @@ Only a broker's token of exactly one project notes a project on an entry, so the
 Two callers place such sessions: the step `agent_sessions_projects` of the fill, and `Store.FillSources`, which fills what a run of the command bar copies even while the fill is paused.
 Both place a session before they fill a row that takes its project from it, because the fill passes by a row that has its keys.
 
-Session tuple marks are separate from that pause.
+Session tuple marks have a worker of their own (`api.RunSessionTuples`), which checks `session_tuple_marks` every second for the process's lifetime, also after all fills end.
 A mark keeps `made_at`, the start of the transaction that first made it, across a repeated session change and every committed step.
-`api.RunSessionTuples` starts independently of the finite embedding and key fills, and checks `session_tuple_marks` every second for the process's lifetime.
-It drains marks while the key fill is paused and after all fills end.
-With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, each step keeps to the key fill's default pace, whatever pace `key_fill_control` holds.
-Otherwise it drains without the pace.
+With no private project, no latest privacy preparation in `preparing` or `committed`, and no limited member, the worker goes beside the key fill.
+It begins once the fill has reached `graph_tuples`, its last table, and goes on after the fill has ended.
+It reads `key_fill_control` before each step, so a pause stops it after the step that runs, and it keeps to the `duty` and the `wal_bytes_per_second` there.
+A step writes every tuple of its session again, and the fill passes over a tuple that has its key, so side by side they write each tuple once.
+In every other state the worker goes at once and without the pace, also while the key fill is paused.
 `KeyFillsDone` also answers false while any mark exists.
 
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.

@@ -321,7 +321,7 @@ func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
 	var calls int
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
-	if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clock, func(time.Duration, int64) time.Duration { calls++; return time.Hour }); err != nil {
+	if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration { calls++; return time.Hour }); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 0 || sessionTupleMarked(t, database, "preparing") {
