@@ -235,7 +235,10 @@ The separate CI copies do not use these fields.
 Each delivery that carries these fields is published once more, after its own envelopes, on
 `notifications.github.{owner}.{repo}.body`: its own envelope, with the same `event_id`,
 `dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`. A reader of the
-whole projection takes that one copy. Only a topic that names the `body` kind receives it.
+whole projection takes that one copy. Only a topic that names the `body` kind receives it. A copy
+that would not fit goes as the `github_body_omitted` marker, under the hub's limit with its
+headers, so its reader knows to read the object from GitHub; the listener logs
+`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason.
 
 ### Subscription granularity
 

@@ -169,6 +169,9 @@ func TestBodyIsANamedOnlyKind(t *testing.T) {
 	if IsGithubCIKindSubject(body) || IsGithubNamedOnlySubject(push) {
 		t.Fatal("the body copy must be told from a raw CI copy and from a push")
 	}
+	if !IsGithubBodySubject(body) || IsGithubBodySubject(push) || IsGithubBodySubject(repository+".readiness") || IsGithubBodySubject(body+".7") {
+		t.Fatal("IsGithubBodySubject must take the repository's body subject alone")
+	}
 	for _, wildcard := range []string{"notifications.github.>", "notifications.github.*.*.>", "notifications.github.acme.>", repository + ".>", repository + ".*"} {
 		if !filtersTake(GithubSessionTopics(wildcard), push) && !strings.HasSuffix(wildcard, ".*") {
 			t.Errorf("control: the session topic %s does not take %s", wildcard, push)

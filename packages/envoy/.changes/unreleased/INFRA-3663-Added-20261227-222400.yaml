@@ -5,11 +5,14 @@ body: |-
   repository's body subject `notifications.github.<owner>.<repo>.body`: the delivery's own
   envelope (same `event_id`, `dedupe_key`, `payload` and `github_event`) with the same
   `github_body` projection, or the same `github_body_omitted` marker when the projection does not
-  fit. `body` is a kind a subscriber gets only by naming it, as `readiness` is: no wildcard topic
-  of a session, a Legion daemon or Dispatch's intake takes it, so their filters are the ones they
-  were. It is the one copy of the whole projection that a reader of it, such as the event store's
-  GitHub lane, can take, so a later release can keep the delivery's own envelopes to the fields
-  Dispatch's merge window reads.
+  fit within the hub's max payload less 8 KiB, so no copy passes the hub's limit with its
+  headers; the listener then logs `github body copy omitted`. `body` is a kind a subscriber gets
+  only by naming it, as `readiness` is: no wildcard topic of a session or a Legion daemon takes
+  it, and Dispatch's intake filters leave it out. Dispatch's generation-two fallback, whose one
+  filter `notifications.github.>` it uses only while its NATS grant refuses its own filters, does
+  receive each copy and acknowledges it without reading it. It is the one copy of the whole
+  projection that a reader of it, such as the event store's GitHub lane, can take, so a later
+  release can keep the delivery's own envelopes to the fields Dispatch's merge window reads.
 time: 2026-12-27T22:24:00Z
 custom:
   Issue: INFRA-3663

@@ -270,6 +270,13 @@ func IsGithubNamedOnlySubject(subject string) bool {
 	return ok && (more || kind == GithubReadinessKind || kind == GithubBodyKind) && GithubKindNamedOnly(kind)
 }
 
+// IsGithubBodySubject reports whether subject is a repository's body subject,
+// notifications.github.<owner>.<repo>.body.
+func IsGithubBodySubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == GithubBodyKind
+}
+
 // NamesGithubNamedOnlyKind reports whether a topic names the CI, Event Streams, readiness or body
 // kind literally instead of matching it through a wildcard.
 func NamesGithubNamedOnlyKind(topic string) bool {
