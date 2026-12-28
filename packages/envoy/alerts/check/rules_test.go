@@ -43,6 +43,8 @@ const (
 
 var targetLabels = []string{"pod", "instance"}
 
+var labelsTheScrapeAdds = []string{"project_id", "location", "cluster", "namespace", "job", "instance", "pod"}
+
 const prometheusModule = "github.com/prometheus/prometheus"
 
 var promql = parser.NewParser(parser.Options{})
@@ -75,18 +77,28 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 
 type servedBy struct {
 	program, file string
+	samples       []labels.Labels
 }
 
-func servedSeries(t *testing.T) map[string]servedBy {
+func servedSeries(t *testing.T) map[string]*servedBy {
 	t.Helper()
-	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	series := make(map[string]*servedBy)
+	for _, list := range []servedBy{{program: "listener", file: listenerSeries}, {program: "probe", file: probeSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
 		}
+		var samples []labels.Labels
 		for line := range strings.Lines(string(raw)) {
 			if line = strings.TrimSpace(line); line == "" {
+				continue
+			}
+			if !strings.HasPrefix(line, "#") {
+				sample, err := promql.ParseMetric(line)
+				if err != nil {
+					t.Fatalf("%s: %q is neither a `# TYPE <name> <type>` line nor a sample's series: %v", list.file, line, err)
+				}
+				samples = append(samples, sample)
 				continue
 			}
 			fields := strings.Fields(line)
@@ -98,44 +110,114 @@ func servedSeries(t *testing.T) map[string]servedBy {
 				names = []string{fields[2] + "_bucket", fields[2] + "_sum", fields[2] + "_count"}
 			}
 			for _, name := range names {
-				series[name] = list
+				series[name] = &servedBy{program: list.program, file: list.file}
 			}
+		}
+		for _, sample := range samples {
+			by, ok := series[sample.Get(labels.MetricName)]
+			if !ok || by.file != list.file {
+				t.Fatalf("%s: the sample %s is of no series a `# TYPE` line of the file declares", list.file, sample)
+			}
+			by.samples = append(by.samples, sample)
 		}
 	}
 	return series
 }
 
-func metricName(vs *parser.VectorSelector) string {
-	if vs.Name != "" {
-		return vs.Name
-	}
+func metricName(vs *parser.VectorSelector) (string, bool) {
+	var named []*labels.Matcher
 	for _, m := range vs.LabelMatchers {
-		if m.Name == labels.MetricName && m.Type == labels.MatchEqual {
-			return m.Value
+		if m.Name == labels.MetricName {
+			named = append(named, m)
 		}
 	}
-	return ""
+	if len(named) != 1 || named[0].Type != labels.MatchEqual {
+		return "", false
+	}
+	return named[0].Value, true
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
-// thresholds are its parameters, each compared at its production value.
+func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]*servedBy) []string {
+	name, named := metricName(vs)
+	by, ok := served[name]
+	switch {
+	case !named:
+		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
+	case !ok:
+		return []string{fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", rule, name, listenerSeries, probeSeries)}
+	}
+	return matcherProblems(rule, vs, name, by)
+}
+
+func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *servedBy) []string {
+	var problems []string
+	for _, m := range vs.LabelMatchers {
+		if m.Name == labels.MetricName || slices.Contains(labelsTheScrapeAdds, m.Name) {
+			continue
+		}
+		values := []string{m.Value}
+		if m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp {
+			if values = m.SetMatches(); values == nil {
+				problems = append(problems, fmt.Sprintf("%s: its matcher %s is a regular expression whose values this test cannot list: write each value it selects or excludes in an alternation, a|b", rule, m))
+				continue
+			}
+		}
+		for _, v := range values {
+			if !slices.ContainsFunc(by.samples, func(s labels.Labels) bool { return s.Get(m.Name) == v }) {
+				problems = append(problems, fmt.Sprintf("%s: its matcher %s names %s=%q, which no sample of %s carries in %s, the %s's scrape", rule, m, m.Name, v, name, by.file, by.program))
+			}
+		}
+	}
+	return problems
+}
+
+// Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
+// equality, is one the listener or the probe serves, each value a label matcher of it selects or
+// excludes is that label's value on a sample the program's list holds for the series, from its
+// scrape, where a sample without the label reads "", and each rule's thresholds are its
+// parameters, each compared at its production value. A matcher on a label the scrape adds, not
+// the process (labelsTheScrapeAdds, Managed Prometheus's target labels), is not read against the
+// list, which holds the process's own labels only. A regular expression's values are the strings
+// labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
+// Control: the selector of a served series by its __name__ equality passes, and so does it with
+// namespace="${namespace}"; the same selector with a second __name__ matcher, __name__=~".+",
+// fails, and so does a selector of a served series with a value of one of its own labels that no
+// sample carries.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
 	served := servedSeries(t)
+	t.Run("control", func(t *testing.T) {
+		t.Parallel()
+		name := slices.Min(slices.Collect(maps.Keys(served)))
+		labelled, label := servedLabel(t, served)
+		for _, control := range []struct {
+			selector string
+			fails    bool
+		}{
+			{selector: fmt.Sprintf("{__name__=%q}", name)},
+			{selector: fmt.Sprintf("{__name__=%q,namespace=\"${namespace}\"}", name)},
+			{selector: fmt.Sprintf("{__name__=%q,__name__=~\".+\"}", name), fails: true},
+			{selector: fmt.Sprintf("{__name__=%q,%s=\"no-sample-carries-this\"}", labelled, label), fails: true},
+		} {
+			expr, err := promql.ParseExpr(control.selector)
+			if err != nil {
+				t.Fatalf("the control selector %s does not parse: %v", control.selector, err)
+			}
+			vs, ok := expr.(*parser.VectorSelector)
+			if !ok {
+				t.Fatalf("the control selector %s parses as a %T", control.selector, expr)
+			}
+			if problems := selectorProblems("control", vs, served); (len(problems) > 0) != control.fails {
+				t.Errorf("the selector %s finds the problems %q; want it failing: %t", control.selector, problems, control.fails)
+			}
+		}
+	})
 	var problems []string
 	for _, r := range rules {
 		parser.Inspect(r.expr, func(node parser.Node, _ []parser.Node) error {
-			vs, ok := node.(*parser.VectorSelector)
-			if !ok {
-				return nil
-			}
-			name := metricName(vs)
-			switch _, ok := served[name]; {
-			case name == "":
-				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
-			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+			if vs, ok := node.(*parser.VectorSelector); ok {
+				problems = append(problems, selectorProblems(r.source.Name, vs, served)...)
 			}
 			return nil
 		})
@@ -145,6 +227,25 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	if len(problems) > 0 {
 		t.Fatalf("the rules of %s:\n%s", rulesFile, strings.Join(problems, "\n"))
 	}
+}
+
+func servedLabel(t *testing.T, served map[string]*servedBy) (string, string) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(served)) {
+		for _, sample := range served[name].samples {
+			label := ""
+			sample.Range(func(l labels.Label) {
+				if label == "" && l.Name != labels.MetricName {
+					label = l.Name
+				}
+			})
+			if label != "" {
+				return name, label
+			}
+		}
+	}
+	t.Fatal("no served series carries a label of its own")
+	return "", ""
 }
 
 // Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
@@ -500,7 +601,7 @@ type testGroup struct {
 	values map[string]map[time.Duration][]float64
 }
 
-func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string]bool) (testGroup, []string) {
+func readGroup(g ruleTestGroup, served map[string]*servedBy, ruleNames map[string]bool) (testGroup, []string) {
 	group := testGroup{name: g.Name, alerts: map[string]map[time.Duration]bool{}, values: map[string]map[time.Duration][]float64{}}
 	var problems []string
 	programs := map[string]bool{}
