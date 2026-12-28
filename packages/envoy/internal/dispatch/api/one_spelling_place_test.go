@@ -199,7 +199,7 @@ func TestNoRequestWaitsForASpellingPlaceWhileItHoldsOne(t *testing.T) {
 
 func TestAnIssueClosesOnOneSpellingPlaceWhileSomeoneTypesInItsChecks(t *testing.T) {
 	t.Parallel()
-	c := newClosingIssue(t, false, nil)
+	c := newClosingIssue(t)
 	c.verifies(t, closingCheck+"\n"+pmdoctest.RespelledTitledParagraph+"\n")
 	c.merges(t)
 	c.passes(t, "k1", "implementer", c.head)

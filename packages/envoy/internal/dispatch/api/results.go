@@ -646,7 +646,6 @@ type resultsView struct {
 	standing      bool
 	check         string
 	noComparisons bool
-	forClose      bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -724,7 +723,6 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
-		reader.readsForClose = view.forClose
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {

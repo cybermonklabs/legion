@@ -63,8 +63,6 @@ type comparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
-	readsForClose     bool
-	closeCI           closeCIRead
 }
 
 type applyKey struct {

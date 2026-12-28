@@ -52,9 +52,8 @@ The three share one module, which pins their dependency versions, and one image;
   An answer therefore keeps the time of its request's first try, which can be earlier than what others committed before it: in an ask block that time stands in the tree, so a new one in each try would cost a search each time.
   Each stop of a request counts a try, except its first stop at each document after the first.
   A request stops once for each further document, so its work grows with the square of their number: that shows only from about twenty documents that each hold an open ask and a paragraph to search, and collecting what every document needs in one try would be more code for a rare case.
-  A close reads its checks once and keeps that read over its tries, since a second read could wait for GitHub while the close holds a spelling place: under the owner lock it compares what is stored of all that the checks rest on, and reads them again where that moved (`internal/dispatch/api/close_checks.go`).
-  A test takes the read's sources from the statements it sends, and fails where nothing says what sees a change of one.
-  Nothing sees a CI run that only GitHub knows of, which decides a check until Dispatch's own CI record serves.
+  A close reads its checks once and keeps that read over its tries, since a second read could wait for GitHub while the close holds a spelling place: under the owner lock it compares the document, its approved version, the indexed words of its checks, the results, the pull requests, the deploys and the branches that the checks were read with, and reads them again where one moved (`internal/dispatch/api/close_checks.go`).
+  It does not compare CI outcomes, the CI job map, the plan or the landings of a side branch: one that changes after the read does not stop the close.
   Command-plan previews are prepared outside run transactions and reused only while their resolved document's identity, version and content token still match.
   An approved command takes its serialization lock inside the canonical write transaction, before owner locks, so a spelling-place wait holds neither that lock nor a pooled connection.
   The effect and its exact-key landing commit together after lease, approval and visibility revalidation, and from then on the landing is the call's answer, whatever is read later, unless the route reports no success and the landing cannot be read: then the call fails and does not say whether the write landed.
@@ -67,7 +66,7 @@ The three share one module, which pins their dependency versions, and one image;
   The decisions restore (`internal/dispatch/docs/decision_step.go`) and the jobs under a lease (`duty.Exclusive`) hold the session of their own lock while they wait for a place, and no request waits for that session.
   The tests of `api`, `docs` and `cmd/dispatch` check both wherever work may need a place, and fail their package when one breaks them; `CheckSpellPlacesForTest` says what that check cannot see.
   CI also counts the searches that run under an owner lock, and its guards want none with nobody else writing.
-  Under the `spellguard` build tag, which no CI job sets, a test also fails where a path that it runs searches outside a place.
+  Under the `spellguard` build tag, which no test job of CI sets, a test also fails where a path that it runs searches outside a place.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
