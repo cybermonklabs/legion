@@ -14,6 +14,10 @@ const HeartbeatVerb = "heartbeat"
 // Generated from ENVOY_READ_SERVICE_KEY.
 const ReadServiceKey = "_read_service"
 
+// ReadServiceProtocol is the version that the record carries. Generated from
+// ENVOY_READ_SERVICE_PROTOCOL.
+const ReadServiceProtocol = 1
+
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.
 type HeartbeatPresence string
@@ -26,8 +30,12 @@ const (
 // heartbeatPresences is every presence, in HEARTBEAT_PRESENCES's order.
 var heartbeatPresences = []HeartbeatPresence{HeartbeatPresenceStands, HeartbeatPresenceEnded}
 
-// HeartbeatRefusalCode is why a heartbeat is refused, as HEARTBEAT_REFUSAL_CODES's comment says. A
-// decoder keeps a code that is none of these, and an encoder refuses it.
+// HeartbeatRefusalCode is why a heartbeat is refused. HeartbeatRefusalUnavailable: the write is not
+// confirmed, and it may be stored all the same, so the session asks again after RetryAfterMs.
+// HeartbeatRefusalBadRequest: the request itself is wrong, so the session does not repeat it, and its
+// next regular heartbeat goes all the same. A decoder keeps a code that is none of these, since a
+// service deployed later can answer one, and an encoder refuses it. Generated from
+// HEARTBEAT_REFUSAL_CODES.
 type HeartbeatRefusalCode string
 
 const (

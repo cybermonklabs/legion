@@ -106,6 +106,23 @@ func TestHeartbeatVectors(t *testing.T) {
 	}
 }
 
+func TestARefusedHeartbeatGivesTheRequestsID(t *testing.T) {
+	t.Parallel()
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, row := range []struct{ name, body, id string }{
+		{"another session's presence", `{"request_id":"` + id + `","presence":{"protocol":1,"session_id":"ses_b","client_instance_id":"i1","instance_missing":false,"plugin":"p","plugin_version":"1","machine_id":"","host":"h","dir":"/","title":"","capabilities":[]}}`, id},
+		{"neither presence nor end", `{"request_id":"` + id + `"}`, id},
+		{"an empty end", `{"end":"","request_id":"` + id + `"}`, id},
+		{"an id that is none", `{"request_id":"x","end":"i1"}`, ""},
+		{"no id", `{"end":"i1"}`, ""},
+		{"no object", `[]`, ""},
+	} {
+		if request, err := native.DecodeHeartbeatRequest([]byte(row.body), "ses_a"); err == nil || request != (native.HeartbeatRequest{RequestID: row.id}) {
+			t.Errorf("%s: read as %+v with %v, want a refusal beside the id %q alone", row.name, request, err, row.id)
+		}
+	}
+}
+
 func TestEachHeartbeatEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 	t.Parallel()
 	const id = "0123456789abcdef0123456789abcdef"

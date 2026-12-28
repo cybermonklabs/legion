@@ -67,17 +67,17 @@
       {
         "name": "neither presence nor end",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
-        "reason": "a request carries exactly one of presence and end"
+        "reason": "a request of no form"
       },
       {
         "name": "both presence and end",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":{\"protocol\":1,\"session_id\":\"ses_a\",\"client_instance_id\":\"6f1c0d8a2b3e4f5061728394a5b6c7d8\",\"instance_missing\":false,\"plugin\":\"@sjawhar/pi-envoy\",\"plugin_version\":\"0.42.0\",\"machine_id\":\"\",\"host\":\"devbox\",\"dir\":\"/home/agent/legion\",\"title\":\"INFRA-8631 implementer\",\"capabilities\":[\"aside\",\"btw\",\"steer\"],\"tmux_place\":{\"socket\":\"/tmp/tmux-1000/default\",\"server_pid\":\"4242\",\"session_name\":\"legion\",\"window_id\":\"@3\",\"window_index\":2,\"window_name\":\"implementer\",\"pane_id\":\"%7\",\"pane_index\":1,\"layout\":\"b25d,80x24,0,0,7\",\"zoomed\":false}},\"end\":\"i1\"}",
-        "reason": "a request carries exactly one of presence and end"
+        "reason": "a request of more than one form"
       },
       {
         "name": "an end beside a presence of null",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"presence\":null,\"end\":\"i1\"}",
-        "reason": "a request carries exactly one of presence and end"
+        "reason": "a request of more than one form"
       },
       {
         "name": "a presence of null",
@@ -209,17 +209,17 @@
       {
         "name": "neither result nor refusal",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}",
-        "reason": "an answer carries exactly one of result and refusal"
+        "reason": "an answer of no form"
       },
       {
         "name": "both result and refusal",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"},\"refusal\":{\"code\":\"bad_request\"}}",
-        "reason": "an answer carries exactly one of result and refusal"
+        "reason": "an answer of more than one form"
       },
       {
         "name": "a result beside a refusal of null",
         "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"presence\":\"stands\"},\"refusal\":null}",
-        "reason": "an answer carries exactly one of result and refusal"
+        "reason": "an answer of more than one form"
       },
       {
         "name": "a result of null",

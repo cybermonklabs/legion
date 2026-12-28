@@ -36,9 +36,9 @@ type HeartbeatAnswer struct {
 // ReadServiceRecord is what the read service writes of itself at ReadServiceKey: Since, from when it
 // writes the presences without a break, and Previous, the time at which the server stored the record that
 // this one rests on. A record has both, or neither where it rests on none. Since counts only if the server
-// stored this record at most 90 seconds after Previous: otherwise there was a break between the two, and
-// the record counts from its own stored time, also where a replica wrote it late on a record from before
-// the break.
+// stored this record at most 90 seconds after Previous, and not before it: otherwise there was a break
+// between the two, and the record counts from its own stored time, also where a replica wrote it late on a
+// record from before the break.
 type ReadServiceRecord struct {
 	Since    time.Time
 	Previous time.Time
@@ -76,14 +76,15 @@ func (r *recordReader) heartbeatID() string {
 }
 
 // DecodeHeartbeatRequest reads a heartbeat on the subject of the session sid. It ignores a field of the
-// request that it does not know, and refuses the presence of another session.
+// request that it does not know, and refuses the presence of another session. Beside a refusal it gives
+// the request's id where the body has a valid one, since the answer to a wrong request names it.
 func DecodeHeartbeatRequest(raw []byte, sid string) (HeartbeatRequest, error) {
 	r := readRecord("heartbeat request", raw, 0)
 	request := HeartbeatRequest{RequestID: r.heartbeatID()}
-	if r.has("presence") == r.has("end") {
-		r.fail("a request carries exactly one of presence and end")
+	if err := r.failed(); err != nil {
+		return HeartbeatRequest{}, err
 	}
-	if r.has("end") {
+	if r.form("a request", "presence", "end") == "end" {
 		request.End = r.text("end", PresenceClientInstanceIDMaxBytes, true)
 	} else {
 		nested := r.object("presence", r.fields["presence"])
@@ -94,7 +95,7 @@ func DecodeHeartbeatRequest(raw []byte, sid string) (HeartbeatRequest, error) {
 		request.Presence = &presence
 	}
 	if err := r.failed(); err != nil {
-		return HeartbeatRequest{}, err
+		return HeartbeatRequest{RequestID: request.RequestID}, err
 	}
 	return request, nil
 }
@@ -126,10 +127,7 @@ func EncodeHeartbeatRequest(request HeartbeatRequest) ([]byte, error) {
 func DecodeHeartbeatAnswer(raw []byte) (HeartbeatAnswer, error) {
 	r := readRecord("heartbeat answer", raw, 0)
 	answer := HeartbeatAnswer{RequestID: r.heartbeatID()}
-	if r.has("result") == r.has("refusal") {
-		r.fail("an answer carries exactly one of result and refusal")
-	}
-	if r.has("refusal") {
+	if r.form("an answer", "result", "refusal") == "refusal" {
 		refusal := r.object("refusal", r.fields["refusal"])
 		answer.Refusal = &HeartbeatRefusal{Code: HeartbeatRefusalCode(refusal.matching("code", heartbeatRefusalCodePattern.MatchString, "one lowercase word of at most 64 bytes"))}
 		if answer.Refusal.Code == HeartbeatRefusalUnavailable {
@@ -178,7 +176,7 @@ func EncodeHeartbeatAnswer(answer HeartbeatAnswer) ([]byte, error) {
 func DecodeReadServiceRecord(raw []byte) (ReadServiceRecord, error) {
 	r := readRecord("read service record", raw, 0)
 	r.keys([]string{"protocol"}, "since", "previous")
-	r.protocol(PresenceProtocol)
+	r.protocol(ReadServiceProtocol)
 	if r.has("since") != r.has("previous") {
 		r.fail("a record carries both since and previous, or neither")
 	}
@@ -194,7 +192,7 @@ func DecodeReadServiceRecord(raw []byte) (ReadServiceRecord, error) {
 
 // EncodeReadServiceRecord writes the read service's record, without a time that is zero.
 func EncodeReadServiceRecord(record ReadServiceRecord) ([]byte, error) {
-	wire := readServiceRecordWire{Protocol: PresenceProtocol}
+	wire := readServiceRecordWire{Protocol: ReadServiceProtocol}
 	if !record.Since.IsZero() {
 		wire.Since = canonicalTime(record.Since)
 	}

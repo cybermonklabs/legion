@@ -190,7 +190,6 @@ function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   };
 }
 
-/** Reads the presence that `reader` stands on, for a record that holds one. */
 export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
   reader.keys(
     [

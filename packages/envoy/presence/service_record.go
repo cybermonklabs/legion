@@ -8,17 +8,17 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	liveWindow   = 300 * time.Second
-	serviceBreak = 90 * time.Second
-)
+const serviceBreak = 90 * time.Second
 
 // ServiceRecord is what the record that the read service keeps of itself beside the presences comes to:
 // Since, from when it writes them without a break, and StoredAt, when the server stored its last one. A
 // record that was stored more than 90 seconds after the one it rests on counts from its own stored time.
+// So does one that was stored before it: the clock went back, as where another server came to lead the
+// stream, and says nothing of the time between the two.
 // The zero ServiceRecord is a record that the store does not hold.
 type ServiceRecord struct {
 	Since    time.Time
@@ -51,7 +51,7 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream) (ServiceReco
 		return ServiceRecord{}, &Refused{Op: op, Err: fmt.Errorf("the record stored at sequence %d: %w", message.Sequence, err)}
 	}
 	since := message.Time
-	if !record.Previous.IsZero() && message.Time.Sub(record.Previous) <= serviceBreak {
+	if apart := message.Time.Sub(record.Previous); apart >= 0 && apart <= serviceBreak {
 		since = record.Since
 	}
 	return ServiceRecord{Since: since, StoredAt: message.Time}, nil
@@ -59,12 +59,15 @@ func ReadServiceRecord(ctx context.Context, js jetstream.JetStream) (ServiceReco
 
 // AbsenceKnown reports whether, at now, a missing or old presence of a session says that the session is
 // away. Where it does not, the presence is unknown: the read service is away, or it has not been back for
-// the live window, and then a session at work may have no newer presence either.
+// contracts.SessionLiveWindow, and then a session at work may have no newer presence either.
 //
-// An old presence is one of more than the live window, 300 seconds, after which a session no longer counts
-// as live; the bucket keeps it for longer. One of up to 180 seconds can be of a session at work even while
+// An old presence is one of more than that window, 300 seconds, after which a session no longer counts as
+// live; the bucket keeps it for longer. One of up to 180 seconds can be of a session at work even while
 // this answers true: a session sends a heartbeat every 90 seconds, and the service can be away for 90
 // before its record says so.
+//
+// A caller reads this record first and the presence after it. The other way round, one that stood still
+// between the two would judge an old presence by a new record.
 func (r ServiceRecord) AbsenceKnown(now time.Time) bool {
-	return !r.StoredAt.IsZero() && now.Sub(r.StoredAt) <= serviceBreak && now.Sub(r.Since) >= liveWindow
+	return !r.StoredAt.IsZero() && now.Sub(r.StoredAt) <= serviceBreak && now.Sub(r.Since) >= contracts.SessionLiveWindow
 }

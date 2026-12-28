@@ -30,10 +30,12 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 	}
 	put := func(t *testing.T, value []byte) time.Time {
 		t.Helper()
-		_, err := r.kv.Put(testnats.Context(t), native.ReadServiceKey, value)
+		revision, err := r.kv.Put(testnats.Context(t), native.ReadServiceKey, value)
 		require.NoError(t, err)
+		r.settle(t)
 		entry, err := r.kv.Get(testnats.Context(t), native.ReadServiceKey)
 		require.NoError(t, err)
+		require.Equal(t, revision, entry.Revision())
 		return entry.Created()
 	}
 	encoded := func(t *testing.T, record native.ReadServiceRecord) []byte {
@@ -70,6 +72,19 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, record.StoredAt.Equal(stored) && record.Since.Equal(stored), "%+v, stored at %s with since %s", record, stored, since)
 		require.False(t, record.AbsenceKnown(stored.Add(time.Second)), "an absence is known right after a break")
+	})
+
+	t.Run("a record stored before the one that it names counts from its own stored time, and so does the next", func(t *testing.T) {
+		stored := put(t, encoded(t, native.ReadServiceRecord{Since: since, Previous: time.Now().Add(5 * time.Minute)}))
+		record, err := read(t)
+		require.NoError(t, err)
+		require.True(t, record.StoredAt.Equal(stored) && record.Since.Equal(stored), "%+v, stored at %s with since %s", record, stored, since)
+
+		next := put(t, encoded(t, native.ReadServiceRecord{Since: record.Since, Previous: record.StoredAt}))
+		record, err = read(t)
+		require.NoError(t, err)
+		require.True(t, record.StoredAt.Equal(next) && record.Since.Equal(stored), "%+v, stored at %s after %s", record, next, stored)
+		require.False(t, record.AbsenceKnown(next), "an absence is known right after the clock went back")
 	})
 
 	t.Run("no session's read meets the record", func(t *testing.T) {

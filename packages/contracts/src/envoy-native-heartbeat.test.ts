@@ -5,12 +5,11 @@ import {
   decodeHeartbeatAnswer,
   decodeHeartbeatRequest,
   decodeReadServiceRecord,
-  ENVOY_HEARTBEAT_VERB,
   encodeHeartbeatAnswer,
   encodeHeartbeatRequest,
   encodeReadServiceRecord,
 } from "./envoy-native-heartbeat";
-import { sessionServiceSubject } from "./envoy-native-subjects";
+import { ENVOY_HEARTBEAT_VERB, sessionServiceSubject } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
