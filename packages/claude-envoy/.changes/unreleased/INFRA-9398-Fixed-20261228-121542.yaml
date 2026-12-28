@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `dispatch review` on a person's approve route now sends the review through Cipher's proxy whatever `NO_PROXY` or `no_proxy` says, when the `bun` that runs `dispatch` is 1.4.3 or later. Before, Bun applied the bypass list to the proxy the review named. When the list covered Dispatch's host (`*`, the host itself, or a suffix such as `.ts.net`), the review went directly to Dispatch with Cipher's CA as its only trusted root, its TLS handshake failed, and Dispatch did not record the review. Bun 1.3.9 to 1.4.2 cannot turn the bypass list off for one request, so with such a list they still send the review around the proxy: run `dispatch` with Bun 1.4.3 or later.
+  `dispatch review` on a person's approve route now goes through Cipher's proxy even when `NO_PROXY` or `no_proxy` covers Dispatch's host, for example `*`. Before, the review went directly to Dispatch, its TLS handshake failed, and Dispatch did not record it. The fix needs the `bun` that runs `dispatch` to be 1.4.3 or later.
 time: 2026-12-28T12:15:42Z
 custom:
   Issue: INFRA-9398
