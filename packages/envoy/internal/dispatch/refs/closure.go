@@ -239,7 +239,7 @@ func linksIn(viewer func() string) string {
 	}
 	readable := ""
 	if viewer != nil {
-		readable = ` and ` + sourceReadable("r.node_kind", "r.node_id", true, viewer)
+		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`
 	}
 	return `
 		with own_documents as (
@@ -302,7 +302,7 @@ func linksIn(viewer func() string) string {
 					group by l.from_kind, l.from_id, l.kind
 				) l (from_kind, from_id, kind, via)
 				left join lateral (
-					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id limit 1
+					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id` + documentAccess("a", viewer) + ` limit 1
 				) src on true
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null` + readable + `

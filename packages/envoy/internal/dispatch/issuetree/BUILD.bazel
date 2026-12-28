@@ -32,6 +32,7 @@ go_test(
         "fixtures_test.go",
         "page_prepare_test.go",
         "page_test.go",
+        "source_plan_test.go",
         "source_selection_test.go",
     ],
     args = [
@@ -60,6 +61,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

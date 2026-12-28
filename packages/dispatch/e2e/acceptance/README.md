@@ -538,7 +538,7 @@ answered a status other than 200, or a stopped probe holds 21 or more lines over
 look cannot measure (an input unset or malformed, no answer from `/healthz`, a first answer of the
 probe that is not 200 or does not hold the summary's two counts, a log read that failed, an
 announcement of the fleet's commit whose entry holds no time as Logging writes one, a line of the
-route without its `user_agent`, `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
+route without its `status`, `elapsed_ms` and `bytes`, no line of the probe in the log
 after 10 minutes, a probe id of another build, or under `WINDOW_START` a full read that neither
 fails nor waits, since the summary is not read); and 3 for a look that waits (a fleet that does
 not carry the merge or serves no one commit, a compare GitHub does not answer, three hours still to
@@ -900,8 +900,10 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `p90`; `fleet_commit`, the commit `/healthz` says the fleet serves; `carries`, GitHub's compare of
 `MERGE_SHA` with a commit; `container_log`, the `gcloud logging read` of Dispatch's container logs
 with the flags and terms it is given, through which `access_log` reads; `access_log`, the
-`gcloud logging read` of the access log's lines; `request_fields`, the status and the elapsed time
-an access log line holds; `announcement`, the server's newest announcement
+`gcloud logging read` of the access log's entries, each holding its line as a JSON object
+or as a text line; `access_fields`, the members a step names
+of each of those lines, read by name in either form; `request_numbers`, the status and the elapsed
+time of such a line as numbers; `announcement`, the server's newest announcement
 of a build in those logs; `fleet_since`, the start of a look's three hours;
 `fleet_waits`, the line that ends a look still waiting for the fleet's three hours (exit 3); and
 the probe's steps: `probe_numbers`, the probe's numbers, which each look sets first;
@@ -915,6 +917,10 @@ that reads a probe's lines again until they are all there or the window ends; `p
 probe of forms read through it; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet, with the span a lost line names.
+
+`//packages/dispatch:acceptance_access_log_test` exercises the shared access-log reader with JSON
+and text entries, quoted user agents, non-request warnings and a missing timing field.
+
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
