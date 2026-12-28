@@ -2,13 +2,27 @@
 //! running it now would give.
 //!
 //! The plug-in is `loadgen-plugin` (`tests/programs/loadgen.rs`). The param of each unit comes from kinds of things that a
-//! load can read, and each answer of the plug-in rests on the load. A sequence of random steps edits the project, undoes
-//! edits, makes and removes files, changes the options of the client, and runs the engine: some units or all, `status`,
-//! `--force`, a run that fails, a run that is killed, and a run during which somebody edits. After each run that ended,
-//! the same project is built from nothing in a new directory with an empty store, and each unit that the run kept or ran
-//! has to have the same outputs there, the param of the unit among them. A unit that differs is a fault; where the unit
-//! was kept, it is a wrong keep: on a layer where the plug-in was not asked its param in that run, else on the load's
-//! answer. A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
+//! load can read. Each answer of the plug-in rests on the load, except those of a `free` unit, which rest on what they
+//! read. A sequence of random steps edits the project, undoes edits, makes and removes files, changes the options of the
+//! client, and runs the engine: some units or all, `status`, `--force`, a run that fails, a run that is killed, a run
+//! during which somebody edits, and a run whose plug-in says nothing when it starts anew. After each run that ended:
+//! - The same project is built from nothing in a new directory with an empty store, until it settles, and each unit that
+//!   the run kept, or that `status` says holds, has to have the same outputs there, the param of the unit among them.
+//!   Where the unit, or a unit that it needs, reads the output of a unit that it does not need, that output can be an old
+//!   one, which the build from nothing makes anew: there the unit has to have what running it now gives instead.
+//! - A unit that the run kept without the plug-in being asked its param in that run was kept on a layer. Where its param
+//!   rests on the load, that is a wrong keep: no layer that rests on the load is kept for another run.
+//! - Where the load did not hold (`load: nothing that rests on it is kept`), each unit whose param rests on the load ran.
+//! - A unit that ran has to have what running it now gives (`loadgen-plugin expect`), where what it read cannot have
+//!   changed after it read it: the output of a unit that it needs, read when it ran, or an output that is the same since
+//!   before the run (since the first pass, where the load did not hold).
+//! - A unit that ran on an early read, and differs from the build from nothing, has to run in the next run that settles
+//!   it, or be kept there with another output. So does a free unit kept on an answer that read the output of a unit that
+//!   it does not need, where that unit wrote it anew in the run after the answer: nothing orders the two.
+//! - Standard output names each unit once, and a unit that the plug-in ran is reported as run. A plug-in that starts
+//!   anew finds nothing of its old process in its temporary directory.
+//!
+//! A unit whose param is another text in each load is never kept. The search prints how often it did each thing.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(missing_docs)]
 
@@ -39,7 +53,7 @@ const MOST: usize = 5;
 const DEADLINE: Duration = Duration::from_secs(180);
 
 /// The kinds of step, and how often each comes.
-const KINDS: [(&str, usize); 11] = [
+const KINDS: [(&str, usize); 12] = [
     ("run all", 3),
     ("run some", 5),
     ("edit", 6),
@@ -51,6 +65,7 @@ const KINDS: [(&str, usize); 11] = [
     ("fails", 1),
     ("killed", 1),
     ("edited during a run", 1),
+    ("mute at a second start", 1),
 ];
 
 struct Random(u64);
@@ -84,7 +99,8 @@ struct Spec {
     words: Vec<String>,
 }
 
-/// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, or makes others.
+/// The words of a unit: the sources of its param, what it needs, and whether it fails, writes to `gen`, makes others, or
+/// answers without the load.
 fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     let (mut words, mut needs) = (Vec::new(), BTreeSet::new());
     if number > 0 && random.below(2) == 0 {
@@ -92,7 +108,7 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     }
     for _ in 0..1 + random.below(3) {
         let name = random.pick(&NAMES);
-        let source = match random.below(16) {
+        let source = match random.below(18) {
             2 => format!("opt:{name}"),
             3 => format!("dir:{}", random.pick(&DIRS)),
             4 => "var".to_owned(),
@@ -105,7 +121,7 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
             // An answer that differs in each load: the check of the load never holds, which tests the bound of passes.
             10 if random.below(2) == 0 => "rand".to_owned(),
             // The output of another unit, which that unit may write anew in the run: needed or decided beside it.
-            11 | 12 if number > 0 => {
+            11 | 12 | 16 | 17 if number > 0 => {
                 let of = random.below(number);
                 if random.below(2) == 0 {
                     needs.insert(of);
@@ -129,6 +145,10 @@ fn words(random: &mut Random, number: usize, maker: bool) -> Vec<String> {
     // An answer that rests on the load only through another answer.
     if random.below(3) == 0 {
         words.push("via".to_owned());
+    }
+    // Answers that do not rest on the load: `status` can say that the unit holds, and their layers are kept.
+    if random.below(4) == 0 {
+        words.push("free".to_owned());
     }
     if random.below(3) == 0 {
         words.push("writes".to_owned());
@@ -176,7 +196,7 @@ struct State {
 
 /// Each file that a [`State`] may have.
 fn paths() -> Vec<String> {
-    let mut all: Vec<String> = ["map.txt", "leaves.txt", "looks.txt"].map(str::to_owned).into();
+    let mut all: Vec<String> = ["map.txt", "leaves.txt", "looks.txt", "hold.txt"].map(str::to_owned).into();
     for unit in 0..MOST {
         all.extend([format!("in/u{unit}.txt"), format!("params/u{unit}.txt"), format!("fail/u{unit}")]);
         all.extend(ITEMS.map(|item| format!("in/u{unit}.{item}.txt")));
@@ -241,6 +261,10 @@ impl State {
         files.insert("leaves.txt".to_owned(), random.pick(&["", "cache\n"]).to_owned());
         files.insert("looks.txt".to_owned(), looks(random));
         let variable = [None, Some("a"), Some("b")][random.below(3)];
+        // A plug-in that keeps a worker, a lock and a temporary directory from its start.
+        if random.below(4) == 0 {
+            files.insert("hold.txt".to_owned(), String::new());
+        }
         State { units, files, dirs, variable, hidden: "h0".to_owned(), give: 0, accept: false }
     }
 
@@ -260,6 +284,46 @@ impl State {
     /// Whether the param of the unit is another text in each load.
     fn is_random(&self, unit: &str) -> bool {
         self.spec(unit).is_some_and(|spec| spec.words.iter().any(|word| word.ends_with(":rand")))
+    }
+
+    /// Whether no answer about the unit rests on the load: it says `free`, or the unit that makes it does.
+    fn is_free(&self, unit: &str) -> bool {
+        self.has(unit.split('.').next().unwrap_or(unit), "free")
+    }
+
+    /// Whether the unit, or a unit that it needs at any depth, reads the output of a unit that it does not need. That
+    /// output can be an old one, as nothing brings that unit up to date first: running the unit now reads it as it is, and
+    /// a build from nothing makes it anew first.
+    fn reads_unneeded(&self, unit: &str) -> bool {
+        let (mut todo, mut seen) = (vec![unit.split('.').next().unwrap_or(unit).to_owned()], BTreeSet::new());
+        while let Some(name) = todo.pop() {
+            let Some(spec) = self.spec(&name).filter(|_| seen.insert(name.clone())) else { continue };
+            let needs: Vec<&str> = spec.words.iter().filter_map(|word| word.strip_prefix("needs:")).collect();
+            if spec.words.iter().filter_map(|word| word.split_once(":out:")).any(|(_, of)| !needs.contains(&of)) {
+                return true;
+            }
+            todo.extend(needs.into_iter().map(str::to_owned));
+        }
+        false
+    }
+
+    /// What each unit of the project at this root writes if it runs now (`loadgen-plugin expect`), with the variables
+    /// that the plug-in gets, as [`Search::outputs`] gives it.
+    fn expect(&self, root: &Path) -> Result<BTreeMap<String, String>, String> {
+        let mut expect = Command::new(env!("CARGO_BIN_EXE_loadgen-plugin"));
+        expect.arg("expect").current_dir(root);
+        match self.variable.filter(|_| self.give != 2) {
+            Some(value) => expect.env("V", value),
+            None => expect.env_remove("V"),
+        };
+        let done = expect.output().map_err(|error| format!("loadgen-plugin expect: {error}"))?;
+        let all: BTreeMap<String, (String, Option<String>)> = serde_json::from_slice(&done.stdout)
+            .map_err(|error| format!("loadgen-plugin expect: {error}: {}", String::from_utf8_lossy(&done.stderr)))?;
+        let with_gen = |(unit, (out, generated)): (String, (String, Option<String>))| {
+            let generated = generated.map_or(String::new(), |generated| format!("\n(gen) {generated}"));
+            (unit, masked(&(out + &generated)))
+        };
+        Ok(all.into_iter().map(with_gen).collect())
     }
 
     /// The unit that makes others.
@@ -302,6 +366,10 @@ impl State {
         }
         engine.args(words).arg("--").arg(env!("CARGO_BIN_EXE_loadgen-plugin")).arg("--load");
         engine.env("INCREMENTAL_PROFILE", "1").env("W", "w");
+        // A plug-in that keeps a temporary directory keeps it here, or under `state/tmp` where it gets no `TMPDIR`.
+        let temporary = root.with_file_name("tmp");
+        let _ = fs::create_dir_all(&temporary);
+        engine.env("TMPDIR", temporary);
         match self.variable {
             Some(value) => engine.env("V", value),
             None => engine.env_remove("V"),
@@ -398,6 +466,15 @@ struct Said {
     asked: BTreeSet<String>,
     /// The units that the plug-in ran in this run, in any pass.
     ran: BTreeSet<String>,
+    /// What each run of a unit in this run wrote to its output, in hexadecimal (`-` where it failed), in the order of the
+    /// runs.
+    wrote: BTreeMap<String, Vec<String>>,
+    /// What each start of the plug-in in this run found in its temporary directory: `-` where it keeps none.
+    starts: Vec<String>,
+    /// What the output of each unit held before the run, in hexadecimal.
+    before: BTreeMap<String, String>,
+    /// Whether the load did not hold after the first pass, so that the units were decided again.
+    second: bool,
     /// The units that standard output names more than once.
     twice: Vec<String>,
 }
@@ -411,6 +488,17 @@ enum Check {
     Status,
 }
 
+/// A unit that ran on an early read: its output differed from the build from nothing after the run of a step.
+struct Early {
+    step: usize,
+    /// Its output then.
+    old: String,
+    /// Its output from nothing then.
+    right: Option<String>,
+    /// The project then.
+    state: State,
+}
+
 /// How often the search did each thing.
 #[derive(Default)]
 struct Counts {
@@ -419,15 +507,24 @@ struct Counts {
     /// Runs of the engine with the plug-in, killed ones among them.
     runs: usize,
     statuses: usize,
-    /// Builds from nothing in another directory.
+    /// Builds from nothing in another directory, and the runs that they took until they settled.
     checks: usize,
-    /// Units kept where the plug-in was not asked their param in the run: on a layer, which rests on the load's answer.
-    kept_on_a_layer: usize,
-    /// Units kept where the plug-in was asked their param anew in the run and gave the same: on the load's answer.
+    fresh_runs: usize,
+    /// Units kept where the plug-in was asked their param anew in the run and gave the same, and whose param rests on the
+    /// load: on the load's answer.
     kept_on_the_answer: usize,
+    /// Units kept where the plug-in was not asked their param in the run, and whose param does not rest on the load: on a
+    /// layer that rests on what the plug-in read.
+    kept_on_a_layer: usize,
+    /// Units kept whose param does not rest on the load, and which the plug-in was asked anew.
+    kept_free_asked: usize,
     /// Units that `status` says hold, and whose outputs were compared.
     held: usize,
     ran: usize,
+    /// Units that ran and were compared with what running them now gives, and those that read an output that changed in
+    /// the run.
+    ran_now: usize,
+    ran_read_a_change: usize,
     loads: usize,
     /// Runs that say that nothing that rests on the load is kept.
     not_kept: usize,
@@ -435,8 +532,25 @@ struct Counts {
     second_passes: usize,
     /// Units kept whose param rests on the load only through another answer (`via`).
     kept_via: usize,
-    /// Units that ran in a run and are otherwise from nothing: they ran on an early read, and the next run runs them again.
+    /// Units that ran in a run and are otherwise from nothing: they ran on an early read. Free units kept on an answer that
+    /// read an output before its unit wrote it anew in the run. Of all of them, those that the next run that settled them
+    /// ran again, and those that it kept with another output.
     ran_otherwise: usize,
+    kept_early: usize,
+    early_ran_again: usize,
+    early_kept_otherwise: usize,
+    /// Units kept, or that `status` says hold, that are otherwise from nothing and as running them now gives: they read an
+    /// old output of a unit that they do not need ([`State::reads_unneeded`]).
+    as_now: usize,
+    /// Units that ran in a pass and that a later pass restored, on an older record.
+    restored_after_run: usize,
+    /// Starts of the plug-in; of them, those after the first in a run, and those that kept a worker.
+    starts: usize,
+    restarts: usize,
+    held_a_worker: usize,
+    /// Runs whose plug-in says nothing at its second start: they ended with the engine's error, or without a second start.
+    mute_ended: usize,
+    mute_quiet: usize,
 }
 
 impl Counts {
@@ -446,15 +560,29 @@ impl Counts {
         self.runs += other.runs;
         self.statuses += other.statuses;
         self.checks += other.checks;
-        self.kept_on_a_layer += other.kept_on_a_layer;
+        self.fresh_runs += other.fresh_runs;
         self.kept_on_the_answer += other.kept_on_the_answer;
+        self.kept_on_a_layer += other.kept_on_a_layer;
+        self.kept_free_asked += other.kept_free_asked;
         self.held += other.held;
         self.ran += other.ran;
+        self.ran_now += other.ran_now;
+        self.ran_read_a_change += other.ran_read_a_change;
         self.loads += other.loads;
         self.not_kept += other.not_kept;
         self.second_passes += other.second_passes;
         self.kept_via += other.kept_via;
         self.ran_otherwise += other.ran_otherwise;
+        self.kept_early += other.kept_early;
+        self.early_ran_again += other.early_ran_again;
+        self.early_kept_otherwise += other.early_kept_otherwise;
+        self.as_now += other.as_now;
+        self.restored_after_run += other.restored_after_run;
+        self.starts += other.starts;
+        self.restarts += other.restarts;
+        self.held_a_worker += other.held_a_worker;
+        self.mute_ended += other.mute_ended;
+        self.mute_quiet += other.mute_quiet;
     }
 
     fn text(&self) -> String {
@@ -465,24 +593,59 @@ impl Counts {
         };
         let kinds = KINDS.iter().zip(self.steps).map(|((kind, _), count)| format!("{kind} {count} ({})", share(count)));
         format!(
-            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing; units kept on a layer {}, kept on \
-             the load's answer {}, of them through another answer {}, held in status {}, ran {}; loads started {}, runs in \
-             which nothing on the load was kept {}, second passes {}, units that ran on an early read {}; steps: {}",
+            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing in {} runs; units kept on the \
+             load's answer {}, of them through another answer {}; kept on a layer that does not rest on the load {}, kept \
+             free and asked {}; held in status {}; ran {}, of them compared with a run now {}, read an output that changed \
+             in the run {}, ran on an early read {}, kept free on an early read {} (the next run ran {} again, kept {} with \
+             another output); kept or held as running them now gives, and otherwise from nothing, on an old output of a \
+             unit that they do not need {}; ran in a pass and restored in a later one {}; loads started {}, runs in which \
+             nothing on the load was kept {}, second passes {}; starts of the plug-in {}, of them anew in \
+             a run {}, with a worker {}; plug-in mute at its second start: the run ended with the error {}, no second \
+             start {}; steps: {}",
             self.sequences,
             self.runs,
             self.statuses,
             self.checks,
-            self.kept_on_a_layer,
+            self.fresh_runs,
             self.kept_on_the_answer,
             self.kept_via,
+            self.kept_on_a_layer,
+            self.kept_free_asked,
             self.held,
             self.ran,
+            self.ran_now,
+            self.ran_read_a_change,
+            self.ran_otherwise,
+            self.kept_early,
+            self.early_ran_again,
+            self.early_kept_otherwise,
+            self.as_now,
+            self.restored_after_run,
             self.loads,
             self.not_kept,
             self.second_passes,
-            self.ran_otherwise,
+            self.starts,
+            self.restarts,
+            self.held_a_worker,
+            self.mute_ended,
+            self.mute_quiet,
             kinds.collect::<Vec<_>>().join(", "),
         )
+    }
+}
+
+/// What a file holds, in hexadecimal, or `-` where it is not there.
+fn hex(path: &Path) -> String {
+    fs::read(path).map_or("-".to_owned(), |bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Ends each worker that a plug-in at this root started and that still sleeps: one that the engine did not end with its
+/// plug-in, so that it would hold the lock of `hold.txt`. By its own process ID.
+fn end_workers(root: &Path) {
+    for pid in text(&root.join("state/workers.log")).lines().filter(|line| line.parse::<u32>().is_ok()) {
+        if fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| line == b"sleep\x00600\x00") {
+            let _ = Command::new("kill").args(["-KILL", pid]).status();
+        }
     }
 }
 
@@ -495,6 +658,8 @@ struct Search {
     before: Vec<(Option<usize>, State)>,
     steps: Vec<String>,
     counts: Counts,
+    /// The units that ran on an early read, until a run settles them again.
+    early: BTreeMap<String, Early>,
 }
 
 impl Search {
@@ -506,14 +671,20 @@ impl Search {
         self.dir.join("old/store")
     }
 
+    /// The lines of a log, none where it is not there.
     fn lines(&self, log: &str) -> Vec<String> {
-        text(&self.root().join(log)).lines().map(str::to_owned).collect()
+        fs::read_to_string(self.root().join(log)).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 
-    /// How many lines the logs of the loads, of the questions and of the runs of units have.
+    /// How many lines the logs of the loads, of the questions and of the plug-in's starts and runs of units have.
     fn logs(&self) -> (usize, usize, usize) {
         let count = |log: &str| self.lines(log).len();
-        (count("state/loads.log"), count("state/asked.log"), count("state/ran.log"))
+        (count("state/loads.log"), count("state/asked.log"), count("state/events.log"))
+    }
+
+    /// What the output of each unit holds now, in hexadecimal.
+    fn outs(&self) -> BTreeMap<String, String> {
+        (0..MOST).map(|unit| (format!("u{unit}"), hex(&self.root().join(format!("out/u{unit}.txt"))))).collect()
     }
 
     fn start(&self, verb: &str, words: &[String], jobs: usize) -> Child {
@@ -521,29 +692,48 @@ impl Search {
     }
 
     /// What the run said, once the plug-in and the load program ended.
-    fn said(&mut self, (code, printed, errors): (Option<i32>, String, String), before: (usize, usize, usize)) -> Said {
+    fn said(
+        &mut self,
+        (code, printed, errors): (Option<i32>, String, String),
+        logs: (usize, usize, usize),
+        before: BTreeMap<String, String>,
+    ) -> Said {
         let ended = wait_for_programs(&self.root());
-        let asked = self.lines("state/asked.log").into_iter().skip(before.1).collect();
-        let ran = self.lines("state/ran.log").into_iter().skip(before.2).collect();
-        let loads = self.lines("state/loads.log").len().saturating_sub(before.0);
+        let asked = self.lines("state/asked.log").into_iter().skip(logs.1).collect();
+        let (mut ran, mut wrote, mut starts) = (BTreeSet::new(), BTreeMap::<String, Vec<String>>::new(), Vec::new());
+        for line in self.lines("state/events.log").into_iter().skip(logs.2) {
+            match line.split(' ').collect::<Vec<_>>()[..] {
+                ["start", _, found] => starts.push(found.to_owned()),
+                ["ran", unit, _, content] => {
+                    ran.insert(unit.to_owned());
+                    wrote.entry(unit.to_owned()).or_default().push(content.to_owned());
+                }
+                _ => {}
+            }
+        }
+        self.counts.starts += starts.len();
+        self.counts.restarts += starts.len().saturating_sub(1);
+        self.counts.held_a_worker += starts.iter().filter(|found| *found != "-").count();
+        let loads = self.lines("state/loads.log").len().saturating_sub(logs.0);
         self.counts.loads += loads;
         self.counts.not_kept += usize::from(errors.contains("load: nothing that rests on it is kept"));
         let failed = "load: nothing that rests on it is kept: ";
-        self.counts.second_passes += errors.matches(failed).count() - errors.matches("kept: it did not start").count();
+        let second = errors.matches(failed).count() - errors.matches("kept: it did not start").count();
+        self.counts.second_passes += second;
         let mut named: BTreeMap<String, usize> = BTreeMap::new();
         for unit in printed.lines().filter_map(unit_of) {
             *named.entry(unit).or_default() += 1;
         }
         let twice = named.into_iter().filter(|(_, count)| *count > 1).map(|(unit, _)| unit).collect();
         let errors = ended.err().map_or(errors.clone(), |why| format!("{errors}\n{why}"));
-        Said { code, units: ends(&printed), errors, asked, ran, twice }
+        Said { code, units: ends(&printed), errors, asked, ran, wrote, starts, before, second: second > 0, twice }
     }
 
     fn engine(&mut self, verb: &str, words: &[String], jobs: usize) -> Said {
-        let before = self.logs();
+        let (logs, before) = (self.logs(), self.outs());
         let child = self.start(verb, words, jobs);
         let done = finish(child);
-        self.said(done, before)
+        self.said(done, logs, before)
     }
 
     /// The outputs of a unit in this project, with each answer that is another one in each load made the same.
@@ -555,8 +745,8 @@ impl Search {
         masked(&all)
     }
 
-    /// Builds the project from nothing in a new directory with an empty store, and compares the outputs of each unit that
-    /// the engine kept, ran, or says that holds.
+    /// Checks a run that ended, or what `status` said (the module's doc): each unit that the run kept, ran, or that
+    /// `status` says holds, is compared with a build from nothing.
     fn check(&mut self, said: &Said, check: Check) -> Result<(), String> {
         let words: &[&str] = if check == Check::Status { &["holds"] } else { &["kept", "restored", "ran"] };
         let compared: Vec<(&String, &String)> =
@@ -567,36 +757,165 @@ impl Search {
             }
         }
         match check {
-            Check::Run => {
-                if !said.twice.is_empty() {
-                    return Err(format!("standard output names {:?} more than once\n{}", said.twice, said.errors));
-                }
-                // A unit that ran in a pass, the second one among them, is reported as run.
-                let kept = |word: &String| ["kept", "restored"].contains(&word.as_str());
-                if let Some((unit, word)) =
-                    said.units.iter().find(|(unit, word)| said.ran.contains(*unit) && kept(word))
-                {
-                    return Err(format!(
-                        "{unit}: the plug-in ran it in this run, and the run says \"{word}\"\n{}",
-                        said.errors
-                    ));
-                }
-                for (unit, word) in &compared {
-                    match (word.as_str(), said.asked.contains(*unit)) {
-                        ("ran", _) => self.counts.ran += 1,
-                        (_, false) => self.counts.kept_on_a_layer += 1,
-                        (_, true) => self.counts.kept_on_the_answer += 1,
-                    }
-                    if word.as_str() != "ran" && self.state.has(unit, "via") {
-                        self.counts.kept_via += 1;
-                    }
-                }
-            }
+            Check::Run => self.check_run(said, &compared)?,
             Check::Status => self.counts.held += compared.len(),
         }
         if compared.is_empty() {
             return Ok(());
         }
+        self.compare_with_nothing(said, check, &compared)
+    }
+
+    /// What a run that ended has to say and do, beside what a build from nothing gives.
+    fn check_run(&mut self, said: &Said, compared: &[(&String, &String)]) -> Result<(), String> {
+        let fault = |why: String| Err(format!("{why}\nthe run said on standard error:\n{}", said.errors));
+        if !said.twice.is_empty() {
+            return fault(format!("standard output names {:?} more than once", said.twice));
+        }
+        // A unit that ran in a pass, the second one among them, and that a later pass keeps on the record of that run, is
+        // reported as run. One that a later pass restores is on an older record, which holds again after a unit that it
+        // needs ran anew (a record of that run has its outputs in place): it is compared as any other that is restored.
+        if let Some((unit, word)) = said.units.iter().find(|(unit, word)| said.ran.contains(*unit) && *word == "kept") {
+            return fault(format!("{unit}: the plug-in ran it in this run, and the run says \"{word}\""));
+        }
+        self.counts.restored_after_run +=
+            said.units.iter().filter(|(unit, word)| said.ran.contains(*unit) && *word == "restored").count();
+        if let Some(found) = said.starts.iter().find(|found| !["-", "0"].contains(&found.as_str())) {
+            return fault(format!(
+                "a start of the plug-in found {found} entries of an old process in its temporary directory"
+            ));
+        }
+        // Where the load does not hold, nothing that rests on it is kept (README): each unit whose answers rest on the load,
+        // each one that is not free, runs in that run, after the plug-in started anew.
+        let refused = said.errors.contains("load: nothing that rests on it is kept");
+        let on_load = |(unit, word): &(&String, &String)| word.as_str() != "ran" && !self.state.is_free(unit);
+        if let Some((unit, word)) = compared.iter().find(|one| refused && on_load(one)) {
+            return fault(format!(
+                "{unit}: A WRONG KEEP: \"{word}\" in a run in which the load did not hold, and its param rests on the load"
+            ));
+        }
+        for (unit, word) in compared {
+            match (word.as_str(), self.state.is_free(unit), said.asked.contains(*unit)) {
+                ("ran", ..) => self.counts.ran += 1,
+                (_, false, false) => {
+                    return fault(format!(
+                        "{unit}: A WRONG KEEP: \"{word}\" on a layer that rests on the load: the plug-in was not asked its \
+                         param in this run, and no layer that rests on the load is kept for another run"
+                    ));
+                }
+                (_, false, true) => self.counts.kept_on_the_answer += 1,
+                (_, true, false) => self.counts.kept_on_a_layer += 1,
+                (_, true, true) => self.counts.kept_free_asked += 1,
+            }
+            if word.as_str() != "ran" && self.state.has(unit, "via") {
+                self.counts.kept_via += 1;
+            }
+        }
+        self.early_reads(said)?;
+        self.ran_now(said)
+    }
+
+    /// A unit that ran or was kept on an early read runs in the next run that settles it, or is kept there with another
+    /// output: one that is kept with the output of that early read, while nothing changed since, is a wrong keep, unless it
+    /// is as running it now gives, on an old output of a unit that it does not need ([`Search::as_now`]).
+    fn early_reads(&mut self, said: &Said) -> Result<(), String> {
+        for (unit, word) in &said.units {
+            let Some(early) = self.early.remove(unit) else { continue };
+            if word == "ran" {
+                self.counts.early_ran_again += 1;
+                continue;
+            }
+            if !["kept", "restored"].contains(&word.as_str()) {
+                continue;
+            }
+            // Kept again on an answer that read an output before its unit wrote it anew in this run: the check of this run
+            // makes it an early read again, for the next run.
+            if self.read_late(said, unit, false) {
+                continue;
+            }
+            let now = self.outputs(&self.root(), unit);
+            if now == early.old && self.state == early.state && !self.as_now(unit, &now)? {
+                return Err(format!(
+                    "{unit}: A WRONG KEEP: it ran or was kept on an early read in step {}, and this run, with nothing changed since, \
+                     keeps that output: \"{word}\"; from nothing it was otherwise.\n  here: {now:?}\n  from nothing then: \
+                     {:?}\nthe run said on standard error:\n{}",
+                    early.step, early.right, said.errors
+                ));
+            }
+            self.counts.early_kept_otherwise += usize::from(now != early.old);
+        }
+        Ok(())
+    }
+
+    /// Whether the unit is as running it now gives (`loadgen-plugin expect`), where a build from nothing gives otherwise as
+    /// it reads an old output of a unit that it does not need ([`State::reads_unneeded`]). Counts each such unit.
+    fn as_now(&mut self, unit: &str, now: &String) -> Result<bool, String> {
+        if !self.state.reads_unneeded(unit) {
+            return Ok(false);
+        }
+        let same = self.state.expect(&self.root())?.get(unit) == Some(now);
+        self.counts.as_now += usize::from(same);
+        Ok(same)
+    }
+
+    /// Whether the unit read the output of another unit in this run, which may have changed after it read it: the output
+    /// is not as before the run, nor as the plug-in read it after the first pass, or a run of its unit wrote it otherwise.
+    /// A unit that ran read outputs as it ran (`e:`), and as its param was asked (`q:`, or each source for a free unit),
+    /// which is after each unit that it needs ended. A unit that is kept read nothing in this run but its param, and only
+    /// a free param is read as the unit is decided: an output that the unit does not need may be written anew after that,
+    /// as nothing orders the two.
+    fn read_late(&self, said: &Said, unit: &str, ran: bool) -> bool {
+        let root = self.root();
+        let stable = |of: &str| {
+            let now = hex(&root.join(format!("out/{of}.txt")));
+            let wrote = said.wrote.get(of).map_or(&[][..], Vec::as_slice);
+            wrote.iter().all(|one| *one == now) && (said.before.get(of) == Some(&now) || said.second && wrote.len() > 1)
+        };
+        let free = self.state.is_free(unit);
+        let words = self.state.spec(unit).map_or(&[][..], |spec| &spec.words[..]);
+        let needs = |of: &str| words.iter().any(|word| word.strip_prefix("needs:") == Some(of));
+        words.iter().filter_map(|word| word.split_once(":out:")).any(|(when, of)| {
+            let ordered = (when == "q" || free) && needs(of);
+            (ran || free) && !ordered && !stable(of)
+        })
+    }
+
+    /// Each unit that ran in this run has what running it now gives (`loadgen-plugin expect`), where nothing that it read
+    /// can have changed after it read it ([`Search::read_late`]). Where the load did not hold after the first pass, the
+    /// plug-in started anew after that pass, and each unit that rests on the load ran again after it.
+    fn ran_now(&mut self, said: &Said) -> Result<(), String> {
+        let root = self.root();
+        let mut expected: Option<BTreeMap<String, String>> = None;
+        for (unit, _) in said.units.iter().filter(|(unit, word)| *word == "ran" && said.ran.contains(*unit)) {
+            if self.read_late(said, unit, true) {
+                self.counts.ran_read_a_change += 1;
+                continue;
+            }
+            self.counts.ran_now += 1;
+            if expected.is_none() {
+                expected = Some(self.state.expect(&root)?);
+            }
+            let now = self.outputs(&root, unit);
+            let wanted = expected.as_ref().and_then(|all| all.get(unit.as_str()));
+            if wanted != Some(&now) {
+                return Err(format!(
+                    "{unit}: it ran in this run, and running it now gives otherwise, although nothing that it read can \
+                     have changed after it read it.\n  here: {now:?}\n  now: {wanted:?}\nthe run said on standard error:\n{}",
+                    said.errors
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds the project from nothing in a new directory with an empty store, until it settles, and compares the outputs
+    /// of each unit that the engine kept, ran, or says that holds.
+    fn compare_with_nothing(
+        &mut self,
+        said: &Said,
+        check: Check,
+        compared: &[(&String, &String)],
+    ) -> Result<(), String> {
         self.counts.checks += 1;
         let dir = self.dir.join(format!("fresh-{}", self.counts.checks));
         let (root, store) = (dir.join("project"), dir.join("store"));
@@ -604,35 +923,63 @@ impl Search {
         fs::create_dir_all(&root).unwrap();
         self.state.put(&root);
         // The first run there starts the plug-in before any output is there, and a unit may run on what it read then (its
-        // early read of an output that a unit of the run writes): the second run from nothing counts, as in `Case`.
-        let mut printed = String::new();
-        for _ in 0..2 {
-            let (code, said, errors) = finish(spawn(self.state.command(&root, &store, "run", &[], 2)));
-            wait_for_programs(&root)?;
+        // early read of an output that a unit of the run writes), and a unit beside it on that output: the runs go on
+        // until each output is as after the run before, from the second run on, as in `Case`.
+        let (mut printed, mut last) = (String::new(), None);
+        for number in 1..=6 {
+            self.counts.fresh_runs += 1;
+            let (code, out, errors) = finish(spawn(self.state.command(&root, &store, "run", &[], 2)));
+            let ended = wait_for_programs(&root);
+            end_workers(&root);
+            ended?;
             if !matches!(code, Some(0 | 1)) {
                 return Err(format!("from nothing the engine did not end well ({code:?}):\n{errors}"));
             }
-            printed = said;
+            printed = out;
+            let outputs: BTreeMap<String, String> = ends(&printed)
+                .into_keys()
+                .map(|unit| {
+                    let out = self.outputs(&root, &unit);
+                    (unit, out)
+                })
+                .collect();
+            if number > 1 && last.as_ref() == Some(&outputs) {
+                break;
+            }
+            last = Some(outputs);
         }
         let fresh = ends(&printed);
         let mut differ = Vec::new();
         for (unit, word) in compared {
             let now = self.outputs(&self.root(), unit);
-            let new = fresh.get(unit).filter(|word| ["ran", "kept", "restored"].contains(&word.as_str()));
+            let new = fresh.get(*unit).filter(|word| ["ran", "kept", "restored"].contains(&word.as_str()));
             let judge = new.map(|_| self.outputs(&root, unit));
-            // A unit that ran may have run on what the plug-in read at its start, before a unit of the run wrote it: the
-            // next run runs it again (`Case`). The sentence is of what the engine keeps, so only a keep is a fault here.
-            if judge.as_ref() != Some(&now) && check == Check::Run && word.as_str() == "ran" {
-                self.counts.ran_otherwise += 1;
-            } else if judge.as_ref() != Some(&now) {
-                let how = match (check, word.as_str(), said.asked.contains(unit)) {
+            // A unit that ran may have run on what the plug-in read at its start, before a unit of the run wrote it, and a
+            // free unit may be kept on an answer that read an output before its unit wrote it anew: the next run runs it
+            // again, or keeps it with another output ([`Search::early_reads`]).
+            let kept_early = word.as_str() != "ran" && self.read_late(said, unit, false);
+            if judge.as_ref() != Some(&now) && check == Check::Run && (word.as_str() == "ran" || kept_early) {
+                if kept_early {
+                    self.counts.kept_early += 1;
+                } else {
+                    self.counts.ran_otherwise += 1;
+                }
+                let (step, state) = (self.steps.len().saturating_sub(1), self.state.clone());
+                self.early.insert((*unit).clone(), Early { step, old: now, right: judge, state });
+            } else if judge.as_ref() != Some(&now) && !self.as_now(unit, &now)? {
+                let how = match (check, said.asked.contains(*unit), self.state.is_free(unit)) {
                     (Check::Status, ..) => "status says that it holds",
-                    (_, "ran", _) => "it ran",
-                    (_, _, false) => "A WRONG KEEP: it was kept on a layer, and the plug-in was not asked its param",
-                    (_, _, true) => "A WRONG KEEP: it was kept on the load's answer, which the plug-in gave anew",
+                    (_, false, _) => "A WRONG KEEP: it was kept on a layer, and the plug-in was not asked its param",
+                    (_, true, false) => "A WRONG KEEP: it was kept on the load's answer, which the plug-in gave anew",
+                    (_, true, true) => "A WRONG KEEP: it was kept on its free answer, which the plug-in gave anew",
                 };
-                let from = fresh.get(unit).map_or("nothing", String::as_str);
-                differ.push(format!("{unit}: {how}, and from nothing it is otherwise.\n  here: {now:?}\n  from nothing ({from}): {judge:?}"));
+                let from = fresh.get(*unit).map_or("nothing", String::as_str);
+                let also =
+                    if self.state.reads_unneeded(unit) { ", and running it now gives otherwise too" } else { "" };
+                differ.push(format!(
+                    "{unit}: {how}, and from nothing it is otherwise{also}.\n  here: {now:?}\n  from nothing ({from}): \
+                     {judge:?}"
+                ));
             }
         }
         fs::remove_dir_all(&dir).unwrap();
@@ -739,9 +1086,11 @@ impl Search {
     fn made_or_removed(&mut self) -> String {
         let count = self.state.units.len();
         let (unit, name, value) = (self.random.below(count), self.random.pick(&NAMES), self.random.below(3));
-        match self.random.below(11) {
+        match self.random.below(12) {
             0 => self.toggle(format!("params/u{unit}.txt"), format!("l{value}")),
             1 => self.toggle(format!("opt/{name}.txt"), format!("opt{value}")),
+            // The plug-in keeps a worker, a lock and a temporary directory from its start, or stops doing so.
+            11 => self.toggle("hold.txt".to_owned(), String::new()),
             2 | 3 => {
                 let (dir, entry) = (self.random.pick(&DIRS), self.random.pick(&ENTRIES));
                 self.state.dirs.insert(dir);
@@ -970,23 +1319,23 @@ impl Search {
                 let (some, after) = (self.some(), self.random.below(1500));
                 self.steps.push(format!("{number:>3} killed: {some:?} --jobs {jobs}, after {after} ms"));
                 self.counts.runs += 1;
-                let before = self.logs();
+                let (logs, outs) = (self.logs(), self.outs());
                 let mut child = self.start("run", &some, jobs);
                 std::thread::sleep(Duration::from_millis(after as u64));
                 // By its own process ID, and by no name.
                 let _ = child.kill();
                 let done = finish(child);
-                let said = self.said(done, before);
+                let said = self.said(done, logs, outs);
                 if said.errors.contains("the plug-in or the load program did not end") {
                     Err(said.errors)
                 } else {
                     Ok(())
                 }
             }
-            _ => {
+            10 => {
                 let (some, after) = (self.some(), self.random.below(400));
                 self.counts.runs += 1;
-                let before = self.logs();
+                let (logs, outs) = (self.logs(), self.outs());
                 let child = self.start("run", &some, jobs);
                 std::thread::sleep(Duration::from_millis(after as u64));
                 let what = self.edit_now();
@@ -994,13 +1343,48 @@ impl Search {
                 self.steps
                     .push(format!("{number:>3} edited during a run: {some:?} --jobs {jobs}, after {after} ms {what}"));
                 let done = finish(child);
-                let said = self.said(done, before);
+                let said = self.said(done, logs, outs);
                 // The run may have seen the project before the edit and after it: the next run is checked.
                 match said.code {
                     Some(0 | 1) => Ok(()),
                     code => Err(format!("the engine did not end well ({code:?}):\n{}", said.errors)),
                 }
             }
+            _ => self.mute(number, jobs),
+        }
+    }
+
+    /// A run whose plug-in says nothing when the engine starts it anew in that run, as the load did not hold: the run ends
+    /// with the engine's error once the time for the greeting is over, and never waits for good. Where the load holds, the
+    /// plug-in starts once, and the run ends well. Nothing is compared.
+    fn mute(&mut self, number: usize, jobs: usize) -> Result<(), String> {
+        let some = self.some();
+        self.steps.push(format!("{number:>3} mute at a second start: {some:?} --jobs {jobs}"));
+        self.counts.runs += 1;
+        let root = self.root();
+        fs::write(root.join("mute.txt"), "").unwrap();
+        let _ = fs::remove_file(root.join("state/greeted"));
+        let (logs, outs) = (self.logs(), self.outs());
+        let mut command = self.state.command(&root, &self.store(), "run", &some, jobs);
+        command.env("INCREMENTAL_GREETING_S", "5");
+        let done = finish(spawn(command));
+        let said = self.said(done, logs, outs);
+        let _ = fs::remove_file(root.join("mute.txt"));
+        let _ = fs::remove_file(root.join("state/greeted"));
+        match said.code {
+            Some(0 | 1) if !said.second => {
+                self.counts.mute_quiet += 1;
+                Ok(())
+            }
+            Some(2) if said.errors.contains("did not say which plug-in it is within 5 s of its") => {
+                self.counts.mute_ended += 1;
+                Ok(())
+            }
+            code => Err(format!(
+                "the plug-in says nothing at its second start, and the run did not end with the engine's error about \
+                 it ({code:?}):\n{}",
+                said.errors
+            )),
         }
     }
 
@@ -1050,6 +1434,7 @@ fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
         before: vec![(None, state)],
         steps: Vec::new(),
         counts: Counts::default(),
+        early: BTreeMap::new(),
     };
     fs::create_dir_all(search.root()).unwrap();
     search.state.put(&search.root());
@@ -1067,6 +1452,9 @@ fn sequence(seed: u64, steps: usize) -> (Counts, Result<(), String>) {
     }
     search.counts.sequences = 1;
     let _ = wait_for_programs(&search.root());
+    for project in fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.path().join("project")) {
+        end_workers(&project);
+    }
     if result.is_ok() {
         let _ = fs::remove_dir_all(&dir);
     }
