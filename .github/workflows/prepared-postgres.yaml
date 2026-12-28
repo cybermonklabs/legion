@@ -1,0 +1,105 @@
+name: Prepared PostgreSQL proof
+on:
+  push:
+    branches: ['proof/infra-6469-prepared-postgres-github']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the merge without this workflow
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --unshallow --filter=blob:none origin "$GITHUB_SHA"
+          merge=$(git rev-parse HEAD^1) base=$(git rev-parse HEAD^1^1)
+          git checkout --quiet --detach "$merge"
+          git update-ref refs/remotes/origin/main "$base"
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_KIND=pull-request\nTESTED_SHA=%s\n' "$base" "$merge" >> "$GITHUB_ENV"
+          echo "FACT merge $merge base $base change $(git rev-parse HEAD^2)"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - name: Stage the base files
+        run: |
+          set -euo pipefail
+          python3 -I - bazel/stage-change-base.py "$LEGION_BASE_SHA" "$RUNNER_TEMP/change-base" <<'PY'
+          from pathlib import Path
+          import runpy, sys
+          runpy.run_path(sys.argv[1])["stage"](Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$RUNNER_TEMP/change-base" >> "$GITHUB_ENV"
+      - name: Inventory
+        run: |
+          status=0
+          bash bazel/check-inventory.sh || status=$?
+          echo "FACT inventory exit $status"
+          exit "$status"
+      - name: Markdown lint of the two guides
+        if: always()
+        run: npx --yes markdownlint-cli2@0.24.2 --config .markdownlint.jsonc docs/testing/the-test-connection-budget.md docs/testing/bazel-test-services.md && echo "FACT markdown clean"
+      - name: Isolated test Docker
+        if: always()
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?}" >> "$HOME/.bazelrc"
+      - name: Gazelle, the root's tests and the package's own
+        if: always()
+        run: |
+          status=0
+          bazel test --config=ci --keep_going --build_tests_only --test_tag_filters=-manual --test_size_filters=small --jobs=8 --test_timeout=60,300,900,4200 \
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA" --repo_env=LEGION_BASE_KIND=pull-request --repo_env=REGISTRY_MODE=head \
+            "--repo_env=REGISTRY_BASE_SHA=$LEGION_BASE_SHA" "--repo_env=REGISTRY_HEAD_SHA=$TESTED_SHA" //:all //bazel/postgres:all || status=$?
+          echo "FACT root and package tests exit $status"
+          exit "$status"
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-repository-cache: 'false'
+      - name: Time the byte test
+        run: |
+          set -euo pipefail
+          byte=//bazel/postgres:dispatch_snapshot_bytes_test
+          real=(//packages/envoy/internal/dispatch/api:api_dispatch_cli_test //packages/envoy/internal/dispatch/delivery:delivery_test)
+          for shard in $(seq 2 16); do real+=("//packages/envoy/internal/dispatch/delivery:delivery_test_shard_$shard"); done
+          flags=(--config=ci --keep_going --test_timeout=60,300,900,4200)
+          sandbox=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc")
+          bazel build "${flags[@]}" --config=test-env "${sandbox#test }" --config=ci-test-env "$byte" "${real[@]}"
+          echo "MEASURE cpus $(nproc) $(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1); sandbox $(grep -o 'sandbox_base=[^ ]*' "$HOME/.bazelrc" | head -1)"
+          round() {
+            local name=$1 status=0; shift
+            bazel test "${flags[@]}" --nocache_test_results --jobs=8 "$@" > "$RUNNER_TEMP/round.log" 2>&1 || status=$?
+            echo "MEASURE $name exit $status: $(grep -E "^$byte " "$RUNNER_TEMP/round.log" | tr -s ' '); others $(grep -cE '^//.* PASSED' "$RUNNER_TEMP/round.log" || true) passed in all, load $(cut -d' ' -f1 /proc/loadavg)"
+            grep -E '^//.* (FAILED|TIMEOUT)' "$RUNNER_TEMP/round.log" | sed "s/^/MEASURE $name /" || true
+          }
+          round warm "$byte" "${real[@]}"
+          for i in 1 2 3; do round alone "$byte"; done
+          for i in 1 2 3; do round beside-real-tests "$byte" "${real[@]}"; done
+          stop() { kill $(jobs -p) 2>/dev/null || true; wait 2>/dev/null || true; }
+          for i in $(seq 8); do (while :; do :; done) & done
+          for i in 1 2 3; do round beside-8-busy-loops "$byte"; done
+          stop
+          disk=$HOME/busy; mkdir -p "$disk/sandbox"
+          for i in 1 2 3; do round on-disk "$byte" "--sandbox_base=$disk/sandbox"; done
+          for i in $(seq 32); do (while :; do dd if=/dev/zero of="$disk/w$i" bs=1M count=32 conv=fsync status=none; done) & done
+          sleep 10
+          for i in 1 2 3; do round on-disk-beside-32-writers "$byte" "--sandbox_base=$disk/sandbox"; done
+          stop
