@@ -49,7 +49,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	switch {
 	case compared.reason == model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
-	case refusedReason(compared.reason) && compared.unread == "":
+	case refusedReason(compared.reason):
 		// A repository the store names unreadable and no writer's read of it (a deployment with no
 		// App key, as main answers it): no read to wait on. A recorded refusal of the discovery
 		// (noHeadBases: reason and unread both name it) answers read_failed below, as passReason
