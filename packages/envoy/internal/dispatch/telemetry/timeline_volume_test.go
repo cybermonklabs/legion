@@ -2,8 +2,11 @@ package telemetry_test
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,6 +147,10 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	waitForMerges("the read controls' merges to end")
 	readStarted := time.Now()
 
+	if err := store.Client(telemetrytest.Schema).Exec(t.Context(), line513View); err != nil {
+		t.Fatalf("L513 view: %v", err)
+	}
+	stopLoops := line513Loops(t)
 	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
 	issueQuery := func(view, issue string) string {
 		return "SELECT * FROM events." + view + " WHERE project = 'TL' AND issue_key = '" + issue + "'"
@@ -185,6 +192,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			}
 		}
 	}
+	stopLoops()
 	for _, view := range views {
 		pruned := prunedTL1[view]
 		whole := timedRead(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+" WHERE concat(project, '/', issue_key) = 'TL/TL-1'")
@@ -525,3 +533,203 @@ SELECT concat('github.', toString(number)), toString(number), '', concat('theore
     concat('{"state":"commented","updated_at":"2026-11-02T00:00:00Z","submitted_at":"2026-11-02T00:00:00Z","merged":"false","body":"', repeat('review text ', 50), '"}'),
     '', '', now64(3)
 FROM numbers(%d, %d)`
+
+const line513Side = "base"
+
+func line513Loops(t *testing.T) func() {
+	t.Helper()
+	count, err := strconv.Atoi(os.Getenv("L513_LOOPS"))
+	if err != nil {
+		t.Fatalf("L513_LOOPS: %v", err)
+	}
+	var busy []*exec.Cmd
+	for range count {
+		loop := exec.Command("sh", "-c", "while :; do :; done")
+		if err := loop.Start(); err != nil {
+			t.Fatalf("L513 busy loop: %v", err)
+		}
+		busy = append(busy, loop)
+	}
+	t.Logf("L513 side=%s loops=%d", line513Side, len(busy))
+	stop := sync.OnceFunc(func() {
+		for _, loop := range busy {
+			_ = loop.Process.Kill()
+			_ = loop.Wait()
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+const line513View = `CREATE OR REPLACE VIEW events.issue_intervals
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    now64(3, 'UTC') AS as_of,
+    toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
+    'Tuple(from_at DateTime64(3, \'UTC\'), to_at DateTime64(3, \'UTC\'), rank UInt8, kind String, segment String, person String, ref String, detail String)' AS claim_row,
+    'Tuple(from_at DateTime64(3, \'UTC\'), to_at DateTime64(3, \'UTC\'))' AS span_row,
+    'Tuple(role String, state String, started_at DateTime64(3, \'UTC\'), ended_at Nullable(DateTime64(3, \'UTC\')))' AS state_row,
+    'Tuple(started_at DateTime64(3, \'UTC\'), ended_at Nullable(DateTime64(3, \'UTC\')), value String, role String)' AS phase_row,
+    'Tuple(started_at DateTime64(3, \'UTC\'), ended_at Nullable(DateTime64(3, \'UTC\')), step String)' AS gate_row,
+    'Tuple(kind String, segment String, state String, person String, detail String, ref String)' AS label_row
+SELECT project, issue_key, issue_type, toUInt32(k) AS position,
+    piece_from AS from_at, piece_to AS to_at,
+    dateDiff('millisecond', piece_from, piece_to) / 60000 AS minutes,
+    piece_label.kind AS kind, piece_label.segment AS segment, piece_label.state AS state, piece_label.person AS person,
+    piece_label.detail AS detail, piece_label.ref AS ref, NOT done AND k = pieces AS open
+FROM (
+    SELECT project, issue_key, issue_type, done, labels, pieces_from, pieces_to, length(labels) AS pieces
+    FROM (
+        SELECT project, issue_key, issue_type, done,
+            arraySort(arrayDistinct(arrayConcat([t0, t1], arrayFilter(t -> t > t0 AND t < t1, arrayConcat(
+                arrayMap(c -> c.from_at, claims), arrayMap(c -> c.to_at, claims),
+                arrayMap(c -> c.started_at, claim_states), arrayMap(c -> ifNull(c.ended_at, t1), claim_states)))))) AS cuts,
+            -- The middle of each piece between two neighbouring cuts.
+            arrayMap((a, b) -> fromUnixTimestamp64Milli(intDiv(toUnixTimestamp64Milli(a) + toUnixTimestamp64Milli(b), 2), 'UTC'),
+                arrayPopBack(cuts), arrayPopFront(cuts)) AS mids,
+            -- one rank that start at once (two asks opened in one instant), the least ref, person,
+            -- segment and detail first, so every read of the issue names the same one.
+            -- The claims that cover each moment, the first in the order above first; of claims of
+            -- one rank that start at once (two asks opened in one instant), the least ref, person,
+            -- segment and detail first, so every read of the issue names the same one.
+            arraySort(c -> (c.rank, c.from_at, c.ref, c.person, c.segment, c.detail), claims) AS ranked,
+            arrayMap(c -> c.from_at, ranked) AS ranked_from,
+            arrayMap(c -> c.to_at, ranked) AS ranked_to,
+            arraySort(arrayDistinct(arrayConcat([cuts[1]], arrayMap(c -> c.from_at, claims), arrayMap(c -> c.to_at, claims),
+                arrayMap(v -> v.from_at, visit_spans), arrayMap(v -> v.to_at, visit_spans)))) AS bounds,
+            arrayMap(b -> arrayFirstIndex((f, t) -> f <= b AND t > b, ranked_from, ranked_to), bounds) AS bound_claims,
+            arraySort(e -> (e.1, e.2), arrayConcat(
+                arrayMap((c, p) -> (p, 0, 0, CAST((c.kind, c.segment, '', c.person, c.detail, c.ref), label_row)), ranked, arrayEnumerate(ranked)),
+                arrayMap((p, b, n) -> (p, 1, n, CAST(('wait',
+                        multiIf(empty(visit_spans), 'no stage',
+                            NOT arrayExists(v -> v.to_at <= b, visit_spans), 'before first stage',
+                            NOT arrayExists(v -> v.from_at > b, visit_spans), if(done, 'to done', 'after last stage'),
+                            arrayExists(t -> t > arrayMax(arrayMap(v -> v.to_at, arrayFilter(v -> v.to_at <= b, visit_spans)))
+                                AND t <= arrayMin(arrayMap(v -> v.from_at, arrayFilter(v -> v.from_at > b, visit_spans))), merges), 'merge',
+                            'handover'),
+                        '', '', '', ''), label_row)),
+                    bound_claims, bounds, arrayEnumerate(bounds)))) AS by_claim,
+            arrayMap(x -> x.2, arraySort(x -> x.1, arrayFilter(x -> x.1 > 0,
+                arrayMap((e, held) -> (e.3, if(e.1 = 0, e.4, held.4)), by_claim, arrayFill(e -> e.2 = 0, by_claim))))) AS bound_labels,
+            arraySort(e -> (e.1, e.2), arrayConcat(arrayMap((b, l) -> (b, 0, l), bounds, bound_labels),
+                arrayMap(m -> (m, 1, CAST(('', '', '', '', '', ''), label_row)), mids))) AS by_time,
+            arrayMap(x -> x.2, arrayFilter(x -> x.1 = 1,
+                arrayMap((e, held) -> (e.2, held.3), by_time, arrayFill(e -> e.2 = 0, by_time)))) AS moment_labels,
+            -- The role's claim state at each moment a stage visit covers, '' where none: the claim
+            -- states and the moments sorted together by role and time (a state before a moment of
+            -- its instant), each moment taking the last state before it, which holds the moment if
+            -- it is of the moment's role and has not ended. A role's claim states do not overlap
+            -- (events.issue_state_spans), so that is the one state that can hold it.
+            arraySort(e -> (e.1, e.2, e.3), arrayConcat(
+                arrayMap(s -> (s.role, s.started_at, 0, s.state, ifNull(s.ended_at, as_of), 0), claim_states),
+                arrayMap((l, m, j) -> (if(l.kind = 'stage', l.segment, ''), m, 1, '', m, j),
+                    moment_labels, mids, arrayEnumerate(mids)))) AS sweep,
+            arrayMap(x -> x.2, arraySort(x -> x.1, arrayFilter(x -> x.1 > 0,
+                arrayMap((e, held) -> (e.6, if(held.3 = 0 AND held.1 = e.1 AND held.5 > e.2, held.4, '')),
+                    sweep, arrayFill(e -> e.3 = 0, sweep))))) AS stage_states,
+            arrayMap((l, stage_state) -> CAST((l.kind, l.segment, if(l.kind = 'stage', stage_state, ''), l.person, l.detail, l.ref), label_row),
+                moment_labels, stage_states) AS raw_labels,
+            -- A piece starts where its label differs from the piece's before it; it runs to the
+            -- next piece's start, the last to the last cut.
+            arrayMap((label, previous, j) -> j = 1 OR label != previous, raw_labels, arrayShiftRight(raw_labels, 1), arrayEnumerate(raw_labels)) AS firsts,
+            arrayFilter((cut, first) -> first, arrayPopBack(cuts), firsts) AS pieces_from,
+            if(empty(pieces_from), pieces_from, arrayPushBack(arrayPopFront(pieces_from), cuts[-1])) AS pieces_to,
+            arrayFilter((label, first) -> first, raw_labels, firsts) AS labels
+        FROM (
+            SELECT project, issue_key,
+                anyIf(issue_type, part = 'life') AS issue_type,
+                anyIf(filed_at, part = 'life') AS t0,
+                anyIf(done_at, part = 'life') AS done_at,
+                ifNull(done_at, as_of) AS t1,
+                done_at IS NOT NULL AS done,
+                groupArrayArray(part_claims) AS claims,
+                groupArrayArray(part_spans) AS visit_spans,
+                groupArrayArray(part_merges) AS merges,
+                groupArrayArray(part_states) AS claim_states
+            FROM (
+                -- The issue's life: its statuses before work is ready or after done, and its blocks.
+                SELECT project, issue_key, 'life' AS part, issue_type, filed_at, if(status = 'done', ifNull(done_at, status_at[-1]), NULL) AS done_at,
+                    arrayConcat(
+                        arrayMap(j -> CAST((status_at[j], if(j < length(status_at), status_at[j + 1], no_end),
+                                5, 'wait', if(status_to[j] = 'done', 'done', 'not ready'), '', 'status', status_to[j]), claim_row),
+                            arrayFilter(j -> status_to[j] IN ('triage', 'icebox', 'backlog', 'done'), arrayEnumerate(status_at))),
+                        arrayMap(j -> CAST((blocked_at[j], if(j < length(blocked_at), blocked_at[j + 1], no_end),
+                                6, 'wait', 'blocked by another issue', '', 'blocked_by', arrayStringConcat(blocked_by[j], ' ')), claim_row),
+                            arrayFilter(j -> notEmpty(blocked_by[j]), arrayEnumerate(blocked_at))),
+                        arrayMap(h -> CAST((h.1, h.2, 0, 'unknown', 'unknown', '', concat('unknown/', h.3), h.3), claim_row), holes)) AS part_claims,
+                    CAST([], concat('Array(', span_row, ')')) AS part_spans,
+                    CAST([] AS Array(DateTime64(3, 'UTC'))) AS part_merges,
+                    CAST([], concat('Array(', state_row, ')')) AS part_states
+                FROM events.issue_lives
+                LEFT JOIN (
+                    SELECT project, groupArray((from_at, until_at, cause)) AS holes
+                    FROM events.state_unknown_intervals FINAL
+                    WHERE until_at > from_at
+                    GROUP BY project
+                ) AS u USING (project)
+                UNION ALL
+                -- The issue's stage visits that have a start, but its check runs.
+                SELECT project, issue_key, 'visits', '', toDateTime64(0, 3, 'UTC'), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
+                    groupArrayIf(CAST((assumeNotNull(started_at), ifNull(ended_at, no_end), 1, 'stage', stage, '', vid, toString(visit)), claim_row),
+                        started_at IS NOT NULL),
+                    groupArrayIf(CAST((ifNull(started_at, assumeNotNull(ended_at)), ifNull(ended_at, no_end)), span_row),
+                        started_at IS NOT NULL OR ended_at IS NOT NULL),
+                    [], []
+                FROM events.stage_visits
+                WHERE NOT startsWith(vid, 'check/')
+                GROUP BY project, issue_key
+                UNION ALL
+                -- The daemon's state: the phases no role works, closed design gates, and a worked phase's
+                -- wait for a new session (a slot held) or for a slot, and each role's claim states.
+                SELECT project, issue_key, 'state', '', toDateTime64(0, 3, 'UTC'), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
+                    arrayConcat(
+                        arrayMap(p -> CAST((p.started_at, ifNull(p.ended_at, no_end), 3, 'wait',
+                                if(p.value = 'awaiting_person', 'on a person', p.value), '', concat('phase/', p.value), ''), claim_row),
+                            arrayFilter(p -> p.value IN ('awaiting_person', 'awaiting_children', 'held', 'verifying'), phases)),
+                        arrayMap(g -> CAST((g.started_at, ifNull(g.ended_at, no_end), 4, 'wait', 'design gate', '', if(g.step = '', 'gate', concat('gate/', g.step)), g.step), claim_row),
+                            gates),
+                        arrayFlatten(arrayMap(p -> arrayMap(s -> CAST((greatest(p.started_at, s.started_at), least(ifNull(p.ended_at, no_end), ifNull(s.ended_at, no_end)),
+                                    7, 'wait', 'new session', '', concat('phase/', p.value), p.role), claim_row),
+                                arrayFilter(s -> s.started_at < ifNull(p.ended_at, no_end) AND ifNull(s.ended_at, no_end) > p.started_at, slots)),
+                            arrayFilter(p -> p.role != '', phases))),
+                        arrayMap(p -> CAST((p.started_at, ifNull(p.ended_at, no_end), 8, 'wait',
+                                if(empty(slots), 'waiting to start', 'slot'), '', concat('phase/', p.value), p.role), claim_row),
+                            arrayFilter(p -> p.role != '', phases))),
+                    [], [], claim_states
+                FROM (
+                    SELECT project, issue_key,
+                        groupArrayIf(CAST((started_at, ended_at, value, role), phase_row), field = 'phase') AS phases,
+                        groupArrayIf(CAST((started_at, ended_at), concat('Tuple(started_at DateTime64(3, \'UTC\'), ended_at Nullable(DateTime64(3, \'UTC\')))')),
+                            field = 'slot') AS slots,
+                        groupArrayIf(CAST((started_at, ended_at, step), gate_row), field = 'designGate' AND value = 'closed') AS gates,
+                        groupArrayIf(CAST((role, value, started_at, ended_at), state_row), field = 'claim') AS claim_states
+                    FROM events.issue_state_spans
+                    GROUP BY project, issue_key
+                )
+                UNION ALL
+                -- The issue's open asks, each on its person.
+                SELECT project, issue_key, 'asks', '', toDateTime64(0, 3, 'UTC'), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
+                    groupArray(CAST((from_at, ifNull(to_at, no_end), 2, 'wait', 'on a person', person, concat('ask/', ask_id), ask_kind), claim_row)),
+                    [], [], []
+                FROM events.person_waits
+                GROUP BY project, issue_key
+                UNION ALL
+                -- The issue's credited pull requests: their merges, stays in the queue and waits for the code owner.
+                SELECT project, issue_key, 'pulls', '', toDateTime64(0, 3, 'UTC'), CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
+                    arrayConcat(
+                        arrayFlatten(groupArray(arrayMap(s -> CAST((s.1, ifNull(s.2, no_end), 9, 'wait', 'merge queue', '',
+                                concat('pr/', repo, '#', toString(number)), ''), claim_row),
+                            queue_stays))),
+                        groupArrayIf(CAST((assumeNotNull(reviewed_at), ifNull(approved_at, no_end), 10, 'wait',
+                                'code owner approval', '', concat('pr/', repo, '#', toString(number)), ''), claim_row),
+                            reviewed_at IS NOT NULL AND (approved_at IS NOT NULL OR awaiting_approval_since IS NOT NULL))),
+                    [], groupArrayIf(assumeNotNull(merged_at), merged_at IS NOT NULL), []
+                FROM events.issue_pull_requests
+                GROUP BY project, issue_key
+            )
+            GROUP BY project, issue_key
+            HAVING countIf(part = 'life') > 0
+        )
+    )
+)
+ARRAY JOIN labels AS piece_label, pieces_from AS piece_from, pieces_to AS piece_to, arrayEnumerate(labels) AS k`
