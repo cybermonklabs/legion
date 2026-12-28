@@ -86,8 +86,6 @@ type restRequestPermitKey struct{}
 
 // WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
 // including retries, redirects and token requests. A refused permit sends nothing.
-// A permitted request is not sent either, and answers a held *RateLimitError, when the
-// client learned of a rate limit on its scope while it waited for the permit.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
