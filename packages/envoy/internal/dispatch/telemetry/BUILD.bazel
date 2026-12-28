@@ -399,7 +399,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_ci_receipts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_stale_open_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_ci_unknown_attempt_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 1500),
+    "telemetry_containers_ci_wait_volume_test": ("clickhouse_ci_wait_volume", 2500),
     "telemetry_containers_claim_intervals_edge_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_intervals_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_intervals_tl_test": ("clickhouse_migrated", 1500),
