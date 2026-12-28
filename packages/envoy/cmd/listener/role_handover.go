@@ -130,8 +130,9 @@ const handoverReadBound = roleHolderReadTimeout
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
 // what replaced's record says would tell that replaced exists. The answer is passNotShown instead:
-// the claim is answered as for a session with no record, and its handover record never copies.
-func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
+// the claim is answered as for a session with no record, and its handover record never copies. So it is
+// for one with no record whose entry the listener holds (held): a pass that finds it live would wait.
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen, held bool) (string, passVerdict, error) {
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
 		return "", passRefused, fmt.Errorf("%w: %w", errHandoverUnjudged, err)
@@ -153,9 +154,9 @@ func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, k
 	switch {
 	case principal != own:
 		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", claimant), passRefused, nil
-	case state == principalAbsent:
+	case state == principalAbsent && !(unseen && held):
 		return "", passPending, nil
-	case unseen && (state == principalUnrecorded || principal != previous):
+	case unseen && (state != principalRecorded || principal != previous):
 		return "", passNotShown, nil
 	case principal != previous:
 		return fmt.Sprintf("this claim's credential acts for another principal than the one %s last registered as", replaced), passRefused, nil
@@ -216,7 +217,8 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	hidden, hideErr := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, replaced)
 	unseen := hidden || hideErr != nil
 	took = took && !unseen
-	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant, unseen)
+	entry, _ := d.sessions.Lookup(replaced)
+	why, verdict, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant, unseen, entry.MachineID != "")
 	switch {
 	case err != nil:
 		return "", err

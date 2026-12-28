@@ -133,26 +133,31 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	return err
 }
 
+const standingRecordAttempts = 3
+
 // WriteStandingHandoverRecord writes the record of a claim whose handover stands. A record that the
-// subject already holds stays, as in WriteHandoverRecord, but for one marked NotShown.
+// subject already holds stays, as in WriteHandoverRecord, but for one marked NotShown, which this
+// replaces. A pass can write the marked record again in between: a replacement that loses to one each
+// time answers ErrTakeoverRecordMoved.
 func (c *Client) WriteStandingHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	held, err := c.writeFirstHandoverRecord(ctx, subject, record)
 	if err != nil || !held {
 		return err
 	}
-	stored, err := c.LastStoredMessage(ctx, subject)
-	if err != nil {
-		return fmt.Errorf("bus: read the handover record %s: %w", subject, err)
+	for attempt := 1; ; attempt++ {
+		stored, err := c.LastStoredMessage(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("bus: read the handover record %s: %w", subject, err)
+		}
+		var marked TakeoverRecord
+		if err := json.Unmarshal(stored.Data, &marked); err != nil || !marked.NotShown {
+			return nil
+		}
+		_, err = c.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: stored.Sequence}, record)
+		if attempt == standingRecordAttempts || !errors.Is(err, ErrTakeoverRecordMoved) {
+			return err
+		}
 	}
-	var marked TakeoverRecord
-	if err := json.Unmarshal(stored.Data, &marked); err != nil || !marked.NotShown || marked.Finished {
-		return nil
-	}
-	_, err = c.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: stored.Sequence, Record: marked}, record)
-	if errors.Is(err, ErrTakeoverRecordMoved) {
-		return nil
-	}
-	return err
 }
 
 func (c *Client) writeFirstHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) (held bool, err error) {

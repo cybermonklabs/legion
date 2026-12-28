@@ -21,7 +21,9 @@ import (
 func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
 	t.Parallel()
 	const missing, stopped, running, unrecorded, holder = "ses_handover_missing", "ses_handover_stopped", "ses_handover_running", "ses_handover_unrecorded", "ses_handover_holder"
-	previous := []string{missing, stopped, running, unrecorded, holder}
+	const runningAlone, holderAlone = "ses_handover_running_alone", "ses_handover_holder_alone"
+	previous := []string{missing, stopped, running, unrecorded, holder, runningAlone, holderAlone}
+	live, holders := []string{running, holder, runningAlone, holderAlone}, []string{holder, holderAlone}
 	claimantOf := func(id string) string { return id + "_claimant" }
 	roleOf := func(id string) string { return "role-" + strings.ReplaceAll(id, "_", "-") }
 	rig := newGateRig(t)
@@ -30,13 +32,15 @@ func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *tes
 	rig.deps.privateProjects.stale = time.Hour
 	registerScoped(t, rig.deps.known, "person:other@example.com", []string{"PRIV"}, stopped, running, unrecorded, holder)
 	dropPrincipal(t, rig, unrecorded)
-	for _, id := range []string{running, holder} {
+	for _, id := range live {
 		if err := rig.deps.sessions.Put(id, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	if _, _, err := rig.deps.registry.SetRole(holder, "shared-listener", roleOf(holder), false); err != nil {
-		t.Fatalf("give %s its role: %v", holder, err)
+	for _, id := range holders {
+		if _, _, err := rig.deps.registry.SetRole(id, "shared-listener", roleOf(id), false); err != nil {
+			t.Fatalf("give %s its role: %v", id, err)
+		}
 	}
 	for _, id := range previous {
 		rig.storeOn(t, contracts.LegacyAgentSubject(id))
@@ -62,7 +66,7 @@ func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *tes
 		}
 	}
 
-	for _, id := range []string{running, holder} {
+	for _, id := range live {
 		if err := rig.deps.sessions.Delete(testwait.Context(t), id); err != nil {
 			t.Fatalf("stop %s: %v", id, err)
 		}

@@ -2366,13 +2366,14 @@ writes the record as pending (`handoverRefusal`, `passPending`): the claim is an
 a warning that the handover is pending, logged at INFO, and the record's passes copy nothing until
 a known-session record of the replaced session names the claimant's principal, after which the
 passes copy under the rules above; a record that comes back naming another principal
-refuses the handover while it does (`handoverStands`). A claim that would be refused for what the
-replaced session's record says, where the private rule hides that session from the claim's caller or
-cannot judge it, is answered as one for a session with no record, and its handover record carries a
-mark (`bus.TakeoverRecord.NotShown`, `passNotShown`). Its passes send the pending message, copy
+refuses the handover while it does (`handoverStands`). Where the private rule hides the replaced
+session from the claim's caller or cannot judge it, a claim that would be refused for what that
+session's record says, or whose session the listener holds an entry of and no record, is answered as
+one for a session with no record, and its handover record carries a mark
+(`bus.TakeoverRecord.NotShown`, `passNotShown`). Its passes send the pending message, copy
 nothing whatever the two sessions register as later, and neither log nor count a held handover. A
 later claim whose handover stands replaces a marked record. A listener of an earlier build reads no
-mark, and copies nothing while the principals differ. A pending pass sends the claimant one
+mark, drops it when its pass writes the record again, and copies nothing while the principals differ. A pending pass sends the claimant one
 message from Envoy on its own agent subject under one dedupe key for each pair of sessions, so the
 stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
 pending, that the messages wait until both records name one principal, and when the handover

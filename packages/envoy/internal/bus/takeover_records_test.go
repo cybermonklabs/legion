@@ -166,6 +166,72 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	}
 }
 
+// TestAStandingHandoverRecordReplacesAMarkedOne: a claim whose handover stands writes its record over one
+// marked NotShown, whatever a pass writes in between, or fails. Any other record stays.
+func TestAStandingHandoverRecordReplacesAMarkedOne(t *testing.T) {
+	t.Parallel()
+	const role, previous, successor = "ACME.reviewer", "ses_replaced", "ses_successor"
+	subject := HandoverSubject(role, previous, successor)
+	record := func(claimedAt int64) TakeoverRecord {
+		return TakeoverRecord{Role: role, Previous: previous, ClaimedAt: claimedAt}
+	}
+	marked, ended := record(1), record(1)
+	marked.NotShown, ended.NotShown, ended.Finished = true, true, true
+	for _, row := range []struct {
+		name      string
+		held      TakeoverRecord
+		moves     int
+		err       error
+		claimedAt int64
+	}{
+		{"a marked record", marked, 0, nil, 2},
+		{"a marked record that ended", ended, 0, nil, 2},
+		{"a marked record that a pass writes again in between", marked, 1, nil, 2},
+		{"a marked record that passes write again each time", marked, standingRecordAttempts, ErrTakeoverRecordMoved, 1},
+		{"another claim's record", record(1), 0, nil, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, uri := testwait.Context(t), testnats.URL(t)
+			direct, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(direct.Close)
+			if err := direct.WriteHandoverRecord(ctx, subject, row.held); err != nil {
+				t.Fatalf("write the held record: %v", err)
+			}
+			writes := 0
+			relay := testnats.StartPublishRewriteRelayOn(t, uri, subject, func(data []byte) ([]byte, error) {
+				if writes++; writes == 1 || writes > row.moves+1 {
+					return data, nil
+				}
+				held, err := direct.LastStoredMessage(ctx, subject)
+				if err != nil {
+					return nil, err
+				}
+				_, err = direct.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject, Sequence: held.Sequence}, row.held)
+				return data, err
+			})
+			client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1))
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			if err := client.WriteStandingHandoverRecord(ctx, subject, record(2)); !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
+				t.Fatalf("write the standing claim's record: %v, want %v", err, row.err)
+			}
+			records, err := direct.TakeoverRecords(ctx, role)
+			if err != nil || len(records) != 1 {
+				t.Fatalf("the role's records are %+v (%v), want one", records, err)
+			}
+			if got := records[0].Record; got.ClaimedAt != row.claimedAt || got.NotShown != (row.err != nil) || got.Finished {
+				t.Errorf("the record is %+v, want the one claimed at %d", got, row.claimedAt)
+			}
+		})
+	}
+}
+
 func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
