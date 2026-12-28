@@ -537,7 +537,7 @@ func bridge(t *testing.T, legion, addr string) {
 	_, hellosBefore := g.state()
 
 	second := listen(t, addr, g.resolve)
-	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
+	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration, TurnEnds: true})
 	if _, hellos := g.state(); hellos <= hellosBefore {
 		t.Fatalf("the restarted listener resolved no new hello (%d before, %d after)", hellosBefore, hellos)
 	}

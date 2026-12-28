@@ -1262,6 +1262,7 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
+		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
 		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
 		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
 		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
