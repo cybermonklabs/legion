@@ -980,8 +980,7 @@ Each of R17's figures reads from the store, in the views below, but for these pa
 - R3's exception for new proofs: `cilists.py`'s `PROOF_LIST` and each run's changed files, of the daily repository read.
 - Which repositories R5's label count applies to (`cilists.py`'s `LABEL_REPOS`) and which push jobs it leaves out (`DEPLOY_LIST`): `events.repository_ci_r5_counts` gives the count of every repository and every push job.
 - Completeness against GitHub: the deliveries GitHub's delivery log lists, which the redelivery sweep does not publish. `events.repository_ci_completeness` gives what the store's records alone show.
-- Actual charges for GitHub-hosted minutes come from GitHub's bill.
-  `events.repository_ci_runner_minutes` estimates charges from the price list.
+- The dollars the deployment's organization paid for its GitHub-hosted minutes: GitHub's bill. `events.repository_ci_runner_minutes` prices every minute by the price list.
 - The merge queue's other time, a push to a trusted verdict: no check marks a verdict as trusted, so no record exists.
 
 ### events.repository_ci_runs
@@ -1482,11 +1481,7 @@ By `item`: `items`, `runner_minutes`, `jobless` (the re-runs and cancelled runs 
 
 ### events.repository_ci_runner_minutes
 
-By `runner_kind` and `price_class`: the `jobs` that ran, their `runner_minutes` rounded up separately for each job, `dollars_per_minute` and `dollars`.
-The job's first label sets its price class.
-An `ubuntu` label that names a core count uses that larger runner, `ubuntu-slim` uses the one-core rate, and other `ubuntu` labels use the standard two-core rate, with arm, Windows, GPU and macOS priced separately.
-A self-hosted pool uses the price of a GitHub-hosted Linux runner with as many cores, or the next larger size.
-The core count comes from the pool label's `<N>cpu`; if it is missing, the class is `unpriced:<label>` and the cost is null.
+By `runner_kind` and `price_class`: the `jobs` that ran, their `runner_minutes`, each job's time rounded up to a whole minute, `dollars_per_minute` and `dollars`. The class is read from the job's first label: a label that names its cores (`ubuntu-24.04-4core`) is that larger runner, `ubuntu-slim` the 1-core runner and another `ubuntu` label the standard 2-core runner, with arm, Windows, GPU and macOS apart. A self-hosted pool's minute costs as a GitHub-hosted Linux runner with as many cores as the pool declares, or the next larger size (INFRA-4858's R3); the pool's cores are read from its label's `<N>cpu` (`linux-16cpu-ephemeral`), and a label that names none is the class `unpriced:<label>`, with null dollars: its pool's cores are in the deployment's cluster configuration, which the store does not hold. The prices are the deployment's runner price list, which GitHub's runner pricing page gave on 2026-10-28.
 
 | Column | Type | Meaning |
 | --- | --- | --- |

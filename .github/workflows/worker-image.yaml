@@ -1,5 +1,5 @@
 name: Publish Legion packages and worker
-# The deployment's worker signer checks this workflow filename.
+# The deployment pins the worker signer to this workflow filename.
 on:
   workflow_call:
     inputs:

@@ -21,12 +21,12 @@ gh api graphql --include -f owner="$owner" -f name="$repo" -f e0="$expr" -f p0="
 
 through the pod's inherited `gh`.
 That `gh` chose a token for each owner: for `cybermonklabs`, `{viewer{login}}` answers `legion-implementer[bot]`, an App installation, not the Dispatch App (`legion-envoy`) and not a user.
-For the internal and private repositories, the token's identity was not read; their GraphQL limits match installations rather than users.
+For the internal and private repositories the token's identity was not read; [INFERENCE] each is an installation token too, since their GraphQL limits, 12500 and 12000, are installation-scaled values and not a user's 5000.
 So the shapes are GitHub's answers to an installation token.
 `private-not-visible-to-token.live.json` was sent instead through the broker's `GITHUB_READ` narrowed to `cybermonklabs/legion`, with the bearer on curl's standard input; the run also repeated the PUBLIC read, whose answer named the same id, visibility, commit and byte size as `public-text-at-branch.live.json` and was not kept:
 
 ```sh
-agent-secrets GITHUB_READ --target cybermonklabs/legion --wait 0s --reason 'Read the public fixture and the refusal for a private repository outside this installation' -- sh -c 'k=$GITHUB_READ; unset GITHUB_READ; case "$k" in "{"*) t=$(printf %s "$k" | jq -er ".installations[\"cybermonklabs\"].token" 2>/dev/null) || { echo "no token for cybermonklabs" >&2; exit 1; };; *) t=$k;; esac; unset k; BEARER=$t; export BEARER; unset t; ./gql.sh broker-public gqlb-public-text cybermonklabs legion main CONTRIBUTING.md; ./gql.sh broker-private gqlb-private-not-visible "${PRIVATE_OWNER:?set the fixture repository owner}" "${PRIVATE_REPO:?set the fixture repository name}" HEAD README.md'
+agent-secrets GITHUB_READ --target cybermonklabs/legion --wait 0s --reason '<issue key>: two GraphQL reads for test fixtures: repository id/visibility and CONTRIBUTING.md blob of cybermonklabs/legion at main, and the not-visible answer for a private repository outside this narrowed token' -- sh -c 'k=$GITHUB_READ; unset GITHUB_READ; case "$k" in "{"*) t=$(printf %s "$k" | jq -er ".installations[\"cybermonklabs\"].token" 2>/dev/null) || { echo "no token for cybermonklabs" >&2; exit 1; };; *) t=$k;; esac; unset k; BEARER=$t; export BEARER; unset t; ./gql.sh broker-public gqlb-public-text cybermonklabs legion main CONTRIBUTING.md; ./gql.sh broker-private gqlb-private-not-visible "${PRIVATE_OWNER:?set the fixture repository owner}" "${PRIVATE_REPO:?set the fixture repository name}" HEAD README.md'
 ```
 
 ## The files
@@ -65,8 +65,7 @@ What the captures show, for the parser and the fake GitHub:
 - An absent repository and a private repository the token cannot see answer the same `NOT_FOUND` at `["repository"]`: neither is evidence of visibility, and a missing installation is no private authority.
 - A ref that names nothing answers `c0: null` with no error entry; a path the commit lacks answers `file: null` with a `NOT_FOUND` entry; a directory answers `file.object: {}`.
 - Every answer here, errors included, is HTTP 200; `X-Ratelimit-Resource` is `graphql`.
-The installation buckets differ by owner (10000, 12500 and 12000).
-The public binary-blob response came from a different rate-limit window; GitHub's documentation says the values can vary by region.
+- The installation buckets differ by owner (limit 10000 for cybermonklabs, 12500 for the internal repository's owner, 12000 for the private repository's), and `public-binary-blob.live.json` came back in another window (reset 1796752591, 9231 remaining) than the captures around it (reset 1796755323); GitHub's rate-limit documentation says the values can vary by the region that answers.
 
 ## Sanitization
 
@@ -76,7 +75,8 @@ The PRIVATE and INTERNAL answers were changed in memory, before any byte reached
 - `id` becomes `R_SANITIZED_REPOSITORY_NODE_ID`, `databaseId` 100000001, and each commit `oid` `0000000000000000000000000000000000000c0d`: still a string, a number and 40 hexadecimal digits.
 - `visibility`, `byteSize`, `isBinary`, `isTruncated` and the headers are as GitHub sent them.
 
-The refusal fixture replaces the private repository name in the error message with an example.
+The refusal fixture replaces the private repository name in the error message with an example; the path `README.md` names nothing private.
+No private text and no private identifier was printed or written.
 
 The two `live-elided` files are public text: their 512000-byte `text` is replaced by a marker string naming its length, to keep the files small. That breaks `len(text) == byteSize`, which `isTruncated` true already decides.
 `gh api graphql --include -f owner=cybermonklabs -f name=legion -f e0=main -f p0=packages/envoy/CHANGELOG.md -f query='<the query above>'` gives the whole answer again.
