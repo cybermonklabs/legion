@@ -830,10 +830,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Token{}
-	for _, retro := range open {
-		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
-	}
+	spared := record.LingerRetroAgents(open)
 	if plan.kind != retroCloseNone {
 		spared[root.Key] = spareClaim(spared[root.Key], plan.agent)
 	}
@@ -853,19 +850,14 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
 		}
-		checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
-		if err != nil {
-			return err
-		}
-		for _, check := range checks {
-			if holding && member.Phase != phase.Done || !check.CanRunIn(member) {
-				continue
-			}
-			worker, err := checkWorker(ctx, e.store, tx, member, check)
+		if !holding || member.Phase == phase.Done {
+			workers, err := record.LingerCheckWorkers(ctx, e.store, tx, member)
 			if err != nil {
 				return err
 			}
-			spared[member.Key] = spareClaim(spared[member.Key], worker)
+			for _, worker := range workers {
+				spared[member.Key] = spareClaim(spared[member.Key], worker)
+			}
 		}
 		keep := spared[member.Key]
 		if member.Key == root.Key {
