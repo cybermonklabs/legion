@@ -28,7 +28,7 @@
 -- unavailable (0).
 --
 -- A run is owed no read where the five-minute listing would skip its jobs
--- (delivery.ListRunIDsSkippingJobs), the jobs-unfetchable mark that 20261225063150 binds to one
+-- (delivery.ListRunIDsSkippingJobs), the jobs-unfetchable mark that 20261228160500 binds to one
 -- attempt among the reasons, and the stored row is a completed pr_checks row of that attempt, both
 -- read in one statement: a mark of attempt 1 hides no completed attempt 2, and a row still stored
 -- as a deploy run, or set back to running, is owed a read even where its jobs are proved. A request
@@ -171,3 +171,18 @@ $$;
 set local lock_timeout = '500ms';
 create trigger delivery_check_run_lock_insert before insert on delivery_runs
   for each row execute function delivery_check_run_lock_insert();
+
+-- The read role dispatch_reader reads each column of the two tables. None holds a key, a token or
+-- a hash.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (closed, enumerated_at, gaps, listed_through, listing_pages, listing_since, open,
+    repo, requested_at, reread_from_run_id, reread_proved, settings_saved_at, stalled_passes,
+    unavailable, workflow_path) on public.delivery_check_catchups to dispatch_reader;
+  grant select (attempt, failed_attempt, found_at, last_tried_at, outcome, reason, repo,
+    requested_at, run_id, tries) on public.delivery_check_catchup_gaps to dispatch_reader;
+end
+$$;

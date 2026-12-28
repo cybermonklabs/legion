@@ -40,7 +40,7 @@ import (
 //
 // The reconcile passes enumerate the newest request of the deploy repository, where the PR-checks
 // workflow is not the deploy workflow. The window is the one the insert pinned
-// (20261227194734): from poll_since, where the five-minute listing's window started when the
+// (20261228160601): from poll_since, where the five-minute listing's window started when the
 // request was made, to listing_until, the request's time rounded up to the second. For a reread
 // the window starts at the earlier of poll_since and the creation of reread_from_run_id; where
 // Dispatch holds no creation of that run, the first pass reads it from GitHub, and a 404 or 410

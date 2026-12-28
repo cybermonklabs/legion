@@ -1,4 +1,4 @@
--- 20261227194735_delivery_check_catchup_gap_deletions.up.sql
+-- 20261228160602_delivery_check_catchup_gap_deletions.up.sql
 --
 -- A gap of a PR-checks catch-up (delivery_check_catchup_gaps) can end proved deleted, records the
 -- two reads that decide a run GitHub answers with 404, and holds the progress of a numbered jobs
@@ -9,7 +9,7 @@
 -- 200 naming that repository (repository_read_status). Both are recorded on the gap; a listing
 -- that omits the run proves nothing. A deleted gap names no reason and no failed attempt. The
 -- request counts deleted gaps apart from closed and unavailable ones
--- (delivery_check_catchups.deleted, 20261227194734), and the merge gate passes over them.
+-- (delivery_check_catchups.deleted, 20261228160601), and the merge gate passes over them.
 --
 -- Where the run's read answers 404 and the repository's read in the same pass fails (any status
 -- but 200, an answer naming another repository, or no answer), the gap is unavailable with reason
@@ -26,7 +26,7 @@
 -- total_count, a page holding a job of another run or attempt, or pages that end without holding
 -- exactly the jobs counted, start the listing again from page 1 once; the second time the gap is
 -- unavailable with reason jobs_listing_changed and the failed attempt. A gap with a listing partway
--- counts in_progress (delivery_check_catchups.in_progress, 20261227194734). A gap that closes or
+-- counts in_progress (delivery_check_catchups.in_progress, 20261228160601). A gap that closes or
 -- becomes unavailable clears the listing. A pass that ends the listing without settling the gap
 -- clears jobs_next_page, jobs_total and jobs_listed and keeps jobs_attempt and jobs_restarted, so
 -- the listing of that attempt starts again only once.
@@ -61,3 +61,17 @@ alter table delivery_check_catchup_gaps
         or (outcome = 'unavailable' and (reason = 'run_not_found'
             or (reason in ('jobs_not_found', 'jobs_empty_unproved', 'jobs_listing_changed') and failed_attempt is not null)))
     ) is true) not valid;
+
+-- The read role dispatch_reader reads each column this migration adds. None holds a key, a token
+-- or a hash: repository_read_error is the text of a failed read, and jobs_listed the IDs of the
+-- jobs a numbered listing has listed so far.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (jobs_attempt, jobs_listed, jobs_next_page, jobs_restarted, jobs_total,
+    repository_read_error, repository_read_status, run_read_status)
+    on public.delivery_check_catchup_gaps to dispatch_reader;
+end
+$$;

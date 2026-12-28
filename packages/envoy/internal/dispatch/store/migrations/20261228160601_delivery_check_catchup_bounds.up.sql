@@ -1,4 +1,4 @@
--- 20261227194734_delivery_check_catchup_bounds.up.sql
+-- 20261228160601_delivery_check_catchup_bounds.up.sql
 --
 -- A PR-checks catch-up request (delivery_check_catchups, delivery.DeliveryCheckCatchup) pins its
 -- listing window when it is made, records the runs it proved deleted apart from the runs it read
@@ -28,7 +28,7 @@
 -- other, so a window of up to its page budget is listed in one pass.
 --
 -- deleted counts the gaps proved deleted (delivery_check_catchup_gaps.outcome 'deleted',
--- 20261227194735), beside open, closed and unavailable; in_progress counts the open gaps whose
+-- 20261228160602), beside open, closed and unavailable; in_progress counts the open gaps whose
 -- numbered jobs listing is partway (delivery_check_catchup_gaps.jobs_next_page). A pass writes both
 -- with the other counts.
 --
@@ -117,4 +117,16 @@ begin
   end if;
   return new;
 end;
+$$;
+
+-- The read role dispatch_reader reads each column this migration adds. None holds a key, a token
+-- or a hash.
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (deleted, in_progress, listing_until, pending_until, poll_since, stop_reason)
+    on public.delivery_check_catchups to dispatch_reader;
+end
 $$;
