@@ -313,7 +313,6 @@ var issueChainWalksV2Stored = v2CutRoots + `, advances_tainted as (
 		from priority_members m
 		` + priorityMembersLive + `
 		where ` + v2ReaderCuts + ` and not $15::boolean and ` + issueAdvancesAskedV2 + `
-		  and not exists (select 1 from advances_tainted t where t.key = m.issue_key and t.priority = m.priority_id)
 	), advances_originating as (
 		select m.issue_key as key, m.priority_id = any($11::text[]) as named
 		from priority_members m
