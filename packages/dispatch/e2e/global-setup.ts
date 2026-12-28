@@ -215,9 +215,10 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
-  // e2e/layout-shard-run.sh turns on Node's compile cache. Node writes it at exit unless asked,
-  // and the workers start before this process exits, so write now what this process compiled
-  // (Playwright, the config and the specs): each worker then reads it rather than compiling it.
+  // e2e/layout-shard-run.sh turns on Node's compile cache. Node writes it at exit unless asked, and
+  // the workers start before this process exits: write now what this process compiled, so that each
+  // worker reads Playwright's bundles rather than compiling them. (Node does not cache the
+  // TypeScript that Playwright's loader hooks hand it.)
   if (nodeModule.getCompileCacheDir?.() !== undefined) nodeModule.flushCompileCache();
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
