@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
@@ -182,35 +183,35 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	var reached, routes atomic.Int64
-	t.Run("each route", func(t *testing.T) {
-		for _, route := range projectWriteRoutes() {
-			t.Run(route, func(t *testing.T) {
-				t.Parallel()
-				method, pattern, _ := strings.Cut(route, " ")
-				kind := sweepKind(pattern)
-				if kind == "" {
-					return
-				}
-				absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
-				if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
-					return
-				}
-				if absent.code != apicode.ProjectScope.V1Name() {
-					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
-				}
-				for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
-					if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
-						t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
-					}
-					reached.Add(1)
-				}
-				routes.Add(1)
-			})
+	testcleanup.Add(t, func() {
+		t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
+		if reached.Load() == 0 {
+			t.Error("the walk reached no route's project check")
 		}
 	})
-	t.Logf("the walk reached the project check of %d routes, at %d objects", routes.Load(), reached.Load())
-	if reached.Load() == 0 {
-		t.Fatal("the walk reached no route's project check")
+	for _, route := range projectWriteRoutes() {
+		t.Run(route, func(t *testing.T) {
+			t.Parallel()
+			method, pattern, _ := strings.Cut(route, " ")
+			kind := sweepKind(pattern)
+			if kind == "" {
+				return
+			}
+			absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
+			if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
+				return
+			}
+			if absent.code != apicode.ProjectScope.V1Name() {
+				t.Errorf("%s at an object that does not exist: %d %s, want 403 %s", route, absent.status, absent.code, apicode.ProjectScope.V1Name())
+			}
+			for _, path := range sweepHeld(pattern, rig.sweepMake(t, "PUB", kind)) {
+				if got := rig.sweepSend(t, scopedToken, method, path); got.code == apicode.ProjectScope.V1Name() {
+					t.Errorf("%s at %s: %d %s, want the handler's answer, as a credential that names no project gets", route, path, got.status, got.code)
+				}
+				reached.Add(1)
+			}
+			routes.Add(1)
+		})
 	}
 }
 
