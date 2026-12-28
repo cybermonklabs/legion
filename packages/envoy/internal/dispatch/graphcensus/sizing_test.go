@@ -1347,10 +1347,9 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 // owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
-// The sizing reads a database the version form's migrations have not reached. It migrates nothing
-// (`census --store --sizing`, cmd/dispatch's README), so it can read the database the release
-// before left: one that holds the block index's mark and none of the columns and functions that
-// give a document version its form, where a statement written for this release's schema fails on
+// The sizing reads a database the version form's migrations have not reached: one that holds the
+// block index's mark and document_block_history (errNoBlockHistory), and none of the columns and
+// functions that give a document version its form, where a statement written for that form fails on
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
 // version's text, and the dates of the backlog, which reads which versions hold document text.
