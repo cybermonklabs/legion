@@ -257,7 +257,7 @@ func restClass(message []byte, secondary, tooMany bool) string {
 	case limitSentence.Match(message):
 		return Primary
 	case tooMany:
-		return Unclassified
+		return Secondary
 	}
 	return ""
 }
