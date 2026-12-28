@@ -482,7 +482,9 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 		if admission == stopAbsent {
 			continue
 		}
-		if !stop.join(expired) {
+		// Not join(expired): when a stop ends as the timer fires, join can take the timer's one
+		// tick, and the choice of the next member (nextToStop) would then wait with no bound.
+		if !stop.endedBy(end, bounded) {
 			return !reportLate(t, stop, stopped, pending, cutoff)
 		}
 		stopped = append(stopped, stop)
