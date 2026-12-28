@@ -847,8 +847,12 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
-/** Calls a tool that Oh My Pi mounts, in the form its request names: a write to `xd://`, or a command of `bash`. */
-export function mountedCall(request: Request, name: string, input: Record<string, unknown>): Block {
+/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
+export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const { tools } = request.body;
+  if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
+    return { type: "tool_use", name, input };
+  }
   const json = JSON.stringify(input);
   return systemText(request).includes("xd://")
     ? call("write", { path: `xd://${name}`, content: json })

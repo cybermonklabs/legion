@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import {
   call,
-  mountedCall,
   newestMessage,
+  pluginCall,
   type Request,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
@@ -65,7 +65,7 @@ export async function directReply(
     ? (turn: Turn) => conversation(turn.request).includes(parentPrompt)
     : (turn: Turn) => !childTurn(turn);
   const sessionTool = (turn: Turn, name: string, args: Record<string, unknown> = {}) =>
-    workerThread ? call(name, args) : mountedCall(turn.request, name, args);
+    pluginCall(turn.request, name, args);
 
   await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
   const waiting = await peer.nextTurn("the peer's first model request");
@@ -200,10 +200,7 @@ export async function directReply(
     );
   }
   received.reply([
-    mountedCall(received.request, envoy.reply_with.tool, {
-      ...envoy.reply_with.args,
-      message: answer,
-    }),
+    sessionTool(received, envoy.reply_with.tool, { ...envoy.reply_with.args, message: answer }),
   ]);
   const answered = await peer.nextTurn("the peer reads the reply confirmation");
   const inbound = peer.agentSends.find((event) => event.payload === answer);
