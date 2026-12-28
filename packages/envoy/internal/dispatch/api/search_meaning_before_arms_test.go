@@ -641,7 +641,8 @@ func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) 
 // TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows holds the related-item check and its leg
 // to other projects as TestASearchBeforeTheVectorArmsRunAnswersMainsRows holds a search: the check
 // by its three arms' rows, since its keyword half is this server's own, and the leg by what the
-// server offers of it.
+// server offers of it. The kinds whose matches the check cut are a parameter that main's statement
+// does not take.
 func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	main := readMainMeaningStatements(t)
@@ -657,11 +658,13 @@ func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 				map[string]any{"title": "Meridian ledger", "text": "Meridian ledger."}, beforeArmsReader)
 			check := beforeArmsSent(t, "the check", sent, "union all select * from meaning_issue")
 			arguments, statement := beforeArmsArgs(check.args), main.statement(t, "related scoped")
+			const cutKinds = relatedMeaningSeen - 2
+			mains := slices.Delete(slices.Clone(arguments), cutKinds, cutKinds+1)
 			what := "the check of " + project.key
 			got := beforeArmsArmRows(t, database, what, check.sql, arguments, main.Settings)
-			want := beforeArmsArmRows(t, database, what, statement, arguments, main.Settings)
+			want := beforeArmsArmRows(t, database, what, statement, mains, main.Settings)
 			beforeArmsRequireSame(t, what, got, want)
-			beforeArmsRequireControl(t, what, want, beforeArmsArmRows(t, database, what, statement, arguments, exactly), project.approximate)
+			beforeArmsRequireControl(t, what, want, beforeArmsArmRows(t, database, what, statement, mains, exactly), project.approximate)
 		})
 		t.Run("the leg to projects other than "+project.key, func(t *testing.T) {
 			caller, identity := model.BrowserActor(beforeArmsReader), beforeArmsEmbedder{}.Identity()
