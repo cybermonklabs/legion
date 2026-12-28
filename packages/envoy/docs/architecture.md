@@ -1608,8 +1608,13 @@ same key among them, withdraws nothing: it reads that frame back with the time t
 it. A frame that carries `kept_at` (the kept lane's drain, or Dispatch's outbox, forwarded a kept
 copy) or that the stream stored less than the fence and the budget, less one minute, after its
 own `issued_at` can carry no withdrawal mark, and is answered at once as the forward the stream
-holds, at any age, with no read of the kept lane. For a frame stored late the route asks the
-stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
+holds, at any age, with no read of the kept lane. An event that Dispatch wrote to the holder's
+subject itself carries no send time (`Envoy-Keep-Since`), and its `issued_at` is the event's own,
+which can be hours old. No listener withdraws such a frame. So a send that Dispatch hands over takes
+it as standing, and so does the drain where the holder's consumer starts at or below the frame's
+sequence, by the session's record as the bucket's leader holds it (`dispatchWrote`,
+`ConsumerHoldsStored`): the holder's relay gives the frame to its session, or copies it to the role's
+kept lane. For another frame stored late the route asks the stream: it publishes the frame's takeover copy to the kept lane of the role the frame's topic
 names, under the `Nats-Msg-Id` the mark takes. A copy the stream stores stands, a handover of the
 lane hands it to the role's holder, and the send is answered `200` for the frame. A duplicate is
 read back at the sequence the stream names. A copy is answered `200` the same way, whatever its

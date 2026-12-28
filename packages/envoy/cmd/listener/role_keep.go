@@ -1053,7 +1053,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			}
 		}
 		if duplicate && forwarded == nil {
-			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep, forward, msgID, ack.Sequence)
+			forwarded = forwardPastLateFrame(ctx, cfg, role, holder, subject, keep, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
 			cfg.attemptCache.Clear(key, holder)
@@ -1118,11 +1118,20 @@ func keyHoldsAnotherMessage(ctx context.Context, cfg listenerDeliveryHandlerConf
 		held.Topic != forward.Topic || held.PayloadSummary != forward.PayloadSummary || held.Payload != forward.Payload), nil
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder, subject string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
+		}
+		if dispatchWrote(frame, stored) {
+			entry, err := bucketSessionEntry(ctx, cfg.clk(), cfg.sessions, holder, listenerClaimReadTimeout)
+			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+				return fmt.Errorf("read where session %s began to read: %w", holder, err)
+			}
+			if err == nil && entry.ConsumerHoldsStored(stored.Sequence) {
+				return nil
+			}
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, stored, role)
 		if err != nil || !withdrawn {
