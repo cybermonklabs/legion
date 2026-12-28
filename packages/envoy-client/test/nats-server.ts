@@ -94,20 +94,22 @@ async function docker(
     stdout: "pipe",
     stderr: "pipe",
   });
+  const out = run.stdout.getReader();
+  const err = run.stderr.getReader();
   let timedOut = false;
   const timer = setTimeout(
     () => {
-      if (run.exitCode !== null || run.signalCode !== null) return;
-      timedOut = true;
-      run.kill("SIGKILL");
+      if (run.exitCode === null && run.signalCode === null) {
+        timedOut = true;
+        run.kill("SIGKILL");
+      }
+      void out.cancel().catch(() => undefined);
+      void err.cancel().catch(() => undefined);
     },
     Math.max(1, Math.ceil(deadline - performance.now()))
   );
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-    run.exited.finally(() => clearTimeout(timer)),
-  ]);
+  const [stdout, stderr, exitCode] = await Promise.all([textOf(out), textOf(err), run.exited]);
+  clearTimeout(timer);
   if (run.signalCode !== null) {
     throw new Error(
       timedOut
@@ -119,6 +121,15 @@ async function docker(
     throw new Error(`docker ${args.join(" ")} exited ${exitCode}: ${stderr.trim()}`);
   }
   return { stdout: stdout.trim(), stderr: stderr.trim() };
+}
+
+async function textOf(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    text += decoder.decode(read.value, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 function reason(error: unknown): string {
