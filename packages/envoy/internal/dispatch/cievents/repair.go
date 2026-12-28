@@ -72,6 +72,9 @@ type RepairStep struct {
 	// stopAfterStore, set by a test alone, is asked after the broker stored a read's answer: where it
 	// answers true, the read ends there and does nothing more, as a process that stops then would.
 	stopAfterStore func() bool
+	// turnTaken, set by a test alone, runs in each installation's permit when a request past the first
+	// CIRepairReadWorkers has waited its turn, before the check of the recorded holds.
+	turnTaken func()
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {

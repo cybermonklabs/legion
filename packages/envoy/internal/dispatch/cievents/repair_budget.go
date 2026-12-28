@@ -224,6 +224,9 @@ type installationReads struct {
 	ctx          context.Context
 	deadline     time.Time
 	pace         time.Duration
+	// turnTaken, set by a test alone, runs when a request past the first CIRepairReadWorkers has
+	// waited its turn, before the check of the recorded holds.
+	turnTaken    func()
 	rateWindow   func(id int64, resource string) (githubrate.Window, bool)
 	unsettled    *unsettledRequests
 	mu           sync.Mutex
@@ -309,6 +312,9 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 				return nil, ctx.Err()
 			}
 		}
+		if r.turnTaken != nil {
+			r.turnTaken()
+		}
 	}
 	if err := held(); err != nil {
 		return nil, err
@@ -385,7 +391,7 @@ func (s *RepairStep) installationOf(ctx context.Context, p *repairPass, account 
 		return r
 	}
 	r := &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: p.start.Add(p.interval),
-		pace: s.readPace(), seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{}, unsettled: &s.unsettled,
+		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{}, unsettled: &s.unsettled,
 		rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
 			w, _, ok := s.Publisher.GitHub.RateWindow(id, resource, RepairCaller)
 			return w, ok

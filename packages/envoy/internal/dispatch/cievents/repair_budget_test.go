@@ -2450,8 +2450,9 @@ func TestAMismatchingAnswerKeepsItsLeaseAndTheObjectIsReadAgain(t *testing.T) {
 // A claim's time is when its write ran, not when its transaction began: a claim that waited on the
 // object's lock starts its lease when it took the lock. Another transaction holds acme's object's
 // lock while the pass's claim waits on it; the database's clock is read while the claim waits, and
-// the lock is then let go. The claim's time is at or after that reading. The control: a claim that
-// takes its transaction's start time is before it.
+// the lock is then let go. GitHub cuts off the read's answer, so the claim keeps its time. The
+// claim's time is at or after that reading. The control: a claim that takes its transaction's start
+// time is before it.
 func TestAClaimsTimeIsWhenItsWriteRan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2459,6 +2460,9 @@ func TestAClaimsTimeIsWhenItsWriteRan(t *testing.T) {
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
 	rig.step.ReadPace = time.Millisecond
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
 	var o lanerepair.Object
 	if err := rig.pool.QueryRow(ctx, `select repo, head_sha, kind, object_id, context, attempt from ci_receipt_debts`).
 		Scan(&o.Repo, &o.HeadSHA, &o.Kind, &o.ID, &o.Name, &o.Attempt); err != nil {
@@ -2631,46 +2635,31 @@ func TestARefusedReadIsNotSentAgainBeforeTheWaitItNames(t *testing.T) {
 
 // A hold another caller records while a read of the repair waits its turn refuses that read: the
 // read checks the recorded holds again once its turn comes, after the pace, so a request that passed
-// the check before the hold existed does not go out into it. acme's first 6 reads go at once, and
-// the next ones wait a pace of 1 s each; once those 6 have reached GitHub and the reads after them
-// have passed the check before their turn, a hold of acme's installation is recorded, as another
-// caller's refusal would record it. No read after the hold reaches GitHub and their receipts stay
-// owed. The control: a read that checked the holds only before it waited its turn goes out into the
-// hold, one each second.
+// the client's check before the hold existed does not go out into it. acme's first 6 reads go at
+// once; the 7th passes the client's check, then waits its turn in the repair's permit, and there,
+// after its turn came and before the permit's own check, a hold of acme's installation is recorded,
+// as another caller's refusal would record it (turnTaken). No read after the first 6 reaches GitHub
+// and their receipts stay owed. The control: a permit that does not check the holds after the turn
+// sends the 7th read and every one after it into the hold.
 func TestAHoldRecordedWhileAReadWaitsItsTurnRefusesIt(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	holds := &budgetHolds{}
 	rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
 	rig.seen(acme)
-	arrived := func() int {
-		rig.github.mu.Lock()
-		defer rig.github.mu.Unlock()
-		return len(rig.github.arrivals[acme.name])
+	rig.step.ReadPace = time.Millisecond
+	var record sync.Once
+	rig.step.turnTaken = func() {
+		record.Do(func() {
+			if _, err := holds.Record(t.Context(), githubapp.InstallationScope(acme.id), time.Minute, githubrate.CauseSecondaryLimit); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	rig.step.ReadPace = time.Second
-	ran := make(chan struct{})
-	go func() {
-		defer close(ran)
-		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	}()
-	testwait.Until(t, "the first reads to reach GitHub", func() (int, bool) {
-		n := arrived()
-		return n, n >= CIRepairReadWorkers
-	})
-	testwait.Span(t, 300*time.Millisecond, "the reads after the first 6 pass the hold check before their turn in the repair's "+
-		"own goroutines, which no state of the test shows; 300 ms is far longer than that takes and far shorter than the 1 s pace")
-	if _, err := holds.Record(t.Context(), githubapp.InstallationScope(acme.id), time.Minute, githubrate.CauseSecondaryLimit); err != nil {
-		t.Fatal(err)
-	}
-	if n := arrived(); n != CIRepairReadWorkers {
-		t.Fatalf("%d reads had reached GitHub when the hold was recorded, want the first %d alone: the hold came too late to "+
-			"say anything of a read waiting its turn", n, CIRepairReadWorkers)
-	}
-	<-ran
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	sent := rig.github.taken()[acme.name]
 	if requests(sent) != CIRepairReadWorkers || rig.owed(acme.name, 0) != acme.objects-CIRepairReadWorkers {
-		t.Errorf("with a hold recorded while reads waited their turn the pass sent %d requests (%+v) and left %d receipts owed,"+
+		t.Errorf("with a hold recorded while a read waited its turn the pass sent %d requests (%+v) and left %d receipts owed,"+
 			" want the %d sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), CIRepairReadWorkers,
 			acme.objects-CIRepairReadWorkers)
 	}
