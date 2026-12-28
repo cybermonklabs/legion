@@ -150,7 +150,11 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 			}
 		}
 	}()
-	result, err := a.s.deps.Decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
+	decider := *a.s.deps.Decider
+	if a.decisionTime != 0 {
+		decider.timeout = a.decisionTime
+	}
+	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 			return refusal
 		}
@@ -174,8 +178,10 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 func goingAgentReadRoute(pattern string) bool {
 	switch pattern {
 	case "/api/v1/whoami", "/api/v1/limits", "/api/v2/priorities", "/api/v1/agents",
-		"/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
-		"/api/v2/projects/{key}/architecture":
+		"/api/v2/issues", "/api/v2/issues/{key}", "/api/v2/projects/{key}/issues",
+		"/api/v2/projects/{key}/architecture",
+		"/api/v1/people", "/api/v2/projects", "/api/v2/projects/{key}/labels",
+		"/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}", "/api/v2/search-results":
 		return true
 	}
 	return false

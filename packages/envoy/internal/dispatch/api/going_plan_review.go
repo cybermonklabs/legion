@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -259,6 +260,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err := reader.release(ctx, &next); err != nil {
 		return nil, err
 	}
+	if err := reader.tell(ctx, &next); err != nil {
+		return nil, err
+	}
 	if err := commitMarkingUnknown(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -267,9 +271,12 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 
 func (s *server) confirmGoingSignInOn(ctx context.Context, q queryer, grant goingGrant) error {
 	if grant.kind == goingGrantSignIn {
-		if err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership); err != nil {
+		err := s.goingSignInStands(ctx, q, grant, true, currentGoingMembership)
+		var ended goingGrantEnded
+		if errors.As(err, &ended) || errors.Is(err, identity.ErrSignInUnavailable) {
 			return errorf(apicode.GoingPlanChanged, "your sign-in ended")
 		}
+		return err
 	}
 	return nil
 }

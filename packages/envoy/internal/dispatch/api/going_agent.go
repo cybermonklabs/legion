@@ -35,21 +35,23 @@ const (
 )
 
 type AgentListener struct {
-	s          *server
-	dir        string
-	listener   net.Listener
-	secret     []byte
-	ctx        context.Context
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	closed     chan struct{}
-	mu         sync.Mutex
-	closeIn    func()
-	instance   string
-	slots      chan struct{}
-	leaseSlots atomic.Int64
-	renewed    atomic.Int64
-	health     atomic.Pointer[agentwire.Health]
+	s            *server
+	dir          string
+	listener     net.Listener
+	secret       []byte
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	closed       chan struct{}
+	mu           sync.Mutex
+	closeIn      func()
+	instance     string
+	slots        chan struct{}
+	leaseSlots   atomic.Int64
+	decisionTime time.Duration
+	rowTime      time.Duration
+	renewed      atomic.Int64
+	health       atomic.Pointer[agentwire.Health]
 }
 
 func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, error) {

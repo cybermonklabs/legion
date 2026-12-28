@@ -1,0 +1,5 @@
+kind: Added
+body: "Dispatch turns a command-bar request that starts with `line` `do` (`POST /api/v2/going-runs`) into a plan of issue changes, waits for the person to approve it, carries out the approved rows and reverses them on request. It runs where both the command-bar model and the decision model are configured, and `GET /api/v1/going/capability` says so in `can_change`. A plan's read adds the titles of the issues it names, the issue each new row made (`created`) and why a row did not land (`reason`)."
+time: 2026-12-28T20:27:27Z
+custom:
+  Issue: INFRA-1588

@@ -173,6 +173,7 @@ type AppContextOptions struct {
 	GoingFrozenSearch            *api.GoingFrozenSearch
 	GoingRunEvents               *api.GoingRunEventSignal
 	Decider                      *api.Decider
+	ChangeWriter                 api.ChangeWriter
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
 	ListenerRosterUncached       bool
@@ -267,6 +268,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:                     opts.Answerer,
 		AnswerModel:                  opts.AnswerModel,
 		Decider:                      opts.Decider,
+		ChangeWriter:                 opts.ChangeWriter,
 		RewriteDefine:                opts.RewriteDefine,
 		TestModels:                   opts.TestModels,
 		Events:                       opts.Events,

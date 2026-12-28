@@ -194,6 +194,9 @@ type Deps struct {
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.
 	Decider *Decider
+	// ChangeWriter writes the words of a planned change that the person did not give. A server
+	// with it and a Decider turns command-bar requests into plans.
+	ChangeWriter ChangeWriter
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -659,6 +662,8 @@ type DepsInput struct {
 	AnswerModel string
 	// Decider serves typed decisions; see Deps.Decider.
 	Decider *Decider
+	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
+	ChangeWriter ChangeWriter
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -914,6 +919,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Answerer:                     input.Answerer,
 		AnswerModel:                  input.AnswerModel,
 		Decider:                      input.Decider,
+		ChangeWriter:                 input.ChangeWriter,
 		RewriteDefine:                input.RewriteDefine,
 		TestModels:                   input.TestModels,
 		Envoy:                        envoyClient,
@@ -1176,6 +1182,9 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.detached.Go(func() { s.runChangePlanner(ctx) })
+		},
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1252,6 +1261,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (runChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
