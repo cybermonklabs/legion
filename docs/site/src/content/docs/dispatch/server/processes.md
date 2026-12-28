@@ -55,7 +55,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
 
-- Times that one process writes and another compares come from the database's clock, never a host's:
+- These times, which one process writes and another compares, come from the database's clock:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
 - The keyword fill stays on one holder because it pauses for slow answer reads on that holder's own process; taking a lease per batch would let it escape that pressure by moving to another process.
@@ -76,19 +76,10 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
   The metric `envoy_dispatch_nats_stream_missing` is `1` when it is missing and `0` when present, keeps its last value while NATS is down, and has no sample before the first read that could tell or while the last read that reached NATS could not, and no metric family when NATS is disabled.
 
-- A [sign-in issuer](/legion/dispatch/server/identity/) or [service-account issuer](/legion/dispatch/server/credentials-and-scopes/#bearer-credentials) that cannot be reached is discovered in the background.
-  Until then only what needs it answers `503`.
-  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
-  `missing_streams` is `[]` when the last accepted stream read found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, and `null` when presence is unknown or NATS is disabled.
-
 Document rooms use Postgres, not NATS, so a bus outage alone does not stop room sync.
 Yjs updates commute, so admitted appends from different processes can converge through stored history without a message-bus relay.
 A browser's edit from a room behind a compaction is usually still accepted, because the fold keeps every item the edit builds on.
 Room sync takes membership from the named listener connections, not `server_processes`: a registered process can be draining or reconnecting and unable to hear, which would make queries wait out `roomQueryWait`.
-
-- **Edits.**
-  Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head, "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
-  Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -128,8 +119,7 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 
 A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
 
-**A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
-that retires reused HTTP connections, so new processes receive traffic.
+`maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
 It does not retire a hijacked WebSocket or close an idle connection.
 A client can race an idle connection's close; a proxied `POST` can then receive `502`, so a failed answer does not establish whether a write ran.
@@ -206,8 +196,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
-- **Stored versions.**
-  Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
+- Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
@@ -274,14 +263,8 @@ Bazel's fixed test stamp preserves build caching; reading the checkout's real co
 The stamp is a commit that no release has, so every row still tells this tree from each release.
 [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) gives the commands.
 
-The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`) declare this tree's side instead, so their key holds what it runs and no fact of the checkout or of git: `ENVOY_TEST_BINARIES` hands `cmdtest.BuildStamped` and `cmdtest.Build` their Bazel builds of `envoy-dispatch`, and of `envoy-dispatch-rank-cutover`, the delivery-rank cutover row's stamped build; `DISPATCH_CURRENT_CLI` names the `dispatch.js` of `//packages/envoy-client:dispatch_cli_bundle`, `DISPATCH_CURRENT_BROKER` names `//packages/envoy/cmd/cipherd:cipherd_twobuild` for the forward-repair broker, and `DISPATCH_CURRENT_COMMIT` is the commit the stamped server carries and the rows read as this tree's (`twoBuildCurrentSource` in `twobuild_consumption_test.go`).
-That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
-
 A protection in the server's code, such as a generation, a hold or a lock, works fully only after builds that lack it have left, so avoid changing the guarded shape during the release that introduces it.
   For example, a build from before migration `20261225072844` does not check the lease generation that three loops check before they write ([Dispatch's architecture record](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md)), so while a roll from it runs, a late write of its processes, or of a process that one of them took a lease from, still commits.
-
-Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
-An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 
 ## Native GitHub cost receipts
 
