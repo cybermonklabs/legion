@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -158,8 +159,14 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 
 	at := pull.Head
 	if !red {
-		h.acceptBuildPassForLanding(s)
-		h.awaitLanded(s)
+		if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		h.process.WaitExit(t, "switching from the GitHub staging to the build-service tester")
+		h.scenario.BuildService = true
+		h.startServer()
+		buildStaging := h.acceptBuildPassForLanding()
+		h.awaitLanded(buildStaging)
 		h.mu.Lock()
 		pull = h.pulls[0]
 		h.mu.Unlock()

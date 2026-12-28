@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -191,6 +192,8 @@ var runtimeControls = map[string]runtimeControl{
 	}},
 	"unnamed-check-nowhere":  {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
 	"named-check-everywhere": {"results-branches", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+
+	"github-pass-keeps-land-mode": {"land", "github_passed_no_land", "server", []runtimeMutation{{runtimeBot + "staging.go", "if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {", "if false {"}}},
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
@@ -331,12 +334,28 @@ func runtimeLand(t *testing.T) {
 			runtimeLandOpenGatesOnly(t)
 		})
 	}
+	if runtimeSelect(t, "land", "github_passed_no_land") {
+		t.Run("github_passed_no_land", func(t *testing.T) {
+			t.Parallel()
+			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "github_passed_no_land"})
+			s := h.awaitStaging("the GitHub staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+			var merges []runtimeHTTP
+			for _, call := range h.recorder.all() {
+				if call.Method == http.MethodPut && runtimeMergePath.MatchString(strings.SplitN(call.URL, "?", 2)[0]) {
+					merges = append(merges, call)
+				}
+			}
+			h.assert("github_passed_no_land", "c-writer", []string{"github-pass-keeps-land-mode"},
+				s.Tester == mergebot.TesterGitHub && s.StartedMode == mergebot.ModeLand &&
+					s.EndedMode == mergebot.ModeStage && s.Verdict == mergebot.StagingPassed && len(merges) == 0,
+				map[string]any{"staging": s, "merge_requests": merges})
+		})
+	}
 }
 
 func runtimeLandTestedHeads(t *testing.T) {
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land"})
-	staging := h.awaitStaging("the GitHub staging pass to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-	h.acceptBuildPassForLanding(staging)
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land", BuildService: true})
+	staging := h.acceptBuildPassForLanding()
 	landed := h.awaitLanded(staging)
 	h.assert("tested-heads-merged", "c-writer", []string{"skip-merge"}, len(landed) == len(h.pulls) && len(staging.Members) == len(h.pulls), landed)
 	parent := staging.BaseSHA
@@ -385,7 +404,7 @@ func runtimeLandTestedHeads(t *testing.T) {
 }
 
 func runtimeLandOpenGatesOnly(t *testing.T) {
-	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", BuildService: true, Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
 	var group mergebot.Group
 	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
 		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
@@ -394,18 +413,7 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 	})
 	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
 	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
-	var staging mergebot.Staging
-	testwait.Until(t, "a GitHub staging pass to end", func() (withOutput[string], bool) {
-		rows := h.stagings()
-		for _, row := range rows {
-			if row.Verdict == mergebot.StagingPassed && !row.EndedAt.IsZero() {
-				staging = row
-				return readWith(fmt.Sprintf("%+v", rows), h.process.Output), true
-			}
-		}
-		return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
-	})
-	h.acceptBuildPassForLanding(staging)
+	staging := h.acceptBuildPassForLanding()
 	landed := h.awaitLanded(staging)
 	h.mu.Lock()
 	closed := h.pulls[1]
@@ -428,6 +436,8 @@ type runtimeLanded struct {
 
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), time.Minute)
+	defer cancel()
 	var landed []runtimeLanded
 	testwait.Until(h.t, "every tested head to merge and the landing to end landed", func() (withOutput[string], bool) {
 		landed = nil
@@ -435,18 +445,23 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		pulls := slices.Clone(h.pulls)
 		h.mu.Unlock()
 		var ended bool
-		err := h.database.Pool.QueryRow(h.t.Context(), `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, runtimeRepo, staging.ID).Scan(&ended)
+		err := h.database.Pool.QueryRow(ctx, `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, runtimeRepo, staging.ID).Scan(&ended)
 		for _, m := range staging.Members {
 			var journal int64
 			var commit string
-			read := h.database.Pool.QueryRow(h.t.Context(), `select a.id,l->>'commit' from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
+			read := h.database.Pool.QueryRow(ctx, `select a.id,l->>'commit' from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, runtimeRepo, staging.ID, m.Number, m.Head).Scan(&journal, &commit)
 			i := slices.IndexFunc(pulls, func(p runtimePull) bool { return p.Number == m.Number })
 			if read == nil && i >= 0 && pulls[i].Merged && pulls[i].Head == m.Head && pulls[i].MergeCommit == commit {
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
 			}
 		}
-		return readWith(fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err), h.process.Output), err == nil && ended && len(landed) == len(staging.Members)
+		complete := err == nil && ended && len(landed) == len(staging.Members)
+		status := fmt.Sprintf("landed=%+v ended=%t error=%v", landed, ended, err)
+		if !complete && ctx.Err() != nil {
+			h.t.Fatalf("landing deadline expired for %s: %s", staging.ID, status)
+		}
+		return readWith(status, h.process.Output), complete
 	})
 	return landed
 }

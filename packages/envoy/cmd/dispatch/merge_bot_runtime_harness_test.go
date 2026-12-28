@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
@@ -30,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -127,6 +130,7 @@ type runtimeScenario struct {
 	Name                      string
 	Failure                   string
 	OneCIJob                  bool
+	BuildService              bool
 	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
@@ -560,39 +564,59 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 
-func (h *mergeBotRuntime) acceptBuildPassForLanding(s mergebot.Staging) {
+func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	h.t.Helper()
-	if s.Repo != runtimeRepo || s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand ||
-		s.EndedMode != mergebot.ModeStage || s.Verdict != mergebot.StagingPassed || s.EndedAt.IsZero() ||
-		s.SHA == "" || len(s.Pushes) != 1 {
-		h.t.Fatalf("want a terminal GitHub staging pass in land mode: %+v", s)
-	}
-	push := s.Pushes[0]
-	ctx := h.t.Context()
-	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Kind: mergebot.BuildResult, Result: "passed"}
-	inserted, err := h.database.Pool.Exec(ctx, `with reopened as (
-		update merge_bot_stagings s set tester='build', ended_at=null, ended_mode='land'
-		from merge_bot_staging_pushes p
-		where s.repo=$1 and s.id=$2 and s.sha=$3 and s.ended_at=$4
-		  and s.tester='github' and s.started_mode='land' and s.ended_mode='stage' and s.verdict='passed'
-		  and s.discarded_at is null and s.landing_failure=''
-		  and p.repo=s.repo and p.staging=s.id and p.n=$5 and p.run=$6
-		  and p.sent_at is not null and p.completed_at is not null and p.retry='[]'::jsonb
-		  and not exists (select 1 from merge_bot_merges m where m.repo=s.repo and m.staging=s.id)
-		returning s.repo,s.id,p.n
-	)
-	insert into merge_bot_build_journal(repo,staging,push,kind,job,payload)
-	select repo,id,n,$7,'',$8 from reopened`, s.Repo, s.ID, s.SHA, s.EndedAt, push.N, push.Run, event.Kind, runtimeJSON(h.t, event))
-	if err != nil || inserted.RowsAffected() != 1 {
-		h.t.Fatalf("record accepted build pass for %s at %s: %v, %v", s.ID, s.SHA, inserted, err)
-	}
-	events, err := mergebotstore.New(h.database.Pool).BuildEvents(ctx, s.Repo, s.ID, push.N)
-	at := slices.IndexFunc(events, func(event mergebot.BuildEvent) bool {
-		return event.Kind == mergebot.BuildResult
+	var s mergebot.Staging
+	testwait.Eventually(h.t, "the build-service staging to send its push", func() bool {
+		for _, row := range h.stagings() {
+			if row.Tester == mergebot.TesterBuild && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
+				s = row
+				return true
+			}
+		}
+		return false
 	})
-	if err != nil || at < 0 || events[at].Result != "passed" {
-		h.t.Fatalf("accepted build result at %s for staging %s push %d: %v, %v", s.SHA, s.ID, push.N, events, err)
+	if s.Repo != runtimeRepo || s.StartedMode != mergebot.ModeLand || !s.EndedAt.IsZero() || s.Pushes[0].Run != 0 {
+		h.t.Fatalf("want an in-flight build-service staging in land mode: %+v", s)
 	}
+	const target = "//pkg:x_test"
+	push := s.Pushes[0].N
+	members := make([]mergebot.BuildReportMember, 0, len(s.Members))
+	for _, member := range s.Members {
+		members = append(members, mergebot.BuildReportMember{Number: member.Number, Head: member.Head})
+	}
+	batch := mergebot.BuildTargetReportBatch{
+		Run: mergebot.BuildTargetRun(s, push), Commit: s.SHA,
+		Reports: []mergebot.BuildTargetReport{{
+			Target: target, Result: "PASSED", Members: members,
+			Cases: []cievidence.BuildTestCase{{Name: "TestLanding", Status: "PASSED"}},
+		}},
+		Selection: &mergebot.BuildTargetSelection{
+			Commit: s.SHA, Base: s.BaseSHA, Reached: []string{target}, Universe: []string{target},
+			NotSelected: []string{}, Members: members,
+		},
+	}
+	body := runtimeJSON(h.t, batch)
+	ctx := h.t.Context()
+	publisher := lanerepair.Publisher{Bus: h.publisher}
+	if err := publisher.PublishBuildTargetReports(ctx, s.Repo, batch.Run, s.SHA, body); err != nil {
+		h.t.Fatalf("publish build target reports for %s: %v", batch.Run, err)
+	}
+	records := mergebotstore.New(h.database.Pool)
+	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
+		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed",
+		TargetReportsDigest: fmt.Sprintf("%x", sha256.Sum256(body)), At: time.Now().UTC(),
+	}); err != nil {
+		h.t.Fatalf("record the accepted build pass for %s: %v", batch.Run, err)
+	}
+	testwait.Eventually(h.t, "target report intake to prove the accepted build pass", func() bool {
+		evidence, err := records.GroupTargetReports(ctx, s, push)
+		if err != nil {
+			h.t.Fatalf("read target report proof for %s: %v", batch.Run, err)
+		}
+		return evidence != nil
+	})
+	return s
 }
 
 func (h *mergeBotRuntime) startServer() {
@@ -601,6 +625,20 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
+	if h.scenario.BuildService {
+		credentials := filepath.Join(h.t.TempDir(), "adc.json")
+		if err := os.WriteFile(credentials, runtimeJSON(h.t, map[string]string{
+			"type": "authorized_user", "client_id": "id", "client_secret": "secret", "refresh_token": "token",
+			"token_uri": h.githubURL + "/test-token",
+		}), 0o600); err != nil {
+			h.t.Fatal(err)
+		}
+		env["GOOGLE_APPLICATION_CREDENTIALS"] = credentials
+		env["STORAGE_EMULATOR_HOST"] = h.githubURL
+		env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = mergebot.TesterBuild
+		env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(h.t)
+		env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
+	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
 	}
