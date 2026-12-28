@@ -65,14 +65,14 @@ The daemon's `internal/ompsessions` takes its owned servers from its runfiles al
 Its tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 as child processes, each on a unix socket in a directory of the test's own, so `ompsessions_test` and `ompsessions_left_settings_test` run in the sandbox and are cached; without those variables the tests fail under Bazel or `GITHUB_ACTIONS=true`, and skip elsewhere.
 
 A ClickHouse service that restores a state keeps its server's files in a private directory in `/dev/shm`, because on a busy disk the restore waits for each of its many small writes.
-`clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: each serves one target, whose time limit leaves room for a slow restore, and theirs are the largest stores.
+`clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: each serves one target, whose time limit leaves room for a slow restore, and theirs are the largest prepared stores.
 `bazel/clickhouse/BUILD.bazel` gives each of the others the room, in MiB, that its server may fill.
 `clickhouse_migrated_in_memory` is `clickhouse_migrated` under another name, for the listener's event-store parts.
 A server gets its room where the free space of `/dev/shm` still holds it after every test server that runs there has filled its own.
-The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and its launcher holds a lock on the folder.
+The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and the launcher of that server holds a lock on it.
 The launchers count and take room under the lock of the directory, so of two that start together only one can take the last of it.
 Without room, the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
-A container has 64 MiB of `/dev/shm` by default, room for one or two such servers; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
+A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
@@ -113,7 +113,7 @@ The stop of a server counts in its test's time limit, and nothing reads a single
 A service that restores a state gets `SIGTERM`, on which `run-clickhouse.sh` kills the server and waits for it.
 After a test, the runner under `bazel test` signals only the launcher; a kill of the launcher would leave an in-memory server's directory in `/dev/shm`, and the server itself to Bazel, which kills what a target leaves running.
 When the target's own time limit ends the test, the runner kills the launcher, so there an in-memory server's directory does stay in `/dev/shm`.
-The next such server to start removes it, since the lock of a folder with no launcher left is free.
+The next such server to start removes it: the launcher and `run-clickhouse.sh` hold the folder's lock, and both have ended by then.
 In the other single-server services the launcher becomes the server, so the runner kills it with `SIGKILL`.
 The launcher turns ClickHouse's watchdog off, so that the process it kills is the server.
 The two replicas get `SIGTERM` after a test; a test that stops or kills one of them names the signal itself.

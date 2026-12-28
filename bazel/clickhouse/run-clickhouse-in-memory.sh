@@ -8,7 +8,6 @@ shm=${CLICKHOUSE_SHM:-/dev/shm}
 servers="$shm/legion-test-servers-$UID"
 memory=
 reason=
-server=
 
 free_kib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1024)); }
 filled_kib() {
@@ -68,9 +67,9 @@ finish() {
 
 stop() {
   trap '' HUP INT TERM
-  [[ -n $server ]] || exit "$1"
-  kill -TERM "$server" 2>/dev/null || true
-  wait "$server"
+  [[ -n ${!:-} ]] || exit "$1"
+  kill -TERM "$!" 2>/dev/null || true
+  wait "$!"
   exit
 }
 
@@ -88,5 +87,4 @@ if [[ -n $reason ]]; then
 fi
 printf 'ClickHouse: using tmpfs: %s\n' "$memory" >&2
 CLICKHOUSE_RUNTIME_DIR="$memory" "$launcher" &
-server=$!
-wait "$server"
+wait "$!"

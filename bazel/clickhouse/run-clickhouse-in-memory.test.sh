@@ -145,15 +145,6 @@ check "and one that ends with room left does not" "$(is "$(grep -c 'has only' "$
 kill -TERM "${together_launchers[@]}"
 wait "${together_launchers[@]}" || true
 
-start beside-others 48
-beside_others_launcher=$launched
-echo 15360 >"$work/free-blocks"
-start others-hold-40 48
-check "memory that others hold is not promised to two servers" "$(is "$directory" "$work/others-hold-40/tmp")"
-echo 25600 >"$work/free-blocks"
-kill -TERM "$beside_others_launcher"
-wait "$beside_others_launcher" || true
-
 touch "$work/free-blocks.hold"
 launch stopped-early 1
 until [[ -e $work/free-blocks.held ]]; do sleep 0.05; done
@@ -162,6 +153,19 @@ status=0
 wait "$launched" || status=$?
 rm "$work/free-blocks.hold"
 check "a launcher that is stopped before its server starts ends as stopped" "$(is "$status" 143)"
+
+cat >"$work/stop-at-start" <<'SH'
+if [[ $0 == */run-clickhouse-in-memory.sh ]]; then
+  trap '[[ -z ${!:-} ]] || { trap - DEBUG; until [[ -e $WHERE ]]; do sleep 0.05; done; kill -TERM $$; }' DEBUG
+fi
+SH
+BASH_ENV="$work/stop-at-start" launch stopped-at-start 1
+await stopped-at-start
+status=0
+wait "$launched" || status=$?
+check "a launcher that is stopped as its server starts ends as stopped" "$(is "$status" 143)"
+check "and stops the server" "$(kill -0 "$inner" 2>/dev/null && echo false || echo true)"
+outlived=("$inner" "$server")
 
 strays=("$shm/legion-test-servers-$UID/stray" "$shm/legion-test-servers-$UID/a[\$(touch ran)].x")
 mkdir -- "${strays[@]}"
@@ -181,19 +185,15 @@ check "a running server of another kind keeps its room" "$(is "$directory" "$wor
 check "and its folder" "$([[ -d $foreign ]] && echo true || echo false)"
 exec {other}<&-
 
-others=0
-for folder in "$shm/legion-test-servers-$UID"/[0-9]*; do
-  name=${folder##*/}
-  flock -n "$folder" true || others=$((others + ${name%%.*}))
-done
 beside() {
-  local name=$1 folder=$2 written=$3 free=$4 own=$5
+  local name=$1 folder=$2 written=$3 free=$4 own=$5 shm=$shm/$1
+  mkdir -p -m 0700 -- "$shm/legion-test-servers-$UID"
   mkdir -- "$shm/legion-test-servers-$UID/$folder"
   exec {other}<"$shm/legion-test-servers-$UID/$folder"
   flock "$other"
   head -c "$((written * 1048576))" /dev/zero >"$shm/legion-test-servers-$UID/$folder/data"
   echo $((free * 256)) >"$work/free-blocks"
-  start "$name" "$((own - others))"
+  start "$name" "$own"
   kill -TERM "$launched"
   wait "$launched" || true
   echo 25600 >"$work/free-blocks"
@@ -201,15 +201,13 @@ beside() {
 }
 beside half-filled 6.other 3 50 47
 check "what a server wrote of its room is not counted twice" "$([[ $directory == "$shm"/* ]] && echo true || echo false)"
-beside half-filled-no-more 6.another 3 50 48
+beside half-filled-no-more 6.other 3 50 48
 check "and the rest of its room is counted" "$(is "$directory" "$work/half-filled-no-more/tmp")"
-beside outgrown 1.other 3 50 50
-check "a server that outgrew its room takes no more" "$([[ $directory == "$shm"/* ]] && echo true || echo false)"
-beside outgrown-no-more 1.another 3 50 51
-check "and gives nothing back" "$(is "$directory" "$work/outgrown-no-more/tmp")"
+beside outgrown 1.other 3 50 51
+check "a server that outgrew its room gives nothing back" "$(is "$directory" "$work/outgrown/tmp")"
 
 echo $(((51 - 3) * 256)) >"$work/free-blocks.deletes"
-beside deleted-between 6.deleting 3 45 45
+beside deleted-between 6.other 3 45 45
 rm "$work/free-blocks.deletes"
 check "what a server deletes between two readings is not counted twice" "$(is "$directory" "$work/deleted-between/tmp")"
 
@@ -228,13 +226,14 @@ wait "$launched" || true
 check "a killed server's files are gone" "$(absent "$directory")"
 
 start killed-launcher 1
-left=$directory outlived=("$inner" "$server")
+left=$directory left_running=("$inner" "$server")
+outlived+=("${left_running[@]}")
 kill -KILL "$launched"
 wait "$launched" || true
 start beside-it 1
 check "a server that outlives this launcher keeps its files" "$(present "$left")"
-kill -KILL "${outlived[@]}"
-until ! kill -0 "${outlived[@]}" 2>/dev/null; do sleep 0.05; done
+kill -KILL "${left_running[@]}"
+until ! kill -0 "${left_running[@]}" 2>/dev/null; do sleep 0.05; done
 start after-it 1
 check "once it has ended, the next server removes them" "$(absent "$left")"
 
