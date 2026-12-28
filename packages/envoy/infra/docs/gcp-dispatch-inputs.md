@@ -612,7 +612,7 @@ It refuses `connectionBudget` if the sum of all role budgets and each other proc
 The refusal shows the account, naming every term, its count and its connections. It also refuses out-of-range fields, missing required budget keys, empty role names and a `previousReplicas` key that names no Deployment.
 Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
 
-Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
+An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
 This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 973 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
@@ -632,7 +632,7 @@ It starts no document service or permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at today's `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
 
 ```yaml
@@ -648,7 +648,7 @@ connectionBudget:
 ```
 
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
-The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
+The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at 800 leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
 or lowers the app's shared pool with `roles` and an entry's `poolSizes` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)) to the `requests` pool's peak that a measurement under the deployment's own load reads, while the `leases` pool stays at its entry's lease callers, its floor;
 or does both.

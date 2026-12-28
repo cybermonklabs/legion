@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -141,7 +140,7 @@ func (s *server) askFollowerActor(
 		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
-	accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	noteActorSession(r, noted)
 	return asTheSession, true
 }
 

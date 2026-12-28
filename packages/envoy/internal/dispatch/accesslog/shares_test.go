@@ -637,3 +637,40 @@ func TestTheLedgerHoldsItsOwnCopyOfACallersKey(t *testing.T) {
 		}
 	}
 }
+
+func TestASessionABrokerTokenProvedIsStoredWithAKeyOnlyWhereTheRequestNamesIt(t *testing.T) {
+	t.Parallel()
+	const proved, other = "ses_broker_1", "ses_broker_2"
+	for _, tc := range []struct {
+		name string
+		note func(ctx context.Context)
+		want string
+	}{
+		{"a request that names no session", func(context.Context) {}, ""},
+		{"a request that names it", func(ctx context.Context) { NoteActingSession(ctx, proved) }, proved},
+		{"a request that names another session", func(ctx context.Context) { NoteActingSession(ctx, other) }, ""},
+		{"a write recorded as the session, naming none", func(ctx context.Context) { Note(ctx, KindSession, proved) }, ""},
+		{"a write recorded as the session it then names", func(ctx context.Context) {
+			Note(ctx, KindSession, proved)
+			NoteActingSession(ctx, proved)
+		}, proved},
+		{"a write that names it and is then recorded as it", func(ctx context.Context) {
+			NoteActingSession(ctx, proved)
+			Note(ctx, KindSession, proved)
+		}, proved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got string
+			handler := Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				NoteBrokerToken(r.Context(), "alice@d.example", proved)
+				tc.note(r.Context())
+				got = ActingSession(r.Context())
+			}), nil)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+			if got != tc.want {
+				t.Errorf("the session a key stores is %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

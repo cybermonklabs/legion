@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -313,7 +312,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	asTheSession, noted, sessionErr := resolveBearerSession(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+		noteActorSession(r, noted)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, ok := actingPersonOf(w, r, caller)

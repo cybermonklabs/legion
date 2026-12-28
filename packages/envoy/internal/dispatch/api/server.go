@@ -2591,19 +2591,28 @@ func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *
 	return actor, err
 }
 
-func noteActorSession(r *http.Request, noted string) {
-	if noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+type actorSession struct {
+	id    string
+	named bool
+}
+
+func noteActorSession(r *http.Request, session actorSession) {
+	if session.id == "" {
+		return
+	}
+	accesslog.Note(r.Context(), accesslog.KindSession, session.id)
+	if session.named {
+		accesslog.NoteActingSession(r.Context(), session.id)
 	}
 }
 
-func resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, string, error) {
+func resolveRecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, actorSession, error) {
 	if present {
-		return caller.Recorded(), "", nil
+		return caller.Recorded(), actorSession{}, nil
 	}
 	actor, noted, err := resolveBearerSession(r, caller, supplied)
 	if err != nil {
-		return model.Actor{}, "", err
+		return model.Actor{}, actorSession{}, err
 	}
 	return actor.Recorded(), noted, nil
 }
@@ -2665,12 +2674,12 @@ func actScopes(credential *model.Credential) []string {
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := resolveBearerSession(r, authenticated, supplied)
 	if err == nil {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+		noteActorSession(r, noted)
 	}
 	return actor, err
 }
 
-func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, actorSession, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2680,7 +2689,7 @@ func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *
 		// anything else than that same session is the mismatch.
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
-			return model.Actor{}, "", errorf(apicode.ActorSessionMismatch,
+			return model.Actor{}, actorSession{}, errorf(apicode.ActorSessionMismatch,
 				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
@@ -2717,10 +2726,11 @@ func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *
 				Scopes:        actScopes(authenticated.Credential),
 			}
 		}
-		return actor, notedSession(actor.ID, authenticated.Credential), nil
+		charged := notedSession(actor.ID, authenticated.Credential)
+		return actor, actorSession{charged, named && charged == actor.ID}, nil
 	}
 	if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
-		return model.Actor{}, "", errorf(apicode.ActorKind, "bearer callers require actor.kind session")
+		return model.Actor{}, actorSession{}, errorf(apicode.ActorKind, "bearer callers require actor.kind session")
 	}
 	warnOfALoneCR(r, "actor.id", supplied.ID)
 	return model.Actor{
@@ -2729,7 +2739,7 @@ func resolveBearerSession(r *http.Request, authenticated model.Actor, supplied *
 		Origin:  supplied.Origin,
 		Owner:   authenticated.Owner,
 		Service: authenticated.Service,
-	}, supplied.ID, nil
+	}, actorSession{supplied.ID, true}, nil
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -3158,9 +3168,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 				return model.Actor{}, false
 			}
-			if session == "" {
-				accesslog.NoteActingSession(r.Context(), named)
-			}
+			accesslog.NoteActingSession(r.Context(), named)
 			session = named
 		}
 	}
@@ -3249,7 +3257,8 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 }
 
 func noteBodyActingSession(r *http.Request, actor model.Actor, supplied *model.Actor) {
-	if named := bodySession(supplied); actor.Act != nil && actor.Act.Session == "" && named != "" {
+	named := bodySession(supplied)
+	if actor.Act != nil && named != "" && (actor.Act.Session == "" || actor.Act.Session == named) {
 		accesslog.NoteActingSession(r.Context(), named)
 	}
 }

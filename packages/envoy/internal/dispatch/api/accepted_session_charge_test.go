@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -47,7 +48,10 @@ import (
 // cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
 // are charged as the credential at both calls: the shared token to its address, the token to
-// itself.
+// itself. A keyed write that a broker token's session sent, repeated by a personal token of the
+// same person, is charged to that session where the request names it, in its actor or in the
+// session parameter its route reads, and to the personal token where the request names none; and a
+// repeat answered KEY_COMMITTED is charged to the session the run stored as it committed.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog).
 func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T) {
@@ -514,6 +518,97 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		answered := measureCharges(broker.handler, rig.logged, rig.charged, "session", http.StatusOK)
 		answered.send(t, answer(""), brokerTestSession)
 		answered.send(t, answer(named), brokerTestSession)
+	})
+
+	provenActor := map[string]any{"kind": "session", "id": brokerTestSession}
+	for _, repeated := range []struct {
+		name   string
+		asker  string
+		method string
+		path   func(artifactID, issueKey, askID string) string
+		body   map[string]any
+		status int
+		named  bool
+	}{
+		{
+			name: "a v2 answer whose actor names the session", method: http.MethodPut, status: http.StatusOK, named: true,
+			path: func(_, _, askID string) string { return "/api/v2/asks/" + askID + "/state" },
+			body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil, "actor": provenActor},
+		},
+		{
+			name: "a comment whose actor names the session", method: http.MethodPost, status: http.StatusCreated, named: true,
+			path: func(_, issueKey, _ string) string { return "/api/v1/issues/" + issueKey + "/comments" },
+			body: map[string]any{"body": "The harbor opens at noon.", "actor": provenActor},
+		},
+		{
+			name: "a review whose session parameter names the session", method: http.MethodPost, status: http.StatusCreated, named: true,
+			path: func(artifactID, _, _ string) string {
+				return "/api/v1/artifacts/" + artifactID + "/reviews?session=" + brokerTestSession
+			},
+			body: map[string]any{"state": "changes_requested", "reason": "Keep the reason"},
+		},
+		{
+			name: "a resolve of the session's own ask whose session parameter names the session", asker: brokerTestSession,
+			method: http.MethodPost, status: http.StatusOK, named: true,
+			path: func(_, _, askID string) string {
+				return "/api/v1/asks/" + askID + "/resolve?session=" + brokerTestSession
+			},
+			body: map[string]any{"kind": "resolved", "reason": "Settled on the thread."},
+		},
+		{
+			name: "control: a v2 answer that names no session", method: http.MethodPut, status: http.StatusOK,
+			path: func(_, _, askID string) string { return "/api/v2/asks/" + askID + "/state" },
+			body: map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil},
+		},
+	} {
+		t.Run("a personal token repeats what a broker token's session sent: "+repeated.name, func(t *testing.T) {
+			rig := newRig(t)
+			broker := newBrokerTokenRigOn(t, rig.options)
+			issue := createInteractionIssue(t, broker.handler, "ACT", "Two credentials of one person send one keyed write", "A spec")
+			caller := newBrokerCaller(t)
+			const token = "a-dev-box-token-whose-keyed-write-is-repeated"
+			broker.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+			personal := mintPersonalToken(t, broker.handler, brokerTestPerson, actingTokenName, nil)
+			askID := openAskAs(t, broker.handler, issue.Key, cmp.Or(repeated.asker, "session-asking"), "Which option?")
+			path := repeated.path(issue.PrimaryArtifactID, issue.Key, askID)
+			const key = "a-keyed-write-that-two-credentials-send"
+			first := caller.presenting(t, repeated.method, path, token, repeated.body)
+			first.Header.Set("Idempotency-Key", key)
+			measureCharges(broker.handler, rig.logged, rig.charged, "session", repeated.status).send(t, first, brokerTestSession)
+			repeat := jsonRequest(t, repeated.method, path, personal.Token, repeated.body)
+			repeat.Header.Set("Idempotency-Key", key)
+			kind, charged := "token", personal.ID
+			if repeated.named {
+				kind, charged = "session", brokerTestSession
+			}
+			measureCharges(broker.handler, rig.logged, rig.charged, kind, repeated.status).send(t, repeat, charged)
+		})
+	}
+
+	t.Run("a repeat answered KEY_COMMITTED", func(t *testing.T) {
+		rig := newRig(t)
+		rig.options.store = storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, databaseTimeFloor{}, settleNeverLands{})
+		})
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed review whose answer was never stored", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		const key = "a-keyed-review-whose-answer-was-lost"
+		write := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+named, token.Token,
+				map[string]any{"state": "changes_requested", "reason": "Keep the reason"})
+			req.Header.Set("Idempotency-Key", key)
+			return req
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).send(t, write(), named)
+		lapsed, err := stored.Pool.Exec(context.Background(), `
+			update request_keys set leased_at = now() - interval '2 minutes'
+			where idempotency_key = $1 and status is null and committed_at is not null
+		`, key)
+		if err != nil || lapsed.RowsAffected() != 1 {
+			t.Fatalf("lapse the key of a run that committed and stored no answer: %d rows, %v; want its one row", lapsed.RowsAffected(), err)
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusConflict).send(t, write(), named)
 	})
 }
 

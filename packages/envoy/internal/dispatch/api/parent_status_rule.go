@@ -87,18 +87,18 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 	return writer, err
 }
 
-func (s *server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (issueWriter, string, error) {
+func (s *server) resolveRequestWriter(r *http.Request, supplied *model.Actor) (issueWriter, actorSession, error) {
 	caller, human, ok := admittedCallerOf(r)
 	if !ok {
-		return issueWriter{}, "", errNoAdmittedCaller
+		return issueWriter{}, actorSession{}, errNoAdmittedCaller
 	}
 	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
-		return issueWriter{}, "", err
+		return issueWriter{}, actorSession{}, err
 	}
 	callerProject, _, err := s.callerProject(r)
 	if err != nil {
-		return issueWriter{}, "", err
+		return issueWriter{}, actorSession{}, err
 	}
 	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, noted, nil
 }

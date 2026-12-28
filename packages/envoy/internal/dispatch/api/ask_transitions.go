@@ -337,19 +337,20 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, supplied *mod
 	return s.personWithAgent(w, r, supplied)
 }
 
-func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, noted string, ok bool) {
+func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, noted actorSession, ok bool) {
 	caller, human, ok := s.admittedCaller(w, r)
 	if !ok {
-		return model.Actor{}, "", false
+		return model.Actor{}, actorSession{}, false
 	}
 	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return model.Actor{}, "", false
+		return model.Actor{}, actorSession{}, false
 	}
-	if named := requestSession(r); actsAsPerson(r) && named != "" && named != strings.TrimSpace(noted) {
+	if named := requestSession(r); actsAsPerson(r) && named != "" && named != strings.TrimSpace(noted.id) {
 		accesslog.NoteActingSession(r.Context(), named)
 	} else {
+		noted.named = noted.named || named != "" && actsAsPerson(r)
 		noteActorSession(r, noted)
 	}
 	return actor, noted, true

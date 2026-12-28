@@ -823,8 +823,8 @@
 //
 // # Caller share of database time
 //
-// Each request's database time is charged to its caller (accesslog.Shares) as its access-log line is
-// written; the line's db_ms is that time cut to the millisecond.
+// The database time of each request that writes an access-log line is charged to its caller
+// (accesslog.Shares) as that line is written; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
@@ -854,14 +854,16 @@
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
 // for a token that names no person. A personal token's request that names its session on a route
 // that acts for the token's person is logged as that session with credential=token:<owner>
-// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. The
-// replay of a keyed request by a credential of the kind that ran it is logged as the session its
-// first run was logged as in place of its credential, which the key stores when the run commits a
-// write and when it stores its answer (request_keys.charged_session); a key with no stored session
-// replays logged as the repeat's own caller: its credential or, on a definition's recovered
-// replay, which resolves its caller again, the session that repeat's ?session= names. A
-// direct-conversation read by the shared token, or by a personal or service-account token without
-// the person scope, is logged as the session it reads the conversation as.
+// (accesslog.NoteActingSession), and so is an unchanged repeat of such an answer or decline. A
+// repeat of a keyed request that its key answers, with the first run's answer or with KEY_COMMITTED,
+// is logged, where its token proves no session, as the session that the request names and its first
+// run accepted, a run by a broker token that proved that session included. The key stores that
+// session when the run commits a write and when it stores its answer
+// (request_keys.charged_session); where the key holds none, the repeat is logged as its own caller:
+// its credential or, on a definition's recovered replay, which resolves its caller again, the
+// session that repeat's ?session= names. A direct-conversation read by the shared token, or by a
+// personal or service-account token without the person scope, is logged as the session it reads the
+// conversation as.
 //
 // accesslog.Caller supplies each search record's caller_kind and caller_id, and a command run's
 // origin, which its answerer's search records carry. They match the access-log line's caller
