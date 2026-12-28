@@ -484,7 +484,7 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("subscribe the authority fixture: %v", err)
 			}
-			if err := responder.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
 			for _, authority := range []struct {
@@ -590,7 +590,7 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the timestamp fixture: %v", err)
 	}
-	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the timestamp fixture: %v", err)
 	}
 	reads.Fail(bustest.SinceRead, subject, -1)

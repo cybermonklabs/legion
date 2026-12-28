@@ -229,12 +229,11 @@ func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (r
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
 	var statement string
-	if view == "issue_intervals" {
+	if view == "issue_intervals" || view == "stage_visits" {
 		former := viewBeside(t, store, view, file, "_in_place")
-		start = "CREATE OR REPLACE VIEW events.issue_intervals_of\n"
+		start = "CREATE OR REPLACE VIEW events." + view + "_of\n"
 		statement = start + "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n" +
-			"SELECT audience, project, issue_key, issue_type, position, from_at, to_at, minutes, kind, segment, state, person, detail, ref, open\n" +
-			"FROM " + former + "\nARRAY JOIN ['authorized', 'public'] AS audience"
+			"SELECT audience, former.* FROM " + former + " AS former ARRAY JOIN ['authorized', 'public'] AS audience"
 	} else {
 		statement = migrationStatement(t, file, start)
 	}
