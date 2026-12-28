@@ -1,14 +1,17 @@
+import { expect } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import { GapCursor } from "@milkdown/kit/prose/gapcursor";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import * as Y from "yjs";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   cellHolding,
+  drag,
   endOfText,
   placeCaret,
   pointerBelow,
@@ -65,6 +68,12 @@ export function holdersOf(doc: ProseMirrorNode, id: string): string[] {
     .map((block) => block.text);
 }
 
+export function commentOn(view: EditorView, text: string): string {
+  const { node, pos } = blockOf(view.state.doc, text);
+  const range = { from: pos + 1, to: pos + 1 + node.textContent.length };
+  return comment(view, text, BY, "", range).id as string;
+}
+
 export function inlineHtml(doc: ProseMirrorNode): unknown[][] {
   const found: unknown[][] = [];
   doc.descendants((node) => {
@@ -73,9 +82,40 @@ export function inlineHtml(doc: ProseMirrorNode): unknown[][] {
   return found;
 }
 
+export function dropFromOutside(
+  view: EditorView,
+  { html = "", text = "" }: Clipboard,
+  below: string,
+  files: readonly File[] = []
+): DragEvent {
+  const dataTransfer = new window.DataTransfer();
+  for (const file of files) dataTransfer.items.add(file);
+  if (html !== "") dataTransfer.setData("text/html", html);
+  if (text !== "") dataTransfer.setData("text/plain", text);
+  const { node, pos } = blockOf(view.state.doc, below);
+  const { clientY } = pointerBelow(view, pos);
+  return withHTMLElementGlobal(() =>
+    drag(view, "drop", dataTransfer, { inside: -1, pos: pos + node.nodeSize - 1 }, clientY)
+  );
+}
+
 export function drawnHolders(view: EditorView, id: string): string[] {
   const drawn = view.dom.querySelectorAll(`[data-block-id="${id}"]`);
   return Array.from(drawn, (element) => element.localName);
+}
+
+export function markHolders(doc: ProseMirrorNode, markId: string): unknown[] {
+  const holders: unknown[] = [];
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    let marked = false;
+    node.forEach((child) => {
+      if (child.marks.some((mark) => mark.attrs.id === markId)) marked = true;
+    });
+    if (marked) holders.push(node.attrs.blockId);
+    return false;
+  });
+  return holders;
 }
 
 export function selectBlock(view: EditorView, text: string, nth = 0): void {
@@ -115,7 +155,20 @@ export function idOfType(doc: ProseMirrorNode, type: string, text: string): stri
   return found[0].id;
 }
 
-export function dragByHandle(view: EditorView, text: string, below: string): void {
+export function expectEachIdOnce(doc: ProseMirrorNode): void {
+  for (const { id } of everyBlock(doc)) expect(holdersOf(doc, id), id).toHaveLength(1);
+}
+
+export function dragByHandle(
+  view: EditorView,
+  text: string,
+  onto: string,
+  {
+    above = false,
+    copyModifier = false,
+    during,
+  }: { above?: boolean; copyModifier?: boolean; during?: () => void } = {}
+): void {
   caretAtEndOf(view, text);
   view.focus();
   const handle = view.dom.ownerDocument.querySelector<HTMLButtonElement>(
@@ -126,21 +179,42 @@ export function dragByHandle(view: EditorView, text: string, below: string): voi
   dataTransfer.setDragImage = () => {};
   const start = new window.DragEvent("dragstart", { bubbles: true, cancelable: true });
   Object.defineProperty(start, "dataTransfer", { value: dataTransfer });
-  const { pos } = blockOf(view.state.doc, below);
+  withHTMLElementGlobal(() => handle.dispatchEvent(start));
+  during?.();
+  const { pos } = blockOf(view.state.doc, onto);
   const { clientX, clientY } = pointerBelow(view, pos);
   const target = view.nodeDOM(pos);
-  if (!(target instanceof window.HTMLElement)) throw new Error(`no element draws ${below}`);
+  if (!(target instanceof window.HTMLElement)) throw new Error(`no element draws ${onto}`);
   view.root.elementFromPoint = () => target;
   const drop = new window.DragEvent("drop", { bubbles: true, cancelable: true });
   Object.defineProperties(drop, {
+    altKey: { value: copyModifier },
     clientX: { value: clientX },
-    clientY: { value: clientY },
+    clientY: { value: above ? target.getBoundingClientRect().top : clientY },
+    ctrlKey: { value: copyModifier },
     dataTransfer: { value: dataTransfer },
   });
   withHTMLElementGlobal(() => {
-    handle.dispatchEvent(start);
     target.dispatchEvent(drop);
     handle.dispatchEvent(new window.DragEvent("dragend", { bubbles: true }));
+  });
+}
+
+export function selectTopLevel(view: EditorView, index: number): void {
+  const { doc } = view.state;
+  view.dispatch(
+    view.state.tr.setSelection(NodeSelection.create(doc, doc.resolve(0).posAtIndex(index)))
+  );
+}
+
+export function giveInlineId(ydoc: Y.Doc, path: readonly number[], id: string): void {
+  peerUpdate(ydoc, (fragment) => {
+    const html = new Y.XmlElement("html");
+    html.setAttribute("value", "X");
+    html.setAttribute("blockId", id);
+    let parent: Y.XmlFragment | Y.XmlElement = fragment;
+    for (const index of path) parent = childElement(parent, index);
+    (parent as Y.XmlElement).insert(0, [html]);
   });
 }
 

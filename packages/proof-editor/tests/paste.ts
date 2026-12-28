@@ -95,10 +95,14 @@ export async function withHTMLElementGlobalUntil<T>(run: () => Promise<T>): Prom
   }
 }
 
-export function clipboardPasteEvent({ html, text }: Clipboard): ClipboardEvent {
+export function clipboardPasteEvent(
+  { html, text }: Clipboard,
+  others: Readonly<Record<string, string>> = {}
+): ClipboardEvent {
   const clipboardData = new window.DataTransfer();
   if (html !== undefined && html !== "") clipboardData.setData("text/html", html);
   if (text !== undefined) clipboardData.setData("text/plain", text);
+  for (const [type, data] of Object.entries(others)) clipboardData.setData(type, data);
   return new window.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
 }
 

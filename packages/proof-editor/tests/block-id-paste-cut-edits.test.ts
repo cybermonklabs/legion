@@ -8,6 +8,7 @@ import {
   CALLOUT,
   caretAtTheEnd,
   cellIds,
+  commentOn,
   DOCUMENT,
   dragByHandle,
   holdersOf,
@@ -26,6 +27,7 @@ import {
   pasteEvent,
   replayDrag,
   selectCells,
+  withDomGlobals,
   withHTMLElementGlobal,
 } from "./paste";
 
@@ -105,6 +107,7 @@ describe("a cut's paste and the edits between", () => {
   test("a drag that moves a block keeps its id", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
+      const mark = commentOn(view, "Beta gamma.");
       selectBlock(view, "Beta gamma.");
       replayDrag(view, true, () => ({ after: blockOf(view.state.doc, "End.").pos }));
 
@@ -115,6 +118,8 @@ describe("a cut's paste and the edits between", () => {
         ["paragraph", "Beta gamma."],
       ]);
       expect(idOf(view.state.doc, "Beta gamma.")).toBe(beta);
+      expect(holdersOf(view.state.doc, beta)).toEqual(["Beta gamma."]);
+      expect(markedText(view.state.doc, mark)).toBe("Beta gamma.");
     });
   });
 
@@ -122,6 +127,8 @@ describe("a cut's paste and the edits between", () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
       const delta = idOf(view.state.doc, "Delta.");
+      const betaMark = commentOn(view, "Beta gamma.");
+      const deltaMark = commentOn(view, "Delta.");
       selectBlock(view, "Beta gamma.");
       const cut = cutSelection(view);
       dragByHandle(view, "Delta.", "End.");
@@ -131,12 +138,14 @@ describe("a cut's paste and the edits between", () => {
         ["paragraph", "Delta."],
       ]);
       expect(idOf(view.state.doc, "Delta.")).toBe(delta);
+      expect(markedText(view.state.doc, deltaMark)).toBe("Delta.");
 
       caretAtTheEnd(view);
       pasteEvent(view, cut);
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
+      expect(markedText(view.state.doc, betaMark)).toBe("");
     });
   });
 
@@ -146,6 +155,7 @@ describe("a cut's paste and the edits between", () => {
         DOCUMENT,
         ({ view, press }) => {
           const delta = idOf(view.state.doc, "Delta.");
+          const mark = commentOn(view, "Delta.");
           dragByHandle(view, "Delta.", "End.");
           const moved: [string, string][] = [
             ["paragraph", "Alpha."],
@@ -155,14 +165,17 @@ describe("a cut's paste and the edits between", () => {
           ];
           expect(blocks(view.state.doc)).toEqual(moved);
           expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+          expect(markedText(view.state.doc, mark)).toBe("Delta.");
 
-          press("Mod-z");
+          withDomGlobals(["getComputedStyle"], () => press("Mod-z"));
           expect(blocks(view.state.doc)).toEqual(BLOCKS);
           expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+          expect(markedText(view.state.doc, mark)).toBe("Delta.");
 
-          press("Mod-Shift-z");
+          withDomGlobals(["getComputedStyle"], () => press("Mod-Shift-z"));
           expect(blocks(view.state.doc)).toEqual(moved);
           expect(holdersOf(view.state.doc, delta)).toEqual(["Delta."]);
+          expect(markedText(view.state.doc, mark)).toBe("Delta.");
         },
         { blockSchema: serverBlockSchema, undo }
       );
@@ -172,6 +185,7 @@ describe("a cut's paste and the edits between", () => {
   test("a drag that copies a block a peer deleted gives the copy a new id", async () => {
     await withEditor(DOCUMENT, ({ view, ydoc }) => {
       const beta = idOf(view.state.doc, "Beta gamma.");
+      const mark = commentOn(view, "Beta gamma.");
       selectBlock(view, "Beta gamma.");
       replayDrag(
         view,
@@ -187,6 +201,8 @@ describe("a cut's paste and the edits between", () => {
         ["paragraph", "Beta gamma."],
       ]);
       expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
+      expect(holdersOf(view.state.doc, beta)).toEqual([]);
+      expect(markedText(view.state.doc, mark)).toBe("");
     });
   });
 });
