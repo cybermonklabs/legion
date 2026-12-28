@@ -34,7 +34,7 @@ const SearchItemsQueueBatchTarget = 2 * time.Second
 
 const drainSearchItemsQueueQuery = `
 	delete from search_items_queue
-	 where id in (select id from search_items_queue order by id limit $1)
+	 where id = any(array(select id from search_items_queue order by id limit $1))
 	returning kind, item_id`
 
 const deleteSearchItemsQuery = `
@@ -145,7 +145,9 @@ type SearchItemsBatch struct {
 
 // DrainSearchItemsQueueIn runs one batch of the search items worker, of at most rows queue rows, in
 // tx, a transaction of the caller's that the caller commits: the batch holds the search items lock
-// until tx ends, and the queue rows it takes go only with tx's commit.
+// until tx ends, and the queue rows it takes go only with tx's commit. It names the rows it takes in
+// an array, so that their number alone sets its cost: the queue is almost empty most of the time, and
+// with statistics from then PostgreSQL joins a backlog to a subquery that it runs again for each row.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err
