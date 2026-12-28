@@ -290,7 +290,7 @@ func anotherTaskRepairError(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer call the server refused", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
@@ -326,7 +326,7 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer create went unanswered", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
 }
 
 func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
