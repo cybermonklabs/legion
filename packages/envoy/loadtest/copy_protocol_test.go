@@ -265,7 +265,7 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 1, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	handler := newCopyTestServer(t, database)
