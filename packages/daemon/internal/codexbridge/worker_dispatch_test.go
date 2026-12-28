@@ -34,7 +34,7 @@ func TestManagedCodexStartupRequiresNativeDispatchPolicy(t *testing.T) {
 		{name: "wrong effective feature", key: "features.send_message_to_user_async", config: `{"features":{"send_message_to_user_async":true},"model_catalog_json":%q}`, requirements: `null`},
 		{name: "wrong catalog", key: "model_catalog_json", config: `{"features":{"send_message_to_user_async":false},"model_catalog_json":"/unverified/models.json"}`, requirements: `null`},
 		{name: "managed feature", key: "send_message_to_user_async", requirements: `{"featureRequirements":{"send_message_to_user_async":true}}`},
-		{name: "managed catalog", key: "model_catalog_json", requirements: `{"modelCatalogJson":"/managed/catalog.json"}`},
+		{name: "managed catalog", key: "managed requirements declare modelCatalogJson", requirements: `{"modelCatalogJson":"/managed/catalog.json"}`},
 		{name: "managed sqlite", key: "sqliteHome", requirements: `{"sqliteHome":"/shared/db"}`},
 		{name: "other origin", key: "session flag origin", requirements: `null`},
 		{name: "local setting outranked by flags", key: "non-session layer", requirements: `null`},
