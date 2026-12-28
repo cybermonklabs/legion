@@ -19,6 +19,7 @@ import {
 import { replayStateFile } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
+import { STORED_VERSIONS, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("claude-takeover-")
@@ -127,6 +128,66 @@ test("a command an earlier release left queued imports as result not known", asy
   expect(result.value.completions).toEqual([])
 })
 
+const HOUR = 3_600_000
+const WAITING = "Not that file."
+
+test.each([
+  ["still waited for the running turn", "unseen", { attempt: 1, waits: true }],
+  [
+    "still waited, a Retry of one shown three days before",
+    "unseen",
+    { attempt: 2, waits: true, takenHoursAgo: 73 },
+  ],
+  [
+    "had entered the turn just before the kill",
+    "handled",
+    { attempt: 1, waits: true, isStored: true },
+  ],
+  ["was handed over, in the form without `waiting`", "handled", { attempt: 1, takenHoursAgo: 1 }],
+] as const)(
+  "at the upgrade, a message that %s is %s",
+  async (
+    _,
+    kind,
+    at: {
+      readonly attempt: number
+      readonly waits?: boolean
+      readonly isStored?: boolean
+      readonly takenHoursAgo?: number
+    },
+  ) => {
+    const f = await setup()
+    const now = Date.parse("2026-12-28T00:00:00Z")
+    const attempt = `${message}#${at.attempt}`
+    await writeFile(
+      userTurnStateFile(f.stateDirectory, sessionId),
+      JSON.stringify({
+        handled: [attempt],
+        commands: [],
+        rows: [],
+        ...(at.waits === true && {
+          waiting: [{ attempt, message_id: message, body: WAITING, mode: "steer" }],
+        }),
+      }),
+    )
+    if (at.takenHoursAgo !== undefined) {
+      await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+      const shown = new Date(now - at.takenHoursAgo * HOUR)
+      const takes = takenMessagesDirectory(f.stateDirectory, sessionId)
+      await utimes(join(takes, takenMarkerName(message)), shown, shown)
+    }
+    if (at.isStored === true) {
+      const row = storedRow("2.1.358", "post", { sessionId, uuid: "entered", text: WAITING })
+      await writeFile(f.transcriptPath, `${JSON.stringify(row)}\n`)
+    }
+    const result = await takeOverClaudeRecords({ ...f, now: () => now })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    const identity = personIdentity(binding, message, at.attempt, "steer")
+    expect(decideDelivery(result.value, identity, undefined, now + 1).kind).toBe(kind)
+    expect(result.value.attempts.size > 0).toBe(kind === "unseen")
+  },
+)
+
 const PLUGIN = { kind: "plugin", name: "claude-envoy" }
 const GITHUB_CARD = "envoy:\n  from: github\n  id: evt-github\n  summary: the build is green"
 const renderedCard = (fields: object = {}): string =>
@@ -204,6 +265,25 @@ const ROUTES = {
   "into a running turn of a terminal": { origin: PLUGIN, isMeta: true, entrypoint: "cli" },
   "through the pod's bridge": { promptSource: "sdk", entrypoint: "sdk-cli" },
 } as const
+
+test.each(STORED_VERSIONS)(
+  "at the upgrade, a card that the mod wrote into a turn of Claude Code %s hides its event, and another plugin's note that quotes it does not",
+  async (version) => {
+    const written = JSON.stringify(
+      storedRow(version, "card", { sessionId, uuid: "row", text: renderedCard(), at: 100 }),
+    )
+    for (const [line, kind] of [
+      [written, "handled"],
+      [written.replaceAll('"claude-envoy"', '"another-plugin"'), "unseen"],
+    ] as const) {
+      const f = await setup()
+      await writeFile(f.transcriptPath, `${line}\n`)
+      const result = await takeOverClaudeRecords({ ...f, now: () => 101 })
+      if (result.kind !== "found") throw new Error(JSON.stringify(result))
+      expect(decideDelivery(result.value, GITHUB_EVENT, undefined, 102).kind).toBe(kind)
+    }
+  },
+)
 
 describe.each(Object.entries(ROUTES))("a row that came %s", (_, stamps) => {
   test.each([

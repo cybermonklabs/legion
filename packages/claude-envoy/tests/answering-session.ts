@@ -1,6 +1,6 @@
 import { afterEach, jest } from "bun:test"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
@@ -57,6 +57,9 @@ interface Shown {
 }
 
 type Turns = Pick<UserTurnRouterOptions, "records" | "reply" | "state" | "taken" | "tell">
+
+export const claudeTranscript = (directory: string): string =>
+  join(directory, "home", "projects", "workspace", `${SESSION}.jsonl`)
 
 const second = () => jest.advanceTimersByTime(1_000)
 
@@ -195,9 +198,8 @@ export function useAnsweringSessions() {
     home: string,
     guarded: Guard,
   ): Promise<MachineParts> {
-    const project = join(home, "projects", "workspace")
-    const transcript = join(project, `${SESSION}.jsonl`)
-    await mkdir(project, { recursive: true })
+    const transcript = claudeTranscript(directory)
+    await mkdir(dirname(transcript), { recursive: true })
     await writeFile(transcript, "")
     return {
       write: (content) =>
@@ -325,7 +327,7 @@ export function useAnsweringSessions() {
     const common = {
       configFile,
       connection: nats,
-      notifier: host === "Codex" ? queued : claudeNotifier(claude, inPane ? pane : undefined),
+      notifier: host === "Codex" ? queued : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
     }
     const watched =
       (reply: Turns["reply"]): Turns["reply"] =>

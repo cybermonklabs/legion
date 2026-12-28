@@ -5,6 +5,7 @@ import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import { MOD_MIN_CLAUDE_VERSION } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { attributeModRow } from "../src/envoy-channel-server"
 import { settled } from "./channel-session-harness"
@@ -12,6 +13,7 @@ import { settled } from "./channel-session-harness"
 restoreEnvironment(["LEGION_HOST_RECORDS_PROOF_DIR"])
 
 const temporary = temporaryDirectories("mod-record-attribution-")
+const cardOf = (mark: string): string => `envoy:\n  mark: ${mark}\n  id: event`
 
 function host() {
   let appends = 0
@@ -29,6 +31,11 @@ function host() {
     async storeGet(key) {
       return releasedRows[key]
     },
+    async storeSet() {
+      throw new Error("the records remember this message")
+    },
+    storeDelete: async () => undefined,
+    storeKeys: async () => [],
   }
   return { engine, appends: () => appends }
 }
@@ -36,6 +43,7 @@ function host() {
 test("a restarted mod never answers a delivery from its private repeat store", async () => {
   const f = host()
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => f.engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -44,8 +52,8 @@ test("a restarted mod never answers a delivery from its private repeat store", a
   })
   writer.turnStarted("busy")
   const result = await writer.writeOnce(f.engine, "event", {
-    content: [{ type: "text", text: "words" }],
-    message: { kind: "card", text: "words" },
+    content: [{ type: "text", text: cardOf("mark") }],
+    message: { kind: "card", text: cardOf("mark") },
   })
   expect(result).toEqual({ as: "row", uuid: "row-1" })
   expect(f.appends()).toBe(1)
@@ -54,6 +62,7 @@ test("a restarted mod never answers a delivery from its private repeat store", a
 test("two messages under one event id both enter a running turn, and the row that today's release stored for it is still named", async () => {
   const f = host()
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => f.engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -66,9 +75,9 @@ test("two messages under one event id both enter a running turn, and the row tha
       content: [{ type: "text", text }],
       message: { kind: "card", text },
     })
-  expect(await write("the words of a session")).toEqual({ as: "row", uuid: "row-1" })
-  expect(await write("the words of Dispatch")).toEqual({ as: "row", uuid: "row-2" })
-  expect(await write("the words of a session")).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write(cardOf("of-a-session"))).toEqual({ as: "row", uuid: "row-1" })
+  expect(await write(cardOf("of-Dispatch"))).toEqual({ as: "row", uuid: "row-2" })
+  expect(await write(cardOf("of-a-session"))).toEqual({ as: "row", uuid: "row-1" })
   expect(f.appends()).toBe(2)
   expect(await writer.recordedRow(f.engine, "event")).toBe("old-private-record")
 })
@@ -76,6 +85,7 @@ test("two messages under one event id both enter a running turn, and the row tha
 test("one event by two routes enters a running turn once, though its cards have other keys", async () => {
   const f = host()
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => f.engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -103,6 +113,7 @@ test("one event by two routes enters a running turn once, though its cards have 
 test("equal typed words cannot claim a plugin's awaited person UUID", async () => {
   const f = host()
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => f.engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -127,6 +138,7 @@ test("equal typed words cannot claim a plugin's awaited person UUID", async () =
 test("an event whose row was refused after its prompt was taken is written again", async () => {
   const f = host()
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => f.engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -162,6 +174,7 @@ test("an event is written again once its conversation was left, since only the s
     },
   }
   const writer = createMessageWriter({
+    claudeVersion: () => MOD_MIN_CLAUDE_VERSION,
     engine: () => engine,
     send: () => undefined,
     sleep: async () => new Promise(() => undefined),
@@ -171,6 +184,7 @@ test("an event is written again once its conversation was left, since only the s
   const write = (eventId: string) =>
     writer.writeOnce(engine, eventId, {
       content: [{ type: "text", text: eventId }],
+      attributionToken: eventId,
       message: { kind: "person", messageId: eventId, text: eventId },
     })
   writer.turnStarted("busy")

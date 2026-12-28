@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test"
+import { appendFile } from "node:fs/promises"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import {
@@ -16,8 +17,15 @@ import { createChannelDelivery } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { COMMAND_WAITING_MS, modelPicked } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { ANSWER, type Host, SESSION, useAnsweringSessions } from "./answering-session"
+import {
+  ANSWER,
+  claudeTranscript,
+  type Host,
+  SESSION,
+  useAnsweringSessions,
+} from "./answering-session"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
+import { storedRow } from "./claude-stored-rows"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 
 const QUESTION = "What blocks the release?"
@@ -357,6 +365,42 @@ for (const { host, as } of HOSTS) {
   })
 }
 
+test.each([
+  { what: "side question", raw: SIDE_QUESTION, ranBefore: 1, toldAgain: 0 },
+  { what: "command", raw: COMMAND_POST, ranBefore: 1, toldAgain: 1 },
+])(
+  "a kill while Claude Code holds the notice of a refused answer back runs its $what no second time",
+  async ({ raw, ranBefore, toldAgain }) => {
+    const machine = await machineOf("Claude Code")
+    const standIn = directReplyStandIn(() => "refused", COMMAND)
+    machine.rowsWait = Promise.withResolvers<void>().promise
+    const killed = await start(machine, standIn)
+    const answers = killed.relay(raw)
+    await passUntil("the notice", () => killed.notices().length > 0)
+    const [notice] = killed.notices()
+    const held = storedRow("2.1.358", "held", {
+      sessionId: SESSION,
+      uuid: crypto.randomUUID(),
+      text: notice?.text ?? "",
+    })
+    await appendFile(claudeTranscript(machine.directory), `${JSON.stringify(held)}\n`)
+    await pass(6 * MINUTE)
+    expect(killed.asked() + killed.ran()).toBe(ranBefore)
+    expect(killed.notices()).toHaveLength(1)
+    expect(answers()).not.toContain("done")
+    expect(await machine.completions()).toEqual([])
+    await passThrough("the process's end", killed.end())
+
+    machine.rowsWait = undefined
+    jest.useRealTimers()
+    const next = await start(machine, standIn)
+    const again = next.relay(raw, 1, 2)
+    await passUntil("the relay's done", () => again().includes("done"))
+    expect(next.asked() + next.ran()).toBe(0)
+    expect(next.notices()).toHaveLength(toldAgain)
+  },
+)
+
 for (const { linked, as, gets } of [
   { linked: true, as: "row", gets: "a row, which starts no turn" },
   { linked: false, as: "card", gets: "a queued card" },
@@ -590,7 +634,8 @@ for (const { what, raw, error, settlement, notice } of [
       { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined },
     )
 
-    if (typeof taken !== "object") throw new Error(`the command ended as ${String(taken)}`)
+    if (typeof taken !== "object" || !("settlement" in taken))
+      throw new Error(`the command ended as ${String(taken)}`)
     expect({ settlement: await taken.settlement, told }).toEqual({
       settlement,
       told:

@@ -79,7 +79,7 @@ function specCheckRunReadsOutput(
     return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
   }
   if (json) return printableJson(JSON.stringify(reads, null, 2));
-  if (reads.length === 0) return `No read of a CI-results run ${at} is recorded.`;
+  if (reads.length === 0) return `Dispatch shows you no read of a CI-results run ${at}.`;
   return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
     "\n"
   );

@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -23,19 +23,74 @@ const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 export const PROCESS_WAIT_MS = 120_000
 export const ROW_TIMEOUT_MS = 600_000
 
+export async function prepareTranscript(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<string> {
+  const projectDir = join(stateDirectory, ".claude", "projects", "test")
+  await mkdir(projectDir, { recursive: true })
+  return join(projectDir, `${sessionId}.jsonl`)
+}
+
+export function transcriptRow(sessionId: string, uuid: string, text: string): string {
+  return JSON.stringify({
+    sessionId,
+    type: "user",
+    uuid,
+    timestamp: new Date().toISOString(),
+    origin: { kind: "plugin", name: "claude-envoy" },
+    message: { role: "user", content: text },
+    pluginPrompt: { text },
+  })
+}
+
+export interface SessionModResult {
+  readonly mod: FakeMod
+  transcriptWritten(): Promise<void>
+}
+
 export async function startSessionMod(
   run: Pick<ReopenServer, "stateDirectory" | "server" | "stderr">,
   sessionId: string,
-): Promise<FakeMod> {
+  transcriptPath?: string,
+  writeGate?: Promise<void>,
+): Promise<SessionModResult> {
   const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
-  const conversations = join(run.stateDirectory, ".claude", "projects", "workspace")
-  await mkdir(conversations, { recursive: true })
-  return await startFakeMod(socketPath, {
+  let rowIndex = 0
+  const writes: Promise<void>[] = []
+  const answers =
+    transcriptPath === undefined
+      ? undefined
+      : {
+          "session.message": (args: {
+            readonly eventId?: string
+            readonly message: { readonly text: string }
+          }): { as: "prompt" } => {
+            rowIndex += 1
+            const uuid = `prompt-row-${rowIndex}`
+            const row = `${transcriptRow(sessionId, uuid, args.message.text)}\n`
+            const write =
+              writeGate === undefined
+                ? appendFile(transcriptPath, row)
+                : writeGate.then(() => appendFile(transcriptPath, row))
+            writes.push(write)
+            return { as: "prompt" }
+          },
+        }
+  const mod = await startFakeMod(socketPath, {
     sessionId,
-    transcript: join(conversations, `${sessionId}.jsonl`),
     exited: run.server.exited,
     wrote: run.stderr,
+    ...(answers === undefined
+      ? { transcript: await prepareTranscript(run.stateDirectory, sessionId) }
+      : { answers }),
   })
+  return {
+    mod,
+    async transcriptWritten() {
+      await Promise.all(writes)
+    },
+  }
 }
 
 export function count(text: string, part: string): number {
@@ -138,7 +193,11 @@ export interface ReopenServerOptions {
   readonly brokerHost?: string
   readonly env: (stateDirectory: string) => Readonly<Record<string, string>>
   readonly prepare?: (stateDirectory: string) => Promise<void>
-  readonly onRequest?: (method: string, path: string, broker: FakeNatsServer) => unknown
+  readonly onRequest?: (
+    method: string,
+    path: string,
+    broker: FakeNatsServer,
+  ) => void | Response | Promise<void | Response>
   readonly awaitRegistration?: boolean
   readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   readonly gateOpen?: boolean
