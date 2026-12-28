@@ -17,7 +17,8 @@ A Cognito app client with a secret accepts both methods; Google's discovery docu
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
 Then revoke the old holder's personal tokens, which outlive the sessions: `update agent_tokens set revoked_at = now() where owner = '<address>' and revoked_at is null`, and the same on `agent_read_tokens`.
-The old holder's machine logins stay too: the new holder revokes them once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)).
+The old holder's machine logins and `agent-secrets login` sign-ins stay too: the new holder revokes both once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login), [End your sign-in on a machine](/legion/broker/guides/revoke-a-session/#end-your-sign-in-on-a-machine)).
+End the old holder's sessions on the broker's approval page with `envoy-broker end-sessions <address>` ([Ending a person's sessions](/legion/broker/operate/#ending-a-persons-sessions)).
 Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
 
 A refresh token stored in plain text can be redeemed with a copy of the row and the app client's secret; deleting the row does not revoke that copy.
