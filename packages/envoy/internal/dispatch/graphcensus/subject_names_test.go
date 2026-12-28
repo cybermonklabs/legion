@@ -2,12 +2,11 @@ package graphcensus
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -30,8 +29,8 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	const session = "session-named"
 	at := time.Now().Add(-time.Hour)
 	forms := []string{contracts.LegacyAgentSubject(session), contracts.AgentSubject("TEST", session), native.DispatchAgentPrefix + "TEST." + session}
-	for _, form := range forms {
-		comment := uuid.NewString()
+	for index, form := range forms {
+		comment := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
 		var eventID int64
 		if err := database.Pool.QueryRow(ctx, `
 			insert into events (type, actor, payload, notify, created_at, published_at, published_destinations, seq)
