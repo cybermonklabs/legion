@@ -201,7 +201,7 @@ var growingTables = []string{"artifacts", "artifact_versions", "asks", "comments
 
 func withItsListShown(t *testing.T, sql string) string {
 	t.Helper()
-	shown := strings.NewReplacer(listedTexts, "$1::text[]", listedUUIDs, "$1::uuid[]").Replace(sql)
+	shown := strings.NewReplacer(listedTexts, "$1::text[]", listedUUIDs, "$1::uuid[]", canonicalUUIDArray("$1"), "$1::uuid[]").Replace(sql)
 	if shown == sql {
 		t.Fatalf("the statement shows the planner its list already:\n%s", sql)
 	}

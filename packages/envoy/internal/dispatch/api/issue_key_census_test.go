@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const issueKeyCensusFile = "testdata/issue_key_census.txt"
@@ -46,7 +47,7 @@ var issueKeyPathAnswers = map[string]struct {
 // compares the fingerprint of every table (databaseFingerprint), which leaves out duty_holds and
 // the publish and claim bookkeeping columns of events, comment and message deliveries and delivery
 // intents; it compares dpop_proofs and session_owners by identity (jti and htu, session and login),
-// and a request may add only its own proof and its session's tie. A write that changes tables by
+// and a request may add only its own proof, its session's tie and that session's row of agent_sessions. A write that changes tables by
 // design names them, and leaves the key in no value there, but for the issue of the run context
 // that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
 // answered, and for the relay and the outbox; work they do not track is not judged. The path parts
@@ -290,6 +291,20 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCalle
 	return twin
 }
 
+// writer is the session that request comes from: the one its token proves, or else the one its body names as actor.
+func (u *unbornIssues) writer(request tourRequest) string {
+	if answer, told := u.tour.brokerAnswer(request.As.Token); told && answer.Session != "" {
+		return answer.Session
+	}
+	var named struct {
+		Actor model.Actor `json:"actor"`
+	}
+	if encoded, err := json.Marshal(request.Body); err != nil || json.Unmarshal(encoded, &named) != nil || named.Actor.Kind != "session" {
+		return ""
+	}
+	return named.Actor.ID
+}
+
 func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
 	t.Helper()
 	if row.status >= http.StatusBadRequest && row.code == "" {
@@ -317,14 +332,14 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.problems(t, sending, u.tour.expectedTie(request.As.Token), keptRun)
+	problems, after := window.problems(t, sending, u.writer(request), u.tour.expectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) == 0 {
 		return
 	}
-	if later, _ := window.since(after).problems(t, nil, "", ""); len(later) > 0 {
+	if later, _ := window.since(after).problems(t, nil, "", "", ""); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
 }
