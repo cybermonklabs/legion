@@ -747,17 +747,11 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 		want = append(want, path)
 		receipts = append(receipts, r.miss(contracts.GithubWorkflowRun, fmt.Sprintf("step-f-attempt-%d", attempt), w.delivery("completed")))
 	}
-	// Each status receipt names its status's version, so the repair reads it from the first page of
-	// the commit's REST status list, one request for each context, and sends no GraphQL query.
-	statusPage := fmt.Sprintf("GET /repos/%s/commits/%s/statuses", repairRepo, r.sha)
-	var listed []string
-	for i, name := range []string{"ci/step-f-first", "ci/step-f-second"} {
-		listed = append(listed, fmt.Sprintf(`{"id":%d,"context":%q,"state":"failure","created_at":%q,"description":null,"target_url":null}`,
-			77002+i, name, githubTime(r.origin)))
-		want = append(want, statusPage+"?per_page=100")
+	for _, name := range []string{"ci/step-f-first", "ci/step-f-second"} {
+		r.set("graphql "+name, http.StatusOK, fmt.Sprintf(`{"data":{"repository":{"object":{"status":{"context":{"context":%q,"state":"FAILURE","createdAt":%q,"creator":null}}}}}}`, name, githubTime(r.origin)))
+		want = append(want, "POST /graphql")
 		receipts = append(receipts, r.miss(contracts.GithubStatusKind, "step-f-missing-"+name, receiptStatusBody(r.sha, name, "failure", r.origin)))
 	}
-	r.set(statusPage, http.StatusOK, "["+strings.Join(listed, ",")+"]")
 	late := r.missedRun(71003, "step-f-late-new-receipt")
 	var tail uint64
 	for _, receipt := range receipts {
@@ -783,8 +777,13 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("proved prefix reads each canonical object, attempt and context exactly once: got %v, want %v", got, want)
 	}
-	if reads := r.readStatuses(); len(reads) != 0 {
-		t.Errorf("versioned status receipts sent GraphQL status reads %v; want the REST status list alone", reads)
+	var contexts []string
+	for _, call := range r.readStatuses() {
+		contexts = append(contexts, call.Context)
+	}
+	slices.Sort(contexts)
+	if !slices.Equal(contexts, []string{"ci/step-f-first", "ci/step-f-second"}) {
+		t.Errorf("status context reads: got %v", contexts)
 	}
 	if _, answered := r.debts(); answered != len(receipts) {
 		var trace string
