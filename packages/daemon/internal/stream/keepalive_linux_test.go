@@ -3,7 +3,6 @@
 package stream
 
 import (
-	"context"
 	"crypto/tls"
 	"net"
 	"net/http/httptest"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAnAcceptedConnectionHasKeepaliveAndUserTimeout(t *testing.T) {
@@ -28,12 +28,11 @@ func TestAnAcceptedConnectionHasKeepaliveAndUserTimeout(t *testing.T) {
 
 func TestAConnectionAcceptedOverTLSHasKeepaliveAndUserTimeout(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	server := httptest.NewUnstartedServer(nil)
 	defer server.Close()
 	address := "wss://" + server.Listener.Addr().String() + transport.Path
-	l, err := Listen(ctx, address, countBootTokens(new(atomic.Int32)), Options{RPCTimeout: time.Second})
+	l, err := Listen(ctx, address, countBootTokens(new(atomic.Int32)), Options{RPCTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,18 +47,14 @@ func TestAConnectionAcceptedOverTLSHasKeepaliveAndUserTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	var accepted net.Conn
-	for accepted == nil {
-		if ctx.Err() != nil {
-			t.Fatal("the listener tracked no connection")
-		}
+	accepted := testwait.Until(t, "the listener tracking the connection", func() (net.Conn, bool) {
 		l.mu.Lock()
+		defer l.mu.Unlock()
 		for nc := range l.accepted {
-			accepted = nc
+			return nc, true
 		}
-		l.mu.Unlock()
-		time.Sleep(time.Millisecond)
-	}
+		return nil, false
+	})
 	overTLS, ok := accepted.(interface{ NetConn() net.Conn }).NetConn().(*tls.Conn)
 	if !ok {
 		t.Fatalf("connection under the WebSocket of %T is not TLS", accepted)

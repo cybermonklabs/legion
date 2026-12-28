@@ -259,7 +259,7 @@ func (c *conn) Close() (err error) {
 	return err
 }
 
-// NetConn is the TLS connection under the WebSocket, whose own NetConn is the TCP socket.
+// NetConn is the connection under the WebSocket: the TLS connection on an accepted one.
 func (c *conn) NetConn() net.Conn { return c.raw.Conn }
 
 func (c *conn) LocalAddr() net.Addr               { return c.ws.LocalAddr() }

@@ -6,8 +6,9 @@ import (
 )
 
 // Linux sends no keepalive probe while data is unacknowledged. The user timeout also bounds
-// that case, including a stop frame sent to a vanished peer. Neither timer detects a process
-// that stopped reading while its kernel still acknowledges; the lock-out's silence window does.
+// that case, including a stop frame sent to a vanished peer, and ends a connection whose peer
+// keeps its receive window closed that long. Neither timer detects a process that stopped reading
+// while its receive window still has room; the lock-out's silence window does.
 const (
 	keepaliveIdle     = 15 * time.Second
 	keepaliveInterval = 15 * time.Second
