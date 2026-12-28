@@ -84,6 +84,7 @@ const (
 	taskRuleResume   = "D4"
 	taskRuleOwner    = "D5"
 	taskRuleNoTask   = "D6"
+	taskRuleHeld     = "D7"
 	claimTaskLogLine = "api: answered a claim's ask for its task"
 )
 
@@ -211,6 +212,9 @@ func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if task == "" {
 		rule = taskRuleNoTask
+	} else if !m.AskTurn(c, "task:"+taskAttempt(run)+":"+head) {
+		answer(taskRuleHeld, run, head, ClaimTaskResponse{})
+		return
 	}
 	answer(rule, run, head, ClaimTaskResponse{Task: task})
 }
