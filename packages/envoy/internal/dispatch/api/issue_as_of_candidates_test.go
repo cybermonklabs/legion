@@ -672,9 +672,10 @@ func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bound
 	}
 }
 
-// boundedSeedIssues leaves every index the reads use two levels deep at the first reading. The last
-// of them to split is events_artifact_id_seq_key: the seed's rows all hold (null, 1) and
-// deduplicate, and its first leaf splits at its 1,284th row, some 200 rows below the seed.
+// boundedSeedIssues leaves two levels deep at the first reading each index in boundedIndexes and
+// each other index the reads use that the steps grow (requireTwoLevels). The last of them to split
+// is events_artifact_id_seq_key: the seed's rows all hold (null, 1) and deduplicate, and its first
+// leaf splits at its 1,284th row, some 200 rows below the seed.
 const boundedSeedIssues = 1500
 
 var boundedIndexes = []string{"events_issue_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
@@ -916,11 +917,11 @@ func (r *boundedRig) requireTwoLevels() {
 // bound, since it builds the state of each of the N and M issues, and must pass every other bound
 // and answer what main's statement answers at every reading, as it does in ao-same.
 //
-// Before the first reading the database holds 1,500 unrelated issues, each with its event
-// and its link, so the indexes the reads use are two levels deep already (boundedSeedIssues). Every
-// row a step adds goes straight into issues, events and issue_links in the shapes the server writes
-// (cutBulk), each payload a copy of one the handler wrote, and each step ends in a vacuum and an
-// analyze of those tables (settleTables).
+// Before the first reading the database holds 1,500 unrelated issues, each with its event and its
+// link, so the indexes the reads use that the steps grow are two levels deep already
+// (boundedSeedIssues). Every row a step adds goes straight into issues, events and issue_links in
+// the shapes the server writes (cutBulk), each payload a copy of one the handler wrote, and each
+// step ends in a vacuum and an analyze of those tables (settleTables).
 // If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()
