@@ -15,7 +15,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -38,18 +41,72 @@ const (
 // The files of a recording directory. The run writes Selection before the recorder starts; the
 // recorder writes WorldFile and RequestsFile as it goes, then RecordFile once every world's drives
 // have run and its fakes serve. It appends to ProgressFile a line as each world starts and ends and
-// as each drive starts, so that a run that stops shows where.
+// as each drive starts, so that a run that stops shows where, and its worlds' servers write
+// ServerLogFile (ServerLog), so that an answer the run did not expect shows its cause.
 const (
 	SelectionFile = "selection.json"
 	RequestsFile  = "requests.jsonl"
 	RecordFile    = "record.json"
 	ProgressFile  = "progress.log"
+	ServerLogFile = "server.log"
 )
 
 // WorldFile is the file the recorder writes once the world at index k of the recording is built,
 // and ClonedFile the one the run writes once it has copied that world's database.
 func WorldFile(k int) string  { return fmt.Sprintf("world-%d.json", k) }
 func ClonedFile(k int) string { return fmt.Sprintf("world-%d.cloned", k) }
+
+// ServerLog is the handler of the recorder's servers' log: it writes to w, as JSON lines, each line
+// at warning level or above, and each line whose status is a server fault (5xx), such as the
+// access-log line of a request whose handler failed, which follows the handler's own line naming
+// the error.
+func ServerLog(w io.Writer) slog.Handler {
+	return serverLog{next: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})}
+}
+
+type serverLog struct {
+	next slog.Handler
+	// fault is a server fault's status among the attributes the logger was given.
+	fault bool
+}
+
+func (h serverLog) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.next.Enabled(ctx, level)
+}
+
+func (h serverLog) Handle(ctx context.Context, record slog.Record) error {
+	keep := h.fault || record.Level >= slog.LevelWarn
+	record.Attrs(func(attr slog.Attr) bool {
+		keep = keep || serverFault(attr)
+		return !keep
+	})
+	if !keep {
+		return nil
+	}
+	return h.next.Handle(ctx, record)
+}
+
+func (h serverLog) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return serverLog{next: h.next.WithAttrs(attrs), fault: h.fault || slices.ContainsFunc(attrs, serverFault)}
+}
+
+func (h serverLog) WithGroup(name string) slog.Handler {
+	return serverLog{next: h.next.WithGroup(name), fault: h.fault}
+}
+
+func serverFault(attr slog.Attr) bool {
+	if attr.Key != "status" {
+		return false
+	}
+	switch value := attr.Value.Resolve(); value.Kind() {
+	case slog.KindInt64:
+		return value.Int64() >= http.StatusInternalServerError
+	case slog.KindUint64:
+		return value.Uint64() >= http.StatusInternalServerError
+	default:
+		return false
+	}
+}
 
 // Mount is one route of the route table, or one of the two sockets.
 type Mount struct {

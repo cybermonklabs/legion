@@ -311,7 +311,8 @@ func callerReadsListener(t *testing.T) string {
 		"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"}})
 }
 
-func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
+// newCallerReads builds a reads world whose server and documents write their lines to logs.
+func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	drive := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
@@ -327,7 +328,9 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		IAPKeys:       iap.keysURL,
 	}
 	appKey := callerAppKey(t)
-	handler, database, deps, served := newRegisteredTestServer(t, callerReadsOptions(t, server, fakes, raw, appKey))
+	options := callerReadsOptions(t, server, fakes, raw, appKey)
+	options.logger, options.documentLogger = logs, logs
+	handler, database, deps, served := newRegisteredTestServer(t, options)
 	drive.rig = &brokerTokenRig{handler: handler, deps: deps, database: database, broker: broker, served: served}
 	if server.hooks {
 		callerHookedDocuments(t, drive.rig.served, &drive.rig.deps, raw)
@@ -382,7 +385,8 @@ func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
 	return run
 }
 
-func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
+// newCallerWrites builds a writes world whose server and documents write their lines to logs.
+func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP, logs *slog.Logger) *callerWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -404,6 +408,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 	}
 	appKey := callerAppKey(t)
 	options := callerWritesOptions(t, server, fakes, database, appKey)
+	options.logger, options.documentLogger = logs, logs
 	statements := &statementCounter{}
 	options.tracer = statements
 	handler, traced, deps, served := newRegisteredTestServer(t, options)
@@ -476,7 +481,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
-		Logger: callerQuiet, TestHooks: true,
+		Logger: deps.Logger, TestHooks: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
