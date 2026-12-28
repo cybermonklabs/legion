@@ -1428,7 +1428,7 @@ async function viewWorld(
 
 export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
   const environs = new Map<string, string>();
-  for (const pid of readdirSync(procRoot)) {
+  for (const pid of new Set(readdirSync(procRoot))) {
     if (!/^\d+$/.test(pid)) continue;
     let environ: string;
     try {
@@ -1535,7 +1535,8 @@ function liveWorld(
   if (agent !== undefined) {
     const root = `/proc/${agent}/root`;
     try {
-      for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
+      const listed = new Set(readdirSync(`${root}/proc`));
+      for (const pid of [...listed].filter((one) => /^\d+$/.test(one))) {
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
           try {

@@ -353,6 +353,7 @@ func leftInUserNamespace(user *os.File) string {
 	if err != nil {
 		return "unreadable: " + err.Error()
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := strconv.Itoa(os.Getpid())
 	var left []string
 	for _, entry := range entries {

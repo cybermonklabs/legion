@@ -550,6 +550,14 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "process_tree_test",
+    size = "small",
+    src = "process-tree.test.sh",
+    data = ["process-tree.sh"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
 bun_script_test(
     name = "typecheck",
     size = "small",

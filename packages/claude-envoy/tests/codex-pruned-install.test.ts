@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test"
+import * as fs from "node:fs"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { cp, mkdir, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -52,7 +53,7 @@ function serverEnv(home: string): Record<string, string> {
 }
 
 function standbysOf(pid: number, started: string): number[] {
-  return readdirSync("/proc").flatMap((name) => {
+  return [...new Set(readdirSync("/proc"))].flatMap((name) => {
     if (!/^\d+$/.test(name)) return []
     try {
       const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
@@ -108,6 +109,24 @@ function workingDirectory(pid: number): string {
 }
 
 const HELP = { first: "Usage: dispatch <command> [flags]", last: "[exit 0]" }
+
+test("a repeated standby pid is read once and returned once", () => {
+  const fsNames: { readdirSync(path: string): string[] } = fs
+  const listing = spyOn(fsNames, "readdirSync").mockReturnValue(["101", "101", "self"])
+  const command = spyOn(fs, "readFileSync").mockReturnValue(
+    "bun\0--codex-standby\0" + "42\0" + "67\0",
+  )
+  try {
+    const pids = standbysOf(42, "67")
+    expect({ pids, reads: command.mock.calls }).toEqual({
+      pids: [101],
+      reads: [["/proc/101/cmdline", "utf8"]],
+    })
+  } finally {
+    command.mockRestore()
+    listing.mockRestore()
+  }
+})
 
 describe("a Codex plugin server whose plugin version Codex deleted", () => {
   test("still runs its dispatch tool, and works in a directory that still exists", async () => {
