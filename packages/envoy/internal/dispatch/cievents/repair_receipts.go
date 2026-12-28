@@ -214,6 +214,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 	if a.Status == http.StatusOK && !a.TooLarge && !receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body) {
 		return true, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 	}
+	if s.stopBeforePublish != nil && s.stopBeforePublish() {
+		return true, nil
+	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if err == nil && s.stopAfterStore != nil && s.stopAfterStore() {
 		return true, nil

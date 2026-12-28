@@ -75,6 +75,9 @@ type RepairStep struct {
 	// turnTaken, set by a test alone, runs in each installation's permit when a request past the first
 	// CIRepairReadWorkers has waited its turn, before the check of the recorded holds.
 	turnTaken func()
+	// stopBeforePublish, set by a test alone, is asked after GitHub answered a read and before the
+	// read's answer is published: where it answers true, the read ends there.
+	stopBeforePublish func() bool
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
