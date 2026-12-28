@@ -20,7 +20,7 @@ Exclude these from findings:
 1. **Puffery.** A sentence adds importance to an ordinary fact, as in "marks a turning point", "plays a vital role", "a testament to" or "in today's landscape". Keep the fact and remove the claim of importance.
 2. **Trailing -ing analysis.** A clause at the end of a sentence says why the fact matters: "highlighting", "ensuring", "reflecting", "showcasing", "underscoring". Remove that clause. The sentence is complete without it.
 3. **Promotional adjectives.** Words that sell, such as "vibrant", "seamless", "robust", "groundbreaking", "stunning", "thoughtfully designed" or "powerful yet simple". Give the property that the reader can measure or see, or remove the claim.
-4. **Vague attribution.** A claim that names no source: "experts believe", "industry reports suggest", "widely regarded", "studies show". Name the source, or remove the claim. Do not make up a source.
+4. **Vague attribution.** A claim credited to an unnamed or vague source: "experts believe", "industry reports suggest", "widely regarded", "studies show". Name the source, or remove the claim. Do not make up a source.
 5. **Formulaic outlook.** "Despite challenges, continues to thrive"; a closing paragraph about the bright future. State any real limitation or plan in plain words. End on the last concrete fact.
 6. **Setup-reversal copy.** "Ten features. Zero headaches." "Everything changed. Your invoice didn't." State the facts directly. Cut the sentence if it has no facts.
 7. **Faux insight.** A phrase that frames the claim as a hidden or deeper truth: "the part everyone misses", "what nobody tells you", "the real question is", "at its core". Remove the framing and give the claim alone.

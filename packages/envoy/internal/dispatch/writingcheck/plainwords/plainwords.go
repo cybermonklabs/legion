@@ -2,7 +2,7 @@
 // skill/ is that directory's text, copied by go generate; run it after the skill changes.
 package plainwords
 
-//go:generate sh -c "rm -rf skill.new && mkdir -p skill.new/references && cp ../../../../../../skills/plain-words/SKILL.md ../../../../../../skills/plain-words/LICENSE skill.new/ && cp ../../../../../../skills/plain-words/references/*.md skill.new/references/ && rm -rf skill && mv skill.new skill"
+//go:generate sh -c "rm -rf skill.new && mkdir -p skill.new/references && cp ../../../../../../skills/plain-words/SKILL.md ../../../../../../skills/plain-words/LICENSE skill.new/ && cp ../../../../../../skills/plain-words/references/patterns.md ../../../../../../skills/plain-words/references/presentation.md ../../../../../../skills/plain-words/references/editing.md ../../../../../../skills/plain-words/references/terminology.md skill.new/references/ && rm -rf skill && mv skill.new skill"
 
 import (
 	_ "embed"
