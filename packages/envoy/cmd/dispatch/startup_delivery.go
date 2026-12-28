@@ -78,7 +78,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stop, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, leases.deliveryIntakes, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 				takeDeadline,
 				delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+				delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+				delivery.WithIntakeLimits(state.intakeLimits))
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
 				cancel()

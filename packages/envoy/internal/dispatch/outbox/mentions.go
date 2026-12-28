@@ -1035,15 +1035,20 @@ func payloadHasMentions(payload any) bool {
 // it. The gate is a no-op for a batch run by itself and for the fallback pass, neither of which
 // has lanes.
 func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination string) error {
+	inserted := false
 	if err := c.deps.lanes.statement(func() error {
-		_, err := c.deps.Store.Pool.Exec(c.ctx, `
+		tag, err := c.deps.Store.Pool.Exec(c.ctx, `
 		insert into comment_fallback_copies (comment_id, destination, event_id, `+kind.fallbackColumn()+`)
 		values ($1, $2, $3, $4)
 		on conflict (comment_id, destination) do nothing
 	`, c.id, destination, c.event.ID, key)
+		inserted = err == nil && tag.RowsAffected() == 1
 		return err
 	}); err != nil {
 		return fmt.Errorf("hold the fallback copy of comment %q at %s: %w", c.id, destination, err)
+	}
+	if role, isRole := strings.CutPrefix(destination, contracts.RoleTopicPrefix); inserted && isRole {
+		writeRoleSend(c.event, role)
 	}
 	return nil
 }

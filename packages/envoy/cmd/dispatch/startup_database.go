@@ -84,11 +84,11 @@ func (startup *startupState) openDatabase() {
 		database, err = openServerStore(ctx, boot, startup.leaseCallers)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 	if err := settleSearchRanking(ctx, database); err != nil {
@@ -159,7 +159,7 @@ func (startup *startupState) openDatabase() {
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
-				os.Exit(1)
+				startup.exit(1)
 			}
 		}
 
@@ -170,7 +170,7 @@ func (startup *startupState) openDatabase() {
 		}
 		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
-			os.Exit(1)
+			startup.exit(1)
 		}
 	}
 

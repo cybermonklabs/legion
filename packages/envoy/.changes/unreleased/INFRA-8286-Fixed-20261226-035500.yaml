@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch's held-lines stop tests block the event Log's real standard error from its
+  first mark and measure the ordered stop through its deferred cleanup before the final
+  drain. Its line oracle also rejects a missing lifetime stamp, an inexact mark frontier,
+  and an ack or term beside a give-up.
+time: 2026-12-26T03:55:00Z
+custom:
+  Issue: INFRA-8286
