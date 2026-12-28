@@ -833,8 +833,8 @@ func TestFullSearched(t *testing.T) {
 	look("all run", append([]string{"leader"}, members...)...)
 
 	halted := r.cluster.members[lead]
-	must(0, halted.cmd.Process.Signal(syscall.SIGSTOP))
-	defer func() { _ = halted.cmd.Process.Signal(syscall.SIGCONT) }()
+	must(0, halted.send(syscall.SIGSTOP))
+	defer func() { _ = halted.send(syscall.SIGCONT) }()
 	short, stopShort := context.WithTimeout(ctx, 8*time.Second)
 	defer stopShort()
 	term.ctx = short

@@ -136,7 +136,7 @@ func TestFullRowsKept(t *testing.T) {
 	must(writer.input.Write([]byte("\n")))
 	stands := func(within time.Duration) bool {
 		for until := time.Now().Add(within); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-			stat := must(os.ReadFile("/proc/" + strconv.Itoa(writer.cmd.Process.Pid) + "/stat"))
+			stat := must(os.ReadFile("/proc/" + strconv.Itoa(writer.pid()) + "/stat"))
 			if _, after, _ := strings.Cut(string(stat), ") "); strings.HasPrefix(after, "T") {
 				return true
 			}

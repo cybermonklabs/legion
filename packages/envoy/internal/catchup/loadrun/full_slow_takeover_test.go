@@ -52,7 +52,7 @@ func (r *fullRun) lookBefore(owner *plainProcess, before time.Duration) (done fu
 	other := r.writers[slices.IndexFunc(r.writers, func(p *plainProcess) bool { return p != owner })]
 	renewal := fullNextMark(said.Renewed, r.c.Renew, time.Now().Add(max(before, r.c.Lease/7+2*fullLookAhead)))
 	other.signal(r.t, syscall.SIGSTOP)
-	goesOn := time.AfterFunc(time.Until(renewal.Add(-fullLookAhead)), func() { _ = other.cmd.Process.Signal(syscall.SIGCONT) })
+	goesOn := time.AfterFunc(time.Until(renewal.Add(-fullLookAhead)), func() { _ = other.send(syscall.SIGCONT) })
 	time.Sleep(time.Until(renewal.Add(-before)))
 	return func() {
 		if goesOn.Stop() {

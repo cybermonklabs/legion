@@ -265,16 +265,29 @@ func (r *fullRun) judgeStored(part, phase string, seen *fullSeen, from, until ti
 	r.eachMinute(part, phase, "a message's last copy, from the log's answer to the sender until it is stored", times, from, until, fullSlowWait, "s")
 }
 
-// judgeServers compares each server's processors and memory in each minute with what production gives it.
+const (
+	// fullWorks is less than any server needs under a load, in processors. A process that waits for its input needs none.
+	fullWorks = 0.01
+	// fullAtLimit is the share of its processors from which on a server counts as one at its limit. The times of such a
+	// minute may be those of too few processors, and production has more.
+	fullAtLimit = 0.9
+)
+
+// judgeEveryServer compares each server's processors and memory in each minute with what production gives it.
 func (r *fullRun) judgeEveryServer(part, phase string, from, until time.Time, processorsMost, share float64) {
 	question := r.question(part)
 	r.reportDisks(question, phase, from, until)
 	if len(r.c.Slowed) != 0 {
 		r.judgeServers(part, phase, from, until)
 	}
+	// A server that has no more processors than the bound cannot miss it.
+	if processorsMost >= float64(r.c.ServerProcs) {
+		processorsMost = 0
+	}
 	samples := r.samplesOf(from, until)
 	for server := range 3 {
 		var used, resident []plainTime
+		var atLimit []int
 		for i := 1; i < len(samples); i++ {
 			a, b := samples[i-1], samples[i]
 			if a.cpu[server] == 0 || b.cpu[server] < a.cpu[server] {
@@ -294,7 +307,10 @@ func (r *fullRun) judgeEveryServer(part, phase string, from, until time.Time, pr
 				minuteMean = sum / float64(len(minute))
 			}
 			worst = max(worst, minuteMean)
-			r.currentRows().row("minutes", question, phase, "processors of "+plainMember(server), i, from.Add(time.Duration(i)*time.Minute), len(minute), fullNumberOf(minuteMean), "", processorsMost, minuteMean <= processorsMost)
+			if len(minute) != 0 && minuteMean >= fullAtLimit*float64(r.c.ServerProcs) {
+				atLimit = append(atLimit, i)
+			}
+			r.currentRows().row("minutes", question, phase, "processors of "+plainMember(server), i, from.Add(time.Duration(i)*time.Minute), len(minute), fullNumberOf(minuteMean), "", processorsMost, processorsMost == 0 || minuteMean <= processorsMost)
 		}
 		for _, each := range used {
 			mean += each.took / float64(len(used))
@@ -311,6 +327,13 @@ func (r *fullRun) judgeEveryServer(part, phase string, from, until time.Time, pr
 			r.report(question, fmt.Sprintf("%s: processors of %s in its worst minute", phase, plainMember(server)), worst, "CPUs")
 		}
 		r.report(question, fmt.Sprintf("%s: processors of %s, mean", phase, plainMember(server)), mean, "CPUs")
+		if len(used) != 0 && mean < fullWorks {
+			r.noResult("%s: %s used %.3f processors under a load, so the program has measured another process", phase, plainMember(server), mean)
+		}
+		r.report(question, fmt.Sprintf("%s: minutes in which %s used %.1f of its %d processors or more", phase, plainMember(server), fullAtLimit*float64(r.c.ServerProcs), r.c.ServerProcs), float64(len(atLimit)), "minutes")
+		if len(atLimit) != 0 {
+			r.event("%s: %s was at the limit of its processors in the minutes %v", phase, plainMember(server), atLimit)
+		}
 		r.atMost(question, fmt.Sprintf("%s: largest resident memory of %s", phase, plainMember(server)), most, share*plainServerMemory/(1<<30), "GiB")
 	}
 }

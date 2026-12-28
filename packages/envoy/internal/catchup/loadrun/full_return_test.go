@@ -246,14 +246,24 @@ func (r *fullRun) await(member *plainProcess, since string, signs []fullSign) ma
 	return at
 }
 
-// halt stops the process of n1 for as long as the run says, and has it go on then.
+// halt stops the process of n1 for as long as the run says, and has it go on then. There is no result where n1 still
+// answers: the state of a process would not tell that the halt has reached another one.
 func (r *fullRun) halt(member *plainProcess) {
-	_ = member.cmd.Process.Signal(syscall.SIGSTOP)
+	_ = member.send(syscall.SIGSTOP)
 	r.event("n1 is halted for %s", r.c.Halted)
 	time.AfterFunc(r.c.Halted, func() {
-		_ = member.cmd.Process.Signal(syscall.SIGCONT)
+		_ = member.send(syscall.SIGCONT)
 		r.event("n1 goes on")
 	})
+	// The kernel takes a connection for a halted process too, so only an answer counts.
+	monitor := http.Client{Timeout: min(2*time.Second, r.c.Halted/2)}
+	response, err := monitor.Get(fmt.Sprintf("http://127.0.0.1:%d/varz", r.cluster.monitor[0]))
+	if err != nil {
+		r.event("n1 does not answer while it is halted: %v", err)
+		return
+	}
+	_ = response.Body.Close()
+	r.noResult("n1 is halted and still answers")
 }
 
 // comeTogether waits until n1 holds the mailbox again, where a stop left that open, and has it lead again where it holds
@@ -269,7 +279,7 @@ func (r *fullRun) comeTogether() bool {
 		r.event("n1 does not run, and starts again")
 		member = r.launchFirst()
 	}
-	_ = member.cmd.Process.Signal(syscall.SIGCONT)
+	_ = member.send(syscall.SIGCONT)
 	at := r.await(member, "the program looked again", []fullSign{{fullFilesHold, true, time.Second, func(ctx context.Context) bool { return r.filesHold(ctx, 0) }}})
 	if at[fullFilesHold].IsZero() {
 		r.event("n1 still does not hold the mailbox after %s more", r.c.Return)

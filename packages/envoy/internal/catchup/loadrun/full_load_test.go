@@ -311,7 +311,7 @@ func (r *fullRun) written(within time.Duration) bool {
 
 // standing says whether the machine has stopped the process, or the process itself has.
 func standing(p *plainProcess) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p.cmd.Process.Pid))
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p.pid()))
 	if err != nil {
 		return false
 	}

@@ -202,7 +202,7 @@ func (r *fullRun) rebase() {
 func (r *fullRun) partLoad(empties []int) {
 	r.t.Helper()
 	began := time.Now()
-	r.outOfMemory(r.label+" load", false)
+	r.startPart(r.label+" load", false)
 	r.event("the load waits %s for the servers' passes over their files", r.c.Passes)
 	time.Sleep(r.c.Passes)
 	now := time.Now()
@@ -527,7 +527,7 @@ func (r *fullRun) watchNumbers() (stop func() map[int][]fullNumberAt) {
 func (r *fullRun) partTakeover() {
 	r.t.Helper()
 	phase := r.label + " takeover"
-	r.outOfMemory(phase, false)
+	r.startPart(phase, false)
 	began := time.Now()
 	stopNumbers := r.watchNumbers()
 	defer stopNumbers()
@@ -885,7 +885,7 @@ func (r *fullRun) standStill(phase string, since time.Time) (searched time.Time,
 	r.rebase()
 	// The blocks that a search opens are counted at the server that leads here.
 	r.place()
-	r.outOfMemory(phase, false)
+	r.startPart(phase, false)
 	began := time.Now()
 	finish := r.beside(phase)
 	defer finish()
@@ -1029,7 +1029,7 @@ func (r *fullRun) partStop(phase string, kill bool) (fetched bool) {
 		return false
 	}
 	r.place()
-	r.outOfMemory(phase, false)
+	r.startPart(phase, false)
 	began := time.Now()
 	finish := r.beside(phase)
 	defer finish()
@@ -1272,7 +1272,7 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 		r.t.Fatal(err)
 	}
 	r.judgeUnread(part, phase, sessions, unread, oldest)
-	r.outOfMemory(phase, true)
+	r.startPart(phase, true)
 	began := time.Now()
 	finish := r.beside(phase)
 	defer finish()

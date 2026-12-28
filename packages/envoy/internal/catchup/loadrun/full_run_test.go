@@ -42,6 +42,8 @@ func TestFullMailbox(t *testing.T) {
 		r.event("THIS RUN CANNOT END AS PASSED: -full.seen does not show the controls %s at full size, and this call does not run them", strings.Join(unshown, ", "))
 	}
 	r.prepareStores()
+	// The faults run on the servers of the configuration too, also where no part runs before them.
+	r.changeServers()
 	r.openRows("start")
 	for session, newest := range r.newest {
 		r.currentRows().row("begin", c.name(session), newest, r.placed[session])
@@ -106,7 +108,6 @@ func (r *fullRun) runParts(settings []string, away []int) {
 			}
 			r.setBack(returning)
 		}
-		r.changeServers()
 		r.begin(setting, setting, "", empties)
 		if runs("load") {
 			r.partLoad(empties)
@@ -173,7 +174,7 @@ func (r *fullRun) pickUp(label string, judged bool) {
 		return
 	}
 	for _, writer := range r.writers {
-		_ = writer.cmd.Process.Signal(syscall.SIGCONT)
+		_ = writer.send(syscall.SIGCONT)
 	}
 	comparing := r.comparing
 	r.comparing = comparing || !judged

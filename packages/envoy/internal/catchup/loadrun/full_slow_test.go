@@ -83,7 +83,7 @@ func (r *fullRun) partSlow() {
 	r.t.Helper()
 	phase := r.label + " slow"
 	began := time.Now()
-	r.outOfMemory(phase, false)
+	r.startPart(phase, false)
 	r.event("%s: servers with a slow disk: %v, each synced write at least %s; a group of writes leaves %s to %s after the last one, the key-value writes every %s", phase, r.c.Slowed, r.c.Floor, r.c.GateLeast, r.c.GateMost, r.c.StateEvery)
 	defer r.leadLog()()
 	stopLooking := r.watchRaft(fullLogs...)

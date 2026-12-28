@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,10 @@ import (
 
 const plainReady = "PLAIN_READY"
 
+// plainServes begins the line with which a copy of the test binary names the process that serves in its place. It comes
+// before the server is ready, since one that reads its whole store at the start is measured as well.
+const plainServes = "PLAIN_SERVES "
+
 // plainProcess is a server or a replica of the stand-in, a copy of this test binary that runs one
 // named test. Closing its input asks it to stop.
 type plainProcess struct {
@@ -38,6 +43,8 @@ type plainProcess struct {
 	cmd   *exec.Cmd
 	input io.WriteCloser
 	ended chan struct{}
+	// child is the server that the copy has started in its place, and 0 where it serves itself.
+	child atomic.Int64
 }
 
 func startPlainProcess(t *testing.T, name, helper, logs string, env ...string) *plainProcess {
@@ -85,6 +92,10 @@ func launchPlainProcess(t *testing.T, name, helper, logs string, env ...string) 
 				close(ready)
 				continue
 			}
+			if child, ok := strings.CutPrefix(lines.Text(), plainServes); ok {
+				p.child.Store(must(strconv.ParseInt(child, 10, 64)))
+				continue
+			}
 			_, _ = fmt.Fprintln(log, lines.Text())
 		}
 		_ = cmd.Wait()
@@ -92,8 +103,8 @@ func launchPlainProcess(t *testing.T, name, helper, logs string, env ...string) 
 		close(p.ended)
 	}()
 	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGCONT)
-		_ = cmd.Process.Kill()
+		_ = p.send(syscall.SIGCONT)
+		_ = p.send(syscall.SIGKILL)
 		<-p.ended
 	})
 	return p, ready
@@ -102,6 +113,8 @@ func launchPlainProcess(t *testing.T, name, helper, logs string, env ...string) 
 // stop asks p to end and waits for its end.
 func (p *plainProcess) stop(t *testing.T) {
 	t.Helper()
+	// A process that is halted does not see that it is asked.
+	_ = p.send(syscall.SIGCONT)
 	_ = p.input.Close()
 	select {
 	case <-p.ended:
@@ -110,16 +123,33 @@ func (p *plainProcess) stop(t *testing.T) {
 	}
 }
 
+// pid is the process that serves. What the copy that started it uses says nothing of it.
+func (p *plainProcess) pid() int {
+	if child := p.child.Load(); child != 0 {
+		return int(child)
+	}
+	return p.cmd.Process.Pid
+}
+
+// send gives signal to that process. A kill goes to the copy: the kernel ends its child with it, and the copy would wait
+// on if the child alone ended.
+func (p *plainProcess) send(signal syscall.Signal) error {
+	if signal == syscall.SIGKILL || p.child.Load() == 0 {
+		return p.cmd.Process.Signal(signal)
+	}
+	return syscall.Kill(p.pid(), signal)
+}
+
 func (p *plainProcess) signal(t *testing.T, signal syscall.Signal) {
 	t.Helper()
-	if err := p.cmd.Process.Signal(signal); err != nil {
+	if err := p.send(signal); err != nil {
 		t.Fatalf("send %v to %s: %v", signal, p.name, err)
 	}
 }
 
 // usage is what the kernel says that p has used: its processor seconds and its resident bytes.
 func (p *plainProcess) usage() (seconds float64, resident uint64) {
-	return processUsage(p.cmd.Process.Pid)
+	return processUsage(p.pid())
 }
 
 func processUsage(pid int) (seconds float64, resident uint64) {
@@ -378,6 +408,7 @@ func runPlainServer(t *testing.T, binary, path string, opts *natsserver.Options)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	fmt.Println(plainServes + strconv.Itoa(cmd.Process.Pid))
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
 	for ready := false; !ready; {

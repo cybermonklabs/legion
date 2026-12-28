@@ -264,6 +264,43 @@ func (r *fullRun) shareInMemory() (float64, error) {
 	return float64(resident) / float64(pages), nil
 }
 
+// fullAlike is how many times what a server says of its resident memory the program may measure for it, and the other way
+// round. Both are the kernel's number for one process, read one after the other, and between the two a server does not
+// double by the blocks that it loads. The copy of the test binary that starts one holds a tenth of what the smallest does.
+const fullAlike = 2
+
+// startPart has no result where the program measures another process than a server itself, or where a server has not the
+// processors of the configuration, also in a part that has to see a planted fault. It has the mailbox's files
+// leave the machine's memory.
+func (r *fullRun) startPart(phase string, judged bool) {
+	r.t.Helper()
+	r.judgeMeasured(phase)
+	r.outOfMemory(phase, judged)
+}
+
+func (r *fullRun) judgeMeasured(phase string) {
+	r.t.Helper()
+	for server, member := range r.cluster.running() {
+		if member == nil {
+			continue
+		}
+		var said struct {
+			Memory uint64 `json:"mem"`
+			Procs  int    `json:"gomaxprocs"`
+		}
+		err := fullMonitored(r.cluster.monitor[server], "/varz", &said)
+		_, measured := member.usage()
+		if err != nil || measured == 0 || measured > fullAlike*said.Memory || said.Memory > fullAlike*measured {
+			r.noResult("%s: the program measures %.3f GiB of resident memory for %s, which says that it has %.3f: %v", phase, float64(measured)/(1<<30), plainMember(server), float64(said.Memory)/(1<<30), err)
+			continue
+		}
+		if said.Procs != r.c.ServerProcs {
+			r.noResult("%s: %s was to use %d processors and says %d", phase, plainMember(server), r.c.ServerProcs, said.Procs)
+		}
+		r.report("store", fmt.Sprintf("%s: resident memory of %s at its start, where it says itself that it has %.3f GiB", phase, plainMember(server), float64(said.Memory)/(1<<30)), float64(measured)/(1<<30), "GiB")
+	}
+}
+
 // outOfMemory has the mailbox's files leave the machine's memory before a part, and says how much is left.
 func (r *fullRun) outOfMemory(part string, judged bool) {
 	r.t.Helper()
@@ -428,7 +465,7 @@ func (r *fullRun) probesOf(from, until time.Time) map[string][]float64 {
 func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 	r.t.Helper()
 	took := r.probesOf(from, until)
-	type stretch struct{ first, last fullOwn }
+	type stretch struct{ last, sum fullOwn }
 	own, device := map[string]*stretch{}, map[string]*stretch{}
 	each := func(table string, into map[string]*stretch, of func(row fullCells) fullOwn) {
 		if err := fullEachRow(r.rowsDir, table, func(_ string, row fullCells) {
@@ -436,12 +473,12 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 				return
 			}
 			now, server := of(row), row.text("server")
-			// A server that began anew counts from nothing.
-			if s := into[server]; s == nil || now.written < s.last.written {
-				into[server] = &stretch{now, now}
-			} else {
-				s.last = now
+			s := into[server]
+			if s == nil {
+				s = &stretch{last: now}
+				into[server] = s
 			}
+			s.sum, s.last = s.sum.plus(now.since(s.last)), now
 		}); err != nil {
 			r.t.Fatal(err)
 		}
@@ -453,11 +490,11 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 	seconds := until.Sub(from).Seconds()
 	for server := range 3 {
 		if a, b := own[plainMember(server)], device[plainMember(server)]; a != nil && b != nil {
-			r.report(question, fmt.Sprintf("%s: read by %s from its disk", phase, plainMember(server)), float64(a.last.read-a.first.read)/seconds/1e6, "MB a second")
-			r.report(question, fmt.Sprintf("%s: major faults of %s", phase, plainMember(server)), float64(a.last.faults-a.first.faults), "faults")
-			r.report(question, fmt.Sprintf("%s: written by %s, while its disk wrote %.1f MB a second for everybody", phase, plainMember(server), float64(b.last.written-b.first.written)/seconds/1e6), float64(a.last.written-a.first.written)/seconds/1e6, "MB a second")
-			r.report(question, fmt.Sprintf("%s: writes that the disk of %s completed for everybody", phase, plainMember(server)), float64(b.last.calls-b.first.calls)/seconds, "a second")
-			r.report(question, fmt.Sprintf("%s: calls of %s to write to anything", phase, plainMember(server)), float64(a.last.calls-a.first.calls)/seconds, "a second")
+			r.report(question, fmt.Sprintf("%s: read by %s from its disk", phase, plainMember(server)), float64(a.sum.read)/seconds/1e6, "MB a second")
+			r.report(question, fmt.Sprintf("%s: major faults of %s", phase, plainMember(server)), float64(a.sum.faults), "faults")
+			r.report(question, fmt.Sprintf("%s: written by %s, while its disk wrote %.1f MB a second for everybody", phase, plainMember(server), float64(b.sum.written)/seconds/1e6), float64(a.sum.written)/seconds/1e6, "MB a second")
+			r.report(question, fmt.Sprintf("%s: writes that the disk of %s completed for everybody", phase, plainMember(server)), float64(b.sum.calls)/seconds, "a second")
+			r.report(question, fmt.Sprintf("%s: calls of %s to write to anything", phase, plainMember(server)), float64(a.sum.calls)/seconds, "a second")
 		}
 		times := took[plainMember(server)]
 		r.report(question, fmt.Sprintf("%s: p99 of %d synced writes of the driver to the disk of %s", phase, len(times), plainMember(server)), measure(slices.Clone(times), 0, nil).P99Seconds, "s")
@@ -467,6 +504,19 @@ func (r *fullRun) reportDisks(question, phase string, from, until time.Time) {
 
 // fullOwn is what a process has read from its disk and written to it, its major faults and its calls to write.
 type fullOwn struct{ read, written, faults, calls uint64 }
+
+// since is what came to before until o. The kernel counts for each process from nothing, so where a number has fallen a
+// new process has taken the place of the one before.
+func (o fullOwn) since(before fullOwn) fullOwn {
+	if o.read < before.read || o.written < before.written || o.faults < before.faults || o.calls < before.calls {
+		return o
+	}
+	return fullOwn{o.read - before.read, o.written - before.written, o.faults - before.faults, o.calls - before.calls}
+}
+
+func (o fullOwn) plus(more fullOwn) fullOwn {
+	return fullOwn{o.read + more.read, o.written + more.written, o.faults + more.faults, o.calls + more.calls}
+}
 
 func fullOwnDisk(pid int) fullOwn {
 	usage, _ := os.ReadFile(fmt.Sprintf("/proc/%d/io", pid))
@@ -505,7 +555,7 @@ func (r *fullRun) look() {
 		if member != nil {
 			sample.cpu[i], sample.resident[i] = member.usage()
 			note(plainMember(i), sample.cpu[i], sample.resident[i])
-			own := fullOwnDisk(member.cmd.Process.Pid)
+			own := fullOwnDisk(member.pid())
 			rows.row("disk-own", now, phase, plainMember(i), own.read, own.written, own.faults, own.calls)
 		}
 	}
