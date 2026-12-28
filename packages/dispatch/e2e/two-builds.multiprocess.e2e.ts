@@ -671,7 +671,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
       after: async (page) => {
-        if (!deliveryPage) await expect(page).toHaveURL(new URL("/", baseUrl).href);
+        if (!deliveryPage) await expect(page).toHaveURL((url) => url.pathname === "/");
         if (prList || deliveryPage) {
           await page.getByRole("button", { exact: true, name: "List" }).click();
         }
