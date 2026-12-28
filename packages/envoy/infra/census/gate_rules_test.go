@@ -199,7 +199,7 @@ func TestGateJudgesAResultOnlyWithExactlyOneReadingOrReason(t *testing.T) {
 		{"neither", Result{}, ReasonCensusOutput},
 		{"both", Result{Reading: &reading, NoReading: &Reason{Code: ReasonReadFailed, Message: "fixture"}}, ReasonCensusOutput},
 		{"a reason outside the record's codes", Refused("unlisted", "fixture"), ReasonCensusOutput},
-		{"a reason", Refused(ReasonLayoutHold, "fixture"), ReasonLayoutHold},
+		{"a reason", Refused(ReasonHoldActive, "fixture"), ReasonHoldActive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reason := judgeResult(row.result, nil, nil, fixtureRule())

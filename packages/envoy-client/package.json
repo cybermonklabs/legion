@@ -347,6 +347,11 @@
       "bun": "./src/tool-contract.ts",
       "default": "./dist/tool-contract.js"
     },
+    "./trade-failure": {
+      "types": "./src/trade-failure.ts",
+      "bun": "./src/trade-failure.ts",
+      "default": "./dist/trade-failure.js"
+    },
     "./transport": {
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",

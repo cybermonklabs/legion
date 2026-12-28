@@ -371,8 +371,6 @@ import (
 )
 
 func main() {
-	_ = envoyinfra.ReadLayoutStep
-	_ = envoyinfra.ReadLayoutStepOutput
 	_ = envoyinfra.DeclaredGraphDigest
 	_ = envoyinfra.DeclaredGraphDigestOutput
 	_ = envoyinfra.NewCensusGate
