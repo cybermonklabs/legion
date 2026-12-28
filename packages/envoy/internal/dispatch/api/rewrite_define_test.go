@@ -2243,15 +2243,14 @@ func (rig *rewriteRig) completedDefinition(login string, read definitionRead) de
 		return read
 	}
 	target := "/api/v1/definitions/" + read.ID
-	pollUntil(rig.t, 20*time.Second, "the completed Define", func() bool {
+	return testwait.Until(rig.t, "the completed Define (as last read)", func() (definitionRead, bool) {
 		response := dispatchRequest(rig.t, rig.handler, http.MethodGet, target, nil, login)
 		if response.Code != http.StatusOK {
 			rig.t.Fatalf("read Define: %d %s", response.Code, response.Body)
 		}
-		read = decodeBody[definitionRead](rig.t, response)
-		return read.State != definitionDefining
+		read := decodeBody[definitionRead](rig.t, response)
+		return read, read.State != definitionDefining
 	})
-	return read
 }
 
 // A Define answers at once with the definition read from the record, records the use as the
