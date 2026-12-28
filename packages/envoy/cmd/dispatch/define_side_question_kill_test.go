@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -222,17 +221,18 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		}
 		received := definitionFrames()
 		var latest time.Time
-		for line := range strings.Lines(next.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: delivery sweep failed"`) {
-				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line)
+		passRan := logLine("dispatch duty: leased pass ran", "lease", "suggestion-outcomes")
+		for _, line := range next.serverLines() {
+			if line.Message == "dispatch: delivery sweep failed" {
+				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line.Raw)
 			}
-			if !holdsAll(line, `msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes") {
+			if !passRan.holds(line) {
 				continue
 			}
-			stamp, _ := horizontest.Field(line, "due")
+			stamp, _ := line.Field("due")
 			due, err := time.Parse(time.RFC3339Nano, stamp)
 			if err != nil {
-				t.Fatalf("read the completed maintenance pass's due: %v: %s", err, line)
+				t.Fatalf("read the completed maintenance pass's due: %v: %s", err, line.Raw)
 			}
 			latest = due
 			afterFrame := len(received) > 0 && due.After(received[0].arrived)

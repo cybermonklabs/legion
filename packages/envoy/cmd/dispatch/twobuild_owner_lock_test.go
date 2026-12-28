@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -218,19 +217,21 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 
 const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
-func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, want ...string) {
+func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState, message string, errorParts ...string) {
 	t.Helper()
 	output := p.Output.String()
-	if strings.Contains(output, p.listeningLine()) {
+	if p.listening() {
 		t.Fatalf("the boot started serving before it was refused:\n%s", output)
 	}
 	if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Fatalf("the refused boot exited %d, want 1:\n%s", code, output)
 	}
-	for _, part := range want {
-		if !strings.Contains(output, part) {
-			t.Errorf("the refused boot did not log %q:\n%s", part, output)
-		}
+	want := logLine(message)
+	for _, part := range errorParts {
+		want = want.holding("error", part)
+	}
+	if !p.loggedLine(want) {
+		t.Errorf("the refused boot did not log %s:\n%s", want, output)
 	}
 	if sqlState != "" && !store.TextNamesSQLState(output, sqlState) {
 		t.Errorf("the refused boot did not log SQLSTATE %s:\n%s", sqlState, output)
@@ -268,7 +269,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 		testwait.Until(t, "the protocol-0 build to publish its dashboard with the refusal trigger dropped", func() (withOutput[bool], bool) {
 			select {
 			case <-p.Exited:
-				if !p.logged("dispatch: register this server process", "server_processes"+protocolZeroRefusal) {
+				if !p.loggedLine(logLine("dispatch: register this server process").holding("error", "server_processes"+protocolZeroRefusal)) {
 					t.Fatalf("the protocol-0 build exited, and its output holds no record of the expected registration refusal:\n%s", p.Output.String())
 				}
 			default:
@@ -360,7 +361,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 		case <-refused.Exited:
 			return readWith(true, refused.Output), true
 		default:
-			if refused.logged(refused.listeningLine()) {
+			if refused.loggedLine(refused.listeningWant()) {
 				t.Fatalf("the protocol-0 build served instead of refusing registration:\n%s", refused.Output.String())
 			}
 			return readWith(false, refused.Output), false
@@ -409,7 +410,7 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 		case <-refused.Exited:
 			return readWith(true, refused.Output), true
 		default:
-			if refused.logged(refused.listeningLine()) {
+			if refused.loggedLine(refused.listeningWant()) {
 				t.Fatalf("this build served beside the protocol-0 build:\n%s", refused.Output.String())
 			}
 			return readWith(false, refused.Output), false
