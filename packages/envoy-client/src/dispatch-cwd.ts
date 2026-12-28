@@ -37,7 +37,8 @@ export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
   };
   const aborted = () => stop(abortError(signal));
   signal.addEventListener("abort", aborted, { once: true });
-  const collect = async (reader: ReadableStreamDefaultReader<Uint8Array>, stream: string) => {
+  const collect = async (stream: "stdout" | "stderr") => {
+    const reader = stream === "stdout" ? out : err;
     const chunks: Uint8Array[] = [];
     let length = 0;
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
@@ -57,7 +58,7 @@ export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
     }
     return Buffer.concat(chunks).toString("utf8");
   };
-  Promise.all([collect(out, "stdout"), collect(err, "stderr"), child.exited]).then(
+  Promise.all([collect("stdout"), collect("stderr"), child.exited]).then(
     ([stdout, stderr]) => {
       if (child.exitCode === 0) {
         answer.resolve({ stdout });
