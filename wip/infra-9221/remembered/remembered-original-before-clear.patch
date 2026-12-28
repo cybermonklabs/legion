@@ -1,0 +1,1244 @@
+diff --git a/docs/site/src/content/docs/dispatch/inbox-and-asks.md b/docs/site/src/content/docs/dispatch/inbox-and-asks.md
+index 282c42a3b7bd29f8265446195b5723e80b25543c..293018f43350e1fb125404e8df88b166bd95f046 100644
+--- a/docs/site/src/content/docs/dispatch/inbox-and-asks.md
++++ b/docs/site/src/content/docs/dispatch/inbox-and-asks.md
+@@ -166,7 +166,9 @@ Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all f
+ It leaves the search text, sort, grouping, view and switch as they are.
+ Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+ At any width, open **Filter** to see every chip and remove one at a time with its ×.
+-The filters are in the address as well, so you can link to the narrowed list.
++Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
++Opening the plain Inbox address restores that view, and the drawer uses the same choices.
++A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
+ 
+ A credential request is an agent asking you to let it use a secret, or a machine asking to start
+ agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
+@@ -195,8 +197,7 @@ somebody. The **Assignee** field inside
+ the list it opens offers **Unassigned** and everyone who has signed in to Dispatch. Pick as many
+ people as you like; the button then names the one you picked, or how many.
+ 
+-- The Inbox opens on your own asks every visit: the asks waiting on you. Dispatch
+-  remembers nothing between visits.
++- If you have no saved view, the Inbox opens on your own asks.
+ - **Unassigned** holds the asks Dispatch names no person for, and there are none of those while
+   every project names a default assignee, so it shows an empty list.
+ - Clear the filter to see every open ask.
+diff --git a/packages/dispatch/e2e/inbox-remembered-view.e2e.ts b/packages/dispatch/e2e/inbox-remembered-view.e2e.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f53ddb89aac8746b1675b21cdb01a2cdad20df9a
+--- /dev/null
++++ b/packages/dispatch/e2e/inbox-remembered-view.e2e.ts
+@@ -0,0 +1,435 @@
++/** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
++import type { Page } from "@playwright/test";
++
++import { openAgents, setLiveSessions } from "./agents";
++import { createAsk, createIssue, createProject, devSignInPath, patchIssue, resolveAsk } from "./api";
++import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
++import { clearAssigneeFilter, closeAssigneeFilter } from "./inbox-filter";
++import { inboxRow } from "./inbox-pane";
++import { asSession, THREAD_SESSION } from "./inbox-threads";
++import { chooseView, drawnIds } from "./inbox-view";
++import { pressOnceTheShellListens } from "./keyboard";
++import { expect, test } from "./test";
++import { asUser } from "./users";
++
++function viewOf(page: Page) {
++  const params = new URL(page.url()).searchParams;
++  return {
++    assignee: params.get("assignee"),
++    group: params.get("group"),
++    sort: params.get("sort"),
++    urgency: params.get("urgency"),
++  };
++}
++
++// SLOW(>=2s): set a real view, leave by two routes, reload and check it in a second tab.
++test("the Inbox restores its chosen view on reload and navigation until Clear filters", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Check the replay" });
++  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
++  const high = await createAsk(
++    issue.key,
++    { question: "Replay the mirror?", urgency: "high" },
++    asSession()
++  );
++  const low = await createAsk(
++    issue.key,
++    { question: "Rotate the records?", urgency: "low" },
++    asSession()
++  );
++  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
++  try {
++    const page = await context.newPage();
++    await page.goto("/");
++    await clearAssigneeFilter(page);
++    await closeAssigneeFilter(page);
++    const filter = await openFilterPanel(page);
++    await filter.getByRole("button", { name: /^Filter by urgency/ }).click();
++    const urgencies = page.getByRole("listbox", { name: "Urgency options" });
++    await urgencies.getByRole("option", { name: /^High(?:,|$)/ }).click();
++    await page.keyboard.press("Escape");
++    await expect(urgencies).toHaveCount(0);
++    await page.keyboard.press("Escape");
++    await expect(filter).toHaveCount(0);
++    await chooseView(page, "Sort by", "urgency");
++    await chooseView(page, "Group by", "project");
++    await shutDisplayMenu(page);
++    const remembered = { assignee: "everyone", group: "project", sort: "urgency", urgency: "high" };
++    await expect.poll(() => viewOf(page)).toEqual(remembered);
++    await expect(inboxRow(page, high.id)).toBeVisible();
++    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "KEEP");
++    await expect(inboxRow(page, low.id)).toHaveCount(0);
++
++    await openAgents(page);
++    const sidebar = page.getByRole("navigation", { name: "Navigation" });
++    await sidebar.getByRole("link", { name: /^Inbox/ }).click();
++    await expect.poll(() => viewOf(page)).toEqual(remembered);
++
++    await page.evaluate(() => history.replaceState(history.state, "", "/"));
++    await page.reload();
++    await expect.poll(() => viewOf(page)).toEqual(remembered);
++    const other = await context.newPage();
++    await other.goto("/");
++    await expect.poll(() => viewOf(other)).toEqual(remembered);
++    await expect(inboxRow(other, high.id)).toHaveAttribute("data-inbox-group", "KEEP");
++    await other.goto("/?urgency=low&assignee=everyone");
++    await expect.poll(() => viewOf(other)).toEqual({
++      assignee: "everyone",
++      group: null,
++      sort: null,
++      urgency: "low",
++    });
++    await expect(inboxRow(other, low.id)).toBeVisible();
++    await expect(inboxRow(other, high.id)).toHaveCount(0);
++    await other.goto("/");
++    await expect.poll(() => viewOf(other)).toEqual(remembered);
++    await other.close();
++
++    await openAgents(page);
++    const agentsAddress = page.url();
++    await pressOnceTheShellListens(page, "i");
++    const drawer = page.getByRole("dialog", { exact: true, name: "Inbox" });
++    await expect(drawer.locator(`[data-inbox-row="${high.id}"]`)).toHaveAttribute(
++      "data-inbox-group",
++      "KEEP"
++    );
++    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveCount(0);
++    await expect(page).toHaveURL(agentsAddress);
++    await drawer.getByRole("button", { exact: true, name: "Close" }).click();
++    await expect(drawer).toHaveCount(0);
++    await pressOnceTheShellListens(page, "g");
++    await page.keyboard.press("i");
++    await expect.poll(() => viewOf(page)).toEqual(remembered);
++    await page.getByRole("button", { name: /^Blocked on you/ }).click();
++    await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
++    await chooseView(page, "Group by", "none");
++    await shutDisplayMenu(page);
++    await page.getByRole("button", { exact: true, name: "All" }).click();
++    await expect.poll(() => viewOf(page)).toEqual({ ...remembered, group: "none" });
++    await chooseView(page, "Group by", "project");
++    await shutDisplayMenu(page);
++
++    await page.goto("/?urgency=low");
++    await (await barAction(page, "Clear filters")).click();
++    await page.goto("/");
++    await expect.poll(() => viewOf(page)).toEqual({
++      assignee: null,
++      group: "project",
++      sort: "urgency",
++      urgency: null,
++    });
++    await page.goto("/?urgency=low&group=project&sort=urgency");
++    await (await barAction(page, "Clear filters")).click();
++    const cleared = { assignee: null, group: "project", sort: "urgency", urgency: null };
++    await expect.poll(() => viewOf(page)).toEqual(cleared);
++    await page.goto("/");
++    await expect.poll(() => viewOf(page)).toEqual(cleared);
++    await expect(page.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(0);
++    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
++    await openAgents(page);
++    await pressOnceTheShellListens(page, "i");
++    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveAttribute(
++      "data-inbox-group",
++      "KEEP"
++    );
++    await chooseView(page, "Group by", "priority");
++    await shutDisplayMenu(page, drawer);
++    await drawer.getByRole("button", { exact: true, name: "Close" }).click();
++    await pressOnceTheShellListens(page, "g");
++    await page.keyboard.press("i");
++    await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
++    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
++    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
++    await openAgents(page);
++    await pressOnceTheShellListens(page, "i");
++    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveAttribute(
++      "data-inbox-group",
++      "P0"
++    );
++  } finally {
++    await context.close();
++  }
++});
++
++async function switchLogin(page: Page, login: string, next: string): Promise<void> {
++  const signIn = page.getByRole("link", { name: "Sign in with Google" });
++  await page.getByRole("button", { exact: true, name: "Sign out" }).click();
++  await expect(signIn).toBeVisible();
++  const destination = await signIn.getAttribute("href");
++  expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
++  await page.route("**/auth/start?*", async (route) => {
++    const start = new URL(route.request().url());
++    const dev = new URL(devSignInPath(login), start);
++    dev.searchParams.set("next", start.searchParams.get("next") ?? "/");
++    await route.fulfill({ headers: { location: dev.href }, status: 302 });
++  }, { times: 1 });
++  await Promise.all([
++    page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/_dev/signin"),
++    signIn.click(),
++  ]);
++  const whoAmI = new URL("/auth/whoami", page.url()).href;
++  await expect.poll(async () => {
++    const response = await page.request.get(whoAmI);
++    if (!response.ok()) throw new Error(`Authentication read failed: ${response.status()}`);
++    return (await response.json()).login;
++  }).toBe(login);
++}
++
++// SLOW(>=2s): switch real accounts in one browser, then open the same account in a fresh browser.
++test("the remembered Inbox view stays with its login in the same browser", async ({
++  browser,
++}) => {
++  const viewport = { width: 1440, height: 900 };
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Alice's only issue" });
++  await patchIssue(issue.key, { assignee: "alice" });
++  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
++  const browserWithView = await asUser(browser, "alice", { viewport });
++  const freshBrowser = await browser.newContext({ viewport });
++  try {
++    const page = await browserWithView.newPage();
++    await page.goto("/");
++    await chooseView(page, "Group by", "project");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    await page.goto("/");
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    const sibling = await browserWithView.newPage();
++    await sibling.goto("/");
++    await expect.poll(() => viewOf(sibling).group).toBe("project");
++    await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBe(ask.id);
++    await switchLogin(page, "bob", "/");
++    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
++    expect(viewOf(page).group).toBeNull();
++    await expect(sibling.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
++    await expect.poll(() => viewOf(sibling).group).toBeNull();
++    await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBeNull();
++    await chooseView(page, "Group by", "none");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page).group).toBe("none");
++    await switchLogin(page, "alice", "/");
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    await expect(sibling.getByRole("link", { exact: true, name: "alice" })).toBeVisible();
++    await expect.poll(() => viewOf(sibling).group).toBe("project");
++    await sibling.close();
++
++    const shared = "/?urgency=low";
++    await page.goto(shared);
++    await expect.poll(() => viewOf(page).urgency).toBe("low");
++    await switchLogin(page, "bob", shared);
++    await expect(page).toHaveURL(shared);
++    await page.goto("/");
++    await expect.poll(() => viewOf(page).group).toBe("none");
++
++    await switchLogin(page, "alice", "/");
++    await chooseView(page, "Sort by", "urgency");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
++    await page.goto(shared);
++    await (await barAction(page, "Clear filters")).click();
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "priority", sort: "newest" });
++    await switchLogin(page, "bob", "/");
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "none", sort: null });
++
++    const freshPage = await freshBrowser.newPage();
++    await freshPage.goto(devSignInPath("bob"));
++    await expect(freshPage.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
++    expect(viewOf(freshPage).group).toBeNull();
++  } finally {
++    await browserWithView.close();
++    await freshBrowser.close();
++  }
++});
++
++// SLOW(>=2s): enter a temporary view by address, choose All, then sign out through the sidebar.
++test("leaving a shared Blocked on you view keeps restored filters private to the reader", async ({
++  browser,
++}) => {
++  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
++  try {
++    const page = await context.newPage();
++    await page.goto("/");
++    await clearAssigneeFilter(page);
++    await closeAssigneeFilter(page);
++    await expect.poll(() => viewOf(page).assignee).toBe("everyone");
++    await page.goto("/?section=needs-you&group=project");
++    await page.getByRole("button", { exact: true, name: "All" }).click();
++    await expect.poll(() => viewOf(page).assignee).toBe("everyone");
++    await switchLogin(page, "bob", "/?group=project");
++    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
++    expect(viewOf(page).assignee).toBeNull();
++    expect(viewOf(page).group).toBe("project");
++  } finally {
++    await context.close();
++  }
++});
++
++// SLOW(>=2s): leave Alice's automatically opened item in one tab while signing in as Bob in another.
++test("a bare Inbox with an automatic item restores the other login's saved view", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Alice's only issue" });
++  await patchIssue(issue.key, { assignee: "alice" });
++  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
++  const context = await asUser(browser, "bob", { viewport: { height: 900, width: 1440 } });
++  try {
++    const signInTab = await context.newPage();
++    await signInTab.goto("/");
++    await chooseView(signInTab, "Group by", "none");
++    await shutDisplayMenu(signInTab);
++    await expect.poll(() => viewOf(signInTab).group).toBe("none");
++    await switchLogin(signInTab, "alice", "/");
++
++    const inbox = await context.newPage();
++    await inbox.goto("/");
++    await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBe(ask.id);
++    expect(viewOf(inbox).group).toBeNull();
++
++    await switchLogin(signInTab, "bob", "/");
++    await expect(inbox.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
++    await expect.poll(() => viewOf(inbox).group).toBe("none");
++    await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBeNull();
++  } finally {
++    await context.close();
++  }
++});
++
++// SLOW(>=2s): exercise automatic selection and the sign-in destination with a real saved view.
++test("an explicit default Inbox link survives automatic selection and the next login", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Alice's open issue" });
++  await patchIssue(issue.key, { assignee: "alice" });
++  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
++  const browserWithView = await asUser(browser, "bob", {
++    viewport: { width: 1440, height: 900 },
++  });
++  try {
++    const page = await browserWithView.newPage();
++    await page.goto("/");
++    await chooseView(page, "Group by", "project");
++    await chooseView(page, "Sort by", "urgency");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
++    await switchLogin(page, "alice", "/");
++
++    const shared = "/?sort=newest&group=priority";
++    await page.goto(shared);
++    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(ask.id);
++    await switchLogin(page, "bob", shared);
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "priority", sort: "newest" });
++    expect(new URL(page.url()).searchParams.get("item")).toBeNull();
++    await page.goto("/");
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
++  } finally {
++    await browserWithView.close();
++  }
++});
++
++// SLOW(>=2s): give newest and urgency sort opposite row orders, then clear a shared filter.
++test("Clear filters preserves the group and sort displayed by a shared Inbox link", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
++  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
++  const high = await createAsk(issue.key, { question: "Check the mirror?", urgency: "high" }, asSession());
++  const low = await createAsk(issue.key, { question: "Check the records?", urgency: "low" }, asSession());
++  const context = await asUser(browser, "alice", { viewport: { width: 1024, height: 900 } });
++  try {
++    const page = await context.newPage();
++    await page.goto("/");
++    await chooseView(page, "Group by", "project");
++    await chooseView(page, "Sort by", "urgency");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
++    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
++
++    await page.goto("/?urgency=low");
++    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "P0");
++    await expect(inboxRow(page, high.id)).toHaveCount(0);
++    await (await barAction(page, "Clear filters")).click();
++    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
++    await expect.poll(() => drawnIds(page)).toEqual([low.id, high.id]);
++    await expect(page.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(0);
++    await page.goto("/");
++    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "KEEP");
++    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
++  } finally {
++    await context.close();
++  }
++});
++
++// SLOW(>=2s): remove an explicitly opened question from another client before changing logins.
++test("a passive Inbox neighbor does not become the next login's explicit item", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
++  await patchIssue(issue.key, { assignee: "alice" });
++  const first = await createAsk(issue.key, { question: "Is the first mirror ready?" }, asSession());
++  const second = await createAsk(issue.key, { question: "Is the second mirror ready?" }, asSession());
++  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
++  try {
++    const page = await context.newPage();
++    await page.goto("/");
++    await chooseView(page, "Group by", "project");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    await switchLogin(page, "alice", "/");
++    await page.goto(`/?item=${encodeURIComponent(first.id)}`);
++    await expect(inboxRow(page, first.id)).toHaveAttribute("aria-current", "true");
++    await resolveAsk(
++      first.id,
++      { kind: "retracted", reason: "Replaced by the second question." },
++      asSession()
++    );
++    await expect(inboxRow(page, first.id)).toHaveCount(0);
++    await expect(inboxRow(page, second.id)).toHaveAttribute("aria-current", "true");
++    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(second.id);
++    await switchLogin(page, "bob", "/");
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    expect(new URL(page.url()).searchParams.get("item")).toBeNull();
++  } finally {
++    await context.close();
++  }
++});
++
++// SLOW(>=2s): select a real row from an explicit Inbox address and follow the sign-in destination.
++test("an explicit show=inbox survives automatic selection and the next login", async ({
++  browser,
++}) => {
++  await setLiveSessions([THREAD_SESSION]);
++  await createProject({ key: "KEEP", name: "Remembered view" });
++  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
++  await patchIssue(issue.key, { assignee: "alice" });
++  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
++  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
++  try {
++    const page = await context.newPage();
++    await page.goto("/");
++    await chooseView(page, "Group by", "project");
++    await shutDisplayMenu(page);
++    await expect.poll(() => viewOf(page).group).toBe("project");
++    await switchLogin(page, "alice", "/");
++    await page.goto("/?show=inbox");
++    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(ask.id);
++    await switchLogin(page, "bob", "/?show=inbox");
++    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
++    expect(viewOf(page).group).toBeNull();
++    await page.goto("/");
++    await expect.poll(() => viewOf(page).group).toBe("project");
++  } finally {
++    await context.close();
++  }
++});
+diff --git a/packages/dispatch/e2e/inbox.e2e.ts b/packages/dispatch/e2e/inbox.e2e.ts
+index c3a806baea4a00e4a39257957fae7084c9e2013b..358ccefc1b89adb34851c64aa79a1c0c19b0584c 100644
+--- a/packages/dispatch/e2e/inbox.e2e.ts
++++ b/packages/dispatch/e2e/inbox.e2e.ts
+@@ -28,7 +28,7 @@ import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
+ import { recordClipboard } from "./clipboard";
+ import { needsYouCards } from "./editor";
+ import { setPendingCredentialRequests } from "./fake-broker-helpers";
+-import { controlRow, listTrigger, pickFromList } from "./filters";
++import { barAction, controlRow, listTrigger, pickFromList } from "./filters";
+ import { frameAndTask } from "./focus";
+ import { expectStillOnBody, scrollOffsets } from "./frames";
+ import { peekTrigger } from "./inbox-drawer";
+@@ -1394,8 +1394,10 @@ test("clearing the filter lists every question, and the Unassigned filter lists
+     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+ 
+     await page.goto("/");
+-    await expect(page.getByTestId(`ask-${hersAsk.id}`)).toBeVisible();
++    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
++    await (await barAction(page, "Clear filters")).click();
+     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
++    await expect(inboxRow(page, hersAsk.id)).toBeVisible();
+ 
+     await page.goto("/?assignee=unassigned");
+     await expect(page.getByText("Nothing matches this filter")).toBeVisible();
+diff --git a/packages/dispatch/e2e/table-controls.e2e.ts b/packages/dispatch/e2e/table-controls.e2e.ts
+index 63625d987d893528118d685f71dc7ed6f3e1aca2..be2423a6d6e161586439a3d4fadc6c6bd4dfb047 100644
+--- a/packages/dispatch/e2e/table-controls.e2e.ts
++++ b/packages/dispatch/e2e/table-controls.e2e.ts
+@@ -2552,8 +2552,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
+   );
+   await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
+   await blocked.click();
+-  await expect(page, "Blocked on you changed the Inbox view").not.toHaveURL(/[?&]show=/);
+   await expect(page).toHaveURL(/[?&]section=needs-you(&|$)/);
++  await expect(page, "Blocked on you changed the explicit Inbox view").toHaveURL(
++    /[?&]show=inbox(&|$)/
++  );
+   for (const param of ["assignee", "type", "priority", "urgency", "project", "q"]) {
+     await expect(page, `Blocked on you left ?${param}= on`).not.toHaveURL(
+       new RegExp(`[?&]${param}=`)
+@@ -2588,6 +2590,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
+ 
+   await all.click();
+   await expect(page).not.toHaveURL(/section=/);
++  await expect(page).toHaveURL(/[?&]show=inbox(&|$)/);
+   await expect(page).toHaveURL(/[?&]sort=urgency(&|$)/);
+   await expect(all).toHaveAttribute("aria-pressed", "true");
+   await expect(rows).toHaveCount(mine.length + 2);
+diff --git a/packages/dispatch/web/src/__tests__/setup.ts b/packages/dispatch/web/src/__tests__/setup.ts
+index 4d958eb2ee9f81200fb115ad6a67503bcfa6aff1..90a7e96df0006b1919ddba8b2c4914ef7f4b34d0 100644
+--- a/packages/dispatch/web/src/__tests__/setup.ts
++++ b/packages/dispatch/web/src/__tests__/setup.ts
+@@ -63,6 +63,11 @@ configure({
+ 
+ afterEach(resetRouteAnswers);
+ afterEach(forgetTestAnswers);
++afterEach(() => {
++  for (const key of Object.keys(window.localStorage)) {
++    if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
++  }
++});
+ 
+ class WebSocketStub {
+   binaryType = "arraybuffer";
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index edbadcae79dd01ad5469c2faf050b5db2e4bd093..ef103083593dcda8fa7a4c6fb7174b13885bccf8 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -49,6 +49,7 @@ import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread
+ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+ import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
++import { inboxSignInAddress } from "./features/inbox/entry-state";
+ import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
+ import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
+ import {
+@@ -327,9 +328,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
+ 
+ function SignInPage(): ReactNode {
+   const queryClient = useQueryClient();
+-  const { pathname, search } = useLocation();
++  const { pathname, search, state } = useLocation();
+   const query = copyAddress();
+-  query.set("next", pathname + search);
++  query.set("next", inboxSignInAddress(pathname, search, state));
+   return (
+     <ShellMessagePage title="Make the next decision clear.">
+       <p className={`mt-3 ${textSecondaryOnSurface}`}>
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index 13594eb005284c96a06efa59a42a28a3bf21f3c8..c418a170de21481dea513298913270c5ad7f339e 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -72,6 +72,7 @@ import {
+   loadWholePage,
+   useAddressNavigate,
+   useNavigationState,
++  usePageAddress,
+ } from "../../lib/page-address";
+ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+ import {
+@@ -188,7 +189,7 @@ import {
+ } from "./dismissed-window";
+ import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
+ import { DONE_WORDS } from "./done-words";
+-import { inboxEntryState } from "./entry-state";
++import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
+ import {
+   ALL_GROUP_KEY,
+   DIMENSION_LABELS,
+@@ -204,7 +205,7 @@ import {
+ } from "./grouping";
+ import { GROUP_PAGE, groupItems } from "./InboxGroups";
+ import { useInboxOpenTiming } from "./inbox-open-timing";
+-import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
++import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
+ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+ import { matchesInboxSearch } from "./inbox-search";
+ import { changeEndAfterKeep } from "./keep-start";
+@@ -247,6 +248,12 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+ import { usePaneSelection } from "./pane-selection";
+ import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+ import { useFoldedGroups } from "./preferences";
++import {
++  type InboxNarrowing,
++  narrowingOf,
++  useRememberedView,
++  withRemembered,
++} from "./remembered-view";
+ import { ReadingPane } from "./ReadingPane";
+ import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
+ import {
+@@ -1476,10 +1483,45 @@ function InboxBody({
+   readonly onCompose: (opener?: HTMLElement) => void;
+ }): ReactNode {
+   const [addressRoute, goToRoute] = useInboxRoute();
++  const { pathname, search } = usePageAddress();
+   const entryState = useNavigationState();
+   const navigate = useAddressNavigate();
+   const queryClient = useQueryClient();
+-  const filter = filterOverride ?? addressRoute;
++  const whoAmI = useQuery(whoAmIQuery());
++  const viewer = whoAmI.data?.login;
++  const [rememberedView, rememberView] = useRememberedView();
++  const savedEntry = inboxEntryState(entryState);
++  const savedBy = savedEntry.inboxRememberedFor;
++  const oldView =
++    pathname === "/" &&
++    viewer !== undefined &&
++    ((savedBy !== undefined && savedBy !== viewer) ||
++      (savedEntry.inboxDefaultPickFor !== undefined && savedEntry.inboxDefaultPickFor !== viewer));
++  const explicitSearch = oldView ? inboxSignInAddress(pathname, search, entryState).slice(1) : search;
++  const route = oldView ? parseInboxSearch(explicitSearch) : addressRoute;
++  const addressWithView =
++    pathname === "/" ? withRemembered(route, rememberedView, explicitSearch) : route;
++  const filter = filterOverride ?? addressWithView;
++  const restoredPath =
++    filterOverride === undefined && (oldView || addressWithView !== route)
++      ? buildInboxPath(addressWithView)
++      : undefined;
++  const restoredFor = addressWithView !== route ? viewer : undefined;
++  useEffect(() => {
++    if (restoredPath === undefined) return;
++    const state = inboxEntryState(entryState);
++    delete state.inboxRememberedFor;
++    delete state.inboxRememberedFields;
++    if (oldView) {
++      delete state.inboxDefaultPick;
++      delete state.inboxDefaultPickFor;
++    }
++    if (restoredFor !== undefined) {
++      state.inboxRememberedFor = restoredFor;
++      state.inboxRememberedFields = changedInboxViewFields(explicitSearch, restoredPath.slice(1));
++    }
++    navigate(restoredPath, { state });
++  }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
+   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
+   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
+   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
+@@ -1518,7 +1560,6 @@ function InboxBody({
+   // One inbox query, which only this page and its drawer read; the list below is a client-side
+   // partition of it, so an answered row leaves every list of it at once.
+   const inbox = useQuery(inboxQuery());
+-  const whoAmI = useQuery(whoAmIQuery());
+   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
+    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
+   const show: InboxShow = filter.show ?? "inbox";
+@@ -1575,10 +1616,7 @@ function InboxBody({
+   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
+   // control and the empty state all read this one answer.
+   const credentials = useCredentialRequests();
+-  const viewer = whoAmI.data?.login;
+-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
+-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
+-  // behind their back.
++  // The person reading is the default when neither the address nor saved view names an assignee.
+   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
+   const sort = filter.sort ?? "newest";
+   const groupBy = filter.group ?? "priority";
+@@ -1603,7 +1641,7 @@ function InboxBody({
+   // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
+   const [peopleWanted, setPeopleWanted] = useState(false);
+   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
+-  const changeFilter = (next: InboxRoute) => {
++  const changeFilter = (next: InboxRoute, remembered = false) => {
+     if (onFilterChange) {
+       onFilterChange(next);
+     } else {
+@@ -1612,9 +1650,30 @@ function InboxBody({
+       // rule every address-backed filter here holds to (`lib/page-address.ts`). A rewrite that
+       // keeps the row the address names keeps what its history entry says of it too: who picked
+       // the row, and whether opening it pushed over the list (`pane-selection.ts`).
+-      goToRoute(next, next.item === filter.item ? entryState : undefined);
++      const current = next.item === filter.item ? entryState : undefined;
++      const owner = remembered ? viewer : savedBy;
++      const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
++      const changed = remembered
++        ? changedInboxViewFields(
++            buildInboxPath(narrowingOf(filter)).slice(1),
++            buildInboxPath(narrowingOf(next)).slice(1)
++          )
++        : [];
++      const state =
++        owner === undefined
++          ? current
++          : {
++              ...inboxEntryState(current),
++              inboxRememberedFor: owner,
++              inboxRememberedFields: [...new Set([...fields, ...changed])],
++            };
++      goToRoute(next, state);
+     }
+   };
++  const changeView = (next: InboxRoute, saved: InboxNarrowing) => {
++    rememberView(saved);
++    changeFilter(next, true);
++  };
+   /** The Done control's press: into Done, or back to the Inbox from it. The row the address
+    *  names is the other view's, so it goes, and so does a section switch Done draws none of,
+    *  and Done's own narrowing on the way out. */
+@@ -2272,9 +2331,10 @@ function InboxBody({
+           (row.kind === "thread"
+             ? threadReplyWritten(queryClient, row.thread)
+             : askReplyWritten(row.answered.id)))),
+-    rowsReady: !threadRowsPending,
++    rowsReady: restoredPath === undefined && !threadRowsPending,
+     snoozeRefused,
+     snoozing,
++    viewer,
+   });
+   const ownSend = useInboxOwnSend({
+     inInbox,
+@@ -4159,10 +4219,12 @@ function InboxBody({
+     else {
+       navigate(buildInboxPath(next), {
+         replace: false,
+-        state:
+-          inboxEntryState(entryState).inboxDefaultPick === true
+-            ? { inboxDefaultPick: true }
+-            : undefined,
++        state: {
++          inboxDefaultPick: savedEntry.inboxDefaultPick,
++          inboxDefaultPickFor: savedEntry.inboxDefaultPickFor,
++          inboxRememberedFor: next.assignees === undefined ? undefined : savedBy,
++          inboxRememberedFields: savedEntry.inboxRememberedFields,
++        },
+       });
+     }
+   };
+@@ -4183,13 +4245,19 @@ function InboxBody({
+         };
+ 
+   const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
+-    const next: InboxFilters = { ...filters };
+-    if (chosen.length === 0) delete next[field];
+-    else next[field] = chosen;
+-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
++    const filtersFor = (source: InboxFilters | undefined): InboxFilters | undefined => {
++      const next = { ...source };
++      if (chosen.length === 0) delete next[field];
++      else next[field] = chosen;
++      return Object.keys(next).length === 0 ? undefined : next;
++    };
++    changeView(
++      { ...filter, filters: filtersFor(filters) },
++      { filters: filtersFor(rememberedView.filters) }
++    );
+   };
+-  const chooseAssignees = (next: readonly string[] | undefined) =>
+-    changeFilter({ ...filter, assignees: next });
++  const chooseAssignees = (assignees: readonly string[] | undefined) =>
++    changeView({ ...filter, assignees }, { assignees });
+   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
+   const chooseAnsweredBy = (next: readonly string[]) => {
+     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
+@@ -4397,13 +4465,18 @@ function InboxBody({
+     chips.length === 0
+       ? undefined
+       : () =>
+-          changeFilter({
+-            ...filter,
+-            agent: undefined,
+-            answeredBy: undefined,
+-            assignees: undefined,
+-            filters: undefined,
+-          });
++          changeView(
++            {
++              ...filter,
++              agent: undefined,
++              answeredBy: undefined,
++              assignees: undefined,
++              filters: undefined,
++              group: filter.group ?? (rememberedView.group === undefined ? undefined : groupBy),
++              sort: filter.sort ?? (rememberedView.sort === undefined ? undefined : sort),
++            },
++            { assignees: undefined, filters: undefined }
++          );
+ 
+   // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
+   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
+@@ -4436,7 +4509,15 @@ function InboxBody({
+                     q: undefined,
+                     section: "needs-you",
+                   }
+-                : { ...filter, section: undefined }
++                : {
++                    ...filter,
++                    assignees: filter.assignees ?? rememberedView.assignees,
++                    filters: filter.filters ?? rememberedView.filters,
++                    section: undefined,
++                  },
++              !chosen &&
++                ((filter.assignees === undefined && rememberedView.assignees !== undefined) ||
++                  (filter.filters === undefined && rememberedView.filters !== undefined))
+             );
+           },
+           parts: [
+@@ -4486,7 +4567,12 @@ function InboxBody({
+         label: "Sort by",
+         onChange: (next) => {
+           const picked = pick(INBOX_SORTS, next);
+-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
++          if (picked !== undefined) {
++            changeView(
++              { ...filter, sort: picked === "newest" ? undefined : picked },
++              { sort: picked }
++            );
++          }
+         },
+         options: menuOptions(INBOX_SORTS, SORT_LABELS),
+         value: sort,
+@@ -4496,7 +4582,12 @@ function InboxBody({
+         label: "Group by",
+         onChange: (next) => {
+           const picked = pick(INBOX_GROUP_BYS, next);
+-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
++          if (picked !== undefined) {
++            changeView(
++              { ...filter, group: picked === "priority" ? undefined : picked },
++              { group: picked }
++            );
++          }
+         },
+         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
+         value: groupBy,
+diff --git a/packages/dispatch/web/src/features/inbox/InboxDrawer.tsx b/packages/dispatch/web/src/features/inbox/InboxDrawer.tsx
+index d52da6d09643d0b380dad02c522a715d833d0966..299a24ea6e525018eb9da60b6c8f61f43521a364 100644
+--- a/packages/dispatch/web/src/features/inbox/InboxDrawer.tsx
++++ b/packages/dispatch/web/src/features/inbox/InboxDrawer.tsx
+@@ -6,10 +6,12 @@ import { DIALOG_SCOPE } from "../shell/keymap";
+ import { useDialog } from "../shell/useDialog";
+ import { Inbox } from "./Inbox";
+ import type { InboxRoute } from "./inbox-route";
++import { useRememberedView } from "./remembered-view";
+ 
+ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: boolean }): ReactNode {
+   const closeButtonRef = useRef<HTMLButtonElement>(null);
+   const [filter, setFilter] = useState<InboxRoute>({});
++  const [remembered] = useRememberedView();
+   const dialog = useDialog<HTMLElement>({ initialFocusRef: closeButtonRef, onClose, open });
+   const column = useOwnColumnEdges();
+   useColumnEdges(dialog.containerRef, open, column);
+@@ -33,7 +35,14 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
+       >
+         <ColumnEdgesContext.Provider value={column}>
+           <Inbox
+-            filter={filter}
++            filter={{
++              ...filter,
++              ...(filter.section === "needs-you"
++                ? {}
++                : { assignees: remembered.assignees, filters: remembered.filters }),
++              group: remembered.group,
++              sort: remembered.sort,
++            }}
+             header={{ closeRef: closeButtonRef, kind: "drawer", onClose }}
+             keymapScope={DIALOG_SCOPE}
+             onFilterChange={setFilter}
+diff --git a/packages/dispatch/web/src/features/inbox/entry-state.ts b/packages/dispatch/web/src/features/inbox/entry-state.ts
+index 68c050622619085164b1bcbd289aeb983204b6c8..914f869397f2e31f221b5a5ad82a08c03e817adc 100644
+--- a/packages/dispatch/web/src/features/inbox/entry-state.ts
++++ b/packages/dispatch/web/src/features/inbox/entry-state.ts
+@@ -1,13 +1,58 @@
++import { addressPath } from "../../lib/page-address";
++import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
++
++const VIEW_FIELDS = ["assignee", "group", "sort", ...INBOX_FILTER_FIELDS];
++type ViewField = (typeof VIEW_FIELDS)[number];
++
++export function changedInboxViewFields(before: string, after: string): readonly ViewField[] {
++  const previous = new URLSearchParams(before);
++  const next = new URLSearchParams(after);
++  return VIEW_FIELDS.filter(
++    (field) => JSON.stringify(previous.getAll(field)) !== JSON.stringify(next.getAll(field))
++  );
++}
++
+ export interface InboxEntryState {
+   inboxDefaultPick?: true;
++  inboxDefaultPickFor?: string;
+   inboxOverList?: true;
++  inboxRememberedFor?: string;
++  inboxRememberedFields?: readonly ViewField[];
+ }
+ 
+ export function inboxEntryState(state: unknown): InboxEntryState {
+   if (typeof state !== "object" || state === null) return {};
+-  const { inboxDefaultPick, inboxOverList } = state as Record<string, unknown>;
++  const {
++    inboxDefaultPick,
++    inboxDefaultPickFor,
++    inboxOverList,
++    inboxRememberedFor,
++    inboxRememberedFields: remembered,
++  } = state as Record<string, unknown>;
++  const fields = Array.isArray(remembered)
++    ? VIEW_FIELDS.filter((field) => remembered.includes(field))
++    : [];
+   return {
+     ...(inboxDefaultPick === true ? { inboxDefaultPick: true } : {}),
++    ...(inboxDefaultPick === true && typeof inboxDefaultPickFor === "string"
++      ? { inboxDefaultPickFor }
++      : {}),
+     ...(inboxOverList === true ? { inboxOverList: true } : {}),
++    ...(typeof inboxRememberedFor === "string" ? { inboxRememberedFor } : {}),
++    ...(fields.length === 0 ? {} : { inboxRememberedFields: fields }),
+   };
+ }
++
++export function inboxSignInAddress(pathname: string, search: string, state: unknown): string {
++  if (pathname !== "/") return pathname + search;
++  const entry = inboxEntryState(state);
++  if (entry.inboxRememberedFor === undefined && entry.inboxDefaultPick !== true) {
++    return pathname + search;
++  }
++  const params = new URLSearchParams(search);
++  if (entry.inboxRememberedFor !== undefined) {
++    for (const field of entry.inboxRememberedFields ?? []) params.delete(field);
++  }
++  if (entry.inboxDefaultPick === true) params.delete("item");
++  return addressPath(pathname, params);
++}
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-route.test.ts b/packages/dispatch/web/src/features/inbox/inbox-route.test.ts
+index 4e1bc9aabd685cd38fd4e9c6c5340a95cd0d4d49..ba5f9e06936192eea9cd4211ab9ca7b4fab67a1c 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-route.test.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-route.test.ts
+@@ -91,7 +91,7 @@ test("the inbox's selected item carries a thread as well as an ask", () => {
+   expect(parseInboxSearch("?item=agent%3Amessage-1")).toEqual({ item: "agent:message-1" });
+ });
+ 
+-test("the inbox's view and filters round-trip and leave their defaults out of the address", () => {
++test("the inbox's view and filters round-trip including explicit defaults", () => {
+   const route = {
+     filters: { priority: ["P0", "none"], type: ["reply", "approval"] },
+     group: "waiting-on",
+@@ -104,8 +104,9 @@ test("the inbox's view and filters round-trip and leave their defaults out of th
+   );
+   expect(parseInboxSearch(path.slice(1))).toEqual(route);
+ 
+-  expect(buildInboxPath({ group: "priority", sort: "newest" })).toBe("/");
+-  expect(parseInboxSearch("?sort=newest&group=priority")).toEqual({});
++  const defaults = { group: "priority", show: "inbox", sort: "newest" } as const;
++  expect(buildInboxPath(defaults)).toBe("/?show=inbox&sort=newest&group=priority");
++  expect(parseInboxSearch("?show=inbox&sort=newest&group=priority")).toEqual(defaults);
+   expect(buildInboxPath({ filters: { urgency: [] } })).toBe("/");
+ 
+   expect(buildInboxPath({ filters: { project: ["CORE", "OPS"], urgency: ["blocking"] } })).toBe(
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-route.ts b/packages/dispatch/web/src/features/inbox/inbox-route.ts
+index 66892151cad7869bc6c27c83065dfb2c7492885c..548bbba53d2a7a7be3a826b130a33b9ac8c593e2 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-route.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-route.ts
+@@ -21,6 +21,7 @@ import {
+   INBOX_SORTS,
+   type InboxAnsweredBy,
+   type InboxGroupBy,
++  type InboxShow,
+   type InboxSort,
+   inboxFilterType,
+ } from "../refs/routes";
+@@ -32,7 +33,7 @@ export interface InboxRoute {
+   section?: "needs-you";
+   q?: string;
+   assignees?: readonly string[];
+-  show?: "done";
++  show?: InboxShow;
+   answeredBy?: readonly InboxAnsweredBy[];
+   sort?: InboxSort;
+   group?: InboxGroupBy;
+@@ -47,9 +48,6 @@ const SHOW_DISMISSED = "dismissed";
+ 
+ const TEXT = textParam();
+ const SECTION = choiceParam<"" | "needs-you">(["needs-you"], "");
+-const SHOW = choiceParam(INBOX_SHOWS, "inbox");
+-const SORT = choiceParam(INBOX_SORTS, "newest");
+-const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
+ const REPEATED = repeatedParam();
+ 
+ function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
+@@ -96,9 +94,13 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
+   if (assignees.length > 0 || everyone) {
+     route.assignees = assignees;
+   }
+-  const show = params.get("show") === SHOW_DISMISSED ? "done" : SHOW.read(params, "show");
+-  if (show !== "inbox") {
+-    route.show = show;
++  const requestedView = params.get("show");
++  const show =
++    requestedView === SHOW_DISMISSED
++      ? "done"
++      : INBOX_SHOWS.find((choice) => choice === requestedView);
++  if (show !== undefined) route.show = show;
++  if (show === "done") {
+     const answeredBy: InboxAnsweredBy[] = [];
+     for (const list of REPEATED.read(params, "answered_by")) {
+       for (const part of list.split(",")) {
+@@ -111,14 +113,12 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
+   if (section !== "" && allowsSection(route)) {
+     route.section = section;
+   }
+-  const sort = SORT.read(params, "sort");
+-  if (sort !== "newest") {
+-    route.sort = sort;
+-  }
+-  const group = GROUP.read(params, "group");
+-  if (group !== "priority") {
+-    route.group = group;
+-  }
++  const sort = params.get("sort");
++  const sortChoice = INBOX_SORTS.find((choice) => choice === sort);
++  if (sortChoice !== undefined) route.sort = sortChoice;
++  const group = params.get("group");
++  const groupChoice = INBOX_GROUP_BYS.find((choice) => choice === group);
++  if (groupChoice !== undefined) route.group = groupChoice;
+   const filters: Partial<Record<InboxFilterField, readonly string[]>> = {};
+   for (const field of INBOX_FILTER_FIELDS) {
+     const chosen = chosenValues(params, field);
+@@ -146,10 +146,10 @@ export function buildInboxPath(route: InboxRoute = {}): string {
+     const cleared = route.assignees.length === 0;
+     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
+   }
+-  SHOW.write(query, "show", route.show ?? "inbox");
++  TEXT.write(query, "show", route.show ?? "");
+   TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
+-  SORT.write(query, "sort", route.sort ?? "newest");
+-  GROUP.write(query, "group", route.group ?? "priority");
++  TEXT.write(query, "sort", route.sort ?? "");
++  TEXT.write(query, "group", route.group ?? "");
+   for (const field of INBOX_FILTER_FIELDS) {
+     TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
+   }
+diff --git a/packages/dispatch/web/src/features/inbox/pane-selection.ts b/packages/dispatch/web/src/features/inbox/pane-selection.ts
+index 8495e498aafa8e98c89932a4d52f4d3d2173a38f..8ac72e0bd98fa48f8e2ca72367b15c0d458b84af 100644
+--- a/packages/dispatch/web/src/features/inbox/pane-selection.ts
++++ b/packages/dispatch/web/src/features/inbox/pane-selection.ts
+@@ -84,6 +84,7 @@ export interface PaneSelectionOptions {
+   rowsReady: boolean;
+   snoozeRefused: (id: string) => boolean;
+   snoozing: ReadonlySet<string>;
++  viewer: string | undefined;
+ }
+ 
+ export interface PaneSelection {
+@@ -131,6 +132,7 @@ export function usePaneSelection({
+   rowsReady,
+   snoozeRefused,
+   snoozing,
++  viewer,
+ }: PaneSelectionOptions): PaneSelection {
+   const go = useAddressNavigate();
+   const historyEntry = useHistoryEntry();
+@@ -181,15 +183,21 @@ export function usePaneSelection({
+           ? {}
+           : inboxEntryState({
+               inboxDefaultPick: mode === "column-default",
++              inboxDefaultPickFor: viewer,
+               inboxOverList: entry.inboxOverList,
+             });
+     if (
+       id === filter.item &&
+       written.inboxDefaultPick === entry.inboxDefaultPick &&
++      written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
+       written.inboxOverList === entry.inboxOverList
+     ) {
+       return;
+     }
++    if (entry.inboxRememberedFor !== undefined) written.inboxRememberedFor = entry.inboxRememberedFor;
++    if (entry.inboxRememberedFields !== undefined) {
++      written.inboxRememberedFields = entry.inboxRememberedFields;
++    }
+     go(buildInboxPath({ ...filter, item: id }), {
+       replace: mode !== "push",
+       state: Object.keys(written).length === 0 ? undefined : written,
+@@ -507,9 +515,11 @@ export function usePaneSelection({
+     }
+     if (paneSubject.current?.kept === true) return;
+     const pressed = handedTo();
+-    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
++    const carried = pressed ?? movedSelected();
++    const next = carried ?? neighbourOfSelected();
+     if (shown(visible, next)) {
+-      select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
++      const automatic = carried === undefined || entry.inboxDefaultPick === true;
++      select(next, automatic ? "column-default" : "replace");
+       revealNext.current = false;
+       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
+       return;
+diff --git a/packages/dispatch/web/src/features/inbox/remembered-view.test.ts b/packages/dispatch/web/src/features/inbox/remembered-view.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..082ca6d6f1895c4958365fb034b5c0cbe473b6c0
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/remembered-view.test.ts
+@@ -0,0 +1,45 @@
++import { expect, test } from "bun:test";
++
++import { parseInboxSearch } from "./inbox-route";
++import { narrowingOf, withRemembered } from "./remembered-view";
++
++const kept = { filters: { urgency: ["high"] }, group: "project" as const };
++
++test("remembering a view keeps narrowing choices and drops navigation and default fields", () => {
++  expect(
++    narrowingOf(parseInboxSearch("?urgency=high&assignee=everyone&sort=urgency&group=project&q=x&item=a"))
++  ).toEqual({
++    assignees: [],
++    filters: { urgency: ["high"] },
++    group: "project",
++    sort: "urgency",
++  });
++  expect(narrowingOf({ filters: {}, group: "priority", sort: "newest" })).toEqual({});
++});
++
++test("a plain Inbox address takes the saved view", () => {
++  expect(withRemembered({}, kept, "")).toEqual(kept);
++});
++
++test("an explicit Inbox address wins even when it names a default value", () => {
++  for (const search of [
++    "?sort=newest",
++    "?group=priority",
++    "?urgency=low",
++    "?assignee=everyone",
++    "?agent=s1",
++    "?section=needs-you",
++    "?item=a",
++    "?q=word",
++    "?show=done",
++    "?show=done&answered_by=you",
++  ]) {
++    const route = parseInboxSearch(search);
++    expect(withRemembered(route, kept, search), search).toBe(route);
++  }
++});
++
++test("an empty saved view leaves the original route intact", () => {
++  const route = {};
++  expect(withRemembered(route, {})).toBe(route);
++});
+diff --git a/packages/dispatch/web/src/features/inbox/remembered-view.ts b/packages/dispatch/web/src/features/inbox/remembered-view.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f50d3ca21be2f07a909272f1bf3228303087787c
+--- /dev/null
++++ b/packages/dispatch/web/src/features/inbox/remembered-view.ts
+@@ -0,0 +1,82 @@
++import { useCallback } from "react";
++
++import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
++import { useUserPreference } from "../shell/userPreference";
++import { buildInboxPath, type InboxRoute, parseInboxSearch } from "./inbox-route";
++
++export type InboxNarrowing = Pick<InboxRoute, "assignees" | "filters" | "group" | "sort">;
++
++const VIEW_PARAMS = [
++  "agent",
++  "item",
++  "section",
++  "q",
++  "assignee",
++  "show",
++  "answered_by",
++  "sort",
++  "group",
++  ...INBOX_FILTER_FIELDS,
++];
++
++export function narrowingOf(route: InboxRoute): InboxNarrowing {
++  const { assignees, filters, group, sort } = route;
++  return parseInboxSearch(
++    buildInboxPath({
++      assignees,
++      filters,
++      group: group === "priority" ? undefined : group,
++      sort: sort === "newest" ? undefined : sort,
++    }).slice(1)
++  );
++}
++
++export function withRemembered(
++  route: InboxRoute,
++  remembered: InboxNarrowing,
++  address?: string
++): InboxRoute {
++  if (
++    Object.keys(remembered).length === 0 ||
++    route.agent !== undefined ||
++    route.item !== undefined ||
++    route.section !== undefined ||
++    route.q !== undefined ||
++    route.show !== undefined ||
++    route.answeredBy !== undefined ||
++    route.sort !== undefined ||
++    route.group !== undefined ||
++    Object.keys(narrowingOf(route)).length !== 0
++  ) {
++    return route;
++  }
++  if (address !== undefined) {
++    const params = new URLSearchParams(address);
++    if (VIEW_PARAMS.some((field) => params.has(field))) return route;
++  }
++  return { ...route, ...remembered };
++}
++
++function readNarrowing(stored: string | null): InboxNarrowing {
++  return stored === null ? {} : narrowingOf(parseInboxSearch(stored));
++}
++
++function writeNarrowing(value: InboxNarrowing): string {
++  return buildInboxPath(value).slice(1);
++}
++
++export function useRememberedView(): [InboxNarrowing, (changes: InboxNarrowing) => void] {
++  const [remembered, setRemembered] = useUserPreference(
++    "inbox.view",
++    readNarrowing,
++    writeNarrowing
++  );
++  const remember = useCallback(
++    (changes: InboxNarrowing) => {
++      const narrowing = narrowingOf({ ...remembered, ...changes });
++      if (writeNarrowing(narrowing) !== writeNarrowing(remembered)) setRemembered(narrowing);
++    },
++    [remembered, setRemembered]
++  );
++  return [remembered, remember];
++}
+diff --git a/packages/dispatch/web/src/features/shell/userPreference.ts b/packages/dispatch/web/src/features/shell/userPreference.ts
+index 2d75c30cf5178e9b85cabc5935407fe73b3101ab..a279adc30c750ab51ecca0bf4bd6a2143eec058a 100644
+--- a/packages/dispatch/web/src/features/shell/userPreference.ts
++++ b/packages/dispatch/web/src/features/shell/userPreference.ts
+@@ -7,6 +7,7 @@ export type UserPreference =
+   | "inbox.folded-groups"
+   | "inbox.list-width"
+   | "inbox.thread-order"
++  | "inbox.view"
+   | "issue.details"
+   | "issue.margin-sections"
+   | "issue.page"

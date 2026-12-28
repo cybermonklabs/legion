@@ -1,0 +1,24 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index dba708577a8a50b54a9e52c1b8d7ff8e760bbe24..53a95de98e6a4de5571ee3019ad7f11fd5ee8b23 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -246,7 +246,6 @@ import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
+ import { useFoldedGroups } from "./preferences";
+ import {
+   type InboxNarrowing,
+-  narrowingOf,
+   useRememberedView,
+   withRemembered,
+ } from "./remembered-view";
+@@ -1650,10 +1649,7 @@ function InboxBody({
+       const owner = remembered ? viewer : savedBy;
+       const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
+       const changed = remembered
+-        ? changedInboxViewFields(
+-            buildInboxPath(narrowingOf(filter)).slice(1),
+-            buildInboxPath(narrowingOf(next)).slice(1)
+-          )
++        ? changedInboxViewFields(buildInboxPath(filter).slice(1), buildInboxPath(next).slice(1))
+         : [];
+       const state =
+         owner === undefined

@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/e2e/table-controls.e2e.ts b/packages/dispatch/e2e/table-controls.e2e.ts
+index b83364a094ba1812b1aa8f02a93b6a6e479812a9..d0f81cfa60ae97751dab4623b0798af50d44882b 100644
+--- a/packages/dispatch/e2e/table-controls.e2e.ts
++++ b/packages/dispatch/e2e/table-controls.e2e.ts
+@@ -989,7 +989,9 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
+   await page.locator("body").focus();
+   await page.keyboard.press("g");
+   await page.keyboard.press("i");
+-  await expect(page, "the g i keys").toHaveURL(/\/$/);
++  await expect(page, "the g i keys restore the saved sort and grouping").toHaveURL(
++    (url) => url.pathname === "/" && url.search === "?sort=assignee&group=none"
++  );
+   await page.setViewportSize({ height: 900, width: 1440 });
+   await page.goto("/?assignee=everyone&group=none");
+   await rowOf(order[0] ?? "")
