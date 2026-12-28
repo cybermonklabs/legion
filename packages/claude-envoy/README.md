@@ -977,11 +977,11 @@ every third-party package they inline, written from Bun's metafile by
   checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
-  release on main. Pull-request CI runs the private-name check of the build public-only in
-  the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
-  the tarball that target packs; the release runs it with the deployment's term list in
-  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list.
+  release on main. The `//packages/claude-envoy:pack` target (`tests/pack-check.sh`) runs the
+  private-name check of the build public-only, over
+  `dist/` and `legion/` of the tarball that target packs, less the community packages' skills; the release runs it with the deployment's term list in
+  the `claude_names` step of `worker-image.yaml`'s `publish` job, after the pack, since no job that
+  runs dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -1118,11 +1118,11 @@ reaches the model at the turn's next request, by the Claude Code that runs:
 Claude Code takes no picture from a plugin, in a prompt or a row, so either is the message's text
 alone. A card of another agent's message is a row on every version, under Claude Code's own heading.
 A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
-name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
-reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
+name; a BTW is answered off to the side and adds nothing to the conversation. When Dispatch
+stored no try of such an answer or outcome in a direct post, the session
 gets a row with its text and the command that sends it again, and the row starts no turn. A pane with
 no link to the mod gets it as a queued card instead, which starts a turn in an idle session. For a
-direct message only the log says so. Every other frame
+message on an issue only the log says so. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
