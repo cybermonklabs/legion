@@ -507,7 +507,7 @@
 // refuse a build migration that declares a bound, naming it, before anything of it runs.
 // pgmigrate.IndexBuildLockTimeout bounds each of a build's lock waits, except in the deferred index
 // builds (deferredIndexVersion in internal/dispatch/store/store.go), which a migrate run, or a
-// step-off server once it serves, applies: they wait for the build's own locks with no
+// step-off server as it starts serving, applies: they wait for the build's own locks with no
 // lock_timeout (pgmigrate.Locking.ExecNonTransactionalWaiting), while the drop of a leftover before
 // it keeps pgmigrate.IndexBuildLockTimeout, and the lock watch reports the holders.
 //

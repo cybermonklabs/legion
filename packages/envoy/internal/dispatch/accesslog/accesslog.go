@@ -746,8 +746,9 @@ func NoteBrokerToken(ctx context.Context, writer, session string) {
 
 // NoteActingSession charges a request to a session in place of a credential that proved no session
 // of its own: the session the request names, where the server accepts it for that credential
-// (api's actingPersonOf for its session parameter, actSessionFromBody and the unchanged repeat of a
-// v2 answer or decline for its body's actor, and readableThreadAs for the reader of a direct
+// (api's actingPersonOf for its session parameter, and sessionOrPerson while an ask's resolve or
+// reword names another session in its body; actSessionFromBody and the unchanged repeat of a v2
+// answer or decline for its body's actor; and readableThreadAs for the reader of a direct
 // conversation), or, for any replay of a keyed request, the session its first run was charged to,
 // which the keyed layer stored with its key (ActingSession). For a token that
 // NoteToken noted, the access line writes caller_kind=session caller=<session>
@@ -776,8 +777,9 @@ func NoteActingSession(ctx context.Context, session string) {
 // ActingSession is the session the request's line is charged to in place of a credential that
 // proved no session of its own (a personal or service-account token, or the shared token), as
 // NoteActingSession or a Note of KindSession put it there, and "" for any other caller, a broker
-// token that proved its session among them. The keyed layer stores it with a request's key when
-// the request commits a write and when its answer is stored, so a replay of the request by a
+// token that proved its session among them. It is cut as the line and Shares cut it (Clip), since
+// a request may name an id as long as its body. The keyed layer stores it with a request's key
+// when the request commits a write and when its answer is stored, so a replay of the request by a
 // credential of the kind that ran it is charged as its first run was.
 func ActingSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -792,7 +794,7 @@ func ActingSession(ctx context.Context) string {
 	}
 	switch credentialKind, _, _ := strings.Cut(credential, ":"); credentialKind {
 	case KindToken, KindService, KindSharedToken:
-		return id
+		return Clip(id)
 	}
 	return ""
 }

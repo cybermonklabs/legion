@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -302,14 +303,11 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	if actor, ok = s.askCloser(w, r, actor, input.Actor, func() (model.Actor, error) {
+	actor, ok := s.askCloser(w, r, input.Actor, func() (model.Actor, error) {
 		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 		return ask.Author, err
-	}); !ok {
+	})
+	if !ok {
 		return
 	}
 	ask, ok := s.recordResolution(w, r, actor, input.Kind, input.Reason, nil)
@@ -319,7 +317,11 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
 }
 
-func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+func (s *server) askCloser(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
+	actor, noted, ok := s.sessionOrPerson(w, r, supplied)
+	if !ok {
+		return model.Actor{}, false
+	}
 	if actor.Kind != "session" || !actsAsPerson(r) {
 		return actor, true
 	}
@@ -329,9 +331,28 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.A
 		return model.Actor{}, false
 	}
 	if asker.SameAs(actor) {
+		noteActorSession(r, noted)
 		return actor, true
 	}
 	return s.personWithAgent(w, r, supplied)
+}
+
+func (s *server) sessionOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, noted string, ok bool) {
+	caller, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	actor, noted, err := resolveRecordedActor(r, caller, human, supplied)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, "", false
+	}
+	if named := requestSession(r); actsAsPerson(r) && named != "" && named != noted {
+		accesslog.NoteActingSession(r.Context(), named)
+	} else {
+		noteActorSession(r, noted)
+	}
+	return actor, noted, true
 }
 
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {

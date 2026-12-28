@@ -392,7 +392,7 @@
 //
 // An exhausted retry of a migration that gates readiness fails the run that applies it: a server's
 // boot with Dispatch's migrate step off, `envoy-dispatch migrate` (exit 1) with it on, and the
-// broker's start. A deferred index build that a step-off boot applies once it serves logs its
+// broker's start. A deferred index build that a step-off boot applies as it starts serving logs its
 // failure (dispatch: deferred index migration failed) and the server keeps serving, and the
 // extension's creation goes on without the extension, as above. [LockTimeoutError] reports the
 // migration, the diagnostic bound and, when observed, the lock, the holders and their diagnoses.

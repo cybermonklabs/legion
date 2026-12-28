@@ -178,6 +178,20 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 	}
 	t.Cleanup(opened.Close)
 	bounded := &Store{Pool: NewPool(opened)}
+	if _, err := s.Pool.Exec(ctx, `
+		alter function public.owner_lock(text, integer, text[], double precision, double precision) rename to owner_lock_itself;
+		create function public.owner_lock(lock_mode text, lock_namespace integer, lock_keys text[],
+			legacy_window_secs double precision, mark_window_secs double precision)
+		returns table (locked_key text, legacy_fleet boolean) language plpgsql as $$
+		begin
+			perform set_config('dispatch.test_owner_lock_bounds',
+				coalesce(current_setting('dispatch.test_owner_lock_bounds', true), '') || '/' || setting, true)
+			from pg_settings where name = 'statement_timeout';
+			return query select * from public.owner_lock_itself(lock_mode, lock_namespace, lock_keys, legacy_window_secs, mark_window_secs);
+		end $$
+	`); err != nil {
+		t.Fatalf("record the statement_timeout of each owner lock where it is taken: %v", err)
+	}
 
 	const lockSQL = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-test-kept-bound'))`
 	const (
@@ -251,6 +265,16 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			}
 			if after := lockWaitTimeoutIn(t, waiter); after != keptBound {
 				t.Fatalf("statement_timeout = %s in the waiter's transaction after the wait, want the transaction's own %s bound back", after, keptBound)
+			}
+			if wait.hold == nil {
+				return
+			}
+			var ran string
+			if err := waiter.QueryRow(ctx, `select coalesce(current_setting('dispatch.test_owner_lock_bounds', true), '')`).Scan(&ran); err != nil {
+				t.Fatalf("read the statement_timeout the primary owners' lock ran under: %v", err)
+			}
+			if want := fmt.Sprintf("/%d", keptBound.Milliseconds()); ran != want {
+				t.Fatalf("the primary owners' lock ran under statement_timeout %q (ms, one for each), want %q: the transaction's own bound", ran, want)
 			}
 		})
 	}

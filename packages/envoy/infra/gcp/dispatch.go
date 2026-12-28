@@ -604,6 +604,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 				return "connectionBudget.roles", true
 			}
 		}
+		for key := range b.PreviousReplicas {
+			if bus.HoldsSeed(key) {
+				return "connectionBudget.previousReplicas", true
+			}
+		}
 		for i, process := range b.OtherProcesses {
 			if bus.HoldsSeed(process.Kind) {
 				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true

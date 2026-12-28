@@ -15,7 +15,7 @@
 -- request_keys ACCESS EXCLUSIVE for milliseconds. The release before this one neither reads nor
 -- writes the column, so the two roll side by side (docs/site/src/content/docs/dispatch/server/
 -- processes.md, "Two builds at once"): during the roll, a key the release before settles stores
--- no session, and that release charges the replay of any key, one this build stored included, to
--- the repeating credential. Rolling back past this migration is an image rollback alone; the
+-- no session, and that release ignores the session this build stored with a key and charges each
+-- replay by its own rules. Rolling back past this migration is an image rollback alone; the
 -- column left behind is read by nothing.
 alter table request_keys add column charged_session text;

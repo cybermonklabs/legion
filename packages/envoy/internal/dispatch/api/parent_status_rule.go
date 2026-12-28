@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -82,8 +81,8 @@ type issueWriter struct {
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
 	writer, noted, err := s.resolveRequestWriter(r, supplied)
-	if err == nil && noted != "" {
-		accesslog.Note(r.Context(), accesslog.KindSession, noted)
+	if err == nil {
+		noteActorSession(r, noted)
 	}
 	return writer, err
 }

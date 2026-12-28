@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -36,9 +38,12 @@ import (
 // charged, on a write it refuses and on an unchanged repeat it answers; and on a keyed follower
 // write and subscriber removal by a person's token, a body actor naming another session than the
 // path's is charged where the server takes it as the actor; where the server refuses it for naming
-// another session than ?session=, the session ?session= names, which the server took, is charged;
-// and a token without the person scope that names another session than the path is refused at
-// the caller gate and charged as itself. A keyed role-holder write by the shared token and a keyed
+// another session than ?session=, the session ?session= names, which the server took, is charged,
+// as on a keyed resolve or reword of an ask, where a resolve by the session that asked is charged
+// to that session whatever ?session= names; and a token without the person scope that names
+// another session than the path is refused at the caller gate and charged as itself. A session id
+// longer than the line keeps is stored with its key, and charged at both calls, cut as the line
+// cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
 // are charged as the credential at both calls: the shared token to its address, the token to
 // itself.
@@ -206,6 +211,75 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.send(t, pathWrite(t, target, token.Token, "a-gated-"+key), token.ID)
 		})
 	}
+
+	for _, route := range []struct {
+		name       string
+		method     string
+		target     string
+		askerWrite bool
+		body       map[string]any
+	}{
+		{"v2 resolve", http.MethodPut, "/api/v2/asks/{id}/state", true, map[string]any{"state": "resolved", "reason": "Settled in the thread."}},
+		{"v1 resolve", http.MethodPost, "/api/v1/asks/{id}/resolve", true, map[string]any{"kind": "resolved", "reason": "Settled in the thread."}},
+		{"v2 reword", http.MethodPatch, "/api/v2/asks/{id}", false, map[string]any{"question": "Which of the two options?"}},
+		{"v1 reword", http.MethodPatch, "/api/v1/asks/{id}", false, map[string]any{"question": "Which of the two options?"}},
+	} {
+		askWrite := func(t *testing.T, askID, token, actor string) *http.Request {
+			t.Helper()
+			body := maps.Clone(route.body)
+			body["actor"] = map[string]any{"kind": "session", "id": actor}
+			req := jsonRequest(t, route.method, strings.Replace(route.target, "{id}", askID, 1)+"?session="+named, token, body)
+			req.Header.Set("Idempotency-Key", "a-keyed-ask-write")
+			return req
+		}
+		t.Run("both calls of a refused keyed "+route.name+" whose body names another session than its session parameter", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+			issue := createInteractionIssue(t, handler, "ACT", "A "+route.name+" names two sessions", "A spec")
+			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+			askID := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+			measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusForbidden)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), named)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), named)
+		})
+		if !route.askerWrite {
+			continue
+		}
+		t.Run("both calls of a keyed "+route.name+" by the asking session its body names beside another session parameter", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+			issue := createInteractionIssue(t, handler, "ACT", "A "+route.name+" by the session that asked", "A spec")
+			token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+			askID := openAskAs(t, handler, issue.Key, bodySession, "Which option?")
+			measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), bodySession)
+			measured.send(t, askWrite(t, askID, token.Token, bodySession), bodySession)
+		})
+	}
+
+	t.Run("both calls of a refused keyed upload whose body names a session longer than the line keeps", func(t *testing.T) {
+		rig := newRig(t)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
+		overlong := strings.Repeat("s", 1<<20)
+		upload := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
+				map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": overlong}})
+			req.Header.Set("Idempotency-Key", "a-keyed-upload-by-an-overlong-session")
+			return req
+		}
+		measured := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
+		measured.send(t, upload(), accesslog.Clip(overlong))
+		var kept string
+		if err := stored.Pool.QueryRow(context.Background(),
+			`select left(charged_session, 1000) from request_keys where idempotency_key = $1`, "a-keyed-upload-by-an-overlong-session").Scan(&kept); err != nil {
+			t.Fatalf("read the session stored with the key: %v", err)
+		}
+		if kept != accesslog.Clip(overlong) {
+			t.Fatalf("the key keeps %d or more bytes of the session it was charged to, want the %d the line and the share keep", len(kept), len(accesslog.Clip(overlong)))
+		}
+		measured.send(t, upload(), accesslog.Clip(overlong))
+	})
 
 	t.Run("both calls of a keyed role-holder write its daemon gate refuses, by the shared token naming a session", func(t *testing.T) {
 		rig := newRig(t)

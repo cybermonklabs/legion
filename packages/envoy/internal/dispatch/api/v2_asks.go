@@ -756,11 +756,8 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case resolveAskStateInput:
-		actor, ok := s.requireActor(w, r, body.Actor)
+		actor, ok := s.askCloser(w, r, body.Actor, func() (model.Actor, error) { return ask.Author, nil })
 		if !ok {
-			return
-		}
-		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
