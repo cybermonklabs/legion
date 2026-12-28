@@ -594,7 +594,9 @@ The owner uses `[a-z0-9._-]`, the enrolled session name uses `[A-Za-z0-9-]`, and
 An enrollment without a session name is refused.
 Attribution is to the enrolled session name.
 A holder of a launcher credential for the same person or Google account can enroll under that session name.
-The broker verifies a pod's unique identifier and uses the session name its launcher supplied.
+For a service's pod, the broker verifies the pod's unique identifier and uses the session name its launcher supplied.
+A person's pod proves no service, so the broker signs nothing for it, even on a grant that its session got on a VM.
+If the secret's `requesters` lists only services, the pod's first use of that grant ends it.
 
 The assertion expires at the earlier of the grant's end and one hour after issuance.
 Google Security Token Service sets the federated token's expiry to the assertion's expiry.
