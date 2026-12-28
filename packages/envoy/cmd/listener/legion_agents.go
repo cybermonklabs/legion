@@ -297,9 +297,6 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			entry, err := registry.Entry(ctx, sessionID)
 			if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
 				read := err
-				if read != nil {
-					entry = legionagents.Entry{}
-				}
 				if shown, confErr := scope.showsAgentConfirmed(ctx, d.sessions, entry); confErr != nil {
 					err = confErr
 				} else if !shown {

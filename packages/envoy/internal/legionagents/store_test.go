@@ -577,29 +577,35 @@ func TestListingWarnsWhichRegistryRowItIgnored(t *testing.T) {
 }
 
 // TestARoleListPassesOverAnEntryOfAnotherIssue: whoever may read a role's agents is decided by the role
-// token, so an entry stored under it that is of another issue is no agent of that role.
+// token, so an entry stored under it that is of another issue is no agent of that role. It took over from
+// none of the role's agents, and none took over from it.
 func TestARoleListPassesOverAnEntryOfAnotherIssue(t *testing.T) {
 	r := openRegistry(t)
-	started := r.clock.Now().Format(time.RFC3339)
-	own := agent("sample", "SAMPLE-17", "tester", "ses-own", started)
-	if _, err := r.store.Put(ctx(t), own); err != nil {
-		t.Fatalf("store the role's own agent: %v", err)
+	started := func(after time.Duration) string { return r.clock.Now().Add(after).Format(time.RFC3339) }
+	first, last := agent("sample", "SAMPLE-17", "tester", "ses-first", started(0)), agent("sample", "SAMPLE-17", "tester", "ses-last", started(2*time.Hour))
+	for _, own := range []legionagents.Entry{first, last} {
+		if _, err := r.store.Put(ctx(t), own); err != nil {
+			t.Fatalf("store the role's agent %s: %v", own.SessionID, err)
+		}
 	}
-	other := agent("sample", "OTHER-3", "tester", "ses-other", started)
-	other.RoleToken = own.RoleToken
+	other := agent("sample", "OTHER-3", "tester", "ses-other", started(time.Hour))
+	other.RoleToken = first.RoleToken
 	raw, err := json.Marshal(other)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.raw.Put("role."+own.RoleToken+"."+other.SessionID, raw); err != nil {
+	if _, err := r.raw.Put("role."+first.RoleToken+"."+other.SessionID, raw); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := r.store.ByRoleToken(ctx(t), own.RoleToken)
-	if err != nil || !slices.Equal(sessionIDs(listed), []string{own.SessionID}) {
-		t.Errorf("ByRoleToken = %v (%v), want %s alone", sessionIDs(listed), err, own.SessionID)
+	listed, err := r.store.ByRoleToken(ctx(t), first.RoleToken)
+	if err != nil || !slices.Equal(sessionIDs(listed), []string{last.SessionID, first.SessionID}) {
+		t.Errorf("ByRoleToken = %v (%v), want the role's own agents alone", sessionIDs(listed), err)
 	}
-	if replaced, err := r.store.WithReplacement(ctx(t), own); err != nil || replaced.ReplacedBy != nil {
-		t.Errorf("WithReplacement = %+v (%v), want no replacement", replaced, err)
+	if replaced, err := r.store.WithReplacement(ctx(t), first); err != nil || replaced.ReplacedBy == nil || *replaced.ReplacedBy != last.SessionID {
+		t.Errorf("WithReplacement of the role's first agent = %+v (%v), want %s", replaced, err, last.SessionID)
+	}
+	if replaced, err := r.store.WithReplacement(ctx(t), other); err != nil || replaced.ReplacedBy != nil || replaced.SessionID != other.SessionID {
+		t.Errorf("WithReplacement of the other issue's agent = %+v (%v), want it with no replacement", replaced, err)
 	}
 }
 

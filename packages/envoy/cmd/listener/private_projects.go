@@ -680,12 +680,24 @@ func (s soughtSession) refusal(sessions *session.SessionRegistry, sessionID stri
 
 func (d *listenerDeps) shownSessionEntry(ctx context.Context, r *http.Request, sessionID string, bound time.Duration, accept func(session.State) bool) (session.SessionEntry, session.State, error) {
 	entry, state := d.sessions.Lookup(sessionID)
-	if accept(state) && (!edgeScopeOf(r, nil).shows(entry) || d.privateProjects.holdOf(r).unseen(entryScope(entry)) != nil) {
-		if read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh); err != nil {
-			return read, readState, err
-		}
+	if accept(state) && edgeScopeOf(r, nil).shows(entry) && d.privateProjects.holdOf(r).unseen(entryScope(entry)) == nil {
+		return entry, state, nil
 	}
-	return liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+	read, readState, err := readSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return session.SessionEntry{}, session.Gone, err
+	}
+	kept, revision, missing := d.sessions.GetRevision(sessionID)
+	switch {
+	case missing == nil:
+		if state = d.sessions.EntryState(kept); !accept(state) {
+			missing = nats.ErrKeyNotFound
+		}
+		return kept, state, missing
+	case revision != 0:
+		return session.SessionEntry{}, session.Gone, missing
+	}
+	return read, readState, err
 }
 
 func (d *listenerDeps) sought(hold *privateHold, sessionID string, entry session.SessionEntry, state session.State, err error) (soughtSession, error) {
@@ -741,11 +753,6 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	return false, nil
 }
 
-func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID string, entry session.SessionEntry, unheld bool) (bool, error) {
-	record, recorded := known.Get(sessionID)
-	return h.hidesRecorded(known, sessionID, entry, record, recorded, unheld)
-}
-
 func (h *privateHold) hidesRecorded(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
@@ -788,7 +795,8 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesScope(entryScope(entry))
 	}
-	return h.hidesStopped(known, sessionID, entry, true)
+	record, recorded := known.Get(sessionID)
+	return h.hidesRecorded(known, sessionID, entry, record, recorded, true)
 }
 
 func (h *privateHold) shownSessions(sessions *session.SessionRegistry, known *session.KnownSessions, ids []string) ([]string, error) {

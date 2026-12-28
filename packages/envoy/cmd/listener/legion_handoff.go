@@ -255,9 +255,6 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	defer cancel()
 	agent, err := agents.Entry(ctx, target.session)
 	if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
-		if err != nil {
-			agent = legionagents.Entry{}
-		}
 		if unseen := cmp.Or(target.unseen, target.hold.agentRefusal(agent)); unseen != nil {
 			if errors.Is(unseen, errHidden) {
 				warnMalformedEntryHidden(h.logger, target.session, err)

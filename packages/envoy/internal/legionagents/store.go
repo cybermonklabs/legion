@@ -149,8 +149,12 @@ func (s *Store) Entry(ctx context.Context, sessionID string) (Entry, error) {
 }
 
 // WithReplacement lists the agents of entry's role to name the one that took over from it. Beside a
-// MalformedEntriesError it answers from the entries that decode, as ByRoleToken and ByIssue do.
+// MalformedEntriesError it answers from the entries that decode, as ByRoleToken and ByIssue do. An entry
+// whose issue is not that of its role token is no agent of the role, and none took over from it.
 func (s *Store) WithReplacement(ctx context.Context, entry Entry) (Agent, error) {
+	if !ofRole(entry.RoleToken)(entry) {
+		return succession([]Entry{entry})[0], nil
+	}
 	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), ofRole(entry.RoleToken))
 	siblings = slices.DeleteFunc(siblings, func(sibling Entry) bool { return sibling.SessionID == entry.SessionID })
 	agents := succession(append(siblings, entry))
@@ -214,7 +218,7 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 			return nil
 		}
 		if found.Key != prefix+entry.SessionID || !of(entry) {
-			s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
+			s.log.Warn("legion agent registry passed over an entry that names another session, role or issue than the key it is stored under",
 				slog.String("key", found.Key), slog.String("session_id", entry.SessionID),
 				slog.String("issue", entry.Issue))
 			return nil
