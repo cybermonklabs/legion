@@ -1,9 +1,19 @@
 _RUN_FETCH = """\
 set -euo pipefail
 work=$(mktemp -d "${TMPDIR:-/tmp}/proof-sdk-offline.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf -- "$work"' EXIT
+cleanup() {
+  printf 'Offline SDK cache: starting scratch cleanup at %ss\\n' "$SECONDS" >&2
+  if ! rm -rf -- "$work" 2>/dev/null; then
+    chmod -R u+w "$work" 2>/dev/null || true
+    rm -rf -- "$work"
+  fi
+  printf 'Offline SDK cache: finished scratch cleanup at %ss\\n' "$SECONDS" >&2
+}
+trap cleanup EXIT
 status=0
+printf 'Offline SDK cache: starting timed work at %ss\\n' "$SECONDS" >&2
 timeout --verbose --signal=KILL 300s /bin/bash -c "$1" proof-sdk-offline "$work" "${@:2}" || status=$?
+printf 'Offline SDK cache: finished timed work at %ss (exit %s)\\n' "$SECONDS" "$status" >&2
 if [ "$status" != 0 ]; then
   printf 'offline SDK cache fetch failed (exit %s)\\n' "$status" >&2
   exit "$status"
