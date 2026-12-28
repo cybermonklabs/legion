@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -654,44 +657,52 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 		reads = append(reads, read{targetCase: target, absentTarget: absentTarget})
 	}
 	t.Run("reads", func(t *testing.T) {
-		for _, read := range reads {
-			t.Run(read.name, func(t *testing.T) {
-				t.Parallel()
-				never := absent.search(t, read.absentTarget, "bob")
-				for _, reader := range []string{"bob", "token"} {
-					got := held.search(t, read.target, reader)
-					for _, hit := range got.hits {
-						if slices.Contains(vault, hit) {
-							t.Errorf("%s reads VAULT's %s", reader, hit)
+		var next atomic.Int64
+		var workers sync.WaitGroup
+		for range min(runtime.GOMAXPROCS(0), apiTestParallelism, len(reads)) {
+			workers.Go(func() {
+				for i := int(next.Add(1)) - 1; i < len(reads); i = int(next.Add(1)) - 1 {
+					read := reads[i]
+					t.Run(read.name, func(t *testing.T) {
+						// Not parallel: run in parallel, each read queues for a slot behind the binary's other tests while this test's body waits on it, and that queue counts as this case's time; the workers run them side by side in this case's slot.
+						never := absent.search(t, read.absentTarget, "bob")
+						for _, reader := range []string{"bob", "token"} {
+							got := held.search(t, read.target, reader)
+							for _, hit := range got.hits {
+								if slices.Contains(vault, hit) {
+									t.Errorf("%s reads VAULT's %s", reader, hit)
+								}
+							}
+							if namesVault(got.named) {
+								t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
+							}
+							if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
+								t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
+									reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
+							}
+							if !slices.Equal(got.ranks, never.ranks) {
+								t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
+							}
 						}
-					}
-					if namesVault(got.named) {
-						t.Errorf("%s reads hits that name VAULT: %v", reader, got.named)
-					}
-					if got.total != never.total || got.reachable != never.reachable || len(got.hits) != len(never.hits) || got.degraded != never.degraded {
-						t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q; where VAULT was never written %d, %d, %d, %q",
-							reader, len(got.hits), got.total, got.reachable, got.degraded, len(never.hits), never.total, never.reachable, never.degraded)
-					}
-					if !slices.Equal(got.ranks, never.ranks) {
-						t.Errorf("%s reads hits ranked %v; where VAULT was never written %v", reader, got.ranks, never.ranks)
-					}
-				}
-				if read.excludesVault {
-					return
-				}
-				alice := held.search(t, read.target, "alice")
-				if alice.total <= never.total {
-					t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
-				}
-				if read.everyVaultItem {
-					for _, item := range vault {
-						if !slices.Contains(alice.hits, item) {
-							t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
+						if read.excludesVault {
+							return
 						}
-					}
+						alice := held.search(t, read.target, "alice")
+						if alice.total <= never.total {
+							t.Errorf("alice reads a total of %d, and bob %d: VAULT's items are not counted for the person who may read them", alice.total, never.total)
+						}
+						if read.everyVaultItem {
+							for _, item := range vault {
+								if !slices.Contains(alice.hits, item) {
+									t.Errorf("alice reads %v, want VAULT's %s among them", alice.hits, item)
+								}
+							}
+						}
+					})
 				}
 			})
 		}
+		workers.Wait()
 	})
 
 	t.Run("the filtered branch no route sends", func(t *testing.T) {
