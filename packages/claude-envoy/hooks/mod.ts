@@ -173,7 +173,6 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
-  let configDir: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -630,7 +629,7 @@ function createLink(): SessionLink {
       }
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
-      configDir = await engine.configDirectory()
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
         CLAUDE_CONFIG_DIR: configDir,
