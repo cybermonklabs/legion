@@ -316,8 +316,8 @@
 ["TestAWaitOnAnotherIssueStopsNothing"]	300
 ["TestAWaitingIssueKeepsItsSlotMarkedWaiting"]	300
 ["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]	300
+["TestAWaitingRootAPersonStartsWaitsAsActiveAndOneAForeignSessionStartsLeaves"]	300
 ["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300
-["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300
 ["TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent"]	300
 ["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300
 ["TestAWorkersStatusOnAChildIsSetBack"]	300

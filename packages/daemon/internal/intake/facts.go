@@ -144,7 +144,13 @@ func (i DispatchIssue) UnderParentOfItsProject() bool {
 }
 
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject()) || i.StartedRoot()
+}
+
+// StartedRoot says whether the issue is a root handed to Legion that Dispatch shows started (record.ActiveStatus): R48's
+// active issue, which enters admission's line with its status kept and takes a slot only when the daemon acquires one.
+func (i DispatchIssue) StartedRoot() bool {
+	return record.ActiveStatus(i.Status) && topOfATree(i.Key, i.Parent) && i.HandedOver
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {

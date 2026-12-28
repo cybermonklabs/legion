@@ -687,6 +687,89 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 }
 
+func TestAtEqualRankAnEligibleActiveRootTakesTheSlotBeforeATodoOneAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	project := r.cfg.Project
+	occupant := createBlockersIssue(t, r.baseURL, project, "Occupant holds the one slot", "", nil)
+	r.admit(occupant)
+	todo := createBlockersIssue(t, r.baseURL, project, "Index rebuild waiting in todo", "", nil)
+	active := createBlockersIssue(t, r.baseURL, project, "Metrics export already in progress", "", nil)
+	dependent := createBlockersIssue(t, r.baseURL, project, "Release that needs both", "", []string{todo, active})
+	dispatchCall(t, r.baseURL, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{"rank": map[string]any{"before": occupant}}, nil)
+	setDispatchStatus(t, r.baseURL, todo, "todo")
+	setDispatchStatus(t, r.baseURL, active, "in_progress")
+	setDispatchStatus(t, r.baseURL, dependent, "todo")
+	var order struct {
+		Keys []string `json:"keys"`
+	}
+	dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/projects/"+project+"/rank-order", nil, &order)
+	before := func(keys []string, first, second string) bool {
+		a, b := slices.Index(keys, first), slices.Index(keys, second)
+		return a >= 0 && b >= 0 && a < b
+	}
+	if !before(order.Keys, dependent, todo) || !before(order.Keys, todo, occupant) || !before(order.Keys, active, todo) {
+		t.Fatalf("Dispatch's committed order of %s = %v, want %s (in_progress, eligible) before %s (todo), both at the rank they "+
+			"inherit from %s, which stands before %s: the premise of this rig", project, order.Keys, active, todo, dependent, occupant)
+	}
+	var body []byte
+	if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
+		var state api.State
+		var status int
+		status, body = r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		return status == http.StatusOK && json.Unmarshal(body, &state) == nil && before(state.Admission.Waiting, active, todo)
+	}) {
+		t.Fatalf("within 2m Legion's line did not hold %s, a legion root a person started directly, before %s in todo: the owner's "+
+			"ruling of 2026-12-27 17:55:41Z makes a person's direct in_progress with legion an authorized active entry, and at equal "+
+			"rank an eligible active issue comes before todo (R48)\nstate %s", active, todo, body)
+	}
+	launches := func() int {
+		n := 0
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == r.architectToken(active) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := launches(); n != 0 {
+		t.Fatalf("%s's architect launched %d times while every slot is held, want none: its status write reserves nothing and starts "+
+			"nothing (the owner's ruling of 2026-12-27 17:55:41Z)", active, n)
+	}
+	inProgress := func() int {
+		moves := 0
+		for _, event := range scratchEventsOf(t, r.baseURL, active) {
+			var payload struct {
+				Status  string   `json:"status"`
+				Changed []string `json:"changed"`
+			}
+			if json.Unmarshal(event.Payload, &payload) == nil && payload.Status == "in_progress" && slices.Contains(payload.Changed, "status") {
+				moves++
+			}
+		}
+		return moves
+	}
+	moved := inProgress()
+
+	setDispatchStatus(t, r.baseURL, occupant, "done")
+	state, shown := settled(t, r.d, "give the freed slot to "+active+" or "+todo, func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, active) || slices.Contains(s.Admission.Active, todo)
+	})
+	if !slices.Equal(state.Admission.Active, []string{active}) {
+		t.Fatalf("the freed slot went to %v; want %s, the eligible active root, before %s in todo at their equal rank (R48)\nstate %s",
+			state.Admission.Active, active, todo, shown)
+	}
+	if again := inProgress(); again != moved {
+		t.Fatalf("%s moved to in_progress again on its admission (%d moves, then %d); an active issue reserves a slot without "+
+			"moving status again (R48)", active, moved, again)
+	}
+	testwait.Eventually(t, "the daemon to launch the architect of "+active, func() bool { return launches() > 0 })
+	if n := launches(); n != 1 {
+		t.Fatalf("%s's architect launched %d times on release, want its first turn exactly once (the owner's ruling of 2026-12-27 17:55:41Z)", active, n)
+	}
+}
+
 func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (api.State, string) {
 	t.Helper()
 	var state api.State

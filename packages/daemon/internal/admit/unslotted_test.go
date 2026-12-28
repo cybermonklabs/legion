@@ -16,26 +16,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
+const activeEntryRuling = "Main's ruling of 2026-12-28 10:47:26Z (R48: an eligible active issue enters admission with its status " +
+	"kept, and starts only on a slot the daemon acquires; a status change alone grants none) and ruling line 5 (2026-12-27 17:55:41Z: " +
+	"a person-started root starts on its slot with no status write)"
+
+func TestAWaitingRootAPersonStartsWaitsAsActiveAndOneAForeignSessionStartsLeaves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, actor, status string
-		phase               phase.Phase
-		handedOverFrom      string
-		generation          uint64
+		name, actor, person, status string
+		phase                       phase.Phase
+		handedOverFrom              string
+		generation                  uint64
+		authorized                  bool
 	}{
-		{name: "a person's in_progress", status: "in_progress", phase: phase.Admitted},
+		{name: "a person's in_progress", person: "smoke", status: "in_progress", phase: phase.Admitted, authorized: true},
 		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", phase: phase.Admitted},
 		{name: "an outside session's needs_review", actor: "ses-outsider", status: "needs_review", phase: phase.Admitted},
-		{name: "a person's testing", status: "testing", phase: phase.Admitted},
+		{name: "a person's testing", person: "smoke", status: "testing", phase: phase.Admitted, authorized: true},
 		{name: "an outside session's retro", actor: "ses-outsider", status: "retro", phase: phase.Admitted},
-		{name: "a person's in_progress on a root carried into implementing", status: "in_progress", phase: phase.Implementing, handedOverFrom: "LEGION-200", generation: 2},
+		{name: "a person's in_progress on a root carried into implementing", person: "smoke", status: "in_progress", phase: phase.Implementing,
+			handedOverFrom: "LEGION-200", generation: 2, authorized: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -43,6 +50,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			seedSlotted(t, pool, "LEGION-1", "A")
 			seedWaiting(t, pool, "LEGION-5", "B")
+			seedMirror(t, pool, "LEGION-5", "todo")
 			waiting := issue(t, pool, "LEGION-5")
 			waiting.Phase, waiting.HandedOverFrom = tc.phase, tc.handedOverFrom
 			if tc.generation != 0 {
@@ -51,10 +59,35 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			putIssue(t, pool, waiting)
 			assertWaiting(t, pool, []string{"LEGION-5"})
 
-			apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
+			applyMirrored(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+				Status: tc.status, Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.actor, PersonActor: tc.person,
+				StatusChanged: true}, engine)
+			if tc.authorized {
+				got := issue(t, pool, "LEGION-5")
+				if got.Phase != tc.phase || got.LingerUntil != nil || got.Generation != waiting.Generation || got.DispatchStatus != tc.status {
+					t.Fatalf("LEGION-5 after the %s = %#v, want it still waiting for its admission at generation %d, Dispatch showing %s: %s",
+						tc.name, got, waiting.Generation, tc.status, activeEntryRuling)
+				}
+				assertWaiting(t, pool, []string{"LEGION-5"})
+				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
+				if started, writes := architectStarts(t, pool, "LEGION-5"), statusWrites(t, pool, "LEGION-5"); started != 0 || writes != 0 {
+					t.Fatalf("at a full cap LEGION-5 has %d architect starts and %d status writes, want none: %s", started, writes, activeEntryRuling)
+				}
+
+				applyMirrored(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
+				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-5", Index: 0, AdmittedAt: fixedNow}})
+				if started, writes := architectStarts(t, pool, "LEGION-5"), statusWrites(t, pool, "LEGION-5"); started != 1 || writes != 0 {
+					t.Fatalf("on release LEGION-5 has %d architect starts and %d status writes, want one start and no write: %s", started, writes, activeEntryRuling)
+				}
+				if got := issue(t, pool, "LEGION-5"); got.Status != tc.status {
+					t.Fatalf("LEGION-5 admitted = %#v, want its record at %s, the status Dispatch shows, with no status moved again: %s", got, tc.status, activeEntryRuling)
+				}
+				return
+			}
 			got := issue(t, pool, "LEGION-5")
 			if got.Phase != phase.Done || got.LingerUntil == nil || got.Status != tc.status {
-				t.Fatalf("LEGION-5 after the %s = %#v, want it out of the workflow: phase done, lingering, status %s", tc.status, got, tc.status)
+				t.Fatalf("LEGION-5 after the %s = %#v, want it out of the workflow: phase done, lingering, status %s: a foreign session's start "+
+					"has no authority, and Legion runs nothing another owner took", tc.status, got, tc.status)
 			}
 			assertWaiting(t, pool, nil)
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
@@ -62,13 +95,13 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)
 			}
 
-			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
+			applyMirrored(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			assertSlots(t, pool, nil)
 			if started := architectStarts(t, pool, "LEGION-5"); started != 0 {
 				t.Fatalf("architect starts for LEGION-5 = %d, want none: Legion runs nothing someone else took", started)
 			}
 
-			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
+			applyMirrored(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
 			next := waiting.Generation + 1
 			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
 				t.Fatalf("LEGION-5 set back to todo = %#v, want it admitted at generation %d and running", got, next)
@@ -87,6 +120,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 		seedSlotted(t, pool, "LEGION-1", "A")
 		seedWaiting(t, pool, key, "B")
+		seedMirror(t, pool, key, "todo")
 		inTx(t, pool, func(tx pgx.Tx) {
 			project, err := claim.ProjectToken(testProject)
 			if err != nil {
@@ -98,28 +132,189 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 		})
 		assertWaiting(t, pool, []string{key})
 
-		apply(t, pool, admission, "taken", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: key, Rank: "B", HandedOver: true}, engine)
-		if got := issue(t, pool, key); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != "in_progress" {
-			t.Fatalf("%s after the in_progress = %#v, want it out of the workflow at phase done with no linger, status in_progress", key, got)
-		}
-		if notices := controllerNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("controller notices = %#v, want none: %s at phase done beside its in_progress is what the controller reads", notices, key)
-		}
-
-		apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
-		apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true}, engine)
-		if got := issue(t, pool, key); got.Phase != phase.Admitted || got.Generation != 2 || got.LingerUntil != nil || got.Status != "todo" {
-			t.Errorf("%s set back to todo = %#v, want it admitted at generation 2, waiting at todo", key, got)
+		applyMirrored(t, pool, admission, "taken", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
+			Title: key, Rank: "B", HandedOver: true, PersonActor: "smoke", StatusChanged: true}, engine)
+		applyMirrored(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
+		if got := issue(t, pool, key); got.Phase != phase.Admitted || got.LingerUntil != nil || got.DispatchStatus != "in_progress" {
+			t.Errorf("%s after the in_progress = %#v, want it waiting for its admission: %s", key, got, activeEntryRuling)
 		}
 		if started := architectStarts(t, pool, key); started != 0 {
-			t.Errorf("architect starts for %s = %d, want none while the operator holds its tree", key, started)
+			t.Errorf("architect starts for %s = %d, want none while the operator holds its tree: a start needs a tree no operator holds", key, started)
 		}
 		assertSlots(t, pool, nil)
 		assertWaiting(t, pool, []string{key})
 		if notices := controllerNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("controller notices after the todo = %#v, want none", notices)
+			t.Fatalf("controller notices = %#v, want none", notices)
 		}
 	})
+}
+
+func TestAStartedRootWithoutAuthorityLabelOrEligibilityTakesNoSlot(t *testing.T) {
+	t.Parallel()
+	const holder, root, blocker = "LEGION-1", "LEGION-70", "LEGION-71"
+	for _, route := range []string{"direct", "repair"} {
+		for _, tc := range []struct {
+			name, why string
+			shape     func(*intake.DispatchIssue)
+		}{
+			{name: "a foreign session's start", why: "a start needs a person's or the project controller's authority (" + activeEntryRuling + ")",
+				shape: func(f *intake.DispatchIssue) { f.PersonActor, f.ActorSession = "", "ses-outsider" }},
+			{name: "no legion label", why: "admission needs the legion label (R48)",
+				shape: func(f *intake.DispatchIssue) { f.HandedOver = false }},
+			{name: "not eligible", why: "admission needs an eligible issue (R48)",
+				shape: func(f *intake.DispatchIssue) { f.Blockers = []string{blocker} }},
+		} {
+			t.Run(route+": "+tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				seedSlotted(t, pool, holder, "A")
+				seedMirror(t, pool, blocker, "in_progress")
+				if route == "repair" {
+					seedFinishedRoot(t, pool, root)
+				} else {
+					seedWaiting(t, pool, root, "B")
+					seedMirror(t, pool, root, "todo")
+				}
+				fact := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress",
+					Title: root, Rank: "B", HandedOver: true, PersonActor: "smoke", StatusChanged: true}
+				tc.shape(&fact)
+				applyMirrored(t, pool, admission, "started", fact, engine)
+				applyMirrored(t, pool, admission, "released", intake.DispatchIssue{Key: holder, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: holder, Rank: "A", HandedOver: true}, engine)
+				if holdsSlot(t, pool, root) || architectStarts(t, pool, root) != 0 {
+					t.Fatalf("%s took the freed slot (slots %#v, %d architect starts) on %s, want no slot and no turn: %s",
+						root, slots(t, pool), architectStarts(t, pool, root), tc.name, tc.why)
+				}
+			})
+		}
+	}
+}
+
+func TestARepairedRootWaitsAtAFullCapTakesTheFreedSlotOnceAndItsStopReleasesIt(t *testing.T) {
+	t.Parallel()
+	const holder, repaired, todo = "LEGION-1", "LEGION-60", "LEGION-61"
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	seedSlotted(t, pool, holder, "A")
+	finished := seedFinishedRoot(t, pool, repaired)
+	seedWaiting(t, pool, todo, "B")
+	seedMirror(t, pool, todo, "todo")
+
+	applyMirrored(t, pool, admission, "repair", intake.DispatchIssue{Key: repaired, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "in_progress", Title: repaired, Rank: "A", HandedOver: true, PersonActor: "smoke", StatusChanged: true}, engine)
+	if got := issue(t, pool, repaired); got.Phase != phase.Admitted || got.Generation != finished.Generation+1 || got.DispatchStatus != "in_progress" {
+		t.Fatalf("%s after its repair to in_progress = %#v, want it readmitted at generation %d, Dispatch showing in_progress: %s",
+			repaired, got, finished.Generation+1, activeEntryRuling)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: holder, Index: 0, AdmittedAt: fixedNow}})
+	if started, writes := architectStarts(t, pool, repaired), statusWrites(t, pool, repaired); started != 0 || writes != 0 {
+		t.Fatalf("at a full cap %s has %d architect starts and %d status writes, want none: %s", repaired, started, writes, activeEntryRuling)
+	}
+
+	applyMirrored(t, pool, admission, "released", intake.DispatchIssue{Key: holder, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: holder, Rank: "A", HandedOver: true}, engine)
+	tick(t, pool, admission, "another-pass")
+	if !holdsSlot(t, pool, repaired) {
+		t.Fatalf("the slots after %s's release = %#v, want the freed slot on %s, first in the line: %s", holder, slots(t, pool), repaired, activeEntryRuling)
+	}
+	if started, writes := architectStarts(t, pool, repaired), statusWrites(t, pool, repaired); started != 1 || writes != 0 {
+		t.Fatalf("on release %s has %d architect starts and %d status writes, want its first turn once and no write: %s",
+			repaired, started, writes, activeEntryRuling)
+	}
+
+	applyMirrored(t, pool, admission, "stopped", intake.DispatchIssue{Key: repaired, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
+		Status: "backlog", Title: repaired, Rank: "A", HandedOver: true, PersonActor: "smoke", StatusChanged: true}, engine)
+	if holdsSlot(t, pool, repaired) {
+		t.Fatalf("%s holds its slot after a person moved it to backlog, want the stop to release it (R58)", repaired)
+	}
+	if !holdsSlot(t, pool, todo) {
+		t.Fatalf("the slots after %s's stop = %#v, want the freed slot on %s (R58)", repaired, slots(t, pool), todo)
+	}
+}
+
+func TestAStartedRootReservesWithNoStatusMoveAndTakesItsSlotOnlyOnTheCheckedGrant(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-906"
+	pool := migratedPool(t)
+	seedWaiting(t, pool, key, "A")
+	seedNoRankRoute(t, pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `update issues set last_dispatch_seq = 3, dispatch_status = 'in_progress' where key = $1`, key); err != nil {
+		t.Fatal(err)
+	}
+	admission := quiet(t, 1)
+	view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 3, Status: "in_progress",
+		Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+	admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+		return view, nil
+	}, func(string) {})
+	var fenced []record.SlotReservation
+	admission.UseTaskGrantFence(func(_ context.Context, r record.SlotReservation) (int64, error) {
+		fenced = append(fenced, r)
+		return 3, nil
+	})
+	pass := func(ctx context.Context) {
+		t.Helper()
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reservations := func() []record.SlotReservation {
+		t.Helper()
+		rows, err := store.ReadOnly(ctx, pool, "read pending admission slots", record.NewStore().SlotReservations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	read := admission.ReadTaskAdmission(ctx, []string{key})
+	pass(read)
+	pending := reservations()
+	if len(pending) != 1 || pending[0].MoveToActive {
+		t.Fatalf("the reservations of the started %s = %+v, want one that moves no status: %s", key, pending, activeEntryRuling)
+	}
+	if holdsSlot(t, pool, key) || architectStarts(t, pool, key) != 0 {
+		t.Fatalf("%s holds a slot (%v) or a start (%d) on its reservation alone, want neither before the daemon's checked grant: %s",
+			key, slots(t, pool), architectStarts(t, pool, key), activeEntryRuling)
+	}
+	pass(admission.ReadTaskAdmission(ctx, []string{key}))
+	if holdsSlot(t, pool, key) || architectStarts(t, pool, key) != 0 {
+		t.Fatalf("%s took a slot (%v) or a start (%d) from its active status alone, want none: %s",
+			key, slots(t, pool), architectStarts(t, pool, key), activeEntryRuling)
+	}
+
+	checked, err := admission.ReadTaskGrantChecks(read, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass(checked)
+	if len(fenced) != 1 || fenced[0].MoveToActive {
+		t.Fatalf("the grant checks sent for %s = %+v, want one check that moves no status: %s", key, fenced, activeEntryRuling)
+	}
+	assertSlots(t, pool, []record.Slot{pending[0].Slot})
+	if started := architectStarts(t, pool, key); started != 1 {
+		t.Fatalf("architect starts for %s = %d after its checked grant, want its first turn once: %s", key, started, activeEntryRuling)
+	}
+	if writes := statusWrites(t, pool, key); writes != 0 {
+		t.Fatalf("the started %s queued %d status writes on its grant, want none: %s", key, writes, activeEntryRuling)
+	}
+	if got := issue(t, pool, key); got.Status != "in_progress" {
+		t.Fatalf("the admitted %s = %#v, want its record at in_progress, the status Dispatch shows: %s", key, got, activeEntryRuling)
+	}
+}
+
+func seedFinishedRoot(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
+	t.Helper()
+	finished := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+		Title: key, Tree: key, Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
+		LastDispatchSeq: 1}
+	putIssue(t, pool, finished)
+	confirmNeverMerged(t, pool, key)
+	return finished
 }
 
 func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {

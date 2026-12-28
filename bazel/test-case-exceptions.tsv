@@ -1043,8 +1043,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitOnAnotherIssueStopsNothing"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestReturningASlotStopsNothing"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingIssueKeepsItsSlotMarkedWaiting"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAWaitingIssueHoldsNoSlot"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds"]]
+//packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootAPersonStartsWaitsAsActiveAndOneAForeignSessionStartsLeaves"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300	["//packages/daemon/internal/admit:admit_test_shard_8","go",["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]]
-//packages/daemon/internal/admit:admit_test	go	["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300	["//packages/daemon/internal/admit:admit_test_shard_2","go",["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkerOfASlotHolderThatWaitsOnAnotherIssueIsNeverNamedSilent"]	300	["//packages/daemon/internal/admit:admit_test","go",["TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay"]]
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300	-
 //packages/daemon/internal/admit:admit_test	go	["TestAWorkersStatusOnAChildIsSetBack"]	300	["//packages/daemon/internal/admit:admit_test_shard_4","go",["TestAWorkersStatusOnAChildIsSetBack"]]

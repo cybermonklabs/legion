@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  A labelled root that a person or the project's controller starts (`in_progress`, `testing`, `needs_review` or
+  `retro`), before or after Legion queued it, or that a reopen of a closed child moves back to `in_progress`, enters
+  admission as an active entry. It keeps its status, the status change takes no slot, and it starts its architect once
+  on a slot the daemon acquires by Dispatch's order, with no status write. A start by another session still takes the
+  root out of the workflow.
+time: 2026-12-28T12:37:00Z
+custom:
+  Issue: INFRA-3570
