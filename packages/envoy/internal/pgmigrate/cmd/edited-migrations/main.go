@@ -61,7 +61,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
 		return 0
 	}
-	failed, refused := false, false
+	failed, dispatchRefused := false, false
 	for _, store := range stores {
 		if store.isNew {
 			fresh, err := newIn(root, base, store.dir, store.former, othersDirs(store.name))
@@ -80,11 +80,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		check.Write(stdout)
-		refused = refused || len(check.Refusals) > 0
-		failed = failed || refused || check.Compared == 0
+		dispatchRefused = dispatchRefused || store.name == "dispatch" && len(check.Refusals) > 0
+		failed = failed || len(check.Refusals) > 0 || check.Compared == 0
 	}
 	if failed {
-		if refused {
+		if dispatchRefused {
 			fmt.Fprintln(stdout, "edited-migrations: change a statement or a -- pgmigrate: line only where the migration has run on no deployed database, or has failed there; otherwise a later migration corrects it. An edit of comments alone needs only its replaces line. See \"Migration guardrails\" in packages/envoy/internal/dispatch/store/README.md")
 		}
 		fmt.Fprintln(stdout, "edited-migrations: NOT OK")

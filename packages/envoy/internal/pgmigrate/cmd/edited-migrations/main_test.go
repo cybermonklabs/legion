@@ -315,5 +315,8 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
 		}
+		if strings.Contains(stdout.String(), "packages/envoy/internal/dispatch/store/README.md") {
+			t.Errorf("%s: events output includes Dispatch-only edit advice: %s", row.name, &stdout)
+		}
 	}
 }
