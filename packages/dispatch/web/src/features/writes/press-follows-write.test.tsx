@@ -1102,6 +1102,14 @@ const UNARMED_WRITES: Record<
       fireEvent.pointerDown(screen.getByRole("main"));
     },
   },
+  "after a second click on the same control": {
+    lands: "Retry",
+    happens: async ({ answer }) => {
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Close issue" }));
+      await answer();
+      fireEvent.pointerDown(screen.getByRole("button", { name: "Close issue" }));
+    },
+  },
   "after the reader left for another page": {
     lands: "the page",
     happens: async ({ answer }) => {
@@ -1172,7 +1180,7 @@ test.each(Object.keys(UNARMED_WRITES))(
     if (row === undefined) throw new Error(`no row "${when}"`);
     const { from = "Close issue", inInbox, key = "{Enter}", lands, happens, throughMenu } = row;
     jest.useFakeTimers();
-    const out: PromiseWithResolvers<unknown>[] = [];
+    const out: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
     const attempt = () => {
       const settled = Promise.withResolvers<unknown>();
       out.push(settled);

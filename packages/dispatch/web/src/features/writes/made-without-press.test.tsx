@@ -1,11 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { api } from "../../api/client";
-import type { DispatchQueryClient } from "../../api/query-client";
 import { endPressOnLeaving, takeFocusOfReplaced } from "../../components/focus-place";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
@@ -19,7 +18,7 @@ import { writesOf } from "./write-store";
 
 const never = () => new Promise<never>(() => {});
 
-function inApp<T>(client: DispatchQueryClient, hook: () => T): T {
+function inApp<T>(client: QueryClient, hook: () => T): T {
   return renderHook(hook, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -27,7 +26,7 @@ function inApp<T>(client: DispatchQueryClient, hook: () => T): T {
   }).result.current;
 }
 
-const WAYS: Record<string, (client: DispatchQueryClient) => () => unknown> = {
+const WAYS: Record<string, (client: QueryClient) => () => unknown> = {
   "a field of an issue": (client) => {
     const { submit } = inApp(client, () => useIssueFieldWrite("CORE-1", "due_date", null));
     return () => submit("2027-03-04");
@@ -48,7 +47,7 @@ const WAYS: Record<string, (client: DispatchQueryClient) => () => unknown> = {
   "a new issue from the search": (client) => () => {
     press(writesOf(client), "New issue", "POST", never).catch(() => undefined);
   },
-  "a pin of an issue": (client) => () => writePin(client, "CORE-1", { op: "pin" }),
+  "a pin of an issue": (client) => () => writePin(client, "CORE-1", { id: "comment-1", op: "pin" }),
   broadcast: (client) => () =>
     enqueueBroadcast(writesOf(client), {
       input: { body: "Stop the build", delivery: "aside", session_ids: ["ses-1"] },

@@ -1046,7 +1046,13 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
     },
     until: () => ends ?? Date.now() + ACTION_BOUND_MS,
   };
-  document.addEventListener("pointerdown", drop, options);
+  document.addEventListener(
+    "pointerdown",
+    ({ target }) => {
+      if (!(target instanceof Node && element?.contains(target))) drop();
+    },
+    options
+  );
   document.addEventListener(
     "keydown",
     () => {
@@ -1833,7 +1839,7 @@ export function takeFocusOfReplaced(control: HTMLElement): void {
     press.follow(control);
     return;
   }
-  const kept = [...focusesOfWrites].findLast((each) => each.lost());
+  const kept = [...focusesOfWrites].filter((each) => each.lost()).at(-1);
   if (kept === undefined || !focusLost()) return;
   dropFocusesOfWrites();
   if (kept.path !== path || !landWhole(control)) return;
