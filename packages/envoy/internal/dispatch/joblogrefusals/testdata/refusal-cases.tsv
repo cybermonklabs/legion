@@ -6,6 +6,8 @@ secondary_words_403	403	-	60	You have exceeded a secondary rate limit. Please wa
 abuse_words_403	403	-	-	You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.	gh: You have triggered an abuse detection mechanism. Please wait a few minutes before you try again. (HTTP 403)	secondary	secondary
 forbidden_bare	403	-	-	Forbidden	gh: Forbidden (HTTP 403)	unclassified	unclassified
 forbidden_with_retry_after	403	-	60	Forbidden	gh: Forbidden (HTTP 403)	unclassified	secondary
+forbidden_with_retry_after_date	403	-	Mon, 28 Dec 2026 03:01:00 GMT	Forbidden	gh: Forbidden (HTTP 403)	unclassified	secondary
+retry_after_date_in_the_log	403	-	Mon, 28 Dec 2026 03:01:00 GMT	Forbidden	HTTP/2 403\nretry-after: Mon, 28 Dec 2026 03:01:00 GMT\n{"message":"Forbidden"}	secondary	skip
 forbidden_with_remaining_0	403	0	-	Forbidden	gh: Forbidden (HTTP 403)	unclassified	primary
 remaining_0_outranks_retry_after	403	0	60	Forbidden	gh: Forbidden (HTTP 403)	unclassified	primary
 permission_sentence	403	-	-	Resource not accessible by integration	gh: Resource not accessible by integration (HTTP 403)	none	none

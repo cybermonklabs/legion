@@ -220,7 +220,9 @@ func refusalCases(t *testing.T) []refusalCase {
 // not joined: its nested limit's words scan primary; fails); m-SIX (the SAML message dropped from
 // the six: saml_enforcement scans unclassified; fails); m-429 (the documented message read on a 429
 // too: the 429 rows scan to no record; fails); m-REPRINT (a refusal a script prints twice in its
-// step read as two: one_refusal_printed_twice_in_its_step scans to two records; fails).
+// step read as two: one_refusal_printed_twice_in_its_step scans to two records; fails); m-RETRYDATE
+// (a Retry-After read only as seconds: retry_after_date_in_the_log, an HTTP date, scans
+// unclassified; fails).
 func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 	for _, c := range refusalCases(t) {
 		t.Run(c.name, func(t *testing.T) {
