@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 var mergedHeadWork = runtime.WorkspaceWork{Head: snapshotHead, Commits: []string{snapshotHead}, Count: 1}
@@ -157,7 +158,7 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 
 func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.T) {
 	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
+	member := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
@@ -169,11 +170,14 @@ func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != mergedHeadsRound() {
 		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over %q", c.UpdateRound, c.UpdateReasons, podUpdateRound, mergedHeadsRound())
 	}
+	if asked := rig.byIssueAsks(); len(asked) != 0 {
+		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
+	}
 }
 
 func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
 	t.Parallel()
-	member := queuedRole(claim.RoleImplementer)
+	member := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -183,5 +187,8 @@ func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *tes
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); strings.Contains(c.UpdateReasons, "workspace-merged-heads") || runtime.Breaks(c.UpdateReasons) {
 		t.Errorf("the round after the boot reading = %q reasons %q, want no merged-heads reason and none that breaks the pod: the issue's record names no merged head", c.UpdateRound, c.UpdateReasons)
+	}
+	if asked := rig.byIssueAsks(); len(asked) != 0 {
+		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the drift only drains, and the round's member holds an unanswered ask", asked)
 	}
 }
