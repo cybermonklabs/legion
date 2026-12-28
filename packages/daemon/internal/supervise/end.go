@@ -19,7 +19,8 @@ var ErrNotThatIncarnation = errors.New("the claim does not run the incarnation t
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	reason := request.Reason
-	if m.pauseEnded(request) && !m.startCutShort() {
+	cutShort := m.startCutShort()
+	if m.pauseEnded(request) && !cutShort {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
@@ -52,7 +53,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
-		if err := m.oweLaunchOfPauseEnd(ctx, request); err != nil {
+		if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 			return err
 		}
 		if kind == releaseEnd {
@@ -65,17 +66,23 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
-	if err := m.oweLaunchOfPauseEnd(ctx, request); err != nil {
+	if err := m.oweLaunchOfPauseEnd(ctx, request, cutShort); err != nil {
 		return err
 	}
 	return m.endNow(ctx, kind, release)
 }
 
-func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd) error {
-	if request.Pause == 0 || !m.pauseEndOwesLaunch() {
+func (m *Machine) oweLaunchOfPauseEnd(ctx context.Context, request RequestEnd, cutShort bool) error {
+	if request.Pause == 0 || !m.pauseEndOwesLaunch() || cutShort && m.pauseEnded(request) {
 		return nil
 	}
-	if err := m.owePauseLaunch(ctx, request.Pause); err != nil {
+	err := m.owePauseLaunch(ctx, request.Pause)
+	if cutShort && errors.Is(err, ErrPauseEnded) {
+		m.log.Info("supervise: the pause ended while its end cut the claim's start short; the start is ended, and the pause owes it nothing",
+			"pause", request.Pause)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, err)
 	}
 	return nil

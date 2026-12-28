@@ -32,6 +32,12 @@ func (o *owedLaunches) record(_ context.Context, _ Claim, pause int64) error {
 	return nil
 }
 
+func (o *owedLaunches) refuseWith(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refuse = err
+}
+
 func (o *owedLaunches) want(t *testing.T, pause int64, owed bool) {
 	t.Helper()
 	o.mu.Lock()
