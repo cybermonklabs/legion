@@ -1842,8 +1842,13 @@ account as a VM service. The remaining fleet settings are optional, subject to t
   and then logs one `google machine identity` line naming the issuer, the audience and the machine
   services. Unset, the broker reads and logs nothing about Google and takes no such token. Set, it
   needs a Google caller, or the broker refuses to start: a `google:` entry in
-  `BROKER_API_ACCOUNTS`, a VM service in `BROKER_VM_SERVICES` or a `google:` edge-listener entry
-  in `BROKER_NATS_SERVICES`.
+  `BROKER_API_ACCOUNTS` or `BROKER_NATS_HOLD_READERS`, a VM service in `BROKER_VM_SERVICES` or a
+  `google:` edge-listener entry in `BROKER_NATS_SERVICES`.
+- `BROKER_NATS_HOLD_READERS`: comma-separated `google:<service account email>` entries. Each one
+  may read the NATS writer hold's row with its Google identity token for
+  `BROKER_GOOGLE_OIDC_AUDIENCE` on `GET /v1/nats-hold` alone, and is answered only a row the
+  hold's signing keys verify. It gets no other broker route, no write and no NATS grant. The broker
+  refuses to start with the `BROKER_ACTOR_PILOT` account in this list.
 - `BROKER_VM_SERVICES`: whitespace-separated `<service>=<service account email>` entries. Use a
   dedicated user-managed account for each fleet: the broker refuses a project's default Compute
   Engine or App Engine account, which every workload in the project runs as by default. Without a
@@ -2072,7 +2077,7 @@ The value `subject` is the account ID in Google's signed `sub` claim.
 Give the registrar a service login.
 The setting names what the registrar may grant the dedicated account: the person and one project, for one fixed session.
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
-Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
+Do not list it in `BROKER_API_ACCOUNTS`, `BROKER_NATS_SERVICES`, `BROKER_NATS_HOLD_READERS` or `BROKER_PANE_REGISTRARS`. The pilot audience enables the exchange only.
 The broker refuses a pane session registration or a pane's trade for the pilot account, also when a registration row already exists.
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
