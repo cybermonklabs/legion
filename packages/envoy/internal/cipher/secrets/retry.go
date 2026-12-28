@@ -39,7 +39,8 @@ type Retry struct {
 	Draw  func(ceiling time.Duration) time.Duration
 	Bound func(d time.Duration, end func()) (stop func() bool)
 	// Deadline is where a test's upstream calls give up, in place of mintAttemptTimeout and
-	// revokeTimeout. Production leaves it zero, which keeps both.
+	// revokeTimeout. An attempt follows Bound where that is set; a revocation reads Deadline alone.
+	// Production leaves it zero, which keeps both.
 	Deadline clock.Deadline
 	attempts *metrics.Counter
 

@@ -48,8 +48,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - The `TestMain` of a package whose tests mint in their own process calls `secrets.DefaultDeadlineForTest(testwait.MainGiveUpAt)` before any test runs.
   Each attempt of a minter (`mintAttemptTimeout`, 5 s) and each revocation of a GitHub token (`revokeTimeout`, 10 s) then ends at the binary's give-up, for a minter with no `Retry` too, so a slow machine does not end a call that the test's own stand-in is still answering.
-  A `Retry` with a `Bound` of its own keeps it: `TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt` checks the 5 s that way, with no wait.
-  `TestAnAttemptWithNoRetryEndsAfterFiveSecondsInProduction` checks the production bound, which that package's `TestMain` reads before it sets the default.
+  An attempt under a `Retry` with a `Bound` of its own keeps that: `TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt` ends its attempt so, with no wait.
+  `TestAnAttemptWithNoRetryEndsAfterFiveSecondsInProduction` checks the 5 s, which that package's `TestMain` reads before it sets the default.
   Under `-timeout 0` the production bounds stay.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
@@ -99,7 +99,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
   The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
-  Its minters' attempts and revocations end there as well (`secrets.Retry.Deadline`).
+  Its minters' attempts and revocations end there as well (`secrets.Retry.Deadline`), but a Slack login keeps its own limits: the binary sets no `SlackLogin.WaitArm`.
   The same admitted process clock covers the judge's exchange, Dispatch and access-account HTTP clients, the internal token sender, the startup aggregate and both standalone `judge-dispatch-check` invocations.
   Nil keeps the three 10 s `Client.Timeout` values, the sender's 30 s `tradeTimeout` and the startup aggregate's 80 s context.
   Armed clocks receive the same requested 10 s, 30 s and 80 s expressions, but an absolute give-up replaces those spans and `none` adds no deadline.

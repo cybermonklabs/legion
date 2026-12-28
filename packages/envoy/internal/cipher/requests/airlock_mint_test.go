@@ -41,6 +41,8 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -136,6 +138,8 @@ type mintRig struct {
 	tokenFile string
 	// kms is the Cloud KMS stand-in, which signs for KMS_APP_KEY with the App's key.
 	kms *kmssigntest.Server
+	// clock is every machine's, whose timeouts end at the test's give-up: no row times one.
+	clock clock.Clock
 
 	// caCert and caKey are the airlock authority's files, which every pod's proxy signs with, and
 	// trust the pool of its certificate, which a session's client trusts.
@@ -160,7 +164,7 @@ func (openSealer) Open(_ context.Context, ciphertext, _ []byte) ([]byte, error) 
 
 func newMintRig(t *testing.T) *mintRig {
 	t.Helper()
-	r := &mintRig{st: storetest.Open(t), tokenFile: filepath.Join(t.TempDir(), "absent-projected-token")}
+	r := &mintRig{st: storetest.Open(t), clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), tokenFile: filepath.Join(t.TempDir(), "absent-projected-token")}
 	r.local = memory.New(
 		policytest.TypeSecret("APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.TypeSecret("KMS_APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)),
@@ -315,7 +319,7 @@ func (r *mintRig) machine() *requests.Machine {
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
-		Replay: replayer(r.st), Log: slog.New(slog.DiscardHandler),
+		Replay: replayer(r.st), Clock: r.clock, Log: slog.New(slog.DiscardHandler),
 		Minters: map[string]requests.TypeMinter{
 			policy.TypeGitHubApp:            {Mint: app.Mint, Metadata: app.Metadata},
 			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},

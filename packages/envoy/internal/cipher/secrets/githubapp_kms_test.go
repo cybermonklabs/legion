@@ -633,7 +633,6 @@ func TestAnOlderSignatureDoesNotReplaceANewBindingsToken(t *testing.T) {
 	}
 	arrived, release := r.kms.Hold(kmsVersion(1))
 	defer release()
-	// The fields are exported so that testwait can print the error by its own text.
 	type result struct {
 		Minted secrets.Minted
 		Err    error
