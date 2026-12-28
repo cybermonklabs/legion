@@ -185,7 +185,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// kept for one release: roll-window-attributes
 		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
-	if markdown == nil || latest.holds(canonical) {
+	if markdown == nil || latest.holds(canonical, tree) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	capture, err := s.capturePendingAuthors(ctx, tx, artifactID, nil, &actor, everyCredit)

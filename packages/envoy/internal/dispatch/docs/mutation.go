@@ -1532,7 +1532,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if latest.holds(rendered.markdown) {
+	if latest.holds(rendered.markdown, rendered.tree) {
 		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
 	}
 	if !pmdoc.OtherRenderer(latest.rendererVersion) {
@@ -1592,8 +1592,8 @@ func renderAgain(stored string) (string, bool) {
 	return again, err == nil
 }
 
-func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && readsAs(stored, declared, rendering)
+func holdsRendering(stored string, stamp *int, declared int, rendering string, tree *pmdoc.Node) bool {
+	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering, tree) && readsAs(stored, declared, rendering)
 }
 
 var versionTextRead = `
@@ -2385,8 +2385,8 @@ type latestVersionRow struct {
 	taskRunStarts    map[string]int
 }
 
-func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
+func (v latestVersionRow) holds(rendering string, tree *pmdoc.Node) bool {
+	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering, tree)
 }
 
 func (v latestVersionRow) stored() versions.Stored {

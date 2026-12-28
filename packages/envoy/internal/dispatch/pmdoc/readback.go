@@ -72,6 +72,24 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
+const rendererBeforeImageLinks = 12
+
+// MayHold reports whether stored, a text a build of renderer stamp wrote, can hold the document
+// that this build writes as rendering, of tree, so that a caller reads stored again only where it
+// can. Renderer 12 writes a document as this build does but for the links of its images; the texts
+// of an older renderer differ in other ways, and of those it always answers true, as it does
+// where the caller has no tree.
+func MayHold(stamp *int, stored, rendering string, tree *Node) bool {
+	if stamp == nil || *stamp != rendererBeforeImageLinks || tree == nil {
+		return true
+	}
+	links := ImageLinksOf(tree)
+	if links.Count == 0 {
+		return SameRendering(stored, rendering)
+	}
+	return len(withoutFinalLineFeeds(stored)) == len(withoutFinalLineFeeds(rendering))-links.Bytes
+}
+
 func readBack(doc *Node, spanCells int) (*Node, error) {
 	written, err := readBackWritten(doc, spanCells)
 	return written.Tree, err
