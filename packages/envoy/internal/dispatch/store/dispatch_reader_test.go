@@ -218,6 +218,12 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"read_inputs_digest",
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
+	// owedReadColumns are the architecture import's owed-read columns, which the migration
+	// 20261228191145_architecture_sources_owed_read grants dispatch_reader one by one.
+	owedReadColumns := []string{
+		"answered_at", "answered_marks", "read_claim", "read_claim_until", "read_failures",
+		"read_marks", "read_owed_at", "read_retry_at", "settings_saves",
+	}
 	for _, history := range []struct {
 		name string
 		open func(*testing.T) *Store
@@ -315,6 +321,28 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			const binding = "select binding_id from public.workflow_run_launches limit 1"
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
+			}
+			owedRead := "select " + strings.Join(owedReadColumns, ", ") + " from public.architecture_sources limit 1"
+			if err := readAs(t, tx, role, owedRead); err != nil {
+				t.Errorf("%s as a member of dispatch_reader: %v", owedRead, err)
+			}
+			for _, column := range owedReadColumns {
+				t.Run("missing architecture_sources."+column+" grant", func(t *testing.T) {
+					child, err := tx.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = child.Rollback(context.WithoutCancel(t.Context())) }()
+					readerSQL(t, child, "revoke select ("+column+") on public.architecture_sources from dispatch_reader")
+					wantUnread := []string{"architecture_sources." + column}
+					if unread := unreadColumns(readColumnCensus(t, child)); !slices.Equal(unread, wantUnread) {
+						t.Errorf("control: with %s ungranted the census finds %v, want %v", column, unread, wantUnread)
+					}
+					if err := readAs(t, child, role, owedRead); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+						t.Errorf("control: %s as a member of dispatch_reader with %s ungranted: %v, want permission denied", owedRead, column, err)
+					}
+					readerSQL(t, child, owedRead)
+				})
 			}
 			t.Run("missing safe-column grant", func(t *testing.T) {
 				child, err := tx.Begin(t.Context())

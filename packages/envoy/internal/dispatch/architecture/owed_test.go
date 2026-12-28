@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,12 +21,43 @@ import (
 type headCounter struct {
 	next  http.Handler
 	heads atomic.Int64
+
+	mu       sync.Mutex
+	statuses map[int64]int
+}
+
+// answerHeadWith makes the head lookup of number (the first is 1) answer status in place of next.
+func (c *headCounter) answerHeadWith(number int64, status int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.statuses == nil {
+		c.statuses = map[int64]int{}
+	}
+	c.statuses[number] = status
 }
 
 func (c *headCounter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commits/") {
-		c.heads.Add(1)
+		number := c.heads.Add(1)
+		c.mu.Lock()
+		status := c.statuses[number]
+		c.mu.Unlock()
+		if status != 0 {
+			writeStatus(w, status)
+			return
+		}
 	}
+	c.next.ServeHTTP(w, r)
+}
+
+// allRequests counts every request a process sends GitHub.
+type allRequests struct {
+	next     http.Handler
+	requests atomic.Int64
+}
+
+func (c *allRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.requests.Add(1)
 	c.next.ServeHTTP(w, r)
 }
 
@@ -280,37 +312,228 @@ func TestTheHourlyMarkOfTwoProcessesReadsAStaleSourceOnceByTheDatabasesClock(t *
 	requireNothingOwed(t, database, "the read the hourly marks woke")
 }
 
-// A mark that commits while a read of its source runs, here one the release before writes by
-// setting succeeded_at to null during a roll and one this release writes, is not cleared by that
-// read's answer: the source stays owed, and the next read covers the mark.
+// A push that commits while a read of its source runs, here another process's push of the moved
+// head, is not cleared by that read's answer: the source stays owed, and the next read covers the
+// push's mark, at the head after it.
 func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
-	a, _, database, heads := countedProcesses(t, branch)
+	a, b, database, heads := countedProcesses(t, branch)
 
 	branch.holdNextHeadLookup()
 	if err := a.Pushed(ctx, archRepo, "main", nil); err != nil {
-		t.Fatalf("Pushed answered %v; want nil", err)
+		t.Fatalf("A's push answered %v; want nil", err)
 	}
 	branch.waitHeld(t)
-	if _, err := database.Pool.Exec(ctx, `
-		update architecture_sources set read_owed_at = coalesce(read_owed_at, now()), read_marks = read_marks + 1
-		where project_key = 'CORE' and repo = $1
-	`, archRepo); err != nil {
-		t.Fatalf("mark the source during the read: %v", err)
+	branch.moveHead(commitTwo)
+	if err := b.Pushed(ctx, archRepo, "main", nil); err != nil {
+		t.Fatalf("B's push during A's read answered %v; want nil", err)
+	}
+	branch.releaseHeld()
+	waitForPushWorkers(t, a)
+	waitForPushWorkers(t, b)
+
+	if got := heads.heads.Load(); got != 2 {
+		t.Fatalf("a push and a push during its read cost %d head lookups; want 2: the first push's read and one more for the second push", got)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the reads the source holds %s; want %s, the head of the second push", got, commitTwo)
+	}
+	requireNothingOwed(t, database, "the read after the second push")
+}
+
+// A person's sync whose read stored nothing, since its claim lapsed and a worker took the source and
+// answered, answers with the worker's answer: the worker claimed the source after the person's mark,
+// so its answer covers the mark, and the person's sync starts no read of its own once it is stored.
+func TestAPersonsSyncAWorkerAnsweredAfterItsClaimLapsedReadsNoMore(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
+	a, b, database, heads := countedProcesses(t, branch)
+	branch.holdNextHeadLookup()
+
+	answered := syncInBackground(b)
+	branch.waitHeld(t)
+	lapseClaims(t, database)
+	drainOwed(t, a)
+	if owed, _, _ := sourceState(t, database); owed {
+		t.Fatal("after the worker's read the source is still owed; want the worker's answer to cover the person's mark")
+	}
+	branch.releaseHeld()
+	answer := waitForSync(t, answered, "the person's sync")
+	if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne || answer.source.LastError != nil {
+		t.Fatalf("the person's sync answered %+v (err %v); want the worker's row at %s with no error", answer.source, answer.err, commitOne)
+	}
+	if got := heads.heads.Load(); got != 2 {
+		t.Fatalf("the person's read and the worker's looked the head up %d times; want 2: no read once the worker's answer covers the person's mark", got)
+	}
+	if got := syncedEvents(t, database); got != 1 {
+		t.Fatalf("%d architecture.synced events; want 1, the worker's", got)
+	}
+	requireNothingOwed(t, database, "the worker's answer")
+}
+
+// A person's sync whose read stored nothing reads again when the read that took the source stored
+// no answer: a worker took the lapsed claim and GitHub answered its head lookup with a 502, which
+// gives the claim back and keeps the source owed. That failure answers no mark, so the person's sync
+// claims the source again and answers with the head it reads then, not with the failure.
+func TestAPersonsSyncReadsAgainWhenTheReadThatTookItsSourceStoredNoAnswer(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	a, b, database, heads := countedProcesses(t, branch)
+	heads.answerHeadWith(2, http.StatusBadGateway)
+	branch.holdNextHeadLookup()
+
+	answered := syncInBackground(b)
+	branch.waitHeld(t)
+	lapseClaims(t, database)
+	drainOwed(t, a)
+	if owed, failures, _ := sourceState(t, database); !owed || failures != 1 {
+		t.Fatalf("after the worker's failed read the source is owed %v with %d failures; want owed with 1", owed, failures)
 	}
 	branch.moveHead(commitTwo)
 	branch.releaseHeld()
-	waitForPushWorkers(t, a)
+	answer := waitForSync(t, answered, "the person's sync")
+	if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitTwo || answer.source.LastError != nil {
+		t.Fatalf("the person's sync answered %+v (err %v); want the row at %s with no error", answer.source, answer.err, commitTwo)
+	}
+	if got := heads.heads.Load(); got != 3 {
+		t.Fatalf("%d head lookups; want 3: the person's read, the worker's and the person's read again", got)
+	}
+	requireNothingOwed(t, database, "the person's read again")
+}
 
-	if got := heads.heads.Load(); got != 2 {
-		t.Fatalf("a push and a mark during its read cost %d head lookups; want 2: the push's read and one more for the mark", got)
+// A read asks GitHub nothing unless its claim is its own and live, with the read's time left, and a
+// read whose claim ended stores nothing: no answer, no failure and no retry time, not even when its
+// give-back of the claim waited on the row past the claim's end.
+func TestAReadWhoseClaimEndedAsksGitHubNothingAndStoresNothing(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (a, b *Importer, database *store.Store, branch *movingBranch, requests *allRequests, claim *readClaim) {
+		t.Helper()
+		branch = newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles()})
+		_, b, database = twoProcesses(t, branch)
+		requests = &allRequests{next: branch.handler()}
+		a = NewImporter(database, newGitHubClient(t, requests), events.NewBroker())
+		t.Cleanup(a.Close)
+		ctx := context.Background()
+		if _, _, err := a.markDue(ctx, archRepo, "main", nil); err != nil {
+			t.Fatalf("mark the source: %v", err)
+		}
+		claim, err := a.claimOwed(ctx)
+		if err != nil || claim == nil {
+			t.Fatalf("claim the source: %v, %v; want a claim", claim, err)
+		}
+		return a, b, database, branch, requests, claim
 	}
-	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Fatalf("after the reads the source holds %s; want %s, the head after the mark", got, commitTwo)
+	state := func(t *testing.T, database *store.Store) (lastError *string, failures int, retry *time.Time, claimed bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(context.Background(), `
+			select last_error, read_failures, read_retry_at, read_claim is not null from architecture_sources where project_key = 'CORE'
+		`).Scan(&lastError, &failures, &retry, &claimed); err != nil {
+			t.Fatalf("read the source: %v", err)
+		}
+		return lastError, failures, retry, claimed
 	}
-	requireNothingOwed(t, database, "the read after the mark")
+
+	t.Run("a claim another read took and answered before the read began", func(t *testing.T) {
+		t.Parallel()
+		a, b, database, _, requests, claim := setup(t)
+		lapseClaims(t, database)
+		drainOwed(t, b)
+		requireNothingOwed(t, database, "the other process's read")
+		a.readClaimed(claim)
+		if got := requests.requests.Load(); got != 0 {
+			t.Fatalf("the read of a claim another read took sent GitHub %d requests; want none", got)
+		}
+		if got := syncedEvents(t, database); got != 1 {
+			t.Fatalf("%d architecture.synced events; want 1, the other process's", got)
+		}
+	})
+	t.Run("a claim whose read time passed before the read began", func(t *testing.T) {
+		t.Parallel()
+		a, b, database, _, requests, claim := setup(t)
+		if _, err := database.Pool.Exec(context.Background(),
+			`update architecture_sources set read_claim_until = now() + interval '2 minutes'`); err != nil {
+			t.Fatalf("age the claim as a pause after it would: %v", err)
+		}
+		a.readClaimed(claim)
+		if got := requests.requests.Load(); got != 0 {
+			t.Fatalf("the read of a claim with less than its read's time left sent GitHub %d requests; want none", got)
+		}
+		if lastError, failures, retry, claimed := state(t, database); lastError != nil || failures != 0 || retry != nil || claimed {
+			t.Fatalf("the source holds last_error %v, %d failures, retry %v, claimed %v; want the claim given back with no failure",
+				lastError, failures, retry, claimed)
+		}
+		drainOwed(t, b)
+		requireNothingOwed(t, database, "the next claim's read")
+	})
+	t.Run("a read whose claim ended during the read", func(t *testing.T) {
+		t.Parallel()
+		a, _, database, branch, _, claim := setup(t)
+		branch.holdNextHeadLookupAnswering(http.StatusBadGateway)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.readClaimed(claim)
+		}()
+		branch.waitHeld(t)
+		lapseClaims(t, database)
+		branch.releaseHeld()
+		testwait.Receive(t, "the read whose claim ended to return", done)
+		if lastError, failures, retry, _ := state(t, database); lastError != nil || failures != 0 || retry != nil {
+			t.Fatalf("the read whose claim ended recorded last_error %v, %d failures, retry %v; want nothing", lastError, failures, retry)
+		}
+		if owed, _, _ := sourceState(t, database); !owed {
+			t.Fatal("the source is not owed after a read whose claim ended; want it owed to the next claim")
+		}
+	})
+	t.Run("a failed read's give-back that waits on a row lock past the claim's end", func(t *testing.T) {
+		t.Parallel()
+		a, _, database, _, _, claim := setup(t)
+		ctx := context.Background()
+		if _, err := database.Pool.Exec(ctx, `
+			update architecture_sources set read_claim_until = clock_timestamp() + interval '3 seconds' where read_claim is not null
+		`); err != nil {
+			t.Fatalf("end the claim 3 seconds from now: %v", err)
+		}
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the transaction that locks the row: %v", err)
+		}
+		defer holder.Rollback(ctx)
+		if _, err := holder.Exec(ctx, `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
+			t.Fatalf("lock the source's row, as a store of another source of the project does, without changing it: %v", err)
+		}
+		done := make(chan struct{})
+		began := time.Now()
+		go func() {
+			defer close(done)
+			a.endClaim(claim, true)
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		var live bool
+		if err := holder.QueryRow(ctx,
+			`select read_claim_until > clock_timestamp() from architecture_sources where project_key = 'CORE'`).Scan(&live); err != nil || !live {
+			t.Fatalf("the claim had ended (live %t, err %v) before the give-back queued on the row; the test cannot show a give-back that waited past the end", live, err)
+		}
+		testwait.Eventually(t, "the claim to end by the database's clock while the give-back waits on the row", func() bool {
+			var ended bool
+			err := database.Pool.QueryRow(ctx,
+				`select read_claim_until <= clock_timestamp() from architecture_sources where project_key = 'CORE'`).Scan(&ended)
+			return err == nil && ended
+		})
+		if waited := time.Since(began); waited >= releaseTimeout {
+			t.Fatalf("the claim ended %s after the give-back began, at or past its %s timeout; the give-back gives up before the row is let go, so the test cannot show what it writes then", waited, releaseTimeout)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("let the row go: %v", err)
+		}
+		testwait.Receive(t, "the give-back to return", done)
+		if lastError, failures, retry, claimed := state(t, database); lastError != nil || failures != 0 || retry != nil || !claimed {
+			t.Fatalf("after the give-back that waited past the claim's end the source holds last_error %v, %d failures, retry %v, claimed %v; want the ended claim left as it was, with no failure and no retry time",
+				lastError, failures, retry, claimed)
+		}
+	})
 }
 
 // A mark that reaches several sources of a project locks their rows in the order of project_key and

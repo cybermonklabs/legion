@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func unparsableFiles() map[string]string {
@@ -314,7 +315,9 @@ func TestTheReadAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testi
 }
 
 // handOverToAStoppedImporter hands a push to an importer whose read of it is held at its first
-// GitHub call, then lets that read's claim lapse, as a killed process's does.
+// GitHub call, then lets that read's claim lapse, as a killed process's does. The push woke each of
+// the stopped importer's readers: the claim lapses only once the readers other than the held one
+// have returned, or one of them would take the lapsed claim, as no reader of a killed process does.
 func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	t.Helper()
 	stalled := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11, holdInstallations: true}
@@ -324,6 +327,11 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	stalled.installations.waitHeld(t)
+	testwait.Eventually(t, "the stopped importer's readers other than the held one to return", func() bool {
+		stopped.drainMu.Lock()
+		defer stopped.drainMu.Unlock()
+		return stopped.draining == 1 && !stopped.wakeAgain
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		update architecture_sources set read_claim_until = now() - interval '1 second' where read_claim is not null
 	`); err != nil {

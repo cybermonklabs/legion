@@ -710,26 +710,3 @@ func TestAGrantReadsASourceWhoseNotesFailedWithoutReadingItsNotesAgain(t *testin
 		t.Fatalf("after the grant the source records %s; want the parse failure kept", recorded)
 	}
 }
-
-// A save of a source in Settings reads it once, at its new head, and no hourly mark within the day
-// reads it after.
-func TestASaveReadsTheSourceOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := &fakeSource{t: t, files: validFiles()}
-	importer, database := newImporterFixture(t, fake)
-	if answer := syncCore(ctx, importer); answer.err != nil {
-		t.Fatalf("import the source: %+v", answer)
-	}
-	fake.commit = commitTwo
-	reSaveSource(t, importer)
-	before := countsOf(fake)
-	drainOwed(t, importer)
-	if made := countsOf(fake).since(before); made.heads != 1 {
-		t.Fatalf("the save made %+v GitHub calls; want 1 head lookup", made)
-	}
-	if recorded := recordedImport(t, database); !strings.HasPrefix(recorded, commitTwo) {
-		t.Fatalf("after the save the source records %s; want an import of %s", recorded, commitTwo)
-	}
-	requireNoDayMarkReads(t, fake, importer, database, "the save's read")
-}

@@ -161,14 +161,17 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		lines := process.logLines(`"msg":"dispatch architecture: read a source"`, `"repo":"acme/arch"`)
 		return lines, slices.ContainsFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })
 	})
+	// GitHub answers every request 503, so the read records a failure on the source's row: stored is
+	// true, and answered is false, since GitHub gave the read no answer.
 	var read struct {
 		Project  string `json:"project"`
 		Requests int    `json:"github_requests"`
 		Stored   bool   `json:"stored"`
+		Answered *bool  `json:"answered"`
 	}
 	first := lines[slices.IndexFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })]
-	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || read.Stored {
-		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that stored nothing", lines)
+	if json.Unmarshal([]byte(first), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
+		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", lines)
 	}
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
