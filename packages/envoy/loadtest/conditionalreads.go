@@ -4,9 +4,11 @@ import (
 	"context"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -50,33 +52,32 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 	}
 }
 
-func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who, userAgent string) (callResult, bool) {
-	headers := requestHeaders{userAgent: userAgent, trees: rt.Trees, form: rt.form}
+func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who) (callResult, bool) {
+	form := rt.form
+	if form != nil && rt.value != "" {
+		copy := *form
+		_, query, _ := strings.Cut(path, "?")
+		values, _ := url.ParseQuery(query)
+		copy.userAgent += "/" + values.Get("offset") + "/" + strconv.FormatInt(form.pager.total.Load(), 10) + "/" + values.Get("limit")
+		form = &copy
+	}
 	if !rt.Conditional {
-		if rt.form != nil {
-			headers.userAgent = taggedAgent(userAgent, rt.form.agent(rt.value, path))
+		if form != nil {
+			return a.callForm(ctx, path, reader, form), false
 		}
-		return a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers), false
+		return a.call(ctx, http.MethodGet, path, reader, nil), false
 	}
 	if reader.person != "" {
 		reader.token = ""
 	}
 	key := conditionalKey{route: rt.Name, path: path, reader: reader}
-	tag := conditionalUnvalidatedAgent
+	headers := callHeaders{userAgent: conditionalUnvalidatedAgent, form: form}
 	if etag := a.conditional.validator(key); etag != "" {
-		headers.ifNoneMatch, tag = etag, conditionalAgent
+		headers.ifNoneMatch, headers.userAgent = etag, conditionalAgent
 	}
-	headers.userAgent = taggedAgent(userAgent, tag)
-	res := a.callRawRequest(ctx, http.MethodGet, path, reader, "", nil, headers)
+	res := a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers)
 	a.conditional.retain(key, res)
 	return res, headers.ifNoneMatch != ""
-}
-
-func taggedAgent(agent, tag string) string {
-	if agent == "" {
-		return tag
-	}
-	return agent + " " + tag
 }
 
 type conditionalPrime struct {
@@ -160,7 +161,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		for range min(8, len(keys)) {
 			wg.Go(func() {
 				for i := range work {
-					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, keys[i].k.reader, "")
+					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, keys[i].k.reader)
 					rec := &out.Reads[i]
 					rec.Status[pass], rec.SentValidator[pass] = res.status, validated
 					if res.err != nil {

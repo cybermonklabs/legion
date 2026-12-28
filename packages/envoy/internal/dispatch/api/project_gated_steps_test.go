@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -180,7 +179,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 					return document, true
 				}
 			case model.GatedStepCriteria:
-				if document.Role == documentwire.ArtifactRoleVerification {
+				if document.Role == model.ArtifactRoleVerification {
 					return document, true
 				}
 			}

@@ -4,6 +4,27 @@ import (
 	"encoding/json"
 )
 
+// ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
+// writes. A document that plays none of them holds "".
+const (
+	ArtifactRoleVerification = "verification"
+	ArtifactRolePlan         = "plan"
+)
+
+// ArtifactRoles are the non-empty document roles this build writes.
+var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
+
+// RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
+// that names none of them.
+func RoleOfDocumentSlug(slug string) string {
+	for role, named := range RoleDocumentSlugs {
+		if named == slug {
+			return role
+		}
+	}
+	return ""
+}
+
 // ArtifactApproval is a document's approval state as of its latest version:
 // draft (never reviewed or requested), awaiting (an approval ask is open),
 // approved (approved at the latest version), stale (approved at an older

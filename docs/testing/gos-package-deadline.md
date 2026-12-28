@@ -10,13 +10,10 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs the package under `-race` as one binary in 44 shards in the `test-arm64` legs.
-`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_44` run the rest.
+CI runs the package under `-race` as one binary in 47 shards in the `test-arm64` legs.
+`api_test` runs the first shard and `api_test_shard_2` through `api_test_shard_47` run the rest.
 Each shard has a 300-second deadline in `packages/envoy/internal/dispatch/api/BUILD.bazel`;
 its source-guard tests, and the two tests that grow a database to show that a read at a cut stays bounded (`api_cut_bounds_test`), run by name as targets of their own in the same legs.
-So do the round-trip corpus tests: at the present in `api_round_trips_test` (one ask, the lists of asks and the corpus itself) and `api_round_trips_threads_test` (the Inbox, the threads and the asks that answer a route), and at a cut in `api_round_trips_at_a_cut_test`.
-Each of the three builds the 1,000-item corpus once, in cases that each pay one part of it, and its other tests clone it.
-The one at a cut has the most reads of 1,000 items, so it runs without `-race`; the same reads at the present run with it.
 `docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:

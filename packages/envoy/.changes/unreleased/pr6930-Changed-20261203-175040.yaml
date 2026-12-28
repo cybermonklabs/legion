@@ -4,7 +4,6 @@ body: |-
     A connection that ran a statement with large arguments (more than 64 KiB) clears them on Dispatch's side when it is released. PostgreSQL gets no statement for that any more, so each such read and write waits for one round trip less.
     The v1-answer comparison preloads pg_textsearch and disables posting-segment compression on its own PostgreSQL server so current schema migrations can run.
     Dispatch's PostgreSQL connection setup pins `datestyle=ISO`, `intervalstyle=postgres`, `bytea_output=hex` and `extra_float_digits=3` alongside `jit=off` (replacing case-variant startup keys while leaving `TimeZone` and unrelated options intact) so one-trip text result decoding does not depend on server or client output defaults.
-    The read-limits load test registers its sessions on the topics Dispatch looks up, for issues and documents, so its subscriber reads find subscribers. An existing stack must be seeded again with `stack.sh seed --force --asks-census FILE`. Its verdict counts each failed request once, and gives none for a window with no request.
     Access and Mark-all timeout probes observe batch statements, compatibility checks retain promoted JSON fields and exact cached-read accounting, and stored-format answers include their reader-visible question document. The restored-corpus search measurement keeps its existing explicit comparison route and is reported as skipped when ordinary CI supplies no corpus.
 time: 2026-12-03T17:50:40Z
 custom:

@@ -77,14 +77,16 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
 	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
-	visitAskContentTexts(visit, eventPayloadPrefix, askContentOf(payload.Ask))
+	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
 	if rewrite := payload.Rewrite; rewrite != nil {
 		const original = eventPayloadPrefix + ".rewrite.original"
 		visitText(visit, pmdoc.DisplayLatest, original, "body", rewrite.Original.Body)
-		visitAskContentTexts(visit, original, texttrees.AskContent[model.AskOption]{Options: rewrite.Original.Options})
+		visitAskContentTexts(visit, original, texttrees.AskContent{Options: rewrite.Original.Options})
 	}
 	if payload.Previous != nil {
-		visitAskContentTexts(visit, eventPayloadPrefix+".previous", askEditPreviousContent(*payload.Previous))
+		visitAskContentTexts(
+			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),
+		)
 	}
 	if previous := payload.PreviousAnswer; previous != nil {
 		if previous.Text != nil {
@@ -96,7 +98,7 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 	}
 }
 
-func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent[model.AskOption]) {
+func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {
 	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
 }
 

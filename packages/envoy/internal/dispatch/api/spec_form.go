@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -95,7 +94,7 @@ func (f SpecForm) specScopeOf(ctx context.Context, q queryer, artifact model.Art
 		return specScope{scope: specScopeList, root: &root}, nil
 	case root == issue:
 		return specScope{scope: specScopeRoot, root: &root}, nil
-	case artifact.Kind == "doc" && (isSpecDocument(artifact) || documentPlays(artifact, documentwire.ArtifactRoleVerification)):
+	case artifact.Kind == "doc" && (isSpecDocument(artifact) || documentPlays(artifact, model.ArtifactRoleVerification)):
 		return specScope{scope: specScopeCovered, root: &root}, nil
 	}
 	return specScope{scope: specScopeNotSpec, root: &root}, nil

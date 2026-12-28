@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"testing"
 
-	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -179,7 +178,7 @@ func TestAContentFreeCreateTakesNoDocumentRole(t *testing.T) {
 	}
 
 	written := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n")
-	if written.Artifact.Slug != "plan-md" || written.Artifact.Role != documentwire.ArtifactRolePlan {
+	if written.Artifact.Slug != "plan-md" || written.Artifact.Role != model.ArtifactRolePlan {
 		t.Fatalf("plan.md written with content = %#v, want the slug plan-md playing the plan role", written.Artifact)
 	}
 	if roles := readIssueRoleDocuments(t, handler, issue.Key); roles.PlanArtifactID != written.Artifact.ID {

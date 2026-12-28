@@ -604,6 +604,46 @@ type Artifact struct {
 	Approval  *ArtifactApproval `json:"approval,omitempty"`
 }
 
+//carry:part documents_model.go
+
+// ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
+// every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
+// other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
+// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// (priorityIDFromTitle) are spelled by it.
+func ArtifactSlug(name string) string {
+	var slug strings.Builder
+	previousDash := false
+	for _, r := range strings.ToLower(name) {
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			slug.WriteRune(r)
+			previousDash = false
+			continue
+		}
+		if slug.Len() > 0 && !previousDash {
+			slug.WriteByte('-')
+			previousDash = true
+		}
+	}
+	result := strings.Trim(slug.String(), "-")
+	if result == "" {
+		return "artifact"
+	}
+	return result
+}
+
+// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
+// the one place the two spellings are written. Everything that asks what part a document plays is
+// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
+// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
+// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+var RoleDocumentSlugs = map[string]string{
+	ArtifactRoleVerification: "verification-md",
+	ArtifactRolePlan:         "plan-md",
+}
+
+//carry:part documents_model.go
+
 // ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
@@ -1154,10 +1194,6 @@ type AskOption struct {
 	Description string `json:"description,omitempty"`
 }
 
-// AskOptionTexts is the option's label and description, the texts of it that the walk of an ask's
-// stored texts reads (texttrees.VisitAskTexts).
-func (o AskOption) AskOptionTexts() (label, description string) { return o.Label, o.Description }
-
 // AskAnswer is a human response to an ask. ID is the id of the block the ask's current answer is
 // stored as, read as an option's is and never written by a caller; a superseded answer, which no
 // part of the ask holds, carries none. Act names the agent that made this answer for the person
@@ -1197,7 +1233,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReply)
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.

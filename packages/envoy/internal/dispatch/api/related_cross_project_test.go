@@ -117,7 +117,7 @@ func seedAnsweredQuestion(
 	issueKey, question, answer string, similarity float64, axis int,
 ) string {
 	t.Helper()
-	creationQuestion, legacy := text.HeadUnits16(question, asks.InputUnits)
+	creationQuestion, legacy := text.HeadUnits16(question, maxAskInputUnits)
 	id := createSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
 	if legacy {
 		seedExec(t, database, "an earlier build's ask question",

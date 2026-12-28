@@ -88,22 +88,7 @@ func (f *routeForm) setHeaders(h http.Header) {
 	if f.trees {
 		h.Set(dispatchTreesHeader, "1")
 	}
-}
-
-func (f *routeForm) agent(value, path string) string {
-	if value == "" {
-		return f.userAgent
-	}
-	_, query, _ := strings.Cut(path, "?")
-	page, _ := url.ParseQuery(query)
-	return f.userAgent + "/" + page.Get("offset") + "/" + strconv.FormatInt(f.pager.total.Load(), 10) + "/" + page.Get("limit")
-}
-
-func issueListFormOf(agent string) (form string, ok bool) {
-	if _, _, tag, numbered := requestAgentParts(agent); numbered {
-		agent = tag
-	}
-	return strings.CutPrefix(agent, issueListUserAgent)
+	h.Set("User-Agent", f.userAgent)
 }
 
 func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
@@ -135,8 +120,8 @@ func (c *countedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (rt *route) send(ctx context.Context, a *api, path string, w who, userAgent string) (callResult, string) {
-	res, _ := a.sendRoute(ctx, rt, path, w, userAgent)
+func (rt *route) send(ctx context.Context, a *api, path string, w who) (callResult, string) {
+	res, _ := a.sendRoute(ctx, rt, path, w)
 	switch {
 	case rt.cursor != nil:
 		return res, rt.cursor.observe(res)
@@ -246,7 +231,7 @@ const (
 
 type v2Reader struct {
 	mark     string
-	identity requestReader
+	identity identity
 	person   string
 }
 
@@ -490,11 +475,11 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 		if rt.form.gzip {
 			encoding = encodingGzip
 		}
-		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Group: rt.Group, Path: rt.render(seedIssue{}, "", nil, ""), Identity: ident,
+		line := issueListFormLine{Form: rt.Caller, Rate: rt.Weight, Group: rt.Group, Path: rt.render(seedIssue{}, "", ""), Identity: ident,
 			Encoding: encoding, Trees: rt.form.trees, PriorityPage: templateForm(rt.Template).priorityPage}
 		if rt.cycle != nil {
 			for _, request := range rt.cycle.routes {
-				line.Values = append(line.Values, issueListValueLine{Form: request.Caller, Value: request.value, Path: request.render(seedIssue{}, "", nil, "")})
+				line.Values = append(line.Values, issueListValueLine{Form: request.Caller, Value: request.value, Path: request.render(seedIssue{}, "", "")})
 			}
 		}
 		out = append(out, line)

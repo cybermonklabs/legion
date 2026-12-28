@@ -26,7 +26,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -2768,7 +2767,7 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 	if target.IssueKey == nil || kind != "doc" {
 		return nil
 	}
-	if role := documentwire.RoleOfDocumentSlug(slug); role != "" {
+	if role := model.RoleOfDocumentSlug(slug); role != "" {
 		return &role
 	}
 	return nil
@@ -2776,11 +2775,11 @@ func documentRole(target artifactTarget, kind, slug string) *string {
 
 func documentPlays(artifact model.Artifact, role string) bool {
 	return artifact.Role == role ||
-		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == documentwire.RoleDocumentSlugs[role])
+		(artifact.Role == "" && !artifact.Retired && artifact.IssueKey != nil && artifact.Slug == model.RoleDocumentSlugs[role])
 }
 
 func documentRoleOf(artifact model.Artifact) string {
-	for role := range documentwire.RoleDocumentSlugs {
+	for role := range model.RoleDocumentSlugs {
 		if documentPlays(artifact, role) {
 			return role
 		}
@@ -2792,12 +2791,12 @@ func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
 
-var verificationRolePredicate = inboxsql.DocumentRolePredicate("", documentwire.ArtifactRoleVerification)
+var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
 
-var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", documentwire.ArtifactRolePlan)
+var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
 func decisionsAreNodes(target artifactTarget, name string) error {
-	if target.IssueKey == nil || documentwire.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
+	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
 		return nil
 	}
 	return errorf(apicode.DecisionsAreNodes,
@@ -2960,7 +2959,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {
-	base := documentwire.ArtifactSlug(name)
+	base := model.ArtifactSlug(name)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
