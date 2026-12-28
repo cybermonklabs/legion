@@ -45,10 +45,12 @@ function makePackCheckout(checkout: string) {
     "node_modules",
     "package.json",
     "patches",
+    "plugins",
     "scripts/bundled-dependencies.ts",
     "scripts/node_modules",
     "scripts/package.json",
     "scripts/pi-plugin-prepack.sh",
+    "scripts/plugin-skills.ts",
     "scripts/third-party-notices.ts",
     "skills",
   ]) {
