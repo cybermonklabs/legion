@@ -1,17 +1,19 @@
 /** @stack real the pane and the pills are drawn from the to-do frame a session publishes, which the
  *  live relay carries, and only a laid-out page can lose the line a person reads as its width moves */
-import { setLiveSessions } from "./agents";
+
+import { liveAddress, seedWorkspaceAgents, pane as sidePane } from "./agent-workspace";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-const SESSION_ID = "01a0e812-0004-7000-8000-000000000001";
 const PARAGRAPHS = Array.from(
   { length: 60 },
   (_, index) =>
     `Paragraph ${index}. ${"The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. ".repeat(3)}`
 );
+
+const REWRAPPED_LINES_PX = 300;
 
 function middleParagraph(thread: Locator): Promise<{ text: string; top: number }> {
   return thread.evaluate((box) => {
@@ -28,21 +30,17 @@ function middleParagraph(thread: Locator): Promise<{ text: string; top: number }
   });
 }
 
-// SLOW(>=2s): a live view opened on a long turn, a frame waited on, and the pane closed and opened
-test("the pane opens with the session's first to-do list, closes to a pill and opens again, and the paragraph being read stays in its place", async ({
-  browser,
-}) => {
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      dir: "/workspaces/activity",
-      last_seen: Date.now() - 5_000,
-      machine_id: "activity-host",
-      roles: [],
-      session_id: SESSION_ID,
-      title: "Activity",
-    },
-  ]);
+function topOf(thread: Locator, text: string): Promise<number> {
+  return thread.evaluate((box, start) => {
+    const paragraph = [...box.querySelectorAll("p")].find((each) =>
+      each.textContent?.startsWith(start)
+    );
+    if (paragraph === undefined) throw new Error(`no paragraph starts with ${start}`);
+    return paragraph.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  }, text);
+}
+
+async function publishLongTurn(sessionId: string): Promise<void> {
   const turn = {
     kind: "message",
     message: {
@@ -56,33 +54,51 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     v: 1,
   };
   await publishAgentStreamFrame(
-    SESSION_ID,
-    { frames: [turn], session_id: SESSION_ID, v: 1 },
+    sessionId,
+    { frames: [turn], session_id: sessionId, v: 1 },
     "replay"
   );
+}
+
+async function publishPlan(sessionId: string): Promise<void> {
+  await publishAgentStreamFrame(sessionId, {
+    entries: [
+      { content: "Read the notes", status: "completed" },
+      { content: "Write the parser", status: "in_progress" },
+    ],
+    kind: "plan",
+    seq: 2,
+    v: 1,
+  });
+}
+
+async function readFromTheMiddle(page: Page, view: Locator): Promise<void> {
+  const last = view.getByText("Paragraph 59.");
+  await expect(last).toBeVisible();
+  await view.getByTestId("agent-thread").hover();
+  await page.mouse.wheel(0, -4_000);
+  await expect(last).not.toBeInViewport();
+  await page.waitForTimeout(500);
+}
+
+// SLOW(>=2s): a live view opened on a long turn, a frame waited on, and the pane closed and opened
+test("the pane opens with the session's first to-do list, closes to a pill and opens again, and the paragraph being read stays in its place", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
     await page.setViewportSize({ height: 900, width: 1_440 });
-    await page.goto(`/agents/${SESSION_ID}/live`);
+    await page.goto(liveAddress(agent));
     const view = frontLiveView(page);
     const thread = view.getByTestId("agent-thread");
-    await expect(view.getByText("Paragraph 59.")).toBeVisible();
-    await thread.hover();
-    await page.mouse.wheel(0, -4_000);
-    await expect(view.getByText("Paragraph 59.")).not.toBeInViewport();
-    await page.waitForTimeout(500);
+    await readFromTheMiddle(page, view);
     const reading = await middleParagraph(thread);
 
-    await publishAgentStreamFrame(SESSION_ID, {
-      entries: [
-        { content: "Read the notes", status: "completed" },
-        { content: "Write the parser", status: "in_progress" },
-      ],
-      kind: "plan",
-      seq: 2,
-      v: 1,
-    });
+    await publishPlan(agent.id);
     const pane = view.getByRole("complementary", { name: "Activity" });
     await expect(pane.getByTestId("agent-todo")).toHaveText([
       /^Write the parser/,
@@ -103,6 +119,44 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
     await toggle.click();
     await expect(pane).toBeVisible();
     await expect.poll(() => middleParagraph(thread)).toEqual(reading);
+
+    await page.setViewportSize({ height: 900, width: 1_390 });
+    await expect(pane).toHaveCount(0);
+    await expect
+      .poll(async () => Math.abs((await topOf(thread, reading.text)) - reading.top))
+      .toBeLessThan(REWRAPPED_LINES_PX);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two live views opened side by side, each on a long turn, and the panes closed
+test("Activity pressed in one of two views closes the pane in both, and each keeps the paragraph being read in its place", async ({
+  browser,
+}) => {
+  const [left, right] = await seedWorkspaceAgents(2);
+  if (left === undefined || right === undefined) throw new Error("two agents were not seeded");
+  for (const { id } of [left, right]) await publishLongTurn(id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 2_600 });
+    await page.goto(liveAddress(left, right));
+    const views = (["left", "right"] as const).map((side) => sidePane(page, side));
+    const readings: Awaited<ReturnType<typeof middleParagraph>>[] = [];
+    for (const [index, view] of views.entries()) {
+      await readFromTheMiddle(page, view);
+      await publishPlan(index === 0 ? left.id : right.id);
+      await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+      readings.push(await middleParagraph(view.getByTestId("agent-thread")));
+    }
+    await views[0]?.getByRole("button", { name: "Activity" }).click();
+    for (const [index, view] of views.entries()) {
+      await expect(view.getByRole("complementary", { name: "Activity" })).toHaveCount(0);
+      await expect
+        .poll(() => middleParagraph(view.getByTestId("agent-thread")))
+        .toEqual(readings[index]);
+    }
   } finally {
     await context.close();
   }

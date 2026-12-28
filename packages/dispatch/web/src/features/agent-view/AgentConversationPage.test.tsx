@@ -427,7 +427,9 @@ const NO_STOP_ANSWER = new ApiError(409, {
   error: "no answer from session",
 });
 
-function openStopView(options: Partial<Parameters<typeof renderLiveView>[0]> = {}): LiveView {
+function openStopView(
+  options: Partial<Parameters<typeof renderLiveView>[0]> = {}
+): QueryClient & LiveView {
   return renderLiveView({
     agentState: {},
     messages: [],
@@ -578,6 +580,18 @@ describe("the activity pane", () => {
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     await userEvent.click(toggle());
     expect(screen.getByTestId("agent-activity-pane")).toBeInTheDocument();
+  });
+
+  test("a view that comes back draws its pane before the session reports again", async () => {
+    setPageWidth(1_000);
+    const view = openStopView();
+    view.frame(PLAN);
+    await screen.findByTestId("agent-activity-pane");
+    cleanup();
+    renderPage(view, SESSION);
+    expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
+      "Waiting for the session to report its work."
+    );
   });
 
   test("a narrow page shows the pills and offers no pane it has no room for", async () => {
