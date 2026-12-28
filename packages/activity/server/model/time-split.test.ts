@@ -470,6 +470,31 @@ test("README line 59 at 5b5bf0e3: Claude Code's own stop_sequence notice that a 
   expect(endsAtRow(row)).toEqual(notFailed);
 });
 
+// inputs.py:163 at 5b5bf0e3 reads `startsWith(stop, 'refusal')`: every stop reason that starts
+// with refusal is excepted, not `refusal` alone (tester round 3, gap P2).
+test("README lines 54-55 at 5b5bf0e3: a stop reason that starts with refusal is not a failed request; with omp's exit text it is a process exit", () => {
+  const declined = "The model declined to answer";
+  const row = `stopReason: refusal_policy\n${declined}`;
+  expect(endsAtRow(row)).toEqual(notFailed);
+  expect(errorKind(row)).toBe("refusal");
+  expect(
+    errorKind("stopReason: refusal_policy\nPrevious OMP process exited before completing the turn.")
+  ).toBe("process_exit");
+  // The control: the same text with stop reason error is a failed request.
+  expect(endsAtRow(`stopReason: error\n${declined}`)).toEqual(failed);
+});
+
+// inputs.py:166 at 5b5bf0e3 excepts Claude Code's credit notice only with stop reason
+// stop_sequence; under another, its text is class quota (tester round 3, gap X2).
+test("README lines 59 and 64-68 at 5b5bf0e3: Claude Code's credit notice with a stop reason other than stop_sequence is a failed request of class quota", () => {
+  const notice = "Claude stopped here because claude-opus-4-5 now requires usage credits.";
+  const row = `stopReason: error\n${notice}`;
+  expect(endsAtRow(row)).toEqual(failed);
+  expect(errorKind(row)).toBe("quota");
+  // The control: with stop_sequence it is the notice, which sent no request.
+  expect(errorKind(`stopReason: stop_sequence\n${notice}`)).toBe("no_request");
+});
+
 test("README line 56 at 5b5bf0e3: the lost-interval view's refusal texts, in any case, are refusals", () => {
   for (const row of [
     "stopReason: error\nThe provider returned a refusal for this prompt",
@@ -1205,6 +1230,37 @@ test("the time rules run in one order on a wait interval and on outside seconds:
   expect(spans(inWait).at(-1)).toEqual(["idle", last.to, at(200)]);
 });
 
+// Tester round 3, gap P3: rule 8, a declared wait, comes before rule 12, a subagent's idle time
+// after its answer, on a wait interval and on outside seconds.
+test("a subagent's declared wait comes before its idle time after its answer, in a wait and outside", () => {
+  const last = iv("model", at(100), at(110));
+  const answer: SessionMessage = { at: last.to, role: "assistant", kind: "assistant" };
+  const parent: SessionMessage = { at: at(200), role: "user:agent", kind: "user" };
+  const wait = iv("parked", last.to, at(200));
+  const declared = [{ at: at(105), wakeAt: at(300), text: "the reviewer's verdict" }];
+  // The control first: without the declared wait, both are idle.
+  for (const [declaredWaits, member] of [
+    [[], "idle"],
+    [declared, "agent_wait"],
+  ] as const) {
+    const outside = splitSession(
+      input([last], {
+        kind: "subagent",
+        span: { from: last.from, to: at(200) },
+        lastMessage: answer,
+        declaredWaits,
+      }),
+      window
+    );
+    expect(spans(outside).at(-1)).toEqual([member, last.to, at(200)]);
+    const inWait = splitSession(
+      input([last, wait], { kind: "subagent", messages: [answer, parent], declaredWaits }),
+      window
+    );
+    expect(spans(inWait).at(-1)).toEqual([member, last.to, at(200)]);
+  }
+});
+
 test("outside: a lost refusal does not take outside seconds; it covers only seconds R6 labels", () => {
   const last = iv("model", at(0), at(10));
   const span = { from: at(0), to: at(100) };
@@ -1688,6 +1744,27 @@ test("the parts are the API design's 20 parts, and every activity has a sum and 
   const parts = Object.keys(partsOf(split));
   expect(activityNames.filter((m) => !parts.includes(m))).toEqual(["tool_work"]);
   for (const member of activityNames) expect(split.values[member]).toBe(split.sums[member]);
+});
+
+// R8 at the API (tester round 3, gap P1): `parts_unknown` names each null part with its input's
+// reason, and no part that has a value.
+test("parts_unknown gives each null part with its reason, and no part that has a value", () => {
+  const parked = [iv("parked", at(0), at(10))];
+  const split = splitSession(
+    input(parked, {
+      lostIntervals: { missing: "lost intervals not read" },
+      asks: { missing: "asks not read" },
+    }),
+    window
+  );
+  expect(partsUnknownOf(split).sort((a, b) => (a.part < b.part ? -1 : 1))).toEqual([
+    { part: "person_wait", reason: expect.stringContaining("asks not read") },
+    { part: "refused_model_call", reason: expect.stringContaining("lost intervals not read") },
+  ]);
+  const nulls = Object.entries(partsOf(split)).filter(([, v]) => v === null);
+  expect(nulls.map(([part]) => part).sort()).toEqual(["person_wait", "refused_model_call"]);
+  // The control: with every input read, no part is null and none is listed.
+  expect(partsUnknownOf(splitSession(input(parked), window))).toEqual([]);
 });
 
 // Capture's contract for r6-2026-12-28.1 (INFRA-979 capture lead, 28 December): a fact's span

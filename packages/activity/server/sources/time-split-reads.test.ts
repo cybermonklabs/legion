@@ -721,7 +721,9 @@ storeTest(
       `('legion-exa', ${quote(session)}, ${ts(sec(s))}, ${quote(role)}, ${quote(kind)}, ${quote(text)})`;
     // A refusal marker past character 300, after 400 characters of 2 bytes.
     const late = `stopReason: error\n${"é".repeat(400)} refusal`;
-    const relaunchTurn = `Your previous process ended because ${"y".repeat(400)}`;
+    // A relaunch turn of 2-byte characters: the read keeps its first 300 characters, not its
+    // first 300 bytes (tester round 3, gap D2i).
+    const relaunchTurn = `Your previous process ended because ${"é".repeat(400)}`;
     const messages = inline(
       "host String, session_id String, ts Nullable(DateTime64(3, 'UTC')), role String, kind String, text String",
       [
@@ -826,6 +828,11 @@ storeTest(
       "stopReason: error\nThe apiKey command op\nread produced no key",
       "stopReason: stop_sequence\nClaude stopped here because the\nmodel now requires usage credits",
       `stopReason: error\n${"x".repeat(400)} refusal`,
+      // Tester round 3, gaps P2 and X2: a stop reason that starts with refusal, and Claude Code's
+      // credit notice under a stop reason other than stop_sequence.
+      "stopReason: refusal_policy\nThe model declined to answer",
+      `stopReason: refusal_policy\n${exit}`,
+      "stopReason: error\nClaude stopped here because claude-opus-4-5 now requires usage credits.",
     ];
     const rows = await runOn(
       `SELECT t, ${failureNoteSql("t")} AS note FROM (SELECT arrayJoin([${texts.map(quote).join(", ")}]) AS t)`,
