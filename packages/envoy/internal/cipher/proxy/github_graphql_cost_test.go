@@ -3,6 +3,10 @@
 // The rows about what reading a GraphQL body costs the broker: the chooser reads every GraphQL
 // body of a call it decides, up to the mebibyte the proxy reads (maxGraphQLBody), so its tokens,
 // its argument lists and the names it spells are each read in time linear in the body's size.
+//
+// The large input of a row is sized for the 60 s that proxy_test has in Bazel: a read whose cost
+// grows as the square of it is still running at the give-up of testwait.Returns. A run with a
+// longer limit, such as a plain go test, can let such a read pass.
 package proxy
 
 import (
@@ -22,11 +26,10 @@ import (
 
 // TestGraphQLBlockStringsAreReadOnce: a block string ("""…""") is one string token, its \"""
 // read as """, a cut-off one ending with what it held, and its end is found by reading that
-// string alone. The document of empty block strings is longer than a body the proxy reads, so long
-// that a read which grows as its square needs more than the 60 s that the target has and fails
-// where testwait.Returns gives up. The named revert: proxy-graphql-block-string-search-rest, which
-// finds each block string's end by searching the whole rest of the document with every \""" in it
-// replaced.
+// string alone. The document of empty block strings is longer than a body the proxy reads, since the
+// named revert reads one of a body's size within the limit. The named revert:
+// proxy-graphql-block-string-search-rest, which finds each block string's end by searching the
+// whole rest of the document with every \""" in it replaced.
 // If this test fails because it is brittle, delete it.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
@@ -55,10 +58,9 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 // TestGraphQLArgumentsReadNestedListsOnce: a document's argument lists and input objects are
 // answered in the order they open, each with the first string or variable of each name and no
 // variable's definition, a list cut off by the document's end answered as far as it went, and a
-// stray closing punctuator of another list passed over. The nested lists are so deep that a read
-// which grows as the square of the depth needs more than the 60 s that the target has and fails
-// where testwait.Returns gives up. The named revert: proxy-graphql-lists-copied-up, a call per list
-// that answers its nested lists to the one around it, which copies them on.
+// stray closing punctuator of another list passed over. The named revert:
+// proxy-graphql-lists-copied-up, a call per list that answers its nested lists to the one around
+// it, which copies them on.
 // If this test fails because it is brittle, delete it.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
@@ -91,8 +93,10 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // TestAMebibyteOfNamesIsDecidedWithEachNameOnce: the chooser decides a GraphQL body as large as
 // the proxy reads (maxGraphQLBody) that names tens of thousands of accounts, here
 // GITHUB_ACCOUNTS_MIXED naming the first two, and the names it read are each account once, in the
-// order the body names them, a name spelled twice held once. TestAHeldNameIsFoundInOneLook is the
-// check of what holding the names costs, not of the whole decision.
+// order the body names them, a name spelled twice held once. It bounds the whole decision by the
+// give-up alone, at the size of a real body, where a cost that grows as the square can still end in
+// time. Of the decision's parts, the rows beside it check the cost of graphQLTokens, of
+// graphQLArguments and of githubNames.add.
 // If this test fails because it is brittle, delete it.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
@@ -112,8 +116,12 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	}
 	request := httptest.NewRequest(http.MethodPost, "https://"+boundHost+"/graphql", bytes.NewReader(body))
 	app := boundGitHubApp{name: routedApp}
-	graphql := graphQLCall{githubGraphQL: parseGitHubGraphQL(body)}
-	_, refusal := (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
+	var graphql graphQLCall
+	var refusal *accountRefusal
+	testwait.Returns(t, fmt.Sprintf("the decision on a body that names %d accounts", accounts), func() {
+		graphql = graphQLCall{githubGraphQL: parseGitHubGraphQL(body)}
+		_, refusal = (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
+	})
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
 		t.Fatalf("the chooser answered %+v; want GITHUB_ACCOUNTS_MIXED naming u0 and u1", refusal)
 	}
@@ -124,9 +132,8 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 }
 
 // TestAHeldNameIsFoundInOneLook: the chooser holds the names a request spells with the set of
-// those held (githubNames), so each name takes one look, held already or not. The names are so many
-// that a set which reads every name held before each one needs more than the 60 s that the target
-// has and fails where testwait.Returns gives up. The named revert: proxy-account-names-scan-each.
+// those held (githubNames), so each name takes one look, held already or not. The named revert:
+// proxy-account-names-scan-each, a set that reads every name held before each one.
 // If this test fails because it is brittle, delete it.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct = 400_000
