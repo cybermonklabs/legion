@@ -535,7 +535,7 @@ func (a *readAsk) served(at int64) {
 
 // spentDue reports whether due is a short suite's whose attempt the asks have spent.
 func (a readAsk) spentDue(due readDue) bool {
-	return due.why == readSuiteShort && slices.Contains(a.spent, due.once)
+	return false && due.why == readSuiteShort && slices.Contains(a.spent, due.once)
 }
 
 // dueAfter answers the first due of the plan after t that the asks have not spent.
