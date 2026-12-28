@@ -1,0 +1,62 @@
+# Scratch: fetch the output files of one failed test from the shared Bazel cache by the digests in logs.tsv of this branch.
+name: Logs of passed tests, mergebot
+
+on:
+  push:
+    branches: [proof/infra-6469-logs-mergebot]
+
+permissions:
+  contents: read
+
+jobs:
+  logs:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8a6c8d8a212636f12530680f27bde79f1f24b545
+          # The full worktree needs the head's blobs before it can run CI.
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Fetch each log by its digest
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:logs.tsv" > "$RUNNER_TEMP/logs.tsv"
+          missing=0
+          mkdir -p "$RUNNER_TEMP/logs" && cp "$RUNNER_TEMP/logs.tsv" "$RUNNER_TEMP/logs/asked-for.tsv"
+          while IFS=$'\t' read -r path digest size; do
+            log="$RUNNER_TEMP/logs/$path"
+            mkdir -p "${log%/*}"
+            if ! curl -sf --max-time 60 -o "$log" "http://127.0.0.1:9093/cas/$digest" || ! sha256sum --check --status <<< "$digest  $log"; then
+              rm -f -- "$log"
+              echo "::warning::No log for $path"
+              missing=$((missing + 1))
+            fi
+          done < "$RUNNER_TEMP/logs.tsv"
+          echo "fetched $(find "$RUNNER_TEMP/logs" -type f | wc -l) of $(wc -l < "$RUNNER_TEMP/logs.tsv"), missing $missing"
+          [[ $missing == 0 ]]
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mergebot-outputs
+          path: ${{ runner.temp }}/logs/
+          retention-days: 14
+          if-no-files-found: error
