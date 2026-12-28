@@ -473,15 +473,12 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul
-          className={`flex flex-col gap-0.5 text-xs [overflow-wrap:anywhere] ${pageMutedText}`}
-          data-deliveries=""
-        >
+        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
               <li
-                className="flex flex-wrap items-center gap-x-2"
+                className="flex flex-wrap items-center gap-x-2 [overflow-wrap:anywhere]"
                 key={delivery.key}
                 {...authorText}
               >
