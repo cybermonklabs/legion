@@ -1,5 +1,6 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group", "named_port")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":state.bzl", "clickhouse_state")
 
@@ -46,6 +47,16 @@ sh_binary(
     env = {
         "CLICKHOUSE_LAUNCHER": "$(rlocationpath :run_clickhouse)",
     },
+)
+
+sh_test(
+    name = "run_clickhouse_in_memory_test",
+    size = "small",
+    srcs = ["run-clickhouse-in-memory.test.sh"],
+    data = [
+        "run-clickhouse-in-memory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 sh_binary(
@@ -155,7 +166,7 @@ clickhouse_state(
             "CLICKHOUSE_STATE_TOOL": "$(rlocationpath %s)" % _STATE_TOOL if state else "",
             "LEGION_REPLICA": replica,
             "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
-        } | ({"CLICKHOUSE_SHM_MINIMUM_MIB": shm_mib} if shm_mib else {}),
+        } | ({"CLICKHOUSE_SHM_MIB": shm_mib} if shm_mib else {}),
         exe = ":run_clickhouse_in_memory" if shm_mib else ":run_clickhouse",
         health_check = ":clickhouse_ready",
         health_check_args = [named_port(
@@ -182,14 +193,14 @@ clickhouse_state(
         ("server", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
         ("server_claims", "3435973836", "", "", ""),
-        ("server_migrated", "858993459", "", ":state_migrated", ""),
+        ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
-        ("server_volume_migrated", "1717986918", "", ":state_migrated", ""),
+        ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
-        ("server_before_starting_state", "858993459", "", ":state_before_starting_state", ""),
-        ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", ""),
-        ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", ""),
+        ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
+        ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
+        ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "256"),
