@@ -470,6 +470,13 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(/^full-shard-(2059)$/.test(process.env.DISPATCH_E2E_LEG_NAME ?? "")
+    ? {
+        grep: /the bare address opens Dashboard, and a bare address naming/,
+        repeatEach: 3,
+        retries: 0,
+      }
+    : {}),
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
