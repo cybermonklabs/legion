@@ -2535,8 +2535,7 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   behind its stream; …` ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)). They can
   also be one event that keeps failing: a retried event keeps the time it was first stored, and the
   consumer hands on every event stored after it while it waits out its retry, so only that event
-  waits. The daemon gives this age from the messages it holds, and gives none rather than an
-  estimate: `oldest unknown`, with the reason under `unavailable`.
+  waits.
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
@@ -2556,29 +2555,20 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **`unavailable`** names what NATS did not answer in time, or refused, or says that the oldest
-  waiting message is not known; the rest of the state is
+- **`unavailable`** names what NATS did not answer in time, or refused; the rest of the state is
   served all the same. Every consumer is read at the same time, each within two seconds,
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
-  `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
-  `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
-  restart it ends once JetStream delivers again what the daemon before had put back: within five
-  minutes, or once a longer wait that GitHub's rate limit named is over. While the daemon works
-  through a backlog, a reading taken between two messages can show it too: read again. When it
-  stays, the daemon takes no messages from that consumer: read its `STALLED` entry and the daemon's
-  log.
   `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
-  unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
-  makes it only when it does not hold the oldest message itself. NATS refuses a
+  unknown (`oldest unknown` on the text line); that read has one second of its own. NATS refuses a
   request the daemon's user has no grant for without answering it, so a missing grant shows as
   `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
   its NATS user lacks that grant` naming the subject. With subject
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, a
-  consumer whose oldest message the daemon does not hold is `unavailable`. The same get
+  grant with the envoy-infra plugin release that carries it: until that release is applied, the
+  oldest message is `unavailable` on each consumer while messages wait on it. The same get
   confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
   grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
   listing shows behind their log, and the hold poller releases them on the consumer's own count

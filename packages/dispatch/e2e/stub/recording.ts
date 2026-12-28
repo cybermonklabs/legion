@@ -266,6 +266,38 @@ function refuseACredential(har: Har): void {
   }
 }
 
+const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+function statusesByRoute(har: Har): Map<string, string> {
+  const statuses = new Map<string, Set<number>>();
+  for (const entry of har.log.entries) {
+    if (entry.response.status <= 0) continue;
+    const route = new URL(entry.request.url).pathname.replace(uuidPattern, "<uuid>");
+    const asked = `${entry.request.method} ${route}`;
+    const answered = statuses.get(asked) ?? new Set<number>();
+    answered.add(entry.response.status);
+    statuses.set(asked, answered);
+  }
+  const byRoute = new Map<string, string>();
+  for (const [asked, answered] of statuses) {
+    byRoute.set(asked, [...answered].sort().join(", "));
+  }
+  return byRoute;
+}
+
+export function statusDrift(committed: Har, fresh: Har): string[] {
+  const before = statusesByRoute(committed);
+  const after = statusesByRoute(fresh);
+  const moved: string[] = [];
+  for (const [asked, answered] of before) {
+    const now = after.get(asked);
+    if (now !== undefined && now !== answered) {
+      moved.push(`${asked}: the recording holds ${answered}, the server now answers ${now}`);
+    }
+  }
+  return moved.sort();
+}
+
 export function retargeted(text: string, origin: string): string {
   return text.replaceAll(recordedOrigin, origin);
 }

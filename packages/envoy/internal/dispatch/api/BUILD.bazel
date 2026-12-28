@@ -295,6 +295,7 @@ go_test(
         "testdata/listing-main-8d354c25-pinned.sql",
         "testdata/listing-main-8d354c25-unpaged.sql",
         "testdata/priorities-read-corpus.sql",
+        "testdata/priority-list-main-ef59383e.sql",
         "testdata/expert_press_baseline.json",
         "testdata/broker-append-main-20f7ea15.sql",
         "testdata/listing-v2-574fc92a-ancestor-paged.sql",

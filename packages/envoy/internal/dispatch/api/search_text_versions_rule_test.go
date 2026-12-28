@@ -894,7 +894,7 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 
 func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	t.Helper()
-	database, err := store.Open(t.Context(), databaseURL, store.WithDecorator(asof.Decorate))
+	database, err := store.Open(t.Context(), databaseURL)
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}

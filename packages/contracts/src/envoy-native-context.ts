@@ -1,7 +1,15 @@
-import { compareBytes, isWellFormedText, textBytes } from "./envoy-native-text";
+import { isWellFormedText, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 export const ENVOY_CONTEXT_DOMAIN = "envoy-context-v1" as const;
+
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < a.length && i < b.length; i++) {
+    const difference = (a[i] as number) - (b[i] as number);
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
+}
 
 export function contextId(
   sid: string,

@@ -164,10 +164,8 @@ class MainCacheWorkflowTest(unittest.TestCase):
     def machine(self, name, **given):
         temp = self.work / name
         temp.mkdir()
-        (temp / ".bazelrc").write_text("test --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab\n")
         return dict(
             self.environment,
-            HOME=str(temp),
             PATH=f"{self.bin}:{os.environ['PATH']}",
             RUNNER_TEMP=str(temp),
             GITHUB_ENV=str(temp / "env"),
@@ -208,7 +206,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
 
     def take(self, selection, part, test_exit=0):
         self.git(self.tree, "fetch", "-q", "--depth=1", "origin")
-        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit), **JOBS["main-cache"]["env"])
+        machine = self.machine(f"{part}-{test_exit}", PART=part, BAZEL_TEST_EXIT=str(test_exit))
         (Path(machine["RUNNER_TEMP"]) / "selection").symlink_to(selection)
         return self.step("main-cache", "Take this part of the selection", machine), machine
 

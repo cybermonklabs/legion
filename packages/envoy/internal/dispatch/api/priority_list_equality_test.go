@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,10 +99,10 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	trace := &speedTrace{}
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 	for _, check := range []struct{ target, called, text string }{
-		{"/api/v1/issues?advances=" + listGraphLargest, "the indexed complete listing", priorityPageTexts.unpaged},
+		{"/api/v1/issues?advances=" + listGraphLargest, "the keys of one priority's issues", priorityListKeys},
 		{"/api/v1/issues?advances=" + listGraphLargest + "&limit=50", "the indexed page", priorityPageTexts.atOffset},
-		{"/api/v1/issues?limit=50", "the walking page", listingTextsV1.walk.paged},
-		{"/api/v1/issues?own=true&limit=50", "the walking page", listingTextsV1.walk.paged},
+		{"/api/v1/issues?limit=50", "the general page", listingTextsV1.now.every.page},
+		{"/api/v1/issues?own=true&limit=50", "the general page", listingTextsV1.now.every.page},
 	} {
 		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
 			t.Fatalf("%s sent a statement that is not %s", check.target, check.called)
@@ -277,7 +279,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 		what string
 		s    *server
 	}{{"its text", mergeBase}, {"its text under the generic plan", generic}} {
-		_, err := run.s.scanIssueSummaries(ctx, listings[0].sql, listings[0].arguments)
+		_, err := scanWholeListing(ctx, run.s, listings[0].sql, listings[0].arguments)
 		if mainErr == nil || err == nil || err.Error() != mainErr.Error() {
 			t.Errorf("%s: %s refuses with %v, and main's text with %v; want both to refuse alike", target, run.what, err, mainErr)
 		}
@@ -387,12 +389,12 @@ func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
 				target += "?" + both
 			}
 			want, sent := compareWithMergeBase(t, tracedHandler, trace, mergeBase, generic, target)
-			source := listingWalk
-			if query != "" {
-				source = listingResolved
+			text := listingTextsV1.now.every.page
+			if paging == "" {
+				text = listingTextsV1.now.every.keys
 			}
-			if text := listingTextsV1.selectText(false, paging != "", source); sent.sql != text {
-				t.Fatalf("%s sent a statement that is not the text it must send (source %d)", target, source)
+			if sent.sql != text {
+				t.Fatalf("%s sent a statement that is not the text it must send", target)
 			}
 			if (paging == "" || paging == "limit=50") && !slices.Equal(want.keys, wantOrder) {
 				t.Fatalf("%s answered keys %v, want %v (en_US tie-break AB1-1 before AB-2, C-order ranks)", target, want.keys, wantOrder)
@@ -478,7 +480,7 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	main, priorityPage := mainListing(t, listing), isPriorityListingText(listing.sql)
+	main, priorityPage := mainListing(t, listing), isPriorityPageText(listing.sql)
 	want := listStatementAnswer(t, mergeBase, main.sql, main.arguments, page, priorityPage)
 	served := listAnswer{body: response.Body.Bytes()}
 	if !bytes.Equal(served.body, want.body) {
@@ -490,6 +492,65 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	return want, listing
 }
 
+func scanWholeListing(ctx context.Context, s *server, statement string, arguments []any) ([]displaymodel.IssueSummary, error) {
+	moved := false
+	switch statement {
+	case listingTextsV1.now.every.keys, listingTextsV1.now.pinned.keys:
+		moved = arguments[issueListMovedArgument].(bool)
+	case priorityListKeys:
+	default:
+		return s.scanIssueSummaries(ctx, statement, arguments)
+	}
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "declare "+issueStreamCursor+" no scroll cursor for "+statement, arguments...); err != nil {
+		return nil, err
+	}
+	const block = 100
+	stream := issueStream{reader: newIssueBlock(moved)}
+	listed := []displaymodel.IssueSummary{}
+	for {
+		issues, fetched, err := stream.fetch(ctx, tx, issueStreamFetch(block))
+		if err != nil {
+			return nil, err
+		}
+		listed = append(listed, issues...)
+		if fetched < block {
+			return listed, nil
+		}
+	}
+}
+
+const issueListMovedArgument = 13
+
+func scanListingPage(ctx context.Context, s *server, statement string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+	place := slices.IndexFunc([]listingText{listingTextsV1.now.every, listingTextsV1.now.pinned}, func(text listingText) bool { return text.page == statement })
+	if place < 0 {
+		return s.scanIssuePage(ctx, statement, arguments)
+	}
+	issues, total := []displaymodel.IssueSummary{}, 0
+	err := s.inReadSnapshot(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, statement, arguments...)
+		if err != nil {
+			return err
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		count := listingTextsV1.now.pick(place == 1).count
+		if err := tx.QueryRow(ctx, count, arguments[:len(arguments)-2]...).Scan(&total); err != nil {
+			return err
+		}
+		issues, err = newIssueBlock(arguments[issueListMovedArgument].(bool)).read(ctx, tx, keys, issues)
+		return err
+	})
+	return issues, total, err
+}
+
 func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
@@ -499,13 +560,13 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 		err    error
 	)
 	switch {
-	case isPriorityListingText(statement):
-		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments, page)
+	case isPriorityPageText(statement):
+		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments)
 	case page != nil:
-		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
+		issues, total, err = scanListingPage(context.Background(), s, statement, arguments)
 		more = page.offset+len(issues) < total
 	default:
-		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)
+		issues, err = scanWholeListing(context.Background(), s, statement, arguments)
 		total = len(issues)
 	}
 	if err != nil {
@@ -517,8 +578,7 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	}
 	finished := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(withHeldViewer(context.Background(), viewer))
-	issues, ok := s.finishIssueListing(finished, request, issues, page != nil, "", nil)
-	if !ok {
+	if !s.finishIssueListing(finished, request, issues, page != nil, nil) {
 		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
 	response := httptest.NewRecorder()

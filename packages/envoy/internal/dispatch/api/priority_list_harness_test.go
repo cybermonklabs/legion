@@ -1,14 +1,11 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements())
+var listingStatements = slices.Concat(listingTextsV1.now.statements(), listingTextsV1.routed.statements(), plainV2KeysTexts(), []string{priorityListKeys}, priorityPageTexts.statements())
 
 func plainV2KeysTexts() []string {
 	var texts []string
@@ -41,24 +38,16 @@ func plainV2CountTexts() []string {
 	return texts
 }
 
-func (texts listingTexts) statements() []string {
-	var all []string
-	for _, shapes := range []listingShapes{texts.walk, texts.resolved} {
-		all = append(all, shapes.unpaged, shapes.pinned, shapes.paged, shapes.pinnedPaged)
-	}
-	return all
+func (texts listingTextPair) statements() []string {
+	return []string{texts.every.keys, texts.every.page, texts.pinned.keys, texts.pinned.page}
 }
 
 func (shapes priorityPageShapes) statements() []string {
-	return []string{shapes.unpaged, shapes.atOffset, shapes.after}
-}
-
-func isPriorityListingText(statement string) bool {
-	return slices.Contains(priorityPageTexts.statements(), statement)
+	return []string{shapes.atOffset, shapes.after}
 }
 
 func isPriorityPageText(statement string) bool {
-	return statement == priorityPageTexts.atOffset || statement == priorityPageTexts.after
+	return slices.Contains(priorityPageTexts.statements(), statement)
 }
 
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
@@ -150,7 +139,6 @@ func (p forcedPlan) read(t *testing.T, target string) *httptest.ResponseRecorder
 
 type forcedPlanReading struct {
 	top             analyzedNode
-	milliseconds    float64
 	serialized      float64
 	plan            string
 	jit, mode       string
@@ -216,13 +204,12 @@ func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, 
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the statement's plan under %s: %d plans, %v", reading.mode, len(plans), err)
 	}
-	reading.top, reading.milliseconds, reading.plan = plans[0].Plan, plans[0].ExecutionTime, string(raw)
+	reading.top, reading.plan = plans[0].Plan, string(raw)
 	reading.serialized = plans[0].Serialization.SharedHitBlocks + plans[0].Serialization.SharedReadBlocks
 }
 
 type explainedPlan struct {
 	Plan          analyzedNode `json:"Plan"`
-	ExecutionTime float64      `json:"Execution Time"`
 	Serialization struct {
 		SharedHitBlocks  float64 `json:"Shared Hit Blocks"`
 		SharedReadBlocks float64 `json:"Shared Read Blocks"`
@@ -242,16 +229,6 @@ func plannedRuns(t *testing.T, q interface {
 
 func (r forcedPlanReading) buffers() float64 {
 	return r.top.SharedHitBlocks + r.top.SharedReadBlocks
-}
-
-func (r forcedPlanReading) busiest(n int) string {
-	nodes := r.top.everyNode()
-	slices.SortStableFunc(nodes, func(a, b analyzedNode) int { return cmp.Compare(b.Loops, a.Loops) })
-	named := []string{}
-	for _, node := range nodes[:min(n, len(nodes))] {
-		named = append(named, fmt.Sprintf("%s (%.0f runs)", node.name(), node.Loops))
-	}
-	return strings.Join(named, ", ")
 }
 
 const warmReads = 10

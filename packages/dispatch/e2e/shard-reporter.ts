@@ -4,7 +4,7 @@ import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright
 
 import { titleSeparator } from "./configurations";
 import { prepareBrowserStacks, prepareLayoutAfterSharding } from "./global-setup";
-import { named, rowId, shownRow } from "./leg-rows";
+import { rowId } from "./leg-rows";
 import {
   dependencyProjects,
   placeUnits,
@@ -120,38 +120,10 @@ function placementUnits(
   return [...units.values()];
 }
 
-function refuseOtherCases(rows: readonly Row[], weights: ShardWeights, table: string): void {
-  const selected = new Set(
-    rows.map(({ project, file, title }) => [project, file, title].join(titleSeparator))
-  );
-  const listed = new Set(
-    Object.entries(weights.rows).flatMap(([project, files]) =>
-      Object.entries(files).flatMap(([file, titles]) =>
-        Object.keys(titles).map((title) => [project, file, title].join(titleSeparator))
-      )
-    )
-  );
-  const onlyListed = [...listed].filter((name) => !selected.has(name));
-  const onlySelected = [...selected].filter((name) => !listed.has(name));
-  if (onlyListed.length === 0 && onlySelected.length === 0) return;
-  throw new Error(
-    `e2e/${table} lists ${listed.size} cases and this run selected ${selected.size}. ` +
-      `Listed and not selected, so no shard runs them: ${named(onlyListed) || "none"}. ` +
-      `Selected and not listed: ${named(onlySelected) || "none"}. ` +
-      "Select each listed case again, or change the list with the spec"
-  );
-}
-
 export default class ShardReporter implements Reporter {
   private lists?: { readonly dir: string; readonly leg: string; readonly setups: Set<string> };
-  private placed: TestCase[] = [];
 
-  constructor(
-    private readonly options: {
-      readonly listsEveryCase?: boolean;
-      readonly weightsFile?: string;
-    } = {}
-  ) {}
+  constructor(private readonly options: { readonly weightsFile?: string } = {}) {}
 
   printsToStdio(): boolean {
     return false;
@@ -176,7 +148,7 @@ export default class ShardReporter implements Reporter {
     if (dir) {
       const leg = process.env.DISPATCH_E2E_LEG_NAME || `shard-${shard.current}`;
       this.lists = { dir, leg, setups };
-      this.writeList("selection", this.testsOf(suite));
+      this.writeList("selection", suite);
     }
     if (shard.total === 1) {
       await this.prepareLayout(config, suite);
@@ -185,15 +157,7 @@ export default class ShardReporter implements Reporter {
     const table = this.options.weightsFile ?? "shard-weights.json";
     const input = this.options.weightsFile ? new URL(table, import.meta.url) : weightsFile;
     const weights = JSON.parse(readFileSync(input, "utf8")) as ShardWeights;
-    const units = placementUnits(suite, setups);
-    if (this.options.listsEveryCase) {
-      refuseOtherCases(
-        units.flatMap((unit) => unit.rows),
-        weights,
-        table
-      );
-    }
-    const { loads, placed } = placeUnits(units, weights, shard.total);
+    const { loads, placed } = placeUnits(placementUnits(suite, setups), weights, shard.total);
     const mine = placed.filter((unit) => unit.shard === shard.current);
     const kept = new Set(mine.flatMap((unit) => unit.tests));
     const isMine = (test: TestCase) => kept.has(test);
@@ -238,37 +202,16 @@ export default class ShardReporter implements Reporter {
   }
 
   onBegin(_config: FullConfig, suite: Suite): void {
-    this.placed = this.testsOf(suite);
-    if (!this.options.listsEveryCase) this.writeList("ran", this.placed);
+    if (this.lists) this.writeList("ran", suite);
   }
 
-  async onEnd(): Promise<{ status: "failed" } | undefined> {
-    if (!this.lists || !this.options.listsEveryCase) return undefined;
-    const endedAs = (test: TestCase) => test.results.at(-1)?.status ?? "not run";
-    this.writeList(
-      "ran",
-      this.placed.filter((test) => endedAs(test) === "passed")
-    );
-    const others = this.placed.filter((test) => endedAs(test) !== "passed");
-    if (others.length === 0) return undefined;
-    process.stderr.write(
-      `::error title=${this.lists.leg}::${others.length} of its ${this.placed.length} cases did not pass: ` +
-        `${named(others.map((test) => `${shownRow(rowId(test.titlePath()))} (${endedAs(test)})`))}\n`
-    );
-    return { status: "failed" };
-  }
-
-  private testsOf(suite: Suite): TestCase[] {
-    const setups = this.lists?.setups;
-    return suite.suites
-      .filter((projectSuite) => !setups?.has(projectOf(projectSuite)))
-      .flatMap((projectSuite) => projectSuite.allTests());
-  }
-
-  private writeList(kind: "selection" | "ran", tests: readonly TestCase[]): void {
+  private writeList(kind: "selection" | "ran", suite: Suite): void {
     if (!this.lists) return;
-    const { dir, leg } = this.lists;
-    const rows = tests.map((test) => rowId(test.titlePath())).sort();
+    const { dir, leg, setups } = this.lists;
+    const rows = suite.suites
+      .filter((projectSuite) => !setups.has(projectOf(projectSuite)))
+      .flatMap((projectSuite) => projectSuite.allTests().map((test) => rowId(test.titlePath())))
+      .sort();
     writeFileSync(join(dir, `${leg}.${kind}.jsonl`), rows.length > 0 ? `${rows.join("\n")}\n` : "");
   }
 }

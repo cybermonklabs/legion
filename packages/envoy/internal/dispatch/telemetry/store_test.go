@@ -113,103 +113,47 @@ func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
 
-type oneRecordPart struct {
-	cases, tables []string
-}
-
-var oneRecordParts = [4]oneRecordPart{
-	{
-		cases:  []string{"ci-job", "ci-run", "github-delivery", "github-merge-state-copy", "github-rate", "github-review-body"},
-		tables: []string{"ci_jobs", "ci_markers", "ci_runs", "github_deliveries", "github_rate"},
-	},
-	{
-		cases:  []string{"dispatch-event", "refused-message-end"},
-		tables: []string{"dispatch_events", "envoy_delivery_ends"},
-	},
-	{
-		cases:  []string{"daemon-state", "dispatch-record"},
-		tables: []string{"dispatch_records", "legion_state_events"},
-	},
-	{
-		cases:  []string{"design-gate", "worker-events", "worker-lane"},
-		tables: []string{"legion_worker_events"},
-	},
-}
-
-var oneRecordControls = map[string]func(*testing.T, telemetrytest.CaseCounts){
-	"daemon-state": func(t *testing.T, counts telemetrytest.CaseCounts) {
-		state := caseCount(t, counts, "daemon-state", "legion_state_events")
-		if state.Envelope != 2*state.Owners {
-			t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want twice the %d owner ids: each publish carries a new event_id", state.Envelope, state.Owners)
-		}
-		if state.Content == 0 || state.Content >= state.Owners {
-			t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", state.Content, state.Owners)
-		}
-	},
-	"dispatch-event": func(t *testing.T, counts telemetrytest.CaseCounts) {
-		dispatch := caseCount(t, counts, "dispatch-event", "dispatch_events")
-		if dispatch.Content == 0 || dispatch.Content >= dispatch.Owners {
-			t.Errorf("control: Dispatch's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", dispatch.Content, dispatch.Owners)
-		}
-	},
-}
-
 func TestOneRecord(t *testing.T) {
-	oneRecord(t, 0)
-}
-
-func TestOneRecordPart2(t *testing.T) {
-	oneRecord(t, 1)
-}
-
-func TestOneRecordPart3(t *testing.T) {
-	oneRecord(t, 2)
-}
-
-func TestOneRecordPart4(t *testing.T) {
-	oneRecord(t, 3)
-}
-
-func oneRecord(t *testing.T, part int) {
-	t.Helper()
 	const refusedLane = "notifications.envoy.refused_message_end.>"
-	dirs := oneRecordDirs(t, part)
 	options := telemetrytest.EnvOptions()
 	options.NotificationLanes = []string{refusedLane}
-	options.KeepStore = true
 	store := sharedStore.Start(t, options)
 	store.Migrate(t)
 	store.GrantReaders(t)
-	reached := map[string]bool{}
+	counts := map[string]telemetrytest.CaseCounts{}
+	dirs := append(caseDirs(t), absolute(t, filepath.Join("testdata", "refused-message-end")))
 	for _, dir := range dirs {
-		name, ran := filepath.Base(dir), false
-		var counts telemetrytest.CaseCounts
-		t.Run(name, func(t *testing.T) {
-			ran = true
+		t.Run(filepath.Base(dir), func(t *testing.T) {
 			loaded, err := telemetrytest.LoadCase(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			counts = loaded.DeliverTwice(t, store, telemetrytest.Direct)
+			counts[dir] = loaded.DeliverTwice(t, store, telemetrytest.Direct)
 		})
-		if !ran {
-			t.Errorf("part %d did not run its case %s: check the -test.run and -test.skip filters", part+1, name)
-		}
-		if control := oneRecordControls[name]; control != nil && dir == absolute(t, filepath.Join("testdata", "one-record", name)) {
-			control(t, counts)
-		}
-		for table := range counts {
+	}
+	state := caseCount(t, counts, "daemon-state", "legion_state_events")
+	if state.Envelope != 2*state.Owners {
+		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want twice the %d owner ids: each publish carries a new event_id", state.Envelope, state.Owners)
+	}
+	if state.Content == 0 || state.Content >= state.Owners {
+		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", state.Content, state.Owners)
+	}
+	dispatch := caseCount(t, counts, "dispatch-event", "dispatch_events")
+	if dispatch.Content == 0 || dispatch.Content >= dispatch.Owners {
+		t.Errorf("control: Dispatch's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case holds two events of one content", dispatch.Content, dispatch.Owners)
+	}
+	reached := map[string]bool{}
+	for _, tables := range counts {
+		for table := range tables {
 			reached[table] = true
 		}
 	}
-	for _, table := range oneRecordParts[part].tables {
-		if !reached[table] {
-			t.Errorf("events.%s: no case of part %d reaches it, so its check reads nothing", table, part+1)
-		}
-	}
 	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
-		if lane := telemetrytest.TypedTables[table].Lane; !reaches(store, lane) {
+		switch lane := telemetrytest.TypedTables[table].Lane; {
+		case !reaches(store, lane):
 			t.Errorf("events.%s: the test stream does not capture %s", table, lane)
+		case !reached[table]:
+			t.Errorf("events.%s: no case reaches it, so its check reads nothing", table)
 		}
 	}
 	for _, name := range []string{"dispatch_history", "dispatch_history_by_issue", "observation_matches", "gaps", "writer_checkpoint"} {
@@ -219,49 +163,9 @@ func oneRecord(t *testing.T, part int) {
 	}
 }
 
-func oneRecordDirs(t *testing.T, part int) []string {
+func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {
 	t.Helper()
-	partOf, tables := map[string]int{}, map[string]bool{}
-	for index, named := range oneRecordParts {
-		for _, name := range named.cases {
-			if other, twice := partOf[name]; twice {
-				t.Fatalf("parts %d and %d both name the case %s", other+1, index+1, name)
-			}
-			partOf[name] = index
-		}
-		for _, table := range named.tables {
-			tables[table] = true
-		}
-	}
-	for _, table := range slices.Sorted(maps.Keys(telemetrytest.TypedTables)) {
-		if !tables[table] {
-			t.Errorf("events.%s: no part names it, so no case has to reach it", table)
-		}
-	}
-	var selected []string
-	found := map[string]bool{}
-	for _, dir := range append(caseDirs(t), absolute(t, filepath.Join("testdata", "refused-message-end"))) {
-		name := filepath.Base(dir)
-		found[name] = true
-		index, named := partOf[name]
-		if !named {
-			index = len(oneRecordParts) - 1
-		}
-		if index == part {
-			selected = append(selected, dir)
-		}
-	}
-	for _, name := range slices.Concat(slices.Sorted(maps.Keys(partOf)), slices.Sorted(maps.Keys(oneRecordControls))) {
-		if !found[name] {
-			t.Errorf("a part or a control names the case %s, which testdata does not hold", name)
-		}
-	}
-	return selected
-}
-
-func caseCount(t *testing.T, counts telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {
-	t.Helper()
-	n, ok := counts[table]
+	n, ok := counts[absolute(t, filepath.Join("testdata", "one-record", name))][table]
 	if !ok || n.Owners == 0 {
 		t.Errorf("the %s case answered no count of events.%s: its subtest stopped before its controls, or its messages reach no row there", name, table)
 	}

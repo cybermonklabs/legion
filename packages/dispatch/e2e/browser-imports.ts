@@ -1,12 +1,4 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import type * as TypeScript from "typescript";
@@ -117,12 +109,7 @@ interface UnitWalk {
   readonly computedImports: (path: string) => readonly string[];
 }
 
-export function dependencies(
-  source: string,
-  path: string,
-  unit?: UnitWalk,
-  runtimeOnly = unit !== undefined
-): string[] {
+export function dependencies(source: string, path: string, unit?: UnitWalk): string[] {
   const file = ts.createSourceFile(
     path,
     source,
@@ -175,10 +162,7 @@ export function dependencies(
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier) &&
-      !(
-        runtimeOnly &&
-        (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly)
-      )
+      !(unit && (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly))
     )
       result.push(node.moduleSpecifier.text);
     if (
@@ -391,8 +375,7 @@ export function moduleClosure(
   read: Read,
   cache = new Map<string, string[]>(),
   optionsOf: OptionsOf = () => bundler,
-  unit?: UnitWalk,
-  runtimeOnly = unit !== undefined
+  unit?: UnitWalk
 ): string[] {
   const seen = new Set<string>();
   const pending = [...roots];
@@ -406,7 +389,7 @@ export function moduleClosure(
       if (source === undefined) throw new Error(`Missing module ${path}`);
       direct = [];
       if (unit ? /\.(?:[cm]?[jt]sx?)$/.test(path) : !path.endsWith(".json")) {
-        for (const named of dependencies(source, path, unit, runtimeOnly)) {
+        for (const named of dependencies(source, path, unit)) {
           const specifier = unit ? (named.split("?", 1)[0] ?? named) : named;
           const workspace = unit?.workspaces.get(workspaceName(specifier));
           if (workspace !== undefined) {
@@ -521,7 +504,7 @@ export function harnessModules(e2e: string): string[] {
 
 export interface ClosureRequest {
   readonly directory: string;
-  readonly stack: Stack | "none" | "runtime";
+  readonly stack: Stack | "none";
   readonly specs: readonly string[];
   readonly reads: Readonly<Record<string, readonly string[]>>;
   readonly roots?: readonly string[];
@@ -628,11 +611,12 @@ function webUnitInputs(
 export function groupInputs(request: ClosureRequest, root: string, read: Read): string[] {
   const packageDir = join(root, request.directory);
   if (request.stack === "none") return webUnitInputs(request, root, packageDir, read);
-  const specs = request.specs.map((spec) => join(packageDir, spec));
-  const closure =
-    request.stack === "runtime"
-      ? moduleClosure(specs, read, undefined, undefined, undefined, true)
-      : groupClosure(join(packageDir, "e2e"), specs, request.stack, read);
+  const closure = groupClosure(
+    join(packageDir, "e2e"),
+    request.specs.map((spec) => join(packageDir, spec)),
+    request.stack,
+    read
+  );
   const inputs = new Set<string>();
   for (const path of closure) {
     inputs.add(relative(root, path));
@@ -656,12 +640,10 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
     const file = request.files[path];
     if (file === undefined)
       throw new Error(`${path} is read by the closure but is no input of the action`);
-    if (request.stack === "runtime") continue;
     const target = join(root, request.out, path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(root, file), target);
   }
-  if (request.stack === "runtime") writeFileSync(join(root, request.out), `${inputs.join("\n")}\n`);
   return inputs;
 }
 

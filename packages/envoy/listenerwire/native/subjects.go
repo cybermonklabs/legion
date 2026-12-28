@@ -137,21 +137,8 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 	return bounded(subject)
 }
 
-// RoleCallSubject is the subject of a session's call to the role service: a RoleCallVerb of a session
-// that holds a role or claims one.
-func RoleCallSubject(verb, sid, ctx string) (string, error) {
-	if !slices.Contains(roleCallVerbs, verb) {
-		return "", fmt.Errorf("native: %q is not a role call", verb)
-	}
-	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
-}
-
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
-func RoleHoldersSubject(identity string) (string, error) {
-	if !ValidSubjectToken(identity) {
-		return "", fmt.Errorf("native: identity %q is not one subject token", identity)
-	}
-	return bounded(RoleHoldersPrefix + identity)
+func RoleCatchupSubject(sid, ctx string) (string, error) {
+	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
 }
 
 const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."

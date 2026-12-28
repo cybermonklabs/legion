@@ -132,7 +132,6 @@ type DispatchArgs struct {
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
-	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -668,7 +667,6 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	broker                                      dispatchBroker
 	natsAudience                                string
-	ownReplyInbox                               bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -972,7 +970,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
-		{"ownReplyInbox", args.OwnReplyInbox},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"brokerUrl", args.BrokerUrl != ""},
@@ -1939,7 +1936,6 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
-	s.ownReplyInbox = args.OwnReplyInbox
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

@@ -173,24 +173,6 @@ go_import_skeleton = rule(
     doc = "The srcs' Go files, each cut after its imports, as one directory.",
 )
 
-_PROXY_SRCS = {
-    "workspace": [
-        "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-    ],
-    "served": [
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
-    ],
-    "go_licenses": [
-        "@@//tools:pinned_go_licenses",
-    ],
-    "graph": [
-        "@@//:go_work",
-    ],
-}
-
 def _go_module_proxy_repository_impl(rctx):
     # These inputs belong to the generated action, not repository setup. Bazel Diff treats a
     # repository attribute naming a main-workspace target as an input of repositories that can
@@ -206,16 +188,17 @@ go_module_proxy(
     visibility = ["//visibility:public"],
 )
 """.format(
-        srcs = json.encode(_PROXY_SRCS[rctx.attr.kind]),
-        graph = rctx.attr.kind == "graph",
+        srcs = json.encode(rctx.attr.srcs),
+        graph = rctx.attr.graph,
     ))
 
 go_module_proxy_repository = repository_rule(
     implementation = _go_module_proxy_repository_impl,
     attrs = {
-        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph, skeleton and worker_drops."),
+        "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
+        "graph": attr.bool(doc = "go_module_proxy's graph."),
     },
-    doc = "A repository whose target :proxy is the go_module_proxy of the named source set.",
+    doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )
 
 def _extract_go_module_proxy_impl(ctx):

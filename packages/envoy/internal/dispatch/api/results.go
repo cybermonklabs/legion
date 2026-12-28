@@ -730,7 +730,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if !atCut {
+	if atCut {
+		checksAtTheCut(ctx, checks)
+	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -747,14 +749,8 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
-		if view.standing && atCut {
-			keepResultsThatMayStand(check)
-		} else if view.standing {
+		if view.standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]

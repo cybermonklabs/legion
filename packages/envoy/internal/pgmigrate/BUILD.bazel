@@ -15,7 +15,6 @@ go_library(
         "parse_tree.go",
         "scan.go",
         "scanl.go",
-        "scanl_driver.go",
         "set.go",
         "sources.go",
         "tokens.go",
@@ -60,7 +59,6 @@ go_test(
         "redaction_differential_test.go",
         "redaction_test.go",
         "scan_test.go",
-        "scanl_driver_test.go",
         "scanl_test.go",
         "set_test.go",
         "sources_test.go",
@@ -70,8 +68,6 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         ":pgmigrate_test_trapchild",  # keep
-        "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
-        "//packages/envoy/internal/dispatch/asof:testdata/bind-statements.txt",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],

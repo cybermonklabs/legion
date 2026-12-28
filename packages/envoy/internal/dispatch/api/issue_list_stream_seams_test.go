@@ -27,11 +27,6 @@ func setIssueStreamStatementTimeout(served *server, timeout time.Duration) bool 
 	return true
 }
 
-func setIssueStreamBuffered(served *server, buffered bool) bool {
-	served.issueStreamBuffered = buffered
-	return true
-}
-
 func setIssueStreamBeforeFetch(served *server, hook func(ctx context.Context, fetch int, tx pgx.Tx) error) bool {
 	served.issueStreamBeforeFetch = hook
 	return true

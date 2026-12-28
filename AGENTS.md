@@ -71,7 +71,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
   In Go, it keeps the doc comment of the package and of each exported function, method, type, constant and variable, and it removes the doc comment of a struct field or an interface method, outside the few paths that `tools/uncomment/policy.go` names.
   In each file it reads, it keeps a license header, a tool directive such as `@ts-expect-error`, `biome-ignore` or `//go:build`, a generated-file header, and markers such as `// Not parallel: <reason>` in Go, `// SLOW(>=2s): <why>` in TypeScript and the `@stack` header of an `.e2e.ts` file; `tools/uncomment` holds the whole list.
   In a file it does not read, such as YAML, SQL or Python, add only a comment that a guide or a test asks for, a documentation comment on an exported name, or a tool directive.
-  A document says what is true now, with no history and no Dispatch issue, outside `docs/solutions/`, which holds history.
+  A document says what is true now, with no history and no Dispatch issue, outside `docs/plans/`, `docs/solutions/` and `docs/superpowers/`, which hold history.
   A changelog fragment says what changed.
   A commit message says what changed and why.
 
@@ -96,5 +96,5 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 
 - `STRATEGY.md`: what Legion and Dispatch are for.
 
-- `docs/solutions/` is history:
+- `docs/plans/` and `docs/solutions/` are history:
   no Legion role writes there, and a page marked `[HISTORICAL]` describes the code before the TypeScript rewrite.

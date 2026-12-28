@@ -115,8 +115,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
-	"roleCallSubject":            threeTexts(native.RoleCallSubject),
-	"roleHoldersSubject":         oneText(native.RoleHoldersSubject),
+	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
 	"roleChainSubject":           twoTexts(native.RoleChainSubject),
 	"roleChainReplyPrefix":       twoTexts(native.RoleChainReplyPrefix),
 	"copyFenceSubject": func(args []any) (string, error) {
@@ -161,7 +160,7 @@ var sessionIDBuilders = []string{
 	"noticeSubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
-	"roleCallSubject",
+	"roleCatchupSubject",
 	"sessionLiveSubject",
 	"sessionMailboxSubject",
 	"sessionReplyPrefix",
@@ -726,23 +725,22 @@ func TestRoleChainSubjectVectors(t *testing.T) {
 		return len(identity) == bytes && len(identity) > utf8.RuneCountInString(identity)
 	}
 	for _, fn := range []string{"roleChainSubject", "roleChainReplyPrefix"} {
+		caller := native.RoleChainCallerCatchup
 		built := buildersOf(vectors.Builders, fn)
-		for _, caller := range []string{native.RoleChainCallerCatchup, native.RoleChainCallerListener} {
-			at := slices.IndexFunc(built, func(row builderVector) bool {
-				identity, _ := row.Args[1].(string)
-				return row.Args[0] == caller && multiByte(identity, native.RoleChainIdentityMaxBytes)
-			})
-			if at < 0 {
-				t.Errorf("the shared %s vectors build no %s identity of RoleChainIdentityMaxBytes, %d bytes, with fewer characters than bytes", fn, caller, native.RoleChainIdentityMaxBytes)
-				continue
-			}
-			identity, _ := built[at].Args[1].(string)
-			if !slices.ContainsFunc(buildersOf(vectors.Refused, fn), func(row builderVector) bool {
-				refused, _ := row.Args[1].(string)
-				return row.Args[0] == caller && strings.HasPrefix(refused, identity) && multiByte(refused, len(identity)+1)
-			}) {
-				t.Errorf("the shared %s refusals hold no %s identity one byte past the %d-byte identity at the bound, with fewer characters than bytes", fn, caller, len(identity))
-			}
+		at := slices.IndexFunc(built, func(row builderVector) bool {
+			identity, _ := row.Args[1].(string)
+			return row.Args[0] == caller && multiByte(identity, native.RoleChainIdentityMaxBytes)
+		})
+		if at < 0 {
+			t.Errorf("the shared %s vectors build no %s identity of RoleChainIdentityMaxBytes, %d bytes, with fewer characters than bytes", fn, caller, native.RoleChainIdentityMaxBytes)
+			continue
+		}
+		identity, _ := built[at].Args[1].(string)
+		if !slices.ContainsFunc(buildersOf(vectors.Refused, fn), func(row builderVector) bool {
+			refused, _ := row.Args[1].(string)
+			return row.Args[0] == caller && strings.HasPrefix(refused, identity) && multiByte(refused, len(identity)+1)
+		}) {
+			t.Errorf("the shared %s refusals hold no %s identity one byte past the %d-byte identity at the bound, with fewer characters than bytes", fn, caller, len(identity))
 		}
 	}
 

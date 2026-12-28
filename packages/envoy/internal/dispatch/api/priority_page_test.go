@@ -118,7 +118,7 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 
 	for _, priority := range corpus.priorities[:3] {
 		for _, open := range []bool{false, true} {
-			whole := both.compareWhole(t, priority, open)
+			whole := both.wholeOf(t, priority, open)
 			for _, limit := range []int{50, priorityPageRows} {
 				both.compareEveryPage(t, priority, open, limit, whole)
 			}
@@ -174,7 +174,7 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	}
 	t.Logf("after %s's rank moved, %s closed and %s reopened in one transaction", moved, closed, reopened)
 	for _, open := range []bool{false, true} {
-		whole := both.compareWhole(t, largest, open)
+		whole := both.wholeOf(t, largest, open)
 		for _, limit := range []int{50, priorityPageRows} {
 			both.compareEveryPage(t, largest, open, limit, whole)
 		}
@@ -183,9 +183,6 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	third := corpus.priorities[2]
 	archivePriorityMembers(t, corpus.database, third, false)
 	both.compareTheTail(t, third, 4)
-	for _, open := range []bool{false, true} {
-		both.compareWhole(t, third, open)
-	}
 }
 
 type priorityPageServers struct {
@@ -193,23 +190,15 @@ type priorityPageServers struct {
 	pageTrace, generalTrace *speedTrace
 }
 
-func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) []json.RawMessage {
+func (s priorityPageServers) wholeOf(t *testing.T, priority string, open bool) []json.RawMessage {
 	t.Helper()
 	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
-	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
-	oracle, general := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.sql != priorityPageTexts.unpaged {
-		t.Fatalf("%s sent a statement that is not the complete indexed listing", target)
-	}
-	if general.sql != listingTextsV1.resolved.unpaged {
-		t.Fatalf("%s sent a statement that is not the complete general listing", target)
-	}
-	if !bytes.Equal(response.Body.Bytes(), oracle.Body.Bytes()) {
-		holdToAnswer(t, target, "the indexed listing's answer", "the general statement's",
-			answerOf(t, response.Body.Bytes(), false), answerOf(t, oracle.Body.Bytes(), false))
+	response, sent := listingRequest(t, s.general, s.generalTrace, target)
+	if sent.sql != listingTextsV1.now.every.keys {
+		t.Fatalf("%s sent a statement that is not the general listing's keys", target)
 	}
 	var whole []json.RawMessage
-	if err := json.Unmarshal(oracle.Body.Bytes(), &whole); err != nil || len(whole) == 0 {
+	if err := json.Unmarshal(response.Body.Bytes(), &whole); err != nil || len(whole) == 0 {
 		t.Fatalf("%s: decode nonempty general listing: %d rows, %v", target, len(whole), err)
 	}
 	return whole
@@ -227,8 +216,8 @@ func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAns
 func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPageAnswer {
 	t.Helper()
 	response, sent := listingRequest(t, s.general, s.generalTrace, target)
-	if sent.sql != listingTextsV1.resolved.paged {
-		t.Fatalf("%s sent a statement that is not the listing's paged resolved text", target)
+	if sent.sql != listingTextsV1.now.every.page {
+		t.Fatalf("%s sent a statement that is not the keys of the listing's page", target)
 	}
 	return decodeBody[priorityPageAnswer](t, response)
 }

@@ -7,9 +7,7 @@ bun_install: the node_modules of a project, from `bun install --frozen-lockfile 
   lists, each file: tarball a manifest installs, and that directory's patches/ where it has one:
   the whole workspace at the root, or a project of its own, such as the worker image's CodeGraph
   plugin or CLI. After installation, missing bins of resolved dependencies in isolated-store
-  dependency cycles are finalized without changing existing links. Each run writes a new
-  install.id: the tree changes only when this rule runs, so a rule that reads the tree watches
-  that file.
+  dependency cycles are finalized without changing existing links.
 """
 
 load("//bazel:ci_tools.bzl", "ci_tools_row")
@@ -120,8 +118,6 @@ def copy_bun_install_inputs(rctx, package_json, prefix = ""):
 
 def _bun_install_impl(rctx):
     workspaces = copy_bun_install_inputs(rctx, rctx.attr.package_json)
-    rctx.watch(rctx.attr.bun)
-    rctx.watch(rctx.attr._cyclic_bin_finalizer)
 
     shared_cache = rctx.getenv("BUN_INSTALL_CACHE_DIR")
     home = rctx.path(".home")
@@ -152,7 +148,6 @@ def _bun_install_impl(rctx):
     rctx.delete(home)
 
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("install.id", rctx.read("/proc/sys/kernel/random/uuid", watch = "no"), executable = False)
     exported = ["package.json", "workspaces.txt"]
     for file in rctx.attr.export_files:
         if not rctx.path(file).exists:

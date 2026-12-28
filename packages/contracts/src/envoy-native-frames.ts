@@ -35,7 +35,7 @@ import {
   readNativeJson,
   wholeNumberText,
 } from "./envoy-native-text";
-import { SUBJECT_MAX_BYTES } from "./subject";
+import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
 
@@ -143,11 +143,11 @@ export function isGapLossHeader(value: string): boolean {
   return isDigestHex(value);
 }
 
-export function isOriginProject(value: string): boolean {
+function isOriginProject(value: string): boolean {
   return value === "" || PROJECT_KEY_PATTERN.test(value);
 }
 
-export function isOriginSubject(value: string): boolean {
+function isOriginSubject(value: string): boolean {
   return (
     value !== "" && utf8Bytes(value) <= SUBJECT_MAX_BYTES && value.split(".").every(isSubjectToken)
   );
@@ -422,6 +422,12 @@ export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): n
     sourceLimit
   );
 }
+
+export const ROLE_SERVICE_FRAME_MAX_BYTES =
+  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES +
+  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
+  NATS_MAX_CONTROL_LINE_BYTES +
+  LINE_END.length;
 
 export function sessionContextsHeaderValue(
   contexts: readonly string[],

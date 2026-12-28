@@ -390,7 +390,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 }
 
 var issuePlainFilterArmsV2 = issueListStatusFilter + `
-		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParentV2 + `
+		  and ` + issueListParentFilterV2 + issueListFilterTermsAfterParent + `
 		  and ` + issueListUpdatedToFilter + `
 		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + issueMovedTypeGuard
 
@@ -402,7 +402,7 @@ func issuePlainStoredFilterArmsV2(drops bool) string {
 	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
-		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or ` + test + `)
 		  and ` + issueListClosedFilter + `
@@ -815,7 +815,7 @@ func issueFilteredRowFilter(routes bool) string {
 		  and ` + issueListParentFilterV2 + `
 		  and ` + issueListUpdatedFromFilter + `
 		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListLabelFilterV2 + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListClosedFilter + issueBoardFilterArmsV2 + movedTypeGuard
 }

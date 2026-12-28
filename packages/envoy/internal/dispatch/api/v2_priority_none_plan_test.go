@@ -59,11 +59,11 @@ type keySetRead struct {
 //
 // Each statement is run under the plan made for its arguments and under the generic plan, and again
 // under the plan made for its arguments at the work_mem the server runs it at, cut by the corpus's
-// issues over keySetTenfoldIssues: the work_mem of a plain /api/v2 read's transaction
-// (inPlainReadSnapshot) for an /api/v2 read, and the database's for /api/v1's. Postgres hashes a
+// issues over keySetTenfoldIssues: the work_mem of a plain read's transaction (inPlainReadSnapshot),
+// which a plain /api/v2 read and an /api/v1 page both run in. Postgres hashes a
 // subplan only while its estimated rows, at their width, fit in hash_mem, a multiple of work_mem,
 // and its estimates grow with the issues, so that plan is the one the server's statement gets over
-// Tenfold's issues. A plain /api/v2 read runs the plan made for its arguments alone.
+// Tenfold's issues. Both run the plan made for their arguments alone.
 //
 // It is a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree
@@ -122,7 +122,6 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	if viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: keySetWalkReader, Credential: personCredential, Proven: true}); err != nil || !slices.Equal(viewer.Sees, []string{corpus.LargestProject}) {
 		t.Fatalf("%s sees %v (%v), want %s alone", keySetWalkReader, viewer.Sees, err, corpus.LargestProject)
 	}
-	databaseWorkMem := workMemOf(t, ctx, database.Pool)
 
 	everyLevel := "priority=0&priority=1&priority=2&priority=3&priority=none"
 	fourLevels := "priority=0&priority=1&priority=2&priority=3"
@@ -165,11 +164,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 				read := reads[place]
 				v2 := strings.HasPrefix(read.target, "/api/v2/")
 				storedText := v2 && !strings.Contains(read.target, "pinned=true")
-				workMem := databaseWorkMem
-				if v2 {
-					workMem = plainWorkMem
-				}
-				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
+				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, plainWorkMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
 				for _, statement := range keySetStatements(t, handler, trace, names, read) {
 					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
 					if stored := strings.Contains(name, "_stored"); stored != storedText {

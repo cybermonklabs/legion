@@ -32,10 +32,10 @@ cd "$work/src"
 """
 
 def _memory_2000(_os, _inputs):
-    return {"cpu": 1, "memory": 2000}
+    return {"cpu": 2, "memory": 2000}
 
 def _memory_4000(_os, _inputs):
-    return {"cpu": 1, "memory": 4000}
+    return {"cpu": 2, "memory": 4000}
 
 _MEMORY = {
     2000: _memory_2000,

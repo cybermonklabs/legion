@@ -19,7 +19,7 @@ export function shownRow(row: string): string {
   }
 }
 
-export function named(entries: readonly string[]): string {
+function named(entries: readonly string[]): string {
   const shown = entries.slice(0, shownAtMost).join("; ");
   return entries.length > shownAtMost
     ? `${shown}; and ${entries.length - shownAtMost} more`

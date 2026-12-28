@@ -17,11 +17,6 @@ now=$EPOCHREALTIME
 
 [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ] || exit 0
 cluster=${TEST_TMPDIR:?pg_ready.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}/pg-$port
-outputs=$TEST_UNDECLARED_OUTPUTS_DIR
-if [ -L "$cluster" ]; then
-  cluster=$(readlink -- "$cluster")
-  outputs=${cluster%/*}/outputs
-fi
 if ! read -r server started <"$cluster.started"; then
   echo "pg_ready.sh: a server answers on port $port, and pg_server.sh wrote no $cluster.started" >&2
   exit 1
@@ -36,7 +31,7 @@ if ! (set -o noclobber && : >"$marker") 2>/dev/null; then
 fi
 us=$((${now/[.,]/} - started))
 printf -v seconds '%d.%06d' $((us / 1000000)) $((us % 1000000))
-jsonl=$outputs/services-start.jsonl
+jsonl=$TEST_UNDECLARED_OUTPUTS_DIR/services-start.jsonl
 if ! printf '{"service":"postgres","part":"%s","seconds":%s,"pid":%d,"server":"127.0.0.1:%s"}\n' \
   start "$seconds" "$server" "$port" healthy "$seconds" "$server" "$port" >>"$jsonl"; then
   rm -f -- "$marker"

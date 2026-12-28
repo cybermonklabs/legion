@@ -10,7 +10,7 @@ func edgeFormVerdict(repositories *edgeRepositories, projects []string, scope co
 	if !scope.ownForm() {
 		return frameDrops(withheldAnotherSessionForm)
 	}
-	return perSessionFormVerdict(repositories, projects, scope.form.Kind, scope.subject, scope.text.Data)
+	return perSessionFormVerdict(repositories, projects, scope.form.Kind, scope.subject, scope.data)
 }
 
 func perSessionFormVerdict(repositories *edgeRepositories, projects []string, kind contracts.PerSessionFormKind, subject string, data []byte) frameVerdict {

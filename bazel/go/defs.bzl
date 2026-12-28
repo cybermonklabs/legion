@@ -720,7 +720,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
         case_caps = case_caps,
     )
 
-def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, case_caps = None, shared_inner = False, **attrs):
+def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shards = None, package_test_files = True, case_caps = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
@@ -742,8 +742,6 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       shards: the count of its shards, as go_test's shards.
       package_test_files: Add the package's test_files to explicit data. Set False to use only
         explicit data and the Go test sources inspected by the tag selector.
-      shared_inner: Keep the arguments on the public test so shared parts can run the tagged
-        binary with their own selectors.
       **attrs: the test's own attributes, which win over `of`'s.
     """
     if not package_test_files and "data" not in attrs:
@@ -769,7 +767,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     given_images = _image_inheritance(public) if images == None else images
     if not given_images:
         tags = without_docker(tags)
-    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, keep_inner_args = not shared_inner, shards = shards, case_caps = case_caps)
+    _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
 
 def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
     """Compile `of`'s test sources and dependencies with the selected build tag.

@@ -253,11 +253,6 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 
 func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
 	t.Helper()
-	return runDispatchNamed(t, "dispatch", m, args, kept)
-}
-
-func runDispatchNamed(t *testing.T, name string, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
-	t.Helper()
 	return m.Run(func(ctx *pulumi.Context) error {
 		awsp, err := aws.NewProvider(ctx, "dispatch-aws", &aws.ProviderArgs{Region: pulumi.String(oracleRegion)})
 		if err != nil {
@@ -284,19 +279,14 @@ func runDispatchNamed(t *testing.T, name string, m *pulumitest.Mocks, args *envo
 			}
 			args.SecretPolicies = ids
 		}
-		_, err = envoyaws.NewDispatch(ctx, name, args, pulumi.Providers(awsp, cmd, rnd))
+		_, err = envoyaws.NewDispatch(ctx, "dispatch", args, pulumi.Providers(awsp, cmd, rnd))
 		return err
 	})
 }
 
 func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
-	return componentChildrenNamed(t, "dispatch", m)
-}
-
-func componentChildrenNamed(t *testing.T, name string, m *pulumitest.Mocks) map[string]pulumitest.Registration {
-	t.Helper()
-	urn := "urn:pulumi:s::p::" + dispatchType + "::" + name
+	urn := "urn:pulumi:s::p::" + dispatchType + "::dispatch"
 	children := map[string]pulumitest.Registration{}
 	for _, r := range m.Registrations() {
 		if r.RPC == nil || r.RPC.GetParent() != urn {

@@ -297,7 +297,7 @@
 #                 the first-row test and the heap test again, each in a run of its own, with
 #                 DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, which those two tests serve their streams with
 #                 (setIssueStreamBlockSize), and the tree's default, defaultIssueStreamBlockSize rows
-#                 first and twice as many each next fetch up to defaultIssueStreamBlockCap, is read
+#                 first and defaultIssueStreamBlockCap in each next fetch, is read
 #                 from the head's own runs; each heap run's streamed 7,558-issue listing gives the
 #                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
@@ -1227,7 +1227,7 @@ run_check_stream() {
     printf '| Test | Head | Base (its doc'"'"'s verdict there) | Base |\n| --- | --- | --- | --- |\n'
     printf '%s\n' "${rows[@]}"
     printf '\n## The block B on the 7,558-issue listing\n\n'
-    printf 'The tree'"'"'s default fetches B = %s rows first and twice as many each next fetch, up to %s; its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default" "$block_cap"
+    printf 'The tree'"'"'s default fetches B = %s rows first and %s in each next fetch; its row, default, is the head'"'"'s own stream and heap runs. Each numbered B is the head'"'"'s test binary run with DISPATCH_ISSUE_STREAM_TEST_BLOCK=B, a fixed block, which the first-row and heap tests serve their streams with; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$block_default" "$block_cap"
     awk -F '\t' 'NR == 1 { h = "|"; s = "|"; for (i = 1; i <= NF; i++) { h = h " " $i " |"; s = s " --- |" } print h; print s; next }
       { r = "|"; for (i = 1; i <= NF; i++) r = r " " $i " |"; print r }' "$out/block.tsv"
     printf '\nThe plan'"'"'s rule (the smallest fixed B whose db_ms is within 5%% of the largest B'"'"'s) takes B = %s.\n' "$rule"

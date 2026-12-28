@@ -13,6 +13,7 @@ import {
   baseName,
   baseSource,
   breachLines,
+  type ChromeNudge,
   caretPlace,
   chromeDifferences,
   DEEP_DOCUMENTS,
@@ -29,6 +30,7 @@ import {
   levelVerdicts,
   NESTING_GATE_RULES,
   narrowTexts,
+  nudgeChrome,
   ONE_PARAGRAPH,
   openLayoutPage,
   readChrome,
@@ -49,6 +51,8 @@ import {
   visit,
   WINDOW,
 } from "./nesting-layout";
+import { engineDocument } from "./read-back";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 const TYPED = "zz";
@@ -77,7 +81,8 @@ const BASE_FAILS: ReadonlySet<string> = new Set<(typeof DEEP_DOCUMENTS)[number][
 ]);
 
 interface DeepView {
-  readonly deepest: number;
+  readonly expected: DocumentShape;
+  readonly markdown: string;
   readonly name: string;
   readonly view: View;
 }
@@ -159,7 +164,7 @@ async function documentDifferences(
   source: "drawn" | "structural"
 ): Promise<string[]> {
   await visit(page, seeded.path);
-  await awaitDrawn(page, seeded.view, 0);
+  await awaitDrawn(page, seeded.view, DEADLINES.draw);
   const editor = editorOf(page, seeded.view);
   if (source === "structural") await assertDrawnAskQuestion(editor, expected);
   const shape = source === "drawn" ? await drawnShape(editor) : await structuralDOMShape(editor);
@@ -183,11 +188,8 @@ async function documentDifferences(
 async function checkDeepView(
   browser: Browser,
   testInfo: TestInfo,
-  { deepest, name, view }: DeepView
+  { expected, markdown, name, view }: DeepView
 ): Promise<DeepViewRecord> {
-  const { markdown, pm_json } = fixture(name);
-  const expected = shapeOf(pm_json);
-  expect(expected.deepest, `${name}'s deepest level`).toBe(deepest);
   const base = baseSource();
   const record: DeepViewRecord = {
     base: baseName(base),
@@ -462,24 +464,710 @@ for (const { deepest, name } of DEEP_DOCUMENTS) {
     // SLOW(>=2s): a deep document and a one-paragraph one stored through the API, both drawn on
     test(title, async ({ browser }, testInfo) => {
       test.setTimeout(ROW_BUDGET_MS);
-      const record = await checkDeepView(browser, testInfo, { deepest, name, view });
+      const entry = fixture(name);
+      const expected = shapeOf(entry.pm_json);
+      expect(expected.deepest, `${name}'s deepest level`).toBe(deepest);
+      const record = await checkDeepView(browser, testInfo, {
+        expected,
+        markdown: entry.markdown,
+        name,
+        view,
+      });
       expect(record.failures, `${name} on the ${view} page against ${record.base}`).toEqual([]);
     });
   }
 }
 
-const EMPTY_ITEMS_TITLE = "every empty item of nested-empty-items is drawn";
+const STEP_0_SOURCES = [
+  "the drawn page",
+  "the editor's document",
+  "the server's stored tree",
+] as const;
 
-// SLOW(>=2s): a corpus document stored through the API and drawn on a page
-test(EMPTY_ITEMS_TITLE, async ({ browser }) => {
-  test.setTimeout(DEADLINES.draw + 60_000);
+const CONTROL_TITLE =
+  "a version stored without its deepest level fails step 0 before any geometry is read";
+
+// SLOW(>=2s): two documents stored through the API, one drawn on its page and read back.
+test(CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(ROW_BUDGET_MS);
+  const entry = fixture("list-nested-33-deep");
+  const lines = entry.markdown.trimEnd().split("\n");
+  const control = `${lines.slice(0, -1).join("\n")}\n`;
+  const expected = shapeOf(entry.pm_json);
+  expect(shapeOf(engineDocument(control)).deepest, "the control's deepest level").toBe(
+    expected.deepest - 1
+  );
+  const record = await checkDeepView(browser, testInfo, {
+    expected,
+    markdown: control,
+    name: "list-nested-33-deep without its deepest level",
+    view: "version",
+  });
+  expect(record.steps.map(({ step }) => step)).toEqual([REFERENCE_STEP, STEP_0]);
+  expect(record.failures.length).toBeGreaterThan(0);
+  expect(record.failures.filter((failure) => !failure.startsWith("step 0: "))).toEqual([]);
+  for (const source of STEP_0_SOURCES) {
+    const shallower =
+      `step 0: ${source}: its deepest level is ${expected.deepest - 1} where the corpus ` +
+      `file's is ${expected.deepest}`;
+    expect(
+      record.failures.some((failure) => failure.startsWith(shallower)),
+      record.failures.join("\n")
+    ).toBe(true);
+  }
+});
+
+const SHAPE_CONTROLS = [
+  {
+    blocksPart: true,
+    corpus: ["heading 1", "heading 2", "heading 3"],
+    document: "headings",
+    pattern: /^# /m,
+    replacement: "## ",
+    stored: ["heading 2", "heading 2", "heading 3"],
+    title: "a version stored with its h1 as an h2 fails step 0 before any geometry is read",
+  },
+  {
+    blocksPart: false,
+    corpus: [
+      "open blockquote",
+      "paragraph",
+      "open bullet_list",
+      "open list_item",
+      "paragraph",
+      "close list_item",
+      "open list_item",
+      "paragraph",
+      "close list_item",
+      "close bullet_list",
+      "close blockquote",
+    ],
+    document: "blockquote",
+    pattern: /^> - second item$/m,
+    replacement: ">\n>   second item",
+    stored: [
+      "open blockquote",
+      "paragraph",
+      "open bullet_list",
+      "open list_item",
+      "paragraph",
+      "paragraph",
+      "close list_item",
+      "close bullet_list",
+      "close blockquote",
+    ],
+    title:
+      "a version stored with two sibling items merged into one fails step 0 before any " +
+      "geometry is read",
+  },
+] as const;
+
+for (const control of SHAPE_CONTROLS) {
+  // SLOW(>=2s): two documents stored through the API, one drawn on its page and read back.
+  test(control.title, async ({ browser }, testInfo) => {
+    test.setTimeout(ROW_BUDGET_MS);
+    const entry = fixture(control.document);
+    const expected = shapeOf(entry.pm_json);
+    const markdown = entry.markdown.replace(control.pattern, control.replacement);
+    const stored = shapeOf(engineDocument(markdown));
+    expect(expected.structure, "the corpus file's structure").toEqual(control.corpus);
+    expect(stored.structure, "the stored text's structure").toEqual(control.stored);
+    expect(stored.blocks.map(({ text }) => text)).toEqual(expected.blocks.map(({ text }) => text));
+    expect(stored.deepest).toBe(expected.deepest);
+    expect(
+      JSON.stringify(stored.blocks) !== JSON.stringify(expected.blocks),
+      "whether the text blocks alone part the stored text from the corpus file"
+    ).toBe(control.blocksPart);
+    const record = await checkDeepView(browser, testInfo, {
+      expected,
+      markdown,
+      name: control.title,
+      view: "version",
+    });
+    expect(record.steps.map(({ step }) => step)).toEqual([REFERENCE_STEP, STEP_0]);
+    expect(record.failures.filter((failure) => !failure.startsWith("step 0: "))).toEqual([]);
+    for (const source of STEP_0_SOURCES) {
+      expect(
+        record.failures.some((failure) =>
+          failure.startsWith(`step 0: ${source}: its structure differs`)
+        ),
+        record.failures.join("\n")
+      ).toBe(true);
+    }
+  });
+}
+
+async function underStyle<Value>(
+  page: Page,
+  css: string,
+  read: () => Promise<Value>
+): Promise<Value> {
+  const style = await page.addStyleTag({ content: css });
+  try {
+    await nextFrames(page);
+    return await read();
+  } finally {
+    await style.evaluate((element) => {
+      element.parentNode?.removeChild(element);
+    });
+    await nextFrames(page);
+  }
+}
+
+const DRAWN_CONTROL_TITLE =
+  "step 0 rejects hidden headings and keeps visible boxless, zero-width and empty blocks";
+
+// SLOW(>=2s): two corpus documents stored through the API and drawn with visibility controls.
+test(DRAWN_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(2 * DEADLINES.draw + 60_000);
   await seedProject();
   const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
   try {
-    const { markdown, pm_json } = fixture("nested-empty-items");
-    const version = await seedView("version", markdown, EMPTY_ITEMS_TITLE);
-    expect(await documentDifferences(page, version, shapeOf(pm_json), "drawn")).toEqual([]);
+    const entry = fixture("list-nested-33-deep-with-headings");
+    const expected = shapeOf(entry.pm_json);
+    const version = await seedView("version", entry.markdown, DRAWN_CONTROL_TITLE);
+    await visit(page, version.path);
+    await awaitDrawn(page, "version", DEADLINES.draw);
+    const editor = editorOf(page, "version");
+    expect(shapeDifferences("drawn", expected, await drawnShape(editor))).toEqual([]);
+    expect(expected.blocks.filter(({ path }) => path.endsWith("heading 2"))).toHaveLength(1);
+    await expect(editor.locator("h2")).toHaveCount(1);
+    const controls = [
+      {
+        css: "h2 { display: none !important; }",
+        rejects: true,
+        state: { display: "none", hasBox: false, hasText: false },
+        title: "display none",
+      },
+      {
+        css: "h2 { visibility: hidden !important; }",
+        rejects: true,
+        state: { hasBox: true, hasText: true, visibility: "hidden" },
+        title: "visibility hidden",
+      },
+      {
+        css: "li:has(> h2) { display: none !important; }",
+        rejects: true,
+        state: { hasBox: false, hasText: false, parentDisplay: "none" },
+        title: "display none ancestor",
+      },
+      {
+        css: "li:has(> h2) { visibility: hidden !important; }",
+        rejects: true,
+        state: { hasBox: true, hasText: true, parentVisibility: "hidden", visibility: "hidden" },
+        title: "visibility hidden ancestor",
+      },
+      {
+        css: "h2 { content-visibility: hidden !important; }",
+        rejects: true,
+        state: { contentVisibility: "hidden", hasBox: true, hasText: true },
+        title: "own content skipping",
+      },
+      {
+        css: "li:has(> h2) { content-visibility: hidden !important; }",
+        rejects: true,
+        state: {
+          hasText: true,
+          native: { layout: false },
+          parentContentVisibility: "hidden",
+          parentHeight: 0,
+        },
+        title: "ancestor content skipping with retained text rectangles",
+      },
+      {
+        css: ":is(li, h1, h2) { display: contents !important; }",
+        rejects: false,
+        state: { display: "contents", hasBox: false, hasText: true, parentDisplay: "contents" },
+        title: "boxless blocks and ancestors",
+      },
+      {
+        css: "h2 { width: 0px !important; }",
+        rejects: false,
+        state: { hasBox: true, hasText: true, width: 0 },
+        title: "zero width",
+      },
+      {
+        css:
+          "li { visibility: hidden !important; } " +
+          ".milkdown .editor :is(p, h1, h2) { visibility: visible !important; }",
+        rejects: false,
+        state: { hasBox: true, hasText: true, parentVisibility: "hidden", visibility: "visible" },
+        title: "visible descendants of hidden ancestors",
+      },
+      {
+        css:
+          "li { visibility: hidden !important; } " +
+          ".milkdown .editor :is(p, h1, h2) " +
+          "{ display: contents !important; visibility: visible !important; }",
+        rejects: false,
+        state: {
+          display: "contents",
+          hasBox: false,
+          hasText: true,
+          parentVisibility: "hidden",
+          visibility: "visible",
+        },
+        title: "boxless visible override below a hidden boxed ancestor",
+      },
+      {
+        css: "h2 { position: relative !important; top: 200vh !important; }",
+        rejects: false,
+        state: { belowWindow: true, native: { layout: true } },
+        title: "ordinary offscreen text",
+      },
+    ] as const;
+    for (const control of controls) {
+      await underStyle(page, `.milkdown .editor ${control.css}`, async () => {
+        const state = await editor.locator("h2").evaluate((heading) => {
+          const parent = heading.parentElement;
+          if (parent === null) throw new Error("the heading has no parent");
+          const options = {
+            layout: { contentVisibilityAuto: false },
+            visibility: { contentVisibilityAuto: false, visibilityProperty: true },
+            auto: { contentVisibilityAuto: true, visibilityProperty: true },
+          };
+          const native = {
+            layout: heading.checkVisibility(options.layout),
+            visibility: heading.checkVisibility(options.visibility),
+            auto: heading.checkVisibility(options.auto),
+          };
+          const range = document.createRange();
+          range.selectNodeContents(heading);
+          return {
+            belowWindow: heading.getBoundingClientRect().top > window.innerHeight,
+            contentVisibility: getComputedStyle(heading).contentVisibility,
+            display: getComputedStyle(heading).display,
+            hasBox: heading.getClientRects().length > 0,
+            hasText: range.getClientRects().length > 0,
+            native,
+            options,
+            parentContentVisibility: getComputedStyle(parent).contentVisibility,
+            parentDisplay: getComputedStyle(parent).display,
+            parentHeight: parent.getBoundingClientRect().height,
+            parentVisibility: getComputedStyle(parent).visibility,
+            visibility: getComputedStyle(heading).visibility,
+            width: heading.getBoundingClientRect().width,
+          };
+        });
+        expect(state, `${control.title} is injected`).toMatchObject(control.state);
+        const drawn = await drawnShape(editor);
+        const structural = await structuralDOMShape(editor);
+        const problems = shapeDifferences("drawn", expected, drawn);
+        record[control.title] = { drawn, problems, state, structural };
+        await testInfo.attach(control.title, {
+          body: await page.screenshot({ fullPage: true }),
+          contentType: "image/png",
+        });
+        expect(problems.length > 0, `${control.title} changes the drawn shape`).toBe(
+          control.rejects
+        );
+        expect(shapeDifferences("editor", expected, shapeOf(await editorTree(editor)))).toEqual([]);
+        expect(shapeDifferences("structural DOM", expected, structural)).toEqual([]);
+      });
+      expect(shapeDifferences("restored", expected, await drawnShape(editor))).toEqual([]);
+    }
+    const stored = await version.stored();
+    expect(stored).toBeDefined();
+    expect(shapeDifferences("stored", expected, stored && shapeOf(stored))).toEqual([]);
+
+    const emptyEntry = fixture("nested-empty-items");
+    const emptyExpected = shapeOf(emptyEntry.pm_json);
+    expect(emptyExpected.blocks.filter(({ text }) => text.length === 0).length).toBeGreaterThan(0);
+    const emptyVersion = await seedView(
+      "version",
+      emptyEntry.markdown,
+      `${DRAWN_CONTROL_TITLE} empty`
+    );
+    await visit(page, emptyVersion.path);
+    await awaitDrawn(page, "version", DEADLINES.draw);
+    const emptyStyle = ".milkdown .editor p { display: block !important; width: 0px !important; }";
+    await underStyle(page, emptyStyle, async () => {
+      const emptyBoxes = await editor.evaluate((root) =>
+        [...root.querySelectorAll("p")]
+          .filter((paragraph) => paragraph.textContent === "")
+          .map((paragraph) => ({
+            rectangles: paragraph.getClientRects().length,
+            visibility: getComputedStyle(paragraph).visibility,
+            width: paragraph.getBoundingClientRect().width,
+          }))
+      );
+      expect(emptyBoxes.length).toBeGreaterThan(0);
+      for (const box of emptyBoxes) {
+        expect(box.rectangles).toBeGreaterThan(0);
+        expect(box.visibility).toBe("visible");
+        expect(box.width).toBe(0);
+      }
+      const drawn = await drawnShape(editor);
+      record.empty = { drawn, emptyBoxes };
+      expect(shapeDifferences("drawn empty blocks", emptyExpected, drawn)).toEqual([]);
+    });
+    expect(
+      shapeDifferences("restored empty blocks", emptyExpected, await drawnShape(editor))
+    ).toEqual([]);
   } finally {
+    await attachRecord(testInfo, DRAWN_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const FOLD_CONTROL_TITLE = "step 0 rejects a real outliner fold without changing the document";
+
+// SLOW(>=2s): a deep live document folded and unfolded through its own outline control.
+test(FOLD_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DEADLINES.draw + 60_000);
+  await seedProject();
+  const entry = fixture("list-nested-33-deep-with-headings");
+  const expected = shapeOf(entry.pm_json);
+  const seeded = await seedView("editable", entry.markdown, FOLD_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, seeded.path);
+    await awaitDrawn(page, "editable", DEADLINES.draw);
+    const editor = editorOf(page, "editable");
+    expect(shapeDifferences("unfolded", expected, await drawnShape(editor))).toEqual([]);
+    const model = await editorTree(editor);
+    const stored = await seeded.stored();
+    const item = editor.locator("li").nth(31);
+    const source = item.locator(":scope > p");
+    await expect(source).toHaveText("level 32");
+    await source.click();
+    await source.hover();
+    const id = await settledValue("source block ID", () => item.getAttribute("data-block-id"));
+    if (!id) throw new Error("the fold target has no stable block ID");
+    const controls = page.locator(".proof-outline-controls:visible");
+    await expect(controls).toHaveAttribute("data-outline-block-id", id);
+    await controls.getByRole("button", { name: "Fold block", exact: true }).click();
+    const folded = item.locator(":scope > ul");
+    await expect(folded).toHaveAttribute("hidden", "until-found");
+    await expect(folded).toHaveAttribute("data-outline-hidden", "");
+    await expect(source).toBeVisible();
+    const native = await folded.evaluate((element) => {
+      const heading = element.querySelector("h2");
+      if (heading === null) throw new Error("the folded list has no required heading");
+      const options = { contentVisibilityAuto: false, visibilityProperty: true };
+      const visible = heading.checkVisibility(options);
+      const range = document.createRange();
+      range.selectNodeContents(heading);
+      return {
+        contentVisibility: getComputedStyle(element).contentVisibility,
+        elementRectangles: heading.getClientRects().length,
+        hidden: element.getAttribute("hidden"),
+        options,
+        outlineHidden: element.hasAttribute("data-outline-hidden"),
+        textRectangles: range.getClientRects().length,
+        visible,
+      };
+    });
+    expect(native).toMatchObject({
+      contentVisibility: "hidden",
+      hidden: "until-found",
+      outlineHidden: true,
+      visible: false,
+    });
+    const drawn = await drawnShape(editor);
+    record.folded = { drawn, native };
+    await testInfo.attach("the product fold", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    expect(shapeDifferences("folded", expected, drawn)).not.toEqual([]);
+    expect(shapeDifferences("structural", expected, await structuralDOMShape(editor))).toEqual([]);
+    expect(await editorTree(editor)).toEqual(model);
+    expect(await seeded.stored()).toEqual(stored);
+    await expect(typeAtDeepestEnd(page, editor, "must not type")).rejects.toThrow();
+    expect(await editorTree(editor)).toEqual(model);
+    await source.hover();
+    await expect(controls).toHaveAttribute("data-outline-block-id", id);
+    await controls.getByRole("button", { name: "Unfold block", exact: true }).click();
+    await expect(folded).not.toHaveAttribute("hidden");
+    await expect
+      .poll(async () => shapeDifferences("unfolded", expected, await drawnShape(editor)))
+      .toEqual([]);
+  } finally {
+    await attachRecord(testInfo, FOLD_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const CARET_CONTROL_TITLE = "step 5 rejects blur, a range and a moved DOM selection";
+
+interface SelectionState {
+  readonly focused: boolean;
+  readonly ranges: number;
+  readonly collapsed: boolean;
+  readonly inTarget: boolean;
+  readonly synced: boolean;
+  readonly atTargetEnd: boolean;
+  readonly atDocumentStart: boolean;
+}
+
+async function selectionState(editor: Locator, start: number): Promise<SelectionState> {
+  return editor.evaluate((dom, start) => {
+    const view = window.__dispatchEditorHandles?.get(dom)?.view;
+    if (view === undefined) throw new Error("the editor has no test handle");
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode ?? null;
+    const focus = selection?.focusNode ?? null;
+    const block = view.nodeDOM(view.state.doc.resolve(start).before());
+    const position = (node: Node | null, offset: number): number | null =>
+      node !== null && view.dom.contains(node) ? view.posAtDOM(node, offset) : null;
+    const model = view.state.selection;
+    let first = 0;
+    view.state.doc.descendants((node, pos) => {
+      if (first === 0 && node.isTextblock) first = pos + 1;
+      return first === 0;
+    });
+    return {
+      atDocumentStart: model.empty && model.head === first,
+      atTargetEnd: model.empty && model.head === view.state.doc.resolve(start).end(),
+      collapsed: selection?.isCollapsed === true,
+      focused: view.hasFocus(),
+      inTarget:
+        block instanceof Element &&
+        anchor !== null &&
+        focus !== null &&
+        block.contains(anchor) &&
+        block.contains(focus),
+      ranges: selection?.rangeCount ?? 0,
+      synced:
+        position(anchor, selection?.anchorOffset ?? 0) === model.anchor &&
+        position(focus, selection?.focusOffset ?? 0) === model.head,
+    };
+  }, start);
+}
+
+async function selectInParagraph(
+  editor: Locator,
+  paragraph: number,
+  from: number,
+  to: number
+): Promise<void> {
+  await editor.evaluate(
+    (dom, { from, paragraph, to }) => {
+      const element = dom.querySelectorAll("p").item(paragraph);
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let text: Text | null = null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        text = node as Text;
+      }
+      if (text === null) throw new Error(`paragraph ${paragraph} holds no text`);
+      const end = to < 0 ? text.length + to + 1 : to;
+      window.getSelection()?.setBaseAndExtent(text, Math.min(from, text.length), text, end);
+    },
+    { from, paragraph, to }
+  );
+}
+
+// SLOW(>=2s): a corpus document drawn in its live editor and typed into through its room.
+test(CARET_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(DEADLINES.draw + DEADLINES.type + 60_000);
+  const entry = fixture("blockquote");
+  await seedProject();
+  const seeded = await seedView("editable", entry.markdown, CARET_CONTROL_TITLE);
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, seeded.path);
+    await awaitDrawn(page, "editable", DEADLINES.draw);
+    const editor = editorOf(page, "editable");
+    const before = await typeAtDeepestEnd(page, editor, TYPED);
+    const target = { ...before, text: `${before.text}${TYPED}` };
+    const typed = typedAtDeepest(shapeOf(entry.pm_json), TYPED);
+    await expect
+      .poll(async () => shapeDifferences("drawn", typed, await drawnShape(editor)))
+      .toEqual([]);
+    const TARGET = 2;
+    const OTHER = 1;
+    const states: Record<string, SelectionState> = {};
+    record.states = states;
+    const settle = async (name: string, holds: (state: SelectionState) => boolean) => {
+      await expect
+        .poll(async () => {
+          states[name] = await selectionState(editor, target.start);
+          return holds(states[name]);
+        }, `the selection reaches the ${name} state`)
+        .toBe(true);
+    };
+    const clean = async (name: string) => {
+      await selectInParagraph(editor, TARGET, Number.MAX_SAFE_INTEGER, -1);
+      await settle(
+        name,
+        (state) =>
+          state.focused &&
+          state.ranges === 1 &&
+          state.collapsed &&
+          state.inTarget &&
+          state.synced &&
+          state.atTargetEnd
+      );
+      const reading = await caretPlace(editor, target);
+      record[name] = reading;
+      expect(reading.problems, `step 5 accepts the ${name} caret`).toEqual([]);
+      expect(reading.inside, `the ${name} caret is in the visible column`).toBe(true);
+    };
+
+    await clean("clean");
+
+    await editor.evaluate((dom) => window.__dispatchEditorHandles?.get(dom)?.view.dom.blur());
+    await settle("blurred", (state) => !state.focused && state.atTargetEnd);
+    const blurred = await caretPlace(editor, target);
+    record.blurred = blurred;
+    expect(blurred.problems, "step 5 rejects the blurred editor").not.toEqual([]);
+    await editor.evaluate((dom) => window.__dispatchEditorHandles?.get(dom)?.view.focus());
+    await clean("clean after blur");
+
+    await selectInParagraph(editor, TARGET, 1, -1);
+    await settle(
+      "range",
+      (state) =>
+        state.focused && state.ranges === 1 && !state.collapsed && state.inTarget && state.synced
+    );
+    const range = await caretPlace(editor, target);
+    record.range = range;
+    expect(range.problems, "step 5 rejects a selection that is not collapsed").not.toEqual([]);
+    await clean("clean after the range");
+
+    await selectInParagraph(editor, OTHER, 2, 2);
+    await settle(
+      "moved",
+      (state) =>
+        state.focused &&
+        state.ranges === 1 &&
+        state.collapsed &&
+        !state.inTarget &&
+        state.synced &&
+        !state.atDocumentStart
+    );
+    const moved = await caretPlace(editor, target);
+    record.moved = moved;
+    expect(moved.problems, "step 5 rejects a caret in another block").not.toEqual([]);
+    await clean("clean after the moved caret");
+
+    for (const [name, selector, css] of [
+      ["undrawn", "blockquote li:last-child > p", "display: none"],
+      ["invisible", "blockquote li:last-child > p", "visibility: hidden"],
+      ["contents skipped", "blockquote li:last-child > p", "content-visibility: hidden"],
+      ["ancestor skipped", "blockquote li:last-child", "content-visibility: hidden"],
+    ] as const) {
+      await underStyle(page, `.milkdown .editor ${selector} { ${css} !important; }`, async () => {
+        await settle(
+          name,
+          (state) =>
+            state.focused &&
+            state.ranges === 1 &&
+            state.collapsed &&
+            state.inTarget &&
+            state.synced &&
+            state.atTargetEnd
+        );
+        const geometry = await editor.evaluate((dom, selector) => {
+          const selection = window.getSelection();
+          if (selection?.rangeCount !== 1) throw new Error("there is no selection range");
+          const range = selection.getRangeAt(0);
+          const element = range.startContainer.parentElement;
+          if (element === null) throw new Error("the selection has no parent element");
+          const hidden = dom.querySelector(selector);
+          if (hidden === null) throw new Error("the hiding control has no target");
+          const options = { contentVisibilityAuto: false, visibilityProperty: true };
+          return {
+            contentVisibility: getComputedStyle(hidden).contentVisibility,
+            native: element.checkVisibility(options),
+            options,
+            rectangles: range.getClientRects().length,
+            visibility: getComputedStyle(element).visibility,
+          };
+        }, selector);
+        if (name === "undrawn") expect(geometry.rectangles).toBe(0);
+        else if (name === "invisible") {
+          expect(geometry.rectangles).toBeGreaterThan(0);
+          expect(geometry.visibility).toBe("hidden");
+        }
+        if (name.endsWith("skipped")) expect(geometry.contentVisibility).toBe("hidden");
+        const reading = await caretPlace(editor, target);
+        record[name] = { geometry, reading };
+        expect(reading.problems.length, `step 5 rejects the ${name} caret`).toBeGreaterThan(0);
+        expect(reading.caret, "no visible caret rectangle is fabricated").toBeNull();
+        expect(reading.inside).toBe(false);
+        await expect(typeAtDeepestEnd(page, editor, "must not type")).rejects.toThrow();
+        expect(
+          shapeDifferences("unchanged target", typed, shapeOf(await editorTree(editor)))
+        ).toEqual([]);
+      });
+      await clean(`clean after the ${name} caret`);
+    }
+
+    await editor.evaluate(() => window.getSelection()?.removeAllRanges());
+    await settle("no range", (state) => state.ranges === 0);
+    const missing = await caretPlace(editor, target);
+    record.missing = missing;
+    expect(missing.problems.length, "step 5 rejects a missing DOM range").toBeGreaterThan(0);
+    expect(missing.caret).toBeNull();
+    expect(missing.inside).toBe(false);
+    await clean("clean after the missing range");
+  } finally {
+    await attachRecord(testInfo, CARET_CONTROL_TITLE, record);
+    await context.close();
+  }
+});
+
+const CHROME_CONTROL_TITLE =
+  "step 2 reports a column moved 2 px, a margin or panel 2 px shorter, and a panel that scrolls";
+
+const CHROME_CONTROL_DOCUMENT = "list-nested-33-deep";
+
+const CHROME_NUDGES: readonly { readonly nudge: ChromeNudge; readonly reported: string }[] = [
+  { nudge: "column moved", reported: "sidebar: left " },
+  { nudge: "margin shorter", reported: "priorityMargin: height " },
+  { nudge: "panel shorter", reported: "sidebarPanel: height " },
+  { nudge: "panel scrolls", reported: "sidebarPanel after a " },
+];
+
+// SLOW(>=2s): two priorities stored through the API, both drawn on their page, and the chrome read
+test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(2 * DEADLINES.draw + 60_000);
+  const view: View = "description";
+  const referenceSeed = await seedView(
+    view,
+    fixture(ONE_PARAGRAPH).markdown,
+    "the chrome control beside one paragraph"
+  );
+  const seeded = await seedView(view, fixture(CHROME_CONTROL_DOCUMENT).markdown, "chrome control");
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, referenceSeed.path);
+    await awaitDrawn(page, view, DEADLINES.draw);
+    const oneParagraph = await readChrome(page);
+    record.oneParagraph = oneParagraph;
+    await visit(page, seeded.path);
+    await awaitDrawn(page, view, DEADLINES.draw);
+    const drawn = await readChrome(page);
+    record.drawn = drawn;
+    expect(chromeDifferences(view, oneParagraph, drawn), "step 2 on the page as drawn").toEqual([]);
+    expect(drawn.scrolled, "step 2's read of the sticky panels after a scroll").not.toBeNull();
+    const failures: string[] = [];
+    const controls: { readonly nudge: ChromeNudge; readonly lines: readonly string[] }[] = [];
+    record.controls = controls;
+    for (const { nudge, reported } of CHROME_NUDGES) {
+      await nudgeChrome(page, nudge);
+      try {
+        const lines = chromeDifferences(view, oneParagraph, await readChrome(page));
+        controls.push({ lines, nudge });
+        if (!lines.some((line) => line.startsWith(reported))) {
+          failures.push(`${nudge}: step 2 reports no line that starts "${reported}"`);
+        }
+      } finally {
+        await nudgeChrome(page, null);
+      }
+    }
+    const restored = chromeDifferences(view, oneParagraph, await readChrome(page));
+    record.restored = restored;
+    expect(failures, JSON.stringify(controls)).toEqual([]);
+    expect(restored, "step 2 once every change is taken off").toEqual([]);
+  } finally {
+    await attachRecord(testInfo, CHROME_CONTROL_TITLE, record);
     await context.close();
   }
 });

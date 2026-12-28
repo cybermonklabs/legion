@@ -136,10 +136,10 @@ cp "$tmp/check" "$check"
 """)
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 1, "memory": 1200}
+    return {"cpu": 4, "memory": 1200}
 
 def _cgo_resources(_os, _inputs_size):
-    return {"cpu": 1, "memory": 1600}
+    return {"cpu": 4, "memory": 1600}
 
 def _sdk_inputs(ctx):
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]

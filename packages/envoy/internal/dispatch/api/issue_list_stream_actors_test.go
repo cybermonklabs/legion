@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// A stream keeps the actors of its current block alone: each fetch decodes its rows' actors into a
+// A stream keeps the actors of its current block alone: each block decodes its rows' actors into a
 // cache it empties first, so a stream of a whole project holds one block's actors at a time. The
 // test reads the stream's own type, which only a tree with the stream holds, so it stands in a file
 // of its own: c-stream's run compiles the stream's tests against the base with a shim of
@@ -34,11 +34,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 	if _, err := tx.Exec(t.Context(), "declare actors_cursor no scroll cursor for "+statement.sql, statement.arguments...); err != nil {
 		t.Fatal(err)
 	}
-	stream := issueStream{
-		issues: make([]displaymodel.IssueSummary, 0, 2),
-		actors: make(actorDecodeCache),
-	}
-	stream.targets = stream.row.targets()
+	stream := issueStream{issues: make([]displaymodel.IssueSummary, 0, 2), reader: newIssueBlock(false)}
 	for block := range 3 {
 		items, fetched, err := stream.fetch(t.Context(), tx, "fetch forward 2 from actors_cursor")
 		if err != nil {
@@ -47,8 +43,8 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 		if fetched != 2 || len(items) != 2 {
 			t.Fatalf("block %d: fetched=%d items=%d, want 2 each", block, fetched, len(items))
 		}
-		if len(stream.actors) != 2 {
-			t.Errorf("block %d retains %d actors, want only this block's 2", block, len(stream.actors))
+		if len(stream.reader.actors) != 2 {
+			t.Errorf("block %d retains %d actors, want only this block's 2", block, len(stream.reader.actors))
 		}
 		for _, item := range items {
 			if item.CreatedBy == nil || item.CreatedBy.ID != item.Key {
@@ -56,7 +52,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 			}
 		}
 	}
-	if items, fetched, err := stream.fetch(t.Context(), tx, "fetch forward 2 from actors_cursor"); err != nil || fetched != 0 || len(items) != 0 || len(stream.actors) != 0 {
-		t.Fatalf("empty block: fetched=%d items=%d actors=%d err=%v", fetched, len(items), len(stream.actors), err)
+	if items, fetched, err := stream.fetch(t.Context(), tx, "fetch forward 2 from actors_cursor"); err != nil || fetched != 0 || len(items) != 0 {
+		t.Fatalf("empty block: fetched=%d items=%d err=%v", fetched, len(items), err)
 	}
 }

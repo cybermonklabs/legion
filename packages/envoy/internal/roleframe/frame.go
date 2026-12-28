@@ -1,5 +1,4 @@
-// Package roleframe reads raw role frames, and single fields of a message by their exact keys,
-// without decoding ignored values.
+// Package roleframe reads raw role frames without decoding ignored values.
 package roleframe
 
 import (

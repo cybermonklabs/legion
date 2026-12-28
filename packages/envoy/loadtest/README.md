@@ -5063,7 +5063,7 @@ mode, which the script's header describes in full:
   first-row test and the heap test again, each in a run of its own, with
   `DISPATCH_ISSUE_STREAM_TEST_BLOCK` at that block, which those two tests give their server through
   `setIssueStreamBlockSize`; beside them, the tree's default (`defaultIssueStreamBlockSize` rows
-  first and twice as many each next fetch, up to `defaultIssueStreamBlockCap`) is read from the
+  first and `defaultIssueStreamBlockCap` in each next fetch) is read from the
   head's own runs. Its report names the fixed block the plan's rule takes, the smallest whose
   `db_ms` is within 5% of the largest block's. With
   `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each

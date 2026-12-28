@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,9 +283,10 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 
 // TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast proves R6's first term over
 // Scale(7558) and Scale(75580) through a real HTTP server, with identity and with gzip: a test
-// hook holds the stream before its second fetch; the client decodes the first issue while the
-// stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and after
-// release the body equals the buffered answer byte for byte.
+// hook holds the stream before its second fetch; the client decodes the first issue and reads on
+// while the stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and
+// after release the body equals the answer of one block that holds every issue byte for byte. Beside the
+// project's list it reads one priority's, whose first block is the largest (scaleListingFilters).
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
@@ -303,142 +305,164 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 				store:    sentDB,
 				identity: headerIdentity(sentDB),
 			})
-			setIssueStreamTestBlock(t, served)
 			ts := httptest.NewServer(handler)
 			testcleanup.Add(t, ts.Close)
 
-			target := "/api/v1/issues?project=" + corpus.LargestProject
-			setIssueStreamBuffered(served, true)
-			refResp := dispatchRequest(t, handler, http.MethodGet, target, nil, scaleCorpusReader)
-			if refResp.Code != http.StatusOK {
-				t.Fatalf("buffered reference: status=%d body=%.200s", refResp.Code, refResp.Body.String())
-			}
-			wantBytes := refResp.Body.Bytes()
-			setIssueStreamBuffered(served, false)
+			for _, filter := range scaleListingFilters(t, corpus, n) {
+				t.Run(filter, func(t *testing.T) {
+					target := "/api/v1/issues?" + filter
+					setIssueStreamBlockSize(served, n+1)
+					refResp := dispatchRequest(t, handler, http.MethodGet, target, nil, scaleCorpusReader)
+					if refResp.Code != http.StatusOK {
+						t.Fatalf("reference of one block: status=%d body=%.200s", refResp.Code, refResp.Body.String())
+					}
+					wantBytes := refResp.Body.Bytes()
+					setIssueStreamBlocks(served, 0, 0)
+					setIssueStreamTestBlock(t, served)
 
-			for _, encoding := range []string{"identity", "gzip"} {
-				t.Run(encoding, func(t *testing.T) {
-					before := len(sent.Statements())
-					held := make(chan struct{})
-					release := make(chan struct{})
-					var holdOnce sync.Once
-					setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
-						if fetch == 2 {
-							holdOnce.Do(func() { close(held) })
-							select {
-							case <-release:
-							case <-ctx.Done():
-								return ctx.Err()
+					for _, encoding := range []string{"identity", "gzip"} {
+						t.Run(encoding, func(t *testing.T) {
+							before := len(sent.Statements())
+							held := make(chan struct{})
+							release := make(chan struct{})
+							var holdOnce sync.Once
+							setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, _ pgx.Tx) error {
+								if fetch == 2 {
+									holdOnce.Do(func() { close(held) })
+									select {
+									case <-release:
+									case <-ctx.Done():
+										return ctx.Err()
+									}
+								}
+								return nil
+							})
+							testcleanup.Add(t, func() {
+								select {
+								case <-release:
+								default:
+									close(release)
+								}
+								setIssueStreamBeforeFetch(served, nil)
+							})
+
+							req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
+							if err != nil {
+								t.Fatalf("new request: %v", err)
 							}
-						}
-						return nil
-					})
-					testcleanup.Add(t, func() {
-						select {
-						case <-release:
-						default:
+							req.Header.Set("X-Dispatch-User", scaleCorpusReader)
+							if encoding == "gzip" {
+								req.Header.Set("Accept-Encoding", "gzip")
+							}
+							client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+							resp, err := client.Do(req)
+							if err != nil {
+								t.Fatalf("GET %s (%s): %v", target, encoding, err)
+							}
+							defer func() { _ = resp.Body.Close() }()
+							if resp.StatusCode != http.StatusOK {
+								body, _ := io.ReadAll(resp.Body)
+								t.Fatalf("GET %s (%s): status=%d body=%.200s", target, encoding, resp.StatusCode, body)
+							}
+							if encoding == "gzip" && resp.Header.Get("Content-Encoding") != "gzip" {
+								t.Fatalf("gzip request answered Content-Encoding=%q, want gzip", resp.Header.Get("Content-Encoding"))
+							}
+
+							var fullBuf bytes.Buffer
+							var streamReader io.Reader = resp.Body
+							if encoding == "gzip" {
+								gz, err := gzip.NewReader(resp.Body)
+								if err != nil {
+									t.Fatalf("open gzip reader before the second fetch: %v", err)
+								}
+								defer func() { _ = gz.Close() }()
+								streamReader = gz
+							}
+							tee := io.TeeReader(streamReader, &fullBuf)
+							dec := json.NewDecoder(tee)
+							tok, err := dec.Token()
+							if err != nil || tok != json.Delim('[') {
+								t.Fatalf("read opening '[': tok=%v err=%v", tok, err)
+							}
+							if !dec.More() {
+								t.Fatalf("expected at least one issue before fetch 2")
+							}
+							var first displaymodel.IssueSummary
+							if err := dec.Decode(&first); err != nil {
+								t.Fatalf("decode the first issue before fetch 2: %v", err)
+							}
+							if first.Key == "" {
+								t.Fatalf("decoded empty issue key")
+							}
+
+							drained := make(chan error, 1)
+							go func() {
+								_, err := io.Copy(io.Discard, tee)
+								drained <- err
+							}()
+							select {
+							case <-held:
+							case <-time.After(30 * time.Second):
+								t.Fatalf("stream never reached fetch 2 hold (base does not stream with a cursor)")
+							}
+
+							if blind := sent.Blind(); len(blind) > 0 {
+								t.Fatalf("SentStatements blind: %v", blind)
+							}
+							whileHeld := sent.Statements()[before:]
+							declares, fetches := 0, 0
+							for _, st := range whileHeld {
+								if _, ok := splitCursorDeclare(st.SQL); ok {
+									declares++
+								}
+								if isCursorFetch(st.SQL) {
+									fetches++
+								}
+							}
+							if declares != 1 || fetches != 1 {
+								t.Fatalf("while held before fetch 2: declares=%d fetches=%d, want 1 and 1", declares, fetches)
+							}
+
 							close(release)
-						}
-						setIssueStreamBeforeFetch(served, nil)
-					})
-
-					req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+target, nil)
-					if err != nil {
-						t.Fatalf("new request: %v", err)
-					}
-					req.Header.Set("X-Dispatch-User", scaleCorpusReader)
-					if encoding == "gzip" {
-						req.Header.Set("Accept-Encoding", "gzip")
-					}
-					client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
-					resp, err := client.Do(req)
-					if err != nil {
-						t.Fatalf("GET %s (%s): %v", target, encoding, err)
-					}
-					defer func() { _ = resp.Body.Close() }()
-					if resp.StatusCode != http.StatusOK {
-						body, _ := io.ReadAll(resp.Body)
-						t.Fatalf("GET %s (%s): status=%d body=%.200s", target, encoding, resp.StatusCode, body)
-					}
-					if encoding == "gzip" && resp.Header.Get("Content-Encoding") != "gzip" {
-						t.Fatalf("gzip request answered Content-Encoding=%q, want gzip", resp.Header.Get("Content-Encoding"))
-					}
-
-					select {
-					case <-held:
-					case <-time.After(30 * time.Second):
-						t.Fatalf("stream never reached fetch 2 hold (base does not stream with a cursor)")
-					}
-
-					var fullBuf bytes.Buffer
-					var streamReader io.Reader = resp.Body
-					if encoding == "gzip" {
-						gz, err := gzip.NewReader(resp.Body)
-						if err != nil {
-							t.Fatalf("open gzip reader while stream held: %v", err)
-						}
-						defer func() { _ = gz.Close() }()
-						streamReader = gz
-					}
-					tee := io.TeeReader(streamReader, &fullBuf)
-					dec := json.NewDecoder(tee)
-					tok, err := dec.Token()
-					if err != nil || tok != json.Delim('[') {
-						t.Fatalf("read opening '[' while held: tok=%v err=%v", tok, err)
-					}
-					if !dec.More() {
-						t.Fatalf("expected at least one issue while held before fetch 2")
-					}
-					var first displaymodel.IssueSummary
-					if err := dec.Decode(&first); err != nil {
-						t.Fatalf("decode first issue while held before fetch 2: %v", err)
-					}
-					if first.Key == "" {
-						t.Fatalf("decoded empty issue key while held")
-					}
-
-					if blind := sent.Blind(); len(blind) > 0 {
-						t.Fatalf("SentStatements blind: %v", blind)
-					}
-					whileHeld := sent.Statements()[before:]
-					declares, fetches := 0, 0
-					for _, st := range whileHeld {
-						if _, ok := splitCursorDeclare(st.SQL); ok {
-							declares++
-						}
-						if isCursorFetch(st.SQL) {
-							fetches++
-						}
-					}
-					if declares != 1 || fetches != 1 {
-						t.Fatalf("while held before fetch 2: declares=%d fetches=%d, want 1 and 1", declares, fetches)
-					}
-
-					close(release)
-					if _, err := io.Copy(io.Discard, tee); err != nil {
-						t.Fatalf("drain remainder of body: %v", err)
-					}
-					if _, err := io.Copy(io.Discard, dec.Buffered()); err != nil {
-						t.Fatalf("drain decoder buffer: %v", err)
-					}
-					afterRelease := sent.Statements()[before:]
-					totalFetches := 0
-					for _, st := range afterRelease {
-						if isCursorFetch(st.SQL) {
-							totalFetches++
-						}
-					}
-					if totalFetches <= 1 {
-						t.Fatalf("after release: totalFetches=%d, want > 1", totalFetches)
-					}
-					if !bytes.Equal(fullBuf.Bytes(), wantBytes) {
-						t.Fatalf("streamed (%s) body (%d bytes) differs from buffered (%d bytes)", encoding, fullBuf.Len(), len(wantBytes))
+							if err := <-drained; err != nil {
+								t.Fatalf("drain remainder of body: %v", err)
+							}
+							afterRelease := sent.Statements()[before:]
+							totalFetches := 0
+							for _, st := range afterRelease {
+								if isCursorFetch(st.SQL) {
+									totalFetches++
+								}
+							}
+							if totalFetches <= 1 {
+								t.Fatalf("after release: totalFetches=%d, want > 1", totalFetches)
+							}
+							if !bytes.Equal(fullBuf.Bytes(), wantBytes) {
+								t.Fatalf("streamed (%s) body (%d bytes) differs from one block's (%d bytes)", encoding, fullBuf.Len(), len(wantBytes))
+							}
+						})
 					}
 				})
 			}
 		})
 	}
 }
+
+func scaleListingFilters(t *testing.T, corpus issuelistseed.Corpus, n int) []string {
+	t.Helper()
+	project := "project=" + corpus.LargestProject
+	if n == 7558 {
+		return []string{project}
+	}
+	largest := corpus.Priorities[0]
+	if largest.Issues <= 2*defaultIssueStreamBlockCap {
+		t.Fatalf("%s holds %d issues, want more than two blocks of %d", largest.ID, largest.Issues, defaultIssueStreamBlockCap)
+	}
+	return []string{project, "advances=" + largest.ID}
+}
+
+//go:embed testdata/priority-list-main-ef59383e.sql
+var mainEf59383ePriorityList string
 
 func captureIssueStreamWorkMem(served *server, workMem *string) {
 	setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
@@ -482,12 +506,15 @@ func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
 // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the declared statement standing for its
-// fetches), accesses at most 1.2x the shared buffers of the base's unpaged text for the same request
-// (mainListing: main's text frozen in testdata, not this tree's builder, so a head whose text reads
-// more than the base's fails). Only the stream's transaction statements use its observed work_mem,
+// fetches, and each block's statement with its keys), accesses at most 1.2x the shared buffers of the
+// base's unpaged text for the same request (mainListing, and mainEf59383ePriorityList for one
+// priority's list: main's texts frozen in testdata, not this tree's builder, so a head whose text
+// reads more than the base's fails). Only the stream's transaction statements use its observed work_mem,
 // read before its first fetch. The base uses the server's default, as does the offset-pages control
-// (listingTextsV1.walk.paged at 250/page), which exceeds 1.2x. At 7,558 issues the declared listing sorts
-// in memory and writes no temporary file, so its time does not follow the disk's.
+// (main's paged text at 250/page), which exceeds 1.2x. At 7,558 issues no statement of the stream
+// sorts on disk or writes a temporary file, so its time does not follow the disk's. A full block reads
+// each set of keys it gathers once: a set read again for each row costs no buffer and grows with the
+// square of the block.
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
@@ -506,118 +533,159 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				tracer:   trace,
 				identity: headerIdentity(sentDB),
 			})
-			var workMem string
-			captureIssueStreamWorkMem(served, &workMem)
+			for _, filter := range scaleListingFilters(t, corpus, n) {
+				t.Run(filter, func(t *testing.T) {
+					var workMem string
+					captureIssueStreamWorkMem(served, &workMem)
 
-			target := "/api/v1/issues?project=" + corpus.LargestProject
-			before := len(sent.Statements())
-			trace.take()
-			req := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
-			req.Header.Set("X-Dispatch-User", scaleCorpusReader)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%.200s", target, rec.Code, rec.Body.String())
-			}
-			if blind := sent.Blind(); len(blind) > 0 {
-				t.Fatalf("SentStatements blind: %v", blind)
-			}
-			wireStmts := sent.Statements()[before:]
-			tracedStmts, _ := trace.take()
+					target := "/api/v1/issues?" + filter
+					before := len(sent.Statements())
+					trace.take()
+					req := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
+					req.Header.Set("X-Dispatch-User", scaleCorpusReader)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("GET %s: status=%d body=%.200s", target, rec.Code, rec.Body.String())
+					}
+					if blind := sent.Blind(); len(blind) > 0 {
+						t.Fatalf("SentStatements blind: %v", blind)
+					}
+					wireStmts := sent.Statements()[before:]
+					tracedStmts, _ := trace.take()
 
-			declares, fetches, declared := 0, 0, ""
-			for _, ws := range wireStmts {
-				if query, ok := splitCursorDeclare(ws.SQL); ok {
-					declares++
-					declared = query
-				}
-				if isCursorFetch(ws.SQL) {
-					fetches++
-				}
-			}
-			if declares != 1 || fetches < 2 {
-				t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches", declares, fetches)
-			}
-			if workMem == "" {
-				t.Fatal("the stream's work_mem was not observed before its first fetch")
-			}
+					declares, fetches, declared := 0, 0, ""
+					for _, ws := range wireStmts {
+						if query, ok := splitCursorDeclare(ws.SQL); ok {
+							declares++
+							declared = query
+						}
+						if isCursorFetch(ws.SQL) {
+							fetches++
+						}
+					}
+					if declares != 1 || fetches < 2 {
+						t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches", declares, fetches)
+					}
+					if workMem == "" {
+						t.Fatal("the stream's work_mem was not observed before its first fetch")
+					}
 
-			conn, err := rawDB.Pool.Acquire(t.Context())
-			if err != nil {
-				t.Fatalf("acquire explain conn: %v", err)
-			}
-			defer conn.Release()
+					conn, err := rawDB.Pool.Acquire(t.Context())
+					if err != nil {
+						t.Fatalf("acquire explain conn: %v", err)
+					}
+					defer conn.Release()
 
-			explain := func(sql string, args []any, settings []string) json.RawMessage {
-				t.Helper()
-				return explaintest.AnalyzedPlanUnder(t, t.Context(), conn, sql, settings, args...)
-			}
-			buffers := func(plan json.RawMessage) float64 {
-				root := explaintest.Nodes(t, plan)[0]
-				return root.SharedHitBlocks + root.SharedReadBlocks
-			}
-			streamSettings := []string{"set local work_mem = " + store.QuoteLiteral(workMem)}
+					explain := func(sql string, args []any, settings []string) json.RawMessage {
+						t.Helper()
+						return explaintest.AnalyzedPlanUnder(t, t.Context(), conn, sql, settings, args...)
+					}
+					buffers := func(plan json.RawMessage) float64 {
+						root := explaintest.Nodes(t, plan)[0]
+						return root.SharedHitBlocks + root.SharedReadBlocks
+					}
+					streamSettings := []string{"set local work_mem = " + store.QuoteLiteral(workMem)}
 
-			var streamBuffers float64
-			var listing *speedStatement
-			var listingPlan json.RawMessage
-			inStreamTransaction := false
-			for _, st := range tracedStmts {
-				text := strings.TrimSpace(st.sql)
-				upper := strings.ToUpper(text)
-				switch {
-				case strings.HasPrefix(upper, "BEGIN"), strings.HasPrefix(upper, "COMMIT"), strings.HasPrefix(upper, "ROLLBACK"):
-					inStreamTransaction = false
-					continue
-				case strings.HasPrefix(upper, "SET "), strings.HasPrefix(upper, "FETCH "),
-					strings.HasPrefix(upper, "CLOSE "), text == storetest.PoolPing:
-					continue
-				}
-				if st.sql == declared {
-					inStreamTransaction = true
-				}
-				var settings []string
-				if inStreamTransaction {
-					settings = streamSettings
-				}
-				plan := explain(st.sql, st.arguments, settings)
-				if st.sql == declared {
-					listing, listingPlan = &st, plan
-				}
-				streamBuffers += buffers(plan)
-			}
-			if listing == nil {
-				t.Fatalf("no DECLARE listing statement found in trace")
-			}
-			listArgs := listing.arguments
-			tempWritten, diskSorts := planSpills(t, listingPlan)
-			t.Logf("Scale(%d): under %v the listing writes %.0f temporary blocks and sorts on disk %d times", n, streamSettings, tempWritten, diskSorts)
-			if n == 7558 && (tempWritten > 0 || diskSorts > 0) {
-				t.Errorf("Scale(%d): under %v the listing writes %.0f temporary blocks and sorts on disk %d times, want none", n, streamSettings, tempWritten, diskSorts)
-			}
+					var streamBuffers float64
+					var listing *speedStatement
+					blocks, inStreamTransaction := 0, false
+					for _, st := range tracedStmts {
+						text := strings.TrimSpace(st.sql)
+						upper := strings.ToUpper(text)
+						switch {
+						case strings.HasPrefix(upper, "BEGIN"), strings.HasPrefix(upper, "COMMIT"), strings.HasPrefix(upper, "ROLLBACK"):
+							inStreamTransaction = false
+							continue
+						case strings.HasPrefix(upper, "SET "), strings.HasPrefix(upper, "FETCH "),
+							strings.HasPrefix(upper, "CLOSE "), text == storetest.PoolPing:
+							continue
+						}
+						if st.sql == declared {
+							inStreamTransaction = true
+						}
+						var settings []string
+						if inStreamTransaction {
+							settings = streamSettings
+						}
+						plan := explain(st.sql, st.arguments, settings)
+						streamBuffers += buffers(plan)
+						if st.sql == declared {
+							listing = &st
+						}
+						if inStreamTransaction {
+							if tempWritten, diskSorts := planSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+								t.Errorf("Scale(%d): under %v a statement of the stream writes %.0f temporary blocks and sorts on disk %d times, want none:\n%s", n, streamSettings, tempWritten, diskSorts, st.sql)
+							}
+						}
+						if st.sql == issueBlockQuery {
+							blocks++
+							full := len(st.arguments[0].([]string)) >= defaultIssueStreamBlockSize
+							for _, node := range explaintest.Nodes(t, plan) {
+								if full && node.CTE != "" && node.Loops > 1 {
+									t.Errorf("Scale(%d): block %d reads %s %.0f times, want once", n, blocks, node.CTE, node.Loops)
+								}
+							}
+						}
+					}
+					if listing == nil {
+						t.Fatalf("no DECLARE listing statement found in trace")
+					}
+					if blocks < 2 {
+						t.Fatalf("the trace holds %d statements of a block, want at least 2", blocks)
+					}
+					listArgs := listing.arguments
 
-			base := mainListing(t, *listing)
-			baseBuffers := buffers(explain(base.sql, base.arguments, nil))
-			ratio := streamBuffers / baseBuffers
-			t.Logf("Scale(%d): stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, streamBuffers, baseBuffers, ratio)
-			if ratio > 1.2 {
-				t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
-			}
+					base := mainListing(t, *listing)
+					if listing.sql == priorityListKeys {
+						base.sql, base.arguments = mainEf59383ePriorityList, listing.arguments
+					}
+					baseBuffers := buffers(explain(base.sql, base.arguments, nil))
+					ratio := streamBuffers / baseBuffers
+					t.Logf("Scale(%d) %s: stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, filter, streamBuffers, baseBuffers, ratio)
+					if ratio > 1.2 {
+						t.Errorf("Scale(%d): streamed listing read %.0f buffers vs base %.0f (%.3fx), want <= 1.20x", n, streamBuffers, baseBuffers, ratio)
+					}
 
-			if n == 7558 {
-				var offsetBuffers float64
-				const pageSize = 250
-				for offset := 0; offset < n; offset += pageSize {
-					pageArgs := append(slices.Clone(listArgs), pageSize, offset)
-					offsetBuffers += buffers(explain(listingTextsV1.walk.paged, pageArgs, nil))
-				}
-				controlRatio := offsetBuffers / baseBuffers
-				t.Logf("Scale(%d) control (offset pages of %d): %.0f buffers vs base %.0f (%.2fx)", n, pageSize, offsetBuffers, baseBuffers, controlRatio)
-				if controlRatio <= 1.2 {
-					t.Fatalf("control: offset pages ratio %.2fx is not above 1.20x, so the check cannot tell them apart", controlRatio)
-				}
+					if n == 7558 {
+						var offsetBuffers float64
+						const pageSize = 250
+						for offset := 0; offset < n; offset += pageSize {
+							pageArgs := append(slices.Clone(listArgs), pageSize, offset)
+							offsetBuffers += buffers(explain(main8d354c25PagedListing, pageArgs, nil))
+						}
+						controlRatio := offsetBuffers / baseBuffers
+						t.Logf("Scale(%d) control (offset pages of %d): %.0f buffers vs base %.0f (%.2fx)", n, pageSize, offsetBuffers, baseBuffers, controlRatio)
+						if controlRatio <= 1.2 {
+							t.Fatalf("control: offset pages ratio %.2fx is not above 1.20x, so the check cannot tell them apart", controlRatio)
+						}
+					}
+				})
 			}
 		})
+	}
+}
+
+// TestAStreamPlansEachBlockForItsKeys holds the plan that ran, on the one connection of a pool whose
+// sessions force the generic plan: a plan made for no keys expects 10 rows of any block, and joins
+// each of its sets once for each row.
+func TestAStreamPlansEachBlockForItsKeys(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSmallStreamIssues(t, database, "PLANNED", 40)
+	forced := planCacheStore(t, database, "force_generic_plan", 1)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: forced, identity: headerIdentity(database)})
+	setIssueStreamBlockSize(served, 5)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=PLANNED", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the listing: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := decodeBody[[]displaymodel.IssueSummary](t, response); len(got) != 40 {
+		t.Fatalf("got %d issues, want 40", len(got))
+	}
+	generic, custom := plannedRuns(t, forced.Pool, speedStatement{sent: issueBlockQuery})
+	if generic != 0 || custom != 8 {
+		t.Errorf("the stream's 8 blocks ran %d times under the generic plan and %d times under a plan made for their keys, want 0 and 8", generic, custom)
 	}
 }
 
@@ -674,12 +742,12 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
 // Scale(75580): the live heap that one streamed listing adds, and the most that it allocates from one
 // fetch to the next, are at 75,580 issues at most twice what they are at 7,558, answered as it is and
-// compressed, while both grow past twice for the buffered path control. The allocations
+// compressed, while both grow past twice for a control whose one block holds every issue. The allocations
 // (/gc/heap/allocs:bytes, which only rises) hold what a fetch reads and drops before the next reading.
 // The live heap is what a collection forced at fixed points leaves (/gc/heap/live:bytes), so
 // the reading does not depend on when the runtime collects: before each fetch of a stream, when the
 // handler and the writers below it still hold what they keep of the blocks before, and at each write
-// of an answer that is not compressed, which is the buffered control's only point. A compressed
+// of an answer that is not compressed. A compressed
 // answer has no reading at its writes, a few hundred bytes each.
 //
 // Scale test: api_alone_test and the Job's check-stream mode run it with
@@ -781,13 +849,13 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		}
 	}
 
-	if setIssueStreamBuffered(rigs[0].served, true) && setIssueStreamBuffered(rigs[1].served, true) {
+	if setIssueStreamBlockSize(rigs[0].served, rigs[0].n+1) && setIssueStreamBlockSize(rigs[1].served, rigs[1].n+1) {
 		smallLive, smallStep := measure(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
 		largeLive, largeStep := measure(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
-		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
+		t.Logf("one-block control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
 			smallLive, largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
 		if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
-			t.Fatalf("control: the buffered answer's heap delta (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
+			t.Fatalf("control: the heap delta of one block that holds every issue (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
 		}
 	}
 }
@@ -1109,12 +1177,10 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			update projects set next_number = 42 where key = 'CAP1'`); err != nil {
 			t.Fatalf("seed 41-issue chain: %v", err)
 		}
-		setIssueStreamBuffered(served, true)
 		wantRec := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CAP1", nil, "alice")
 		if wantRec.Code != http.StatusInternalServerError {
-			t.Fatalf("buffered chain-past-cap: status=%d body=%s, want 500", wantRec.Code, wantRec.Body.String())
+			t.Fatalf("chain-past-cap in one block: status=%d body=%s, want 500", wantRec.Code, wantRec.Body.String())
 		}
-		setIssueStreamBuffered(served, false)
 		setIssueStreamBlockSize(served, 2)
 
 		logged := captureLog(t)
@@ -1144,12 +1210,10 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			`update issues set claimed_by = '[]'::jsonb, claimed_at = now() where key = $1`, keys[0]); err != nil {
 			t.Fatalf("write malformed claim: %v", err)
 		}
-		setIssueStreamBuffered(served, true)
 		wantRec := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CLM1", nil, "alice")
 		if wantRec.Code != http.StatusInternalServerError {
-			t.Fatalf("buffered malformed claim: status=%d body=%s, want 500", wantRec.Code, wantRec.Body.String())
+			t.Fatalf("malformed claim in one block: status=%d body=%s, want 500", wantRec.Code, wantRec.Body.String())
 		}
-		setIssueStreamBuffered(served, false)
 		setIssueStreamBlockSize(served, 2)
 
 		logged := captureLog(t)
@@ -1239,7 +1303,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		requireStreamPoolClean(t, database, 0)
 	})
 
-	t.Run("buffered: judged route_status, no roster, routed issue listed", func(t *testing.T) {
+	t.Run("before its stream: judged route_status, no roster, routed issue listed", func(t *testing.T) {
 		roster := &fakeRoster{}
 		roster.down.Store(true)
 		handler, database := routeStatusServer(t, roster)
@@ -1260,12 +1324,12 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			t.Errorf("line %q: status=%q, want 503", line, status)
 		}
 		if _, ok := horizontest.Field(line, "stream_fetches"); ok {
-			t.Errorf("judged route_status must stay buffered, but line carries stream_fetches: %s", line)
+			t.Errorf("a refusal that starts no stream wrote a line with stream_fetches: %s", line)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
 
-	t.Run("buffered: judged route_status, no roster, no routed issue listed", func(t *testing.T) {
+	t.Run("judged route_status, no roster, no routed issue listed", func(t *testing.T) {
 		roster := &fakeRoster{}
 		roster.down.Store(true)
 		handler, database := routeStatusServer(t, roster)
@@ -1284,9 +1348,6 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		}
 		if status, _ := horizontest.Field(line, "status"); status != "200" {
 			t.Errorf("line %q: status=%q, want 200", line, status)
-		}
-		if _, ok := horizontest.Field(line, "stream_fetches"); ok {
-			t.Errorf("judged route_status must stay buffered, but line carries stream_fetches: %s", line)
 		}
 		requireStreamPoolClean(t, database, 0)
 	})
@@ -1672,7 +1733,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 			{"B-1 rows", "/api/v1/issues?project=ONE", 1, "1", false},
 			{"B rows", "/api/v1/issues?project=TWO", 2, "2", false},
 			{"B+1 rows", "/api/v1/issues?project=THREE", 3, "2", true},
-			{"route_status=unknown dropping all rows across two full blocks", "/api/v1/issues?project=UNK0&route_status=unknown", 0, "3", false},
+			{"route_status=unknown keeping no issue", "/api/v1/issues?project=UNK0&route_status=unknown", 0, "1", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				rec := httptest.NewRecorder()
@@ -1716,14 +1777,12 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		}
 	})
 
-	t.Run("a sparse stream whose first flush follows its last fetch with rows, identity and gzip", func(t *testing.T) {
+	t.Run("a stream whose first flush follows its last fetch with rows, identity and gzip", func(t *testing.T) {
 		roster := &fakeRoster{}
 		roster.down.Store(true)
 		handler, database, served := cachedRouteStatusServer(t, roster)
 		served.rosters.ttl = pastTheRun
-		setIssueStreamBlockSize(served, 2)
-		sparse := seedSmallStreamIssues(t, database, "SPARSE", 4)
-		for _, key := range []string{sparse[0], sparse[2]} {
+		for _, key := range seedSmallStreamIssues(t, database, "LATE", 2) {
 			if _, err := database.Pool.Exec(t.Context(), `update issues set route = 'role:sre', title = key where key = $1`, key); err != nil {
 				t.Fatalf("route %s: %v", key, err)
 			}
@@ -1733,15 +1792,16 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		logged := captureLog(t)
 		for _, tc := range []struct {
 			name, target, encoding string
-			wantCount              int
+			block, wantCount       int
 			wantFetches            string
 			wantFirstByte          bool
 		}{
-			{"sparse, identity", "/api/v1/issues?project=SPARSE&route_status=unknown", "", 2, "3", false},
-			{"sparse, gzip", "/api/v1/issues?project=SPARSE&route_status=unknown", "gzip", 2, "3", false},
-			{"B+1 rows, gzip", "/api/v1/issues?project=DENSE", "gzip", 3, "2", true},
+			{"two blocks of one issue, identity", "/api/v1/issues?project=LATE", "", 1, 2, "3", false},
+			{"two blocks of one issue, gzip", "/api/v1/issues?project=LATE", "gzip", 1, 2, "3", false},
+			{"B+1 rows, gzip", "/api/v1/issues?project=DENSE", "gzip", 2, 3, "2", true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				setIssueStreamBlockSize(served, tc.block)
 				rec := httptest.NewRecorder()
 				req := httptest.NewRequest(http.MethodGet, tc.target, nil)
 				req.Header.Set("X-Dispatch-User", "alice")
@@ -1767,7 +1827,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 					t.Fatalf("body %q: %d issues (%v), want %d", body, len(got), err, tc.wantCount)
 				}
 				if tc.wantCount == 2 && (len(body) < compressibleMinimum || len(body) >= 2*compressibleMinimum) {
-					t.Fatalf("the sparse listing's body is %d bytes: its two issues must cross the stream's first flush at %d bytes together and not alone", len(body), compressibleMinimum)
+					t.Fatalf("the listing's body is %d bytes: its two issues must cross the stream's first flush at %d bytes together and not alone", len(body), compressibleMinimum)
 				}
 				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != tc.wantFetches {
 					t.Errorf("line %q: stream_fetches=%q (%v), want %s", line, fetches, ok, tc.wantFetches)
@@ -1803,7 +1863,7 @@ func (*issueStreamTreeTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.Trace
 
 // TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction verifies that a cold
 // final reason completes with its display tree while text_trees stays locked, without a second
-// connection, and answers the buffered listing's bytes.
+// connection, and answers the bytes of one block that holds every issue.
 //
 // Base verdict: fails at the base commit (the base has no cursor stream or block-size seam).
 //
@@ -1963,11 +2023,11 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	unlock()
 	requireStreamPoolClean(t, database, baseAcquired)
 	setIssueStreamBeforeFetch(served, nil)
-	setIssueStreamBuffered(served, true)
-	buffered := treesRequest(t, handler, target, true)
-	if buffered.Code != http.StatusOK || !bytes.Equal(body, buffered.Body.Bytes()) {
-		t.Fatalf("streamed body differs from buffered status=%d\nstreamed: %s\nbuffered: %s",
-			buffered.Code, body, buffered.Body.Bytes())
+	setIssueStreamBlocks(served, 0, 0)
+	whole := treesRequest(t, handler, target, true)
+	if whole.Code != http.StatusOK || !bytes.Equal(body, whole.Body.Bytes()) {
+		t.Fatalf("the body of several blocks differs from one block's, status=%d\nblocks: %s\none block: %s",
+			whole.Code, body, whole.Body.Bytes())
 	}
 	requireStreamPoolClean(t, database, baseAcquired)
 }
@@ -2132,42 +2192,31 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 	requireStreamPoolClean(t, database, 0)
 }
 
-// TestAStreamsBlockGrowsToItsCap holds the stream's block sequence: its first fetch asks for the
-// first block, each fetch after a full one asks for twice as many rows up to the cap, and the
-// stream ends at the first fetch that returns fewer rows than it asked for. With a first block of
-// 2 and a cap of 8 the fetches ask 2, 4, 8, 8 and so on.
+// TestAStreamReadsAFirstBlockThenFullOnes holds the stream's block sequence: its first fetch asks
+// for the first block, each fetch after a full one asks for the largest block, and the stream ends
+// at the first fetch that returns fewer rows than it asked for. With a first block of 2 and a
+// largest of 8 the fetches ask 2, 8, 8 and so on. The list of one priority's issues asks for the
+// largest block from the start.
 //
 // Base verdict: fails at the base commit (base sends no cursor FETCH).
-func TestAStreamsBlockGrowsToItsCap(t *testing.T) {
+func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	sentDB := storetest.SentStore(t, rawDB, sent)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: sentDB, identity: headerIdentity(sentDB)})
-	setIssueStreamBlocks(served, 2, 8)
-	for _, tc := range []struct {
-		issues int
-		asked  []int
-	}{
-		{0, []int{2}},
-		{1, []int{2}},
-		{6, []int{2, 4, 8}},
-		{13, []int{2, 4, 8}},
-		{14, []int{2, 4, 8, 8}},
-		{23, []int{2, 4, 8, 8, 8}},
-	} {
-		project := fmt.Sprintf("GROW%d", tc.issues)
-		seedSmallStreamIssues(t, rawDB, project, tc.issues)
+	fetchesOf := func(filter string, issues int) []int {
+		t.Helper()
 		before := len(sent.Statements())
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project="+project, nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?"+filter, nil)
 		req.Header.Set("X-Dispatch-User", "alice")
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%s, want 200", project, rec.Code, rec.Body.String())
+			t.Fatalf("%s: status=%d body=%s, want 200", filter, rec.Code, rec.Body.String())
 		}
-		if got := decodeBody[[]displaymodel.IssueSummary](t, rec); len(got) != tc.issues {
-			t.Fatalf("%s: got %d issues, want %d", project, len(got), tc.issues)
+		if got := decodeBody[[]displaymodel.IssueSummary](t, rec); len(got) != issues {
+			t.Fatalf("%s: got %d issues, want %d", filter, len(got), issues)
 		}
 		var asked []int
 		for _, statement := range sent.Statements()[before:] {
@@ -2176,11 +2225,39 @@ func TestAStreamsBlockGrowsToItsCap(t *testing.T) {
 			}
 			rows, err := strconv.Atoi(strings.Fields(statement.SQL)[2])
 			if err != nil {
-				t.Fatalf("%s: fetch %q names no row count", project, statement.SQL)
+				t.Fatalf("%s: fetch %q names no row count", filter, statement.SQL)
 			}
 			asked = append(asked, rows)
 		}
-		if !slices.Equal(asked, tc.asked) {
+		return asked
+	}
+	for _, tc := range []struct {
+		filter string
+		asked  []int
+	}{
+		{"project=NONE", []int{500}},
+		{"advances=none-advances", []int{4000}},
+		{"advances=none-advances&open=true", []int{4000}},
+	} {
+		if asked := fetchesOf(tc.filter, 0); !slices.Equal(asked, tc.asked) {
+			t.Errorf("%s: the fetches asked for %v rows, want %v", tc.filter, asked, tc.asked)
+		}
+	}
+	setIssueStreamBlocks(served, 2, 8)
+	for _, tc := range []struct {
+		issues int
+		asked  []int
+	}{
+		{0, []int{2}},
+		{1, []int{2}},
+		{2, []int{2, 8}},
+		{9, []int{2, 8}},
+		{10, []int{2, 8, 8}},
+		{19, []int{2, 8, 8, 8}},
+	} {
+		project := fmt.Sprintf("GROW%d", tc.issues)
+		seedSmallStreamIssues(t, rawDB, project, tc.issues)
+		if asked := fetchesOf("project="+project, tc.issues); !slices.Equal(asked, tc.asked) {
 			t.Errorf("%s: the fetches asked for %v rows, want %v", project, asked, tc.asked)
 		}
 	}
@@ -2382,10 +2459,8 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // TestEveryUnpagedListingFormStreams is the inventory test over every query key declared on
 // issueListQuery (routes_shapes.go): it fails if any key of issueListQuery has no row, verifies
 // that every unpaged form at the present streams (writing its first block before its last fetch
-// over a list longer than one block), and verifies that paged forms, as_of reads, judged
-// route_status states, an after= beside another filter (400 INVALID_QUERY) and an unpaged
-// listing of one priority's issues, which has a statement of its own (servesPriorityPage), stay
-// buffered.
+// over a list longer than one block), and verifies that paged forms, as_of reads and an after=
+// beside another filter (400 INVALID_QUERY) do not.
 //
 // Base verdict: fails at the base commit (no unpaged form streams at the base).
 //
@@ -2422,7 +2497,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	closedEnd := time.Now().UTC().Add(2 * time.Hour)
 	updatedStart := time.Now().UTC().Add(-2 * time.Hour)
 
-	for i := range 4 {
+	for i := range 6 {
 		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": "INV", "title": fmt.Sprintf("Open child %d", i), "parent": parentKey,
 			"priority": 1, "labels": []string{"alpha"}, "advances": []string{prioID}, "force": true,
@@ -2437,7 +2512,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		if r := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "backlog"}, "alice"); r.Code != http.StatusOK {
 			t.Fatalf("backlog %s: %d %s", key, r.Code, r.Body.String())
 		}
-		if r := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"route": "role:sre"}, "alice"); r.Code != http.StatusOK {
+		if r := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"route": []string{"role:sre", "role:unheld"}[i/3]}, "alice"); r.Code != http.StatusOK {
 			t.Fatalf("route %s: %d %s", key, r.Code, r.Body.String())
 		}
 	}
@@ -2481,15 +2556,14 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 		{key: "open", name: "open", target: "/api/v1/issues?open=true", wantStream: true},
 		{key: "order", name: "order=rank", target: "/api/v1/issues?order=rank", wantStream: true},
 		{key: "route_status", name: "route_status=unknown", target: "/api/v1/issues?project=INV&route_status=unknown", wantStream: true, listenerDown: true},
-		{key: "", name: "route_status=live (judged, buffered)", target: "/api/v1/issues?project=INV&route_status=live", wantStream: false},
-		{key: "", name: "route_status=holder_unresponsive (judged, buffered)", target: "/api/v1/issues?project=INV&route_status=holder_unresponsive", wantStream: false},
-		{key: "", name: "route_status=no_holder (judged, buffered)", target: "/api/v1/issues?project=INV&route_status=no_holder", wantStream: false},
+		{key: "", name: "route_status=live", target: "/api/v1/issues?project=INV&route_status=live", wantStream: true},
+		{key: "", name: "route_status=no_holder", target: "/api/v1/issues?project=INV&route_status=no_holder", wantStream: true},
 		{key: "limit", name: "paged limit (buffered)", target: "/api/v1/issues?project=INV&limit=2", wantStream: false},
 		{key: "offset", name: "paged offset (buffered)", target: "/api/v1/issues?project=INV&offset=1", wantStream: false},
 		{key: "as_of", name: "as_of cut (buffered)", target: "/api/v1/issues?project=INV&as_of=" + url.QueryEscape(cut), wantStream: false},
 		{key: "after", name: "after beside another filter (refused, buffered)", target: "/api/v1/issues?project=INV&after=" + url.QueryEscape(cursor), wantStream: false, wantStatus: http.StatusBadRequest},
 		{key: "", name: "after over one priority's issues (buffered)", target: "/api/v1/issues?advances=" + prioID + "&after=" + url.QueryEscape(cursor), wantStream: false},
-		{key: "", name: "advances=<id> (its own statement, buffered)", target: "/api/v1/issues?advances=" + prioID, wantStream: false},
+		{key: "", name: "advances=<id>", target: "/api/v1/issues?advances=" + prioID, wantStream: true},
 	}
 
 	covered := map[string]bool{}
@@ -2591,16 +2665,10 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 
 // TestEveryStreamedListingAnswersTheUnpagedStatementsBytes proves R6's fourth term (and R3) over
 // AccessTree with component attachments and routed issues, at 7 rows a block and at 1 where a form
-// answers fewer, so that every streamed form but the empty list is joined from several, and
-// route_status=unknown keeps no row of its first: every streamed form of the inventory answers byte
-// for byte the buffered answer of the same request (through the base path readIssueListing +
-// WriteJSON, including the pinned listing text (listingTextsV1) with the caller's login for
-// pinned=true), with and without Dispatch-Trees: 1, and for an empty list. Every field an issue's
-// answer can carry is set in some streamed answer (fillStreamedIssueFields), and the test fails if
-// one is not.
-//
-// Base verdict: passes at the base commit (both sides run the buffered path when the buffered
-// seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
+// answers fewer, so that every streamed form but the empty list is joined from several blocks: each
+// answers byte for byte what the frozen text of main's unpaged listing (mainListing) answers for the
+// same arguments, with and without Dispatch-Trees: 1. Every field an issue's answer can carry is set
+// in some answer (fillStreamedIssueFields), and the test fails if one is not.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
@@ -2618,31 +2686,18 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		where issues.key = listed.key`, corpus.PublicProject); err != nil {
 		t.Fatalf("seed routes on %s: %v", corpus.PublicProject, err)
 	}
-	var early, routed int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*) filter (where place <= $2), count(*)
-		from (
-			select row_number() over (order by `+issueListOrder+`) as place, i.route
-			from issues i where i.project_key = $1 and i.closed_at is null
-		) listed
-		where route is not null`, corpus.PublicProject, block).Scan(&early, &routed); err != nil {
-		t.Fatalf("read the places of %s's routed issues: %v", corpus.PublicProject, err)
-	}
-	if early != 0 || routed == 0 {
-		t.Fatalf("%d of %s's %d routed open issues are in the first block of its listing, want none of some, so that route_status=unknown keeps no row of its first block", early, corpus.PublicProject, routed)
-	}
-
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
 	listenerURL := streamFakeListener(t, roster)
+	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:    database,
+		tracer:   trace,
 		envoyURL: listenerURL,
 		identity: headerIdentity(database),
 	})
 	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
 	served.deps.Clock = clocktest.New(time.Now())
-	stream := setIssueStreamBlockSize(served, block)
 	logged := captureLog(t)
 
 	moment := func(at time.Time) string { return url.QueryEscape(at.UTC().Format(time.RFC3339)) }
@@ -2652,35 +2707,36 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 	cases := []struct {
 		name         string
 		target       string
+		routeStatus  string
 		listenerDown bool
-		priorityPage bool
 	}{
-		{"project", listing, false, false},
-		{"status", listing + "&status=in_progress", false, false},
-		{"parent", "/api/v1/issues?parent=" + corpus.Root, false, false},
-		{"label", listing + "&label=alpha", false, false},
-		{"updated_since", listing + "&updated_since=" + moment(corpus.UpdatedWindow.From), false, false},
-		{"closed_since", listing + "&closed_since=" + moment(corpus.ClosedWindow.From), false, false},
-		{"closed_before", listing + "&closed_before=" + moment(corpus.ClosedWindow.To), false, false},
-		{"priority", listing + "&priority=1", false, false},
-		{"advances", "/api/v1/issues?advances=" + largest, false, true},
-		{"own", "/api/v1/issues?advances=" + largest + "&own=true", false, false},
-		{"moved", listing + "&moved=true&status=backlog", false, false},
-		{"open", listing + "&open=true", false, false},
-		{"pinned", "/api/v1/issues?pinned=true", false, false},
-		{"route_status=unknown", listing + "&route_status=unknown", true, false},
-		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", false, false},
+		{"project", listing, "", false},
+		{"status", listing + "&status=in_progress", "", false},
+		{"parent", "/api/v1/issues?parent=" + corpus.Root, "", false},
+		{"label", listing + "&label=alpha", "", false},
+		{"updated_since", listing + "&updated_since=" + moment(corpus.UpdatedWindow.From), "", false},
+		{"closed_since", listing + "&closed_since=" + moment(corpus.ClosedWindow.From), "", false},
+		{"closed_before", listing + "&closed_before=" + moment(corpus.ClosedWindow.To), "", false},
+		{"priority", listing + "&priority=1", "", false},
+		{"advances", "/api/v1/issues?advances=" + largest, "", false},
+		{"own", "/api/v1/issues?advances=" + largest + "&own=true", "", false},
+		{"moved", listing + "&moved=true&status=backlog", "", false},
+		{"open", listing + "&open=true", "", false},
+		{"pinned", "/api/v1/issues?pinned=true", "", false},
+		{"open advances", "/api/v1/issues?advances=" + largest + "&open=true", "", false},
+		{"route_status=unknown", listing + "&route_status=unknown", model.RouteUnknown, true},
+		{"route_status=live", listing + "&route_status=live", model.RouteLive, false},
+		{"route_status=no_holder", listing + "&route_status=no_holder", model.RouteNoHolder, false},
+		{"empty list", "/api/v1/issues?project=NO_SUCH_PROJECT", "", false},
 	}
 
-	read := func(target string, trees bool) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
+	request := func(target string, trees bool) *http.Request {
+		req := httptest.NewRequestWithContext(context.WithValue(t.Context(), countedRead{}, true), http.MethodGet, target, nil)
 		req.Header.Set("X-Dispatch-User", corpus.PinnedBy)
 		if trees {
 			req.Header.Set(displayTreesHeader, "1")
 		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		return rec
+		return req
 	}
 
 	set := map[string]bool{}
@@ -2700,52 +2756,49 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 				}
 
 				rows := block
-				if tc.name == "parent" || tc.name == "own" {
+				if tc.name == "parent" || tc.name == "own" || tc.routeStatus != "" {
 					rows = 1
 				}
 				setIssueStreamBlockSize(served, rows)
-				setIssueStreamBuffered(served, false)
 				mark := logged.Len()
-				streamed := read(tc.target, trees)
+				trace.take()
+				streamed := httptest.NewRecorder()
+				handler.ServeHTTP(streamed, request(tc.target, trees))
 				if streamed.Code != http.StatusOK {
-					t.Fatalf("streamed GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, streamed.Code, streamed.Body.String())
+					t.Fatalf("GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, streamed.Code, streamed.Body.String())
 				}
-				streams := stream && !tc.priorityPage
 				if lines := accesslogtest.Lines(logged.String()[mark:]); len(lines) != 1 {
-					t.Fatalf("the streamed read wrote %d request lines, want one", len(lines))
-				} else if fetches, streamedLine := horizontest.Field(lines[0], "stream_fetches"); streamedLine != streams {
-					t.Fatalf("GET %s (trees=%v) wrote a line with stream_fetches %v, want %v (the form %s a stream): %s", tc.target, trees, streamedLine, streams, map[bool]string{true: "is", false: "is not"}[streams], lines[0])
-				} else if count, _ := strconv.Atoi(fetches); streams && tc.name != "empty list" && count < 2 {
+					t.Fatalf("the read wrote %d request lines, want one", len(lines))
+				} else if fetches, isStream := horizontest.Field(lines[0], "stream_fetches"); !isStream {
+					t.Fatalf("GET %s (trees=%v) is not a stream: %s", tc.target, trees, lines[0])
+				} else if count, _ := strconv.Atoi(fetches); tc.name != "empty list" && count < 2 {
 					t.Fatalf("GET %s (trees=%v) read its rows in %s fetches, want 2 or more, so that its answer is joined from several blocks", tc.target, trees, fetches)
 				}
-
-				setIssueStreamBuffered(served, true)
-				buffered := read(tc.target, trees)
-				setIssueStreamBuffered(served, false)
-				if buffered.Code != http.StatusOK {
-					t.Fatalf("buffered GET %s (trees=%v): status=%d body=%.200s", tc.target, trees, buffered.Code, buffered.Body.String())
+				sent, _ := trace.take()
+				keys := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })
+				if len(keys) != 1 {
+					t.Fatalf("GET %s (trees=%v) sent %d statements of the listing's keys, want one", tc.target, trees, len(keys))
 				}
+				want := mainWholeAnswer(t, served, keys[0], request(tc.target, trees), corpus.PinnedBy, tc.routeStatus)
 
-				if answers := bytes.Contains(buffered.Body.Bytes(), []byte(`"key":`)); answers == (tc.name == "empty list") {
+				if answers := bytes.Contains(want.Body.Bytes(), []byte(`"key":`)); answers == (tc.name == "empty list") {
 					t.Fatalf("GET %s (trees=%v) answers issues: %v, want them of every form but the empty list", tc.target, trees, answers)
 				}
 				var answered any
-				if err := json.Unmarshal(buffered.Body.Bytes(), &answered); err != nil {
-					t.Fatalf("decode the buffered GET %s (trees=%v): %v", tc.target, trees, err)
+				if err := json.Unmarshal(want.Body.Bytes(), &answered); err != nil {
+					t.Fatalf("decode main's GET %s (trees=%v): %v", tc.target, trees, err)
 				}
-				if !tc.priorityPage {
-					noteSetFields(answered, "", set)
-				}
-				if gotCT, wantCT := streamed.Header().Get("Content-Type"), buffered.Header().Get("Content-Type"); gotCT != wantCT {
+				noteSetFields(answered, "", set)
+				if gotCT, wantCT := streamed.Header().Get("Content-Type"), want.Header().Get("Content-Type"); gotCT != wantCT {
 					t.Errorf("Content-Type = %q, want %q", gotCT, wantCT)
 				}
-				if !bytes.Equal(streamed.Body.Bytes(), buffered.Body.Bytes()) {
+				if !bytes.Equal(streamed.Body.Bytes(), want.Body.Bytes()) {
 					at := 0
-					a, b := streamed.Body.Bytes(), buffered.Body.Bytes()
+					a, b := streamed.Body.Bytes(), want.Body.Bytes()
 					for at < len(a) && at < len(b) && a[at] == b[at] {
 						at++
 					}
-					t.Fatalf("GET %s (trees=%v): streamed (%d bytes) differs from buffered (%d bytes) at byte %d\nstreamed: %q\nbuffered: %q",
+					t.Fatalf("GET %s (trees=%v): streamed (%d bytes) differs from main's (%d bytes) at byte %d\nstreamed: %q\nmain's: %q",
 						tc.target, trees, len(a), len(b), at, string(a[max(0, at-40):min(len(a), at+80)]), string(b[max(0, at-40):min(len(b), at+80)]))
 				}
 			})
@@ -2756,6 +2809,32 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 			t.Errorf("no streamed answer sets %s, so a stream that dropped them would answer the same bytes", strings.Join(unset, ", "))
 		}
 	})
+}
+
+func mainWholeAnswer(t *testing.T, served *server, keys speedStatement, request *http.Request, login, routeStatus string) *httptest.ResponseRecorder {
+	t.Helper()
+	main := mainListing(t, keys)
+	issues, err := served.scanIssueSummaries(t.Context(), main.sql, main.arguments)
+	if err != nil {
+		t.Fatalf("read main's listing: %v", err)
+	}
+	viewer, err := served.viewerOf(t.Context(), model.BrowserActor(login))
+	if err != nil {
+		t.Fatalf("resolve %s's projects: %v", login, err)
+	}
+	request = request.WithContext(withHeldViewer(request.Context(), viewer))
+	answer := httptest.NewRecorder()
+	if !served.finishIssueListing(answer, request, issues, false, nil) {
+		t.Fatalf("finish main's rows: %d %s", answer.Code, answer.Body)
+	}
+	if routeStatus != "" {
+		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
+			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
+		})
+	}
+	served.shapeComponentsReasons(request, issues)
+	WriteJSON(answer, http.StatusOK, issues)
+	return answer
 }
 
 func noteSetFields(value any, at string, set map[string]bool) {

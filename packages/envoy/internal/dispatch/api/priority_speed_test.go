@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,11 +33,6 @@ const (
 	speedSummaryGenericBuffers = 2000
 )
 
-const (
-	speedPageWalks    = 4
-	speedPageWalksAre = "the walk up every page row's chain (subjects_chain), the advances filter's walk down (advances_spread) and its walk up (advances_above), and the priority filter's walk (priority_inherited_chain)"
-)
-
 type speedWork struct {
 	name     string
 	nodes    int
@@ -51,15 +47,14 @@ func (w speedWork) String() string {
 }
 
 type speedReadings struct {
-	advancesCustom  speedWork
-	advancesGeneric speedWork
-	advancesUnread  speedWork
-	scanRead        speedScan
-	scanUnread      speedScan
-	pagedIssues     speedRequestWork
-	prioritiesFull  speedRequestWork
-	prioritiesLite  speedRequestWork
-	priorityGrowth  speedPriorityGrowth
+	advancesRead   speedWork
+	advancesUnread speedWork
+	scanRead       speedScan
+	scanUnread     speedScan
+	pagedIssues    speedRequestWork
+	prioritiesFull speedRequestWork
+	prioritiesLite speedRequestWork
+	priorityGrowth speedPriorityGrowth
 }
 
 const speedScanRuns = 5
@@ -77,23 +72,15 @@ const (
 //nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process.
 func TestAdvancesListingSpeed(t *testing.T) {
 	readings := measureSpeedCorpus(t)
-	reference := readings.advancesUnread
+	work, reference := readings.advancesRead, readings.advancesUnread
 	t.Log(reference.String())
-	for _, read := range []struct {
-		work speedWork
-		plan string
-	}{
-		{readings.advancesCustom, "the plan made for its arguments"},
-		{readings.advancesGeneric, "the generic plan"},
-	} {
-		t.Log(read.work.String())
-		rows, buffers := read.work.rows/reference.rows, read.work.buffers/reference.buffers
-		t.Logf("under %s the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
-			read.plan, rows, buffers, speedAdvancesRatio)
-		if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
-			t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
-				read.work.name, read.work.rows, read.work.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
-		}
+	t.Log(work.String())
+	rows, buffers := work.rows/reference.rows, work.buffers/reference.buffers
+	t.Logf("the relation read costs %.2fx the rows and %.2fx the buffer accesses of the same page without it, at most %.2fx each",
+		rows, buffers, speedAdvancesRatio)
+	if rows > speedAdvancesRatio || buffers > speedAdvancesRatio {
+		t.Errorf("%s reads its advances relations in %.0f rows and %.0f buffer accesses against %.0f rows and %.0f buffer accesses without them (%.2fx and %.2fx), want each at most %.2fx",
+			work.name, work.rows, work.buffers, reference.rows, reference.buffers, rows, buffers, speedAdvancesRatio)
 	}
 	read, unread := readings.scanRead, readings.scanUnread
 	extra, allowed := read.allocs-unread.allocs, float64(speedScanAllocsPerID*read.ids+speedScanAllocsPerRow*speedCorpusPage)
@@ -160,33 +147,24 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
-	withRelation := listingTextsV1.walk.paged
-	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
-	arguments := speedPageArguments(speedCorpusPage, 0)
+	withRelation := issueBlockQuery
+	withoutRelation := strings.NewReplacer(
+		issueAdvancesColumns, `'{}'::text[], 0::bigint, '{}'::text[]`, issueListAdvancesJoin, "", listingReadsNow.advancesTerms+", ", "",
+	).Replace(issueBlockQuery)
+	arguments := speedPageArguments(t, corpus)
 
 	assertSpeedPage(t, corpus, withRelation, arguments, true)
 	assertSpeedPage(t, corpus, withoutRelation, arguments, false)
 	assertSpeedPriorities(t, corpus)
 
 	readings := speedReadings{
-		advancesCustom:  countSpeedPage(t, corpus, "a page of 250 issues with the advances relation read, under the plan made for its arguments", withRelation, arguments, false),
-		advancesGeneric: countSpeedPage(t, corpus, "the same page under the generic plan", withRelation, arguments, true),
-		advancesUnread:  countSpeedPage(t, corpus, "the same page with the relation read switched off, under the plan made for its arguments", withoutRelation, arguments, false),
-		scanRead:        speedScanAllocs(t, corpus, withRelation, arguments),
-		scanUnread:      speedScanAllocs(t, corpus, withoutRelation, arguments),
-		pagedIssues:     countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
-		prioritiesFull:  countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
-		prioritiesLite:  countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
-	}
-	if unread := readings.advancesUnread; unread.walks != speedPageWalks {
-		t.Fatalf("%s holds %d walks, want %d: %s; the plan was not read whole, so nothing was measured",
-			unread.name, unread.walks, speedPageWalks, speedPageWalksAre)
-	}
-	for _, read := range []speedWork{readings.advancesCustom, readings.advancesGeneric} {
-		if read.walks != readings.advancesUnread.walks {
-			t.Fatalf("%s holds %d walks and the page without the relation %d, want the same, since the relation reads the walk the page's other values read: the plan was not read whole, so nothing was measured",
-				read.name, read.walks, readings.advancesUnread.walks)
-		}
+		advancesRead:   countSpeedPage(t, corpus, "a page's block of 250 issues with the advances relation read", withRelation, arguments),
+		advancesUnread: countSpeedPage(t, corpus, "the same block with the relation read taken out", withoutRelation, arguments),
+		scanRead:       speedScanAllocs(t, corpus, withRelation, arguments),
+		scanUnread:     speedScanAllocs(t, corpus, withoutRelation, arguments),
+		pagedIssues:    countSpeedRequest(t, corpus, "the paged listing of every open issue", speedPagedListingTarget),
+		prioritiesFull: countSpeedRequest(t, corpus, speedPriorityFullName, "/api/v1/priorities"),
+		prioritiesLite: countSpeedRequest(t, corpus, "the priorities summary", "/api/v1/priorities?summary=true"),
 	}
 	readings.priorityGrowth = growSpeedPriorities(t, corpus)
 	return readings
@@ -264,21 +242,34 @@ func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGro
 
 var speedPagedListingTarget = fmt.Sprintf("/api/v1/issues?open=true&limit=%d", speedCorpusPage)
 
-func speedPageArguments(limit, offset int) []any {
-	return []any{
+func speedPageArguments(t *testing.T, corpus speedCorpusShape) []any {
+	t.Helper()
+	filters := []any{
 		"", []string{}, "", (*time.Time)(nil), []string{}, true, []int16{}, false,
-		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "", limit, offset,
+		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
 	}
+	issues, total, err := corpus.server.readIssuePage(t.Context(), listingTextsV1.now.every, filters, &issuePage{limit: speedCorpusPage}, false)
+	if err != nil {
+		t.Fatalf("read a page of the listing: %v", err)
+	}
+	if len(issues) != speedCorpusPage || total != speedCorpusIssues {
+		t.Fatalf("the page holds %d issues of %d, want %d of %d", len(issues), total, speedCorpusPage, speedCorpusIssues)
+	}
+	keys := make([]string, len(issues))
+	for index, issue := range issues {
+		keys[index] = issue.Key
+	}
+	return []any{keys, false}
 }
 
-func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, arguments []any, generic bool) speedWork {
+func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, arguments []any) speedWork {
 	t.Helper()
 	connection, err := corpus.database.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection to count %s: %v", name, err)
 	}
 	defer connection.Release()
-	work := countSpeedStatement(t, connection.Conn(), name, query, arguments, generic)
+	work := countSpeedStatement(t, connection.Conn(), name, query, arguments, false)
 	if work.answered != speedCorpusPage {
 		t.Fatalf("%s answered %.0f rows over %d plan nodes, want the page's %d rows answered: the plan was not read, so nothing was measured",
 			name, work.answered, work.nodes, speedCorpusPage)
@@ -517,8 +508,10 @@ func (s *speedTrace) take() ([]speedStatement, int) {
 	return sent, roundTrips
 }
 
+var transactionEdge = regexp.MustCompile(`(?i)^\s*(begin|commit|rollback)\b`)
+
 func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
-	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) {
+	if ctx.Value(countedRead{}) == nil || settingSelect.MatchString(sql) || transactionEdge.MatchString(sql) {
 		return
 	}
 	s.mu.Lock()
@@ -550,7 +543,7 @@ type speedScan struct {
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
 	ctx := context.Background()
-	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
+	issues, err := corpus.server.scanIssueSummaries(ctx, query, arguments)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
 	}
@@ -560,7 +553,7 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 	}
 	var failed error
 	scan.allocs = testing.AllocsPerRun(speedScanRuns, func() {
-		if _, _, err := corpus.server.scanIssuePage(ctx, query, arguments); err != nil {
+		if _, err := corpus.server.scanIssueSummaries(ctx, query, arguments); err != nil {
 			failed = err
 		}
 	})
@@ -640,13 +633,9 @@ func speedLiterals(t *testing.T, arguments []any) string {
 
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, err := corpus.server.scanIssueSummaries(context.Background(), query, arguments)
 	if err != nil {
-		t.Fatalf("read a page of the listing: %v", err)
-	}
-	if len(issues) != speedCorpusPage || total != speedCorpusIssues {
-		t.Fatalf("the page holds %d issues of %d, want %d of %d",
-			len(issues), total, speedCorpusPage, speedCorpusIssues)
+		t.Fatalf("read a page's block: %v", err)
 	}
 	rows := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {

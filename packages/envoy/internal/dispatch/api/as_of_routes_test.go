@@ -196,7 +196,7 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
 // handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
+// records the person it resolves, a write, and the store refuses every write under a cut, so a row
 // whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
 // resolved the caller before the as_of gate put the cut on the context. Each row is counted once
 // its assertions have run, and the count is held to the rows the registered server mounts at both

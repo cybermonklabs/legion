@@ -390,10 +390,7 @@ const stubLayerProjects = [
 
 function shardWeightsFile(): string | undefined {
   if (harnessProcessCount !== 2) return undefined;
-  if (harnessSignIn === "oidc") {
-    const lane = process.env.DISPATCH_E2E_GITHUB_EVENTS === "1" ? "events" : "ui";
-    return `verified-github-${lane}-shard-weights.json`;
-  }
+  if (harnessSignIn === "oidc") return "verified-github-shard-weights.json";
   if (process.env.DISPATCH_E2E_DASHBOARD_SHARD === "1") return "multiprocess-shard-weights.json";
   return undefined;
 }
@@ -416,7 +413,7 @@ export default defineConfig({
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
     [
       fileURLToPath(new URL("./shard-reporter.ts", import.meta.url)),
-      { listsEveryCase: harnessSignIn === "oidc", weightsFile: shardWeightsFile() },
+      { weightsFile: shardWeightsFile() },
     ],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]

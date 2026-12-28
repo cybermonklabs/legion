@@ -198,10 +198,6 @@ func issueComponentsTermsAtCutWith(chain string, byteOrder bool) string {
 	)`
 }
 
-func issueComponentsTermsOn(chain string) string {
-	return issueComponentsTermsWith(refs.IssueComponentChainOn(chain), true)
-}
-
 func issueComponentsTermsAtCutOn(chain string) string {
 	return issueComponentsTermsAtCutWith(refs.IssueComponentChainOn(chain), true)
 }

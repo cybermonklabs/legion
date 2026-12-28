@@ -2,13 +2,12 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 type copyScope struct {
@@ -16,22 +15,49 @@ type copyScope struct {
 	session string
 	subject string
 	origin  string
+	data    []byte
 
 	form   contracts.PerSessionForm
 	isForm bool
 
-	text   frameprojects.Text
-	direct bool
+	topic      string
+	topicNamed bool
+	topicErr   error
+	roleMark   string
+	roleErr    error
+	frame      roleframe.Frame
+	frameErr   error
+	source     string
+	sourceErr  error
+
+	event       map[string]json.RawMessage
+	delivery    json.RawMessage
+	eventErr    error
+	owner       string
+	child       string
+	placed      bool
+	projectsErr error
+	direct      bool
+	directErr   error
 }
 
 func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
-	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, text: frameprojects.Read(data)}
+	scope := copyScope{reader: reader, session: sessionNamedBy(subject), subject: subject, origin: origin, data: data}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
-	if scope.text.Delivery != nil && errors.Is(scope.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
-		var err error
-		if scope.direct, err = scope.ownDirectMessage(); err != nil {
-			scope.text.EventErr = err
-		}
+	scope.topic, scope.topicNamed, scope.topicErr = exactFrameTopic(data)
+	scope.roleMark, _, scope.roleErr = exactFrameField(data, "role")
+	scope.frame, scope.frameErr = roleframe.Read(data)
+	scope.source, _, scope.sourceErr = exactFrameField(data, "source")
+	if scope.sourceErr != nil || scope.source != "dispatch" {
+		return scope
+	}
+	scope.event, scope.delivery, scope.eventErr = dispatchFrameEvent(data)
+	if scope.eventErr != nil || scope.event == nil {
+		return scope
+	}
+	scope.owner, scope.child, scope.placed, scope.projectsErr = dispatchEventProjects(scope.event)
+	if scope.projectsErr == nil && scope.owner == "" && !scope.placed && scope.delivery != nil {
+		scope.direct, scope.directErr = scope.ownDirectMessage()
 	}
 	return scope
 }
@@ -46,7 +72,7 @@ func scopeDecides(stored bus.SessionMessage, scope string) bool {
 }
 
 func (s copyScope) ownDirectMessage() (bool, error) {
-	named, err := directMessageSession(s.text.Event, s.text.Delivery)
+	named, err := directMessageSession(s.event, s.delivery)
 	if err != nil || named == "" {
 		return false, err
 	}
@@ -89,7 +115,7 @@ func (s copyScope) agentSubjectIsOwn(projects []string) bool {
 }
 
 func (s copyScope) topicIsOwn(projects []string) bool {
-	rest, agent := strings.CutPrefix(s.text.Topic, contracts.AgentTopicPrefix)
+	rest, agent := strings.CutPrefix(s.topic, contracts.AgentTopicPrefix)
 	if !agent {
 		return false
 	}
@@ -100,12 +126,19 @@ func (s copyScope) topicIsOwn(projects []string) bool {
 	return scoped && target == s.reader && (project == contracts.NoProject && s.ownForm() || slices.Contains(projects, project))
 }
 
+func (s copyScope) projection() dispatchProjectableFrame {
+	if s.owner == "" {
+		return dispatchProjectableFrame{}
+	}
+	return dispatchProjectableFrame{event: s.event, delivery: s.delivery}
+}
+
 func (s copyScope) originVerdict(repositories *edgeRepositories, projects []string) frameVerdict {
 	if s.origin == s.subject {
 		return framePasses()
 	}
 	if form, ok := contracts.PerSessionFormOf(s.origin); ok {
-		return perSessionFormVerdict(repositories, projects, form.Kind, s.origin, s.text.Data)
+		return perSessionFormVerdict(repositories, projects, form.Kind, s.origin, s.data)
 	}
 	for _, project := range contracts.SubjectProjects(s.origin) {
 		if !slices.Contains(projects, project) {

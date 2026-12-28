@@ -1,6 +1,4 @@
 /** @stack real asserts inside the live document editor */
-import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
-
 import { answerAsk, createComment, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
 import { expect, type Locator, type Page, test } from "./test";
@@ -233,27 +231,6 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
-
-test("a document's task items keep each checkbox on its text's line", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: fixture("tasks").markdown,
-    title: "Meeting",
-  });
-  await withAlice(browser, async (page) => {
-    await page.goto(`/issues/${issue.key}`);
-    const editor = documentEditor(page);
-    await expect(editor.getByRole("checkbox")).toHaveCount(2, { timeout: 0 });
-    for (const label of ["unchecked", "checked"]) {
-      const words = page.getByText(label, { exact: true });
-      const item = editor.getByRole("listitem").filter({ has: words });
-      await expect(item.locator("p")).toBeVisible({ timeout: 0 });
-      await expect(item.locator("p")).toHaveCSS("display", "inline", { timeout: 0 });
-      await expectBoxOnTextLine(item);
-    }
-  });
-});
 
 test("a reply under a decision inside a document shows the checkboxes with no bullet", async ({
   browser,

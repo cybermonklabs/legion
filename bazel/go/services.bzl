@@ -55,15 +55,6 @@ SERVICES = {
         },
         data = [],
     ),
-    "postgres_large": struct(
-        label = "//bazel/postgres:server_large",
-        env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_large",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_large",
-        },
-        data = [],
-    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {

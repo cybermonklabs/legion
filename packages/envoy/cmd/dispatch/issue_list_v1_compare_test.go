@@ -273,6 +273,9 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	openList, openListIs := v1Pick(c.OpenListPriority, "the priority whose open list holds 100 to 600 issues",
 		priorities[0], "the largest priority, since the corpus has none whose open list holds 100 to 600 issues")
 	add("advances the largest priority", v1Query("advances", priorities[0]))
+	add("advances the largest priority, open", v1Query("advances", priorities[0], "open", "true"))
+	add("advances a priority that no issue advances", v1Query("advances", noPriority))
+	add("advances a priority that no issue advances, open", v1Query("advances", noPriority, "open", "true"))
 	add("advances repeated: the two largest priorities", v1Query("advances", priorities[0], "advances", priorities[1]))
 	add("advances "+openListIs+", open", v1Query("advances", openList, "open", "true"))
 	add("priority page: the first two issues", v1Query("advances", priorities[0], "limit", "2"))
@@ -297,6 +300,7 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 	add("pinned, the caller's pins", v1Query("pinned", "true"))
 	for _, status := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
 		add("route_status "+status+", the roster up", v1Query("route_status", status))
+		add("route_status "+status+", the roster up, over no issue", v1Query("route_status", status, "project", "NOPE"))
 	}
 
 	add("updated_since an issue's updated_at, the boundary", v1Query("updated_since", v1Moment(f.updatedAt)))

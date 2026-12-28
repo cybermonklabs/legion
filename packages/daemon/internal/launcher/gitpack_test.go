@@ -1492,9 +1492,6 @@ func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) 
 func TestRefPackReadsNoFileOfARole(t *testing.T) {
 	t.Parallel()
 	realGit := fixturegit.CompiledGit(t)
-	template := newPackClone(t)
-	template.writeRefs(keepRefs("k", 64)...)
-	template.splitObjects()
 	for markerIndex, markerName := range []string{"roles", "reviews"} {
 		for _, path := range fixturegit.GitLayout {
 			redirect, target := fixturegit.LinkToFile, func(marker string) string { return marker }
@@ -1507,7 +1504,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 			}
 			t.Run(markerName+"/"+path.Label(), func(t *testing.T) {
 				t.Parallel()
-				c, markers := template.markedCopy(t)
+				c, markers := newMarkedPackClone(t)
 				marker := markers[markerIndex]
 				before := fixturegit.Snapshot(t, filepath.Dir(marker.path))
 				git, started, said := recordingSaidGit(t, realGit)
@@ -1553,7 +1550,7 @@ func TestRefPackReadsNoFileOfARole(t *testing.T) {
 	}
 	t.Run("a git that reads and writes each covered marker itself", func(t *testing.T) {
 		t.Parallel()
-		c, markers := template.markedCopy(t)
+		c, markers := newMarkedPackClone(t)
 		before := make([]map[string]fixturegit.Entry, len(markers))
 		var script strings.Builder
 		script.WriteString("echo \"uid=$(id -u)\"\n")
@@ -1601,41 +1598,13 @@ type packMarker struct {
 	line string
 }
 
-// markedCopy gives a row its own copy of the clone c, with the packed-refs.new that fails every pack
-// and the markers. Building the clone takes about 18 git and jj commands, which over this test's
-// rows fill its shard's time, so each row copies one clone that the test built once. The copy's
-// pointers name the copy, in the form newLockCloneUnder writes; a relative .jj/repo already does.
-func (c *packClone) markedCopy(t *testing.T) (*packClone, []packMarker) {
+func newMarkedPackClone(t *testing.T) (*packClone, []packMarker) {
 	t.Helper()
-	root := namespaceScratch(t, "")
-	rebased := func(path string) string {
-		relative, err := filepath.Rel(c.root, path)
-		if err != nil || !filepath.IsLocal(relative) {
-			t.Fatalf("%s is not under the clone's root %s (%v)", path, c.root, err)
-		}
-		return filepath.Join(root, relative)
-	}
-	copied := &lockClone{t: t, root: root, dir: rebased(c.dir), clone: rebased(c.clone), gitDir: rebased(c.gitDir), worktree: rebased(c.worktree), repo: rebased(c.repo)}
-	fixturegit.CopyTree(t, c.clone, copied.clone)
-	fixturegit.CopyTree(t, c.dir, copied.dir)
-	copied.write(filepath.Join(copied.dir, ".git"), "gitdir: "+copied.worktree+"\n")
-	copied.write(filepath.Join(copied.worktree, "gitdir"), filepath.Join(copied.dir, ".git")+"\n")
-	repoPointer := filepath.Join(copied.dir, ".jj", "repo")
-	repo, err := os.ReadFile(repoPointer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.IsAbs(strings.TrimSpace(string(repo))) {
-		copied.write(repoPointer, copied.repo+"\n")
-	}
-	run := c.run
-	run.TB = t
-	p := &packClone{
-		jjClone: &jjClone{lockClone: copied, run: run},
-		commit:  c.commit, cover: coverUnder(t, filepath.Join(root, "cover")), objects: c.objects,
-	}
-	p.lock("packed-refs.new", "", 0)
-	return p, writePackMarkers(t, p)
+	c := newPackClone(t)
+	c.writeRefs(keepRefs("k", 64)...)
+	c.splitObjects()
+	c.lock("packed-refs.new", "", 0)
+	return c, writePackMarkers(t, c)
 }
 
 func writePackMarkers(t *testing.T, c *packClone) []packMarker {
