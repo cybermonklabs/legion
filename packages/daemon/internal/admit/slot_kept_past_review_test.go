@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 var keptAdmittedAt = fixedNow.Add(-time.Hour)
@@ -89,21 +88,6 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	t.Helper()
 	slotlessRoot(t, pool, competitor, phase.Implementing, "in_progress", "C")
 	oweMemberStart(t, pool, competitor, competitor, phase.Implementing)
-}
-
-func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
-	t.Helper()
-	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
-		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
-}
-
-func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
-	t.Helper()
-	role := recordtest.LineRole(from)
-	entry := roleEntry(t, pool, key, role)
-	accepted(t, pool, "sent-back-"+key, intake.BackwardMove{Issue: key, Requester: role,
-		To: phase.Implementing, Reason: "the change needs another implementation pass", PhaseEntry: entry}, admission.engine)
-	standsIn(t, pool, key, phase.Implementing, "the worker sent the task back to implementing")
 }
 
 // If this test fails because it is brittle, delete it.

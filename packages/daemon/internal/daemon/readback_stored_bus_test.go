@@ -22,15 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const (
-	answeredByAskLine = "workflow: an architect ask was answered"
-	itemLeftLine      = "workflow: an item of a root's wait left the person, and nothing else is with them"
-)
-
-func (r *busRig) answeredByAsk(key string) []map[string]any {
-	return r.lines(answeredByAskLine, map[string]any{"issue": key, "ask": "ask-" + key})
-}
-
 const taskCutoverObservation = 10 * time.Second
 
 func TestTaskReceiverLetsIssueBReadWhileIssueAIsHeld(t *testing.T) {

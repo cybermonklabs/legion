@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -447,22 +446,6 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 		t.Fatalf("no tree_close row of %s for the linger of generation %d names the role's own claim %s beside the second claim %s: the close reaches each claim of the role by a row of its own",
 			member.Key, root.Generation, own, second)
 	}
-}
-
-func seedBootsSuspendedStep(t *testing.T, pool *pgxpool.Pool) (*Engine, string, intake.Fact) {
-	t.Helper()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
-	second := seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, agent)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: second,
-		StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "work of a"})
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, second,
-		record.RunEntry{Entry: 1, Task: "work of a"}, stepClock, true)
-	seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
-	return testEngine(config.DesignGateRootIssues, nil), "boot:LEGION:1", intake.DaemonBooted{Boot: 1}
 }
 
 func claimTargetsFallbackReachesSecondClaim(t *testing.T) {

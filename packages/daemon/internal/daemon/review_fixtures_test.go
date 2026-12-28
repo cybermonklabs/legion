@@ -32,13 +32,6 @@ func listedReview(id int64, login, state, commit, submitted string) string {
 
 const captureHead = "1b9f4c2d8e7a6053f41c2b9d8e7a60534f1c2b9d"
 
-func captureHeadAt(t *testing.T, pool *store.Pool, head string) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = $1, checked_head = $1 where issue = 'CAPTURE-1'", head); err != nil {
-		t.Fatalf("move CAPTURE-1's head to %s: %v", head, err)
-	}
-}
-
 func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
 	return &workflowRuntime{
@@ -85,10 +78,6 @@ func reviewerDecision(t *testing.T, pool *store.Pool) string {
 		t.Fatalf("read CAPTURE-1's review decision: %v", err)
 	}
 	return state
-}
-
-func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
 }
 
 func (d *daemon) submitReview(req api.ReviewSubmitRequest) api.ReviewSubmitResponse {

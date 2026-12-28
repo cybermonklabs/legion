@@ -1232,17 +1232,6 @@ func recoverReviewAfterDismissal(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func dismissalRound(t *testing.T, legacyApproval bool) (func(intake.PullRequestReview), func() string, intake.PullRequestReview) {
-	t.Helper()
-	apply, _, approval, pool := dismissalFixture(t, legacyApproval, false)
-	return apply, func() string {
-		if d := reviewerDecision(t, pool); d != nil {
-			return d.State
-		}
-		return ""
-	}, approval
-}
-
 func dismissalFixture(t *testing.T, legacyApproval, commentMode bool) (func(intake.PullRequestReview), func(int, string), intake.PullRequestReview, *pgxpool.Pool) {
 	t.Helper()
 	pool := migratedPool(t)

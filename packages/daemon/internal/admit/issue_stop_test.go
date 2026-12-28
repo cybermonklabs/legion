@@ -25,10 +25,6 @@ func beneathClaims() []ownerClaim {
 	}
 }
 
-func stopTreeClaims() []ownerClaim {
-	return append(treeClaims(), beneathClaims()...)
-}
-
 func outsideClaims() []ownerClaim {
 	return []ownerClaim{
 		{tree: stopOutside, issue: stopOutside, role: claim.RoleArchitect, session: "ses-outside-architect", state: supervise.StateWorking},
@@ -59,15 +55,6 @@ func seedStopTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig 
 	return rig
 }
 
-func (r *ownerRig) personMove(key, status string, labelled bool) {
-	r.t.Helper()
-	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 1
-	r.applyEvent(fmt.Sprintf("%s-%d-%s-labelled-%t", key, seq, status, labelled), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo,
-		Seq: seq, Type: "issue.updated", Status: status, Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
-		HandedOver: labelled, PersonActor: "smoke"})
-}
-
 type stopEnd struct {
 	issue string
 	role  claim.Role
@@ -87,15 +74,6 @@ func stopEnds(rows []effect) []stopEnd {
 
 func endsOf(ends []stopEnd, issue string) []stopEnd {
 	return slices.DeleteFunc(slices.Clone(ends), func(end stopEnd) bool { return end.issue != issue })
-}
-
-func wantCutEnds(t *testing.T, ends []stopEnd, claims []ownerClaim, why string) {
-	t.Helper()
-	for _, c := range claims {
-		if !slices.Contains(ends, stopEnd{issue: c.issue, role: c.role, cuts: true}) {
-			t.Errorf("the ends %+v hold no end of the %s of %s that cuts its turn: %s", ends, c.role, c.issue, why)
-		}
-	}
 }
 
 func TestAStillLabelledRunningIssueIsNotStopped(t *testing.T) {

@@ -68,43 +68,6 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 	}
 }
 
-func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
-	t.Helper()
-	var bodies []string
-	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
-		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "counts as merged") && !strings.Contains(message.Body, "on main") {
-			bodies = append(bodies, message.Body)
-		}
-	}
-	return bodies
-}
-
-func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
-	t.Helper()
-	fails := 0
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		evidence, err := f.engine.store.Attestations(t.Context(), tx, f.issue.Key, f.issue.Generation)
-		for _, a := range evidence {
-			if a.Task == task && a.Attester == attester && a.Verdict == "fail" {
-				fails++
-			}
-		}
-		return err
-	})
-	return fails
-}
-
-func processedKeys(t *testing.T, f *attestationFixture, source, prefix string) []string {
-	t.Helper()
-	var keys []string
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		var err error
-		keys, err = record.ProcessedUnder(t.Context(), tx, source, prefix)
-		return err
-	})
-	return keys
-}
-
 func retainedOnMainReview(review intake.PullRequestReview) *record.ReviewDecision {
 	return &record.ReviewDecision{State: review.State, Head: review.CommitID, Body: review.Body, ReviewID: review.ID, Person: review.AuthorCanWrite,
 		PullRequest: &record.StepPullRequest{Repo: review.Repo, Number: review.Number}}

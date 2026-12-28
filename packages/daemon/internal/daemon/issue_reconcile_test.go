@@ -431,22 +431,6 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	return &issueReconcileRig{client: client, tasks: tasks, logs: logs, stream: stream, w: w}
 }
 
-func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.w.refreshRepositories(ctx)
-	}()
-	stop = func() {
-		cancel()
-		testwait.Receive(t, "the refresher to end", done)
-	}
-	t.Cleanup(stop)
-	return stop
-}
-
 func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.DispatchIssue) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), r.w.pool, "dispatch", id, event, r.w.handlers...); err != nil {

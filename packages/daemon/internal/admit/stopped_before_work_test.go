@@ -15,26 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
-	t.Helper()
-	result, err := applyRankedFact(t, context.Background(), pool, "api", id, asRead(t, pool, fact), admission.engine, admission)
-	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
-		t.Fatalf("apply %s = %+v (%v), refusal %+v; want it taken", id, result, err, result.Refusal)
-	}
-}
-
-func asRead(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
-	t.Helper()
-	given, ok := fact.(intake.PlanGiven)
-	if !ok || given.Held.ArtifactID != "" {
-		return fact
-	}
-	if stored := storedPlanAt(t, pool, given.Issue, given.Generation); stored != nil && stored.Version.ArtifactID != "" {
-		given.Held = intake.HeldPlan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
-	}
-	return given
-}
-
 func taskOf(t *testing.T, pool *pgxpool.Pool, key string) record.PlanTask {
 	t.Helper()
 	stored := storedPlanAt(t, pool, key, 1)

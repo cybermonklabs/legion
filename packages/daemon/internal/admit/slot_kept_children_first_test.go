@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -74,37 +73,4 @@ func keptClaim(t *testing.T, pool *pgxpool.Pool, id int64) (record.OutboxRow, bo
 		t.Fatalf("claim outbox row %d: %v", id, err)
 	}
 	return row, claimed
-}
-
-func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Role, at phase.Phase) {
-	t.Helper()
-	row, claimed := keptClaim(t, pool, id)
-	if !claimed || row.ID != id {
-		t.Fatalf("the lane's claim of row %d = %+v, claimed %t; want it claimed", id, row, claimed)
-	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the claimed row %d: %v", id, err)
-	}
-	if start, ok := payload.(record.SuperviseRequest); !ok || start.Op != "start" || start.Role != role || start.Phase != at || !start.NeedsSlot {
-		t.Fatalf("the claimed row %d = %+v, want the %s's start of %s, marked for the issue's slot", id, payload, role, at)
-	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().FinishOutbox(ctx, tx, id, row.LeaseToken)
-	}); err != nil {
-		t.Fatalf("finish outbox row %d under its lease: %v", id, err)
-	}
-}
-
-func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == key {
-			if !slot.AdmittedAt.Equal(fixedNow) {
-				t.Fatalf("the slot of %s = %#v, want one granted at %v", key, slot, fixedNow)
-			}
-			return
-		}
-	}
-	t.Fatalf("slots = %#v, want %s holding one", slots(t, pool), key)
 }

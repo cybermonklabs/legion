@@ -49,22 +49,6 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
-func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		HandoffCommit: "review-" + round})
-	reviewAppRequestsChanges(t, pool, engine, round, head)
-}
-
-func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
-	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
-		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
-}
-
 func returnsFromAcceptedReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Reviewing, "needs_review")

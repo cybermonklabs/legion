@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"reflect"
@@ -85,13 +84,6 @@ func confirmsConflict(t *testing.T, pool *pgxpool.Pool) {
 	applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), conflictingRead())
 }
 
-func approvesAsTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, id int64, head string, submitted time.Time) {
-	t.Helper()
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: "approved",
-		CommitID: head, HeadSHA: head, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(head), SubmittedAt: submitted})
-}
-
 func seededClaim(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	return wakeTokenOf(t, "LEGION-208", role)
@@ -103,21 +95,6 @@ func todaysPlaces() map[claim.Role]int {
 		places[claim.Role(step.Role)] = step.Position
 	}
 	return places
-}
-
-type phasesReads struct {
-	record.Store
-	reads int
-}
-
-func (s *phasesReads) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
-	s.reads++
-	return s.Store.Phases(ctx, tx, issue)
-}
-
-func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[string]record.PhaseEntry, error) {
-	s.reads++
-	return s.Store.ArchitectEntries(ctx, tx, issues)
 }
 
 func conflictConfirms(t *testing.T, pool *pgxpool.Pool) []time.Time {

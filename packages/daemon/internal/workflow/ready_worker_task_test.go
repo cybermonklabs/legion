@@ -3,12 +3,10 @@ package workflow
 import (
 	"encoding/json"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -233,84 +231,4 @@ func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[strin
 		t.Fatalf("iterate the notices of %s: %v", issue, err)
 	}
 	return reasons
-}
-
-func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, agent claim.Agent) claim.Token {
-	t.Helper()
-	token := agentClaim(t, issue, agent)
-	session := "ses-" + string(agent)
-	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
-		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
-		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
-	}
-	return token
-}
-
-var readyTaskPulls = map[string]struct {
-	number       int
-	branch, head string
-	other        string
-}{
-	"a": {number: 42, branch: claim.IssueBranch("LEGION-208"), head: ownTaskHeadA, other: "b"},
-	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
-}
-
-func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		for _, task := range []string{"a", "b"} {
-			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
-			if _, err := records.AssignTaskBranch(t.Context(), tx, id); err != nil {
-				return err
-			}
-			if err := records.MoveTask(t.Context(), tx, id, place, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-func seedReadyPullRequests(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	for _, pull := range readyTaskPulls {
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pull.number, Branch: pull.branch,
-			Base: "main", HeadSHA: pull.head, ConflictingHead: pull.head, Failing: []string{}})
-	}
-}
-
-type otherTask struct {
-	task  string
-	agent claim.Agent
-	claim []string
-	runs  []runRow
-	pr    record.PullRequest
-}
-
-func otherTaskOf(t *testing.T, pool *pgxpool.Pool, task string, agent claim.Agent) otherTask {
-	t.Helper()
-	of := otherTask{task: task, agent: agent, pr: ownTaskPullRequest(t, pool, task),
-		claim: outboxStrings(t, pool, "select to_jsonb(c)::text from claims c where token = $1", string(agentClaim(t, "LEGION-208", agent)))}
-	for _, run := range runRows(t, pool, "LEGION-208") {
-		if run.task == task {
-			of.runs = append(of.runs, run)
-		}
-	}
-	return of
-}
-
-func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agent, before otherTask) {
-	t.Helper()
-	after := otherTaskOf(t, pool, before.task, before.agent)
-	if !reflect.DeepEqual(after, before) {
-		t.Errorf("after the ready of %s task %s stands as %+v, want it as it stood, %+v", agent, before.task, after, before)
-	}
-	pull := readyTaskPulls[before.task]
-	if after.pr.Number != pull.number || after.pr.HeadSHA != pull.head || after.pr.ConflictingHead != pull.head {
-		t.Errorf("after the ready of %s, task %s's pull request is #%d at %s with conflict %q, want #%d at %s and still conflicting",
-			agent, before.task, after.pr.Number, after.pr.HeadSHA, after.pr.ConflictingHead, pull.number, pull.head)
-	}
 }

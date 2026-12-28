@@ -31,35 +31,6 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	return slot
 }
 
-func approve(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
-	t.Helper()
-	pwApplied(t, pool, admission, "github", "approval-"+key, pwReview("APPROVED", "the change is right"))
-	standsIn(t, pool, key, phase.Accepting, "the approval of the head the reviewer completed its round on moves it to its acceptance")
-}
-
-func queuedWork(t *testing.T, pool *pgxpool.Pool) record.Slot {
-	t.Helper()
-	p0Holder(t, pool, "LEGION-1", "A", record.P0)
-	p0Queued(t, pool, "LEGION-90", "0", record.P0, nil)
-	seedWaiting(t, pool, "LEGION-91", "Z")
-	var held record.Slot
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == "LEGION-1" {
-			held = slot
-		}
-	}
-	return held
-}
-
-func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
-	t.Helper()
-	for _, key := range []string{"LEGION-90", "LEGION-91"} {
-		if holdsSlot(t, pool, key) {
-			t.Fatalf("slots = %#v, want %s holding none: %s", slots(t, pool), key, why)
-		}
-	}
-}
-
 func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 	t.Parallel()
 	t.Run("approval of an earlier head restores no slot", func(t *testing.T) {

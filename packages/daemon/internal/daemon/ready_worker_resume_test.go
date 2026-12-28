@@ -189,19 +189,6 @@ func (r *readyWorkerRig) noCompletedPhase() {
 	}
 }
 
-func (r *readyWorkerRig) gaveNoTask(reason string) {
-	r.t.Helper()
-	launch := r.claim().Generation
-	lines := linesOf(r.t, r.logs, workflow.ReadyNoTaskLine)
-	for _, line := range lines {
-		if line["reason"] == reason && line["launch"] == float64(launch) {
-			return
-		}
-	}
-	r.t.Fatalf("the ready of launch %d logged no line %q with reason %q; its lines of that message: %v",
-		launch, workflow.ReadyNoTaskLine, reason, lines)
-}
-
 func (r *readyWorkerRig) relaunched() int { return len(resumesOf(r.rt, r.token)) }
 
 func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {

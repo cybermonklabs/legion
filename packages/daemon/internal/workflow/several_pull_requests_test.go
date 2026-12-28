@@ -98,15 +98,6 @@ func readTheChecks(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.F
 		ReadAt: wait.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}))
 }
 
-func closedAtRead(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key, after string) {
-	t.Helper()
-	closedDone(t, pool, key, after)
-	readTheChecks(t, pool, apply, key)
-	if got := storedIssue(t, pool, key); got.Phase != phase.Done || got.Status != "done" {
-		t.Fatalf("after %s and the read of its checks %s stands in %s at %s, want done", after, key, got.Phase, got.Status)
-	}
-}
-
 func holdToldOnce(t *testing.T, pool *pgxpool.Pool, key, name, after string) {
 	t.Helper()
 	holds := noticesOf(t, pool, key, "pr-holds-close")

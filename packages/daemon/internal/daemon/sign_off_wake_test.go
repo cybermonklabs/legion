@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -133,90 +131,6 @@ func (r *priorityWakeRig) signOffIntoMerging(key string) {
 	r.wantPhase(key, phase.Retro, "the owner's sign-off")
 	r.completeRetro(key, "sha-"+key, engine)
 	r.wantPhase(key, phase.Merging, "the retro's completion")
-}
-
-func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
-	r.t.Helper()
-	ctx := r.t.Context()
-	key := r.rootIn(phase.Admitted)
-	head, number := fmt.Sprintf("%040d", r.issue), 100+r.issue
-	holdSlot(r.t, r.pool, key)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
-			GivenBy: mustClaimToken(r.t, key, claim.RoleArchitect), GivenAt: r.clock.Now()}
-		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
-			State: record.TaskWaiting}
-		roles := planwords.BuiltinRoles()
-		var steps []record.PlanStep
-		for i, word := range []string{"implementer", "acceptance:owner", "reviewer"} {
-			role, agent, _ := strings.Cut(word, ":")
-			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: role,
-				AgentKey: agent, Type: roles[role].Type})
-		}
-		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key,
-			Repo: "acme/widgets", Number: number, Branch: claim.IssueBranch(key), HeadSHA: head, CheckedHead: head,
-			Failing: []string{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
-	}); err != nil {
-		r.t.Fatalf("seed the plan and the pull request of %s: %v", key, err)
-	}
-	engine := r.engine()
-	if err := store.TransactScoped(ctx, r.pool, "the first step's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		ctx = engine.OpenFact(ctx)
-		admitted, err := r.records.Issue(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if err := engine.StartFirstPhase(ctx, tx, *admitted, nil); err != nil {
-			return err
-		}
-		return engine.SettleFact(ctx, tx)
-	}); err != nil {
-		r.t.Fatalf("start the first step of %s: %v", key, err)
-	}
-	r.wantPhase(key, phase.Implementing, "admission's start of its first step")
-	if oldLine {
-		tag, err := r.pool.Exec(ctx, `update run_retros set retro_beside_merge = false where issue = $1 and generation = 1`, key)
-		if err != nil || tag.RowsAffected() != 1 {
-			r.t.Fatalf("mark the run of %s as one of the line before the retro beside the merge: %d rows, %v", key, tag.RowsAffected(), err)
-		}
-	}
-	applyCompletion(r.t, r.pool, "implemented-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
-		Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "implemented",
-		Commit: head, HandoffRecord: "implement-" + key, HandoffVersion: 1}, engine)
-	r.wantPhase(key, phase.Accepting, "the implementer's completion")
-	r.signOff(key, engine)
-	r.wantPhase(key, phase.Reviewing, "the owner's sign-off")
-	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
-	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
-		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
-		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
-	var reviewed record.Run
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		reviewed, found, err = r.records.LatestRun(ctx, tx, key, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 3})
-		if err == nil && !found {
-			return fmt.Errorf("the reviewer's run of %s is missing", key)
-		}
-		return err
-	}); err != nil {
-		r.t.Fatal(err)
-	}
-	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
-		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
-		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
-	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
-		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
-		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
-	if oldLine {
-		r.wantPhase(key, phase.Retro, "the reviewer's approval")
-		r.completeRetro(key, head, engine)
-	}
-	r.wantPhase(key, phase.Merging, "the pass of the task's last step")
-	return key
 }
 
 func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {

@@ -45,27 +45,6 @@ func forgetCapturePullRequest(t *testing.T, pool *store.Pool) {
 	}
 }
 
-func keptFactRows(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select kind from kept_pull_request_facts where number = 86 order by stream_created, stream_seq`)
-	if err != nil {
-		t.Fatalf("read the kept facts of #86: %v", err)
-	}
-	defer rows.Close()
-	var kinds []string
-	for rows.Next() {
-		var kind string
-		if err := rows.Scan(&kind); err != nil {
-			t.Fatal(err)
-		}
-		kinds = append(kinds, kind)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return kinds
-}
-
 func keptReviewStandIn(t *testing.T, reviews func() string, reads, writerReads *atomic.Int64) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -83,11 +62,6 @@ func keptReviewStandIn(t *testing.T, reviews func() string, reads, writerReads *
 			http.NotFound(w, r)
 		}
 	}}).URL
-}
-
-func captureOpened() intake.PullRequestOpened {
-	return intake.PullRequestOpened{Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: captureHead, Base: "main",
-		URL: "https://github.com/acme/widgets/pull/86", UpdatedAt: captureHeadUpdated.Add(time.Minute)}
 }
 
 func keptReviewOf(id int64, state string, minute int) intake.PullRequestReview {

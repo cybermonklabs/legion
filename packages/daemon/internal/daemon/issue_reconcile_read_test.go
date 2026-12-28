@@ -27,8 +27,6 @@ const reconcileMerged = "CAPTURE-962"
 
 const mergedLink = "https://github.com/acme/widgets/pull/7"
 
-const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
-
 func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
 	t.Helper()
 	id := 1000 + event.Seq

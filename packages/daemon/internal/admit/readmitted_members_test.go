@@ -12,11 +12,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -178,152 +176,6 @@ func readmittedAdmission(t *testing.T, cap int) (*Admission, *returnedMemberLog)
 	admission := newAdmission(t, cap, slog.New(slog.NewTextHandler(lines, nil)))
 	admission.UseTaskReader(func(key string) { lines.reads = append(lines.reads, key) })
 	return admission, lines
-}
-
-func assertNoMemberUnclassified(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *returnedMemberLog, id string, members ...string) {
-	t.Helper()
-	applyFact(t, pool, admission, id, intake.ControllerTick{})
-	for line := range strings.SplitSeq(lines.String(), "\n") {
-		if !strings.Contains(line, "no held word is true of") {
-			continue
-		}
-		for _, key := range members {
-			if strings.Contains(line, "issue="+key+" ") {
-				t.Fatalf("the admission pass logged the member %s as unclassified: %s", key, line)
-			}
-		}
-	}
-}
-
-// Check the root's wake and the member's separate return after its own resume.
-func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, lines *returnedMemberLog) {
-	t.Helper()
-	for _, key := range rmMembers {
-		if !slices.Contains(lines.reads, key) {
-			t.Fatalf("admission asked Dispatch to reread %v, want the returning member %s included", lines.reads, key)
-		}
-		if starts := workerStartsOf(t, pool, key); len(starts) != 0 {
-			t.Fatalf("admission also queued positional worker starts for %s: %+v", key, starts)
-		}
-	}
-	for _, member := range []struct {
-		key   string
-		phase phase.Phase
-	}{
-		{rmImplementing, phase.Implementing},
-		{rmMerging, phase.Merging},
-		{rmAccepting, phase.Accepting},
-	} {
-		if got := issue(t, pool, member.key); got.Tree != rmRoot || got.Generation != 1 || got.Phase != member.phase {
-			t.Fatalf("%s after the return = %+v, want its original %s work at generation 1 in %s", member.key, got, member.phase, rmRoot)
-		}
-	}
-	if got := issue(t, pool, rmReopened); got.Tree != rmRoot || got.Phase != phase.Admitted || got.Generation != 2 {
-		t.Fatalf("the reopened %s = %#v, want it re-entered at admitted on generation 2 in %s's tree", rmReopened, got, rmRoot)
-	}
-	if got := issue(t, pool, rmImplementing); got.StoppedBy != "" {
-		if got.StoppedBy != rmRoot {
-			t.Fatalf("the returning member %s is stopped by %q, want its own root %s", rmImplementing, got.StoppedBy, rmRoot)
-		}
-		assertMemberReturnLine(t, pool, admission, true)
-		// Model the committed stop release from the member's own checked resume.
-		if err := store.TransactAdmission(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			changed, err := record.NewStore().ResumeStopped(ctx, tx, rmImplementing)
-			if err == nil && !slices.Equal(changed, []string{rmImplementing}) {
-				t.Fatalf("the member's own resume cleared %v, want only %s", changed, rmImplementing)
-			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertMemberReturnLine(t, pool, admission, false)
-}
-
-func assertMemberReturnLine(t *testing.T, pool *pgxpool.Pool, admission *Admission, stopped bool) {
-	t.Helper()
-	reader := returningMemberAdmission(t, pool, admission.cap)
-	ctx := reader.ReadTaskAdmission(t.Context(), rmMembers)
-	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		judged, err := (&operation{Admission: reader}).finalJudgement(ctx, tx)
-		if err != nil {
-			return err
-		}
-		facts := judged.judgedFacts
-		open := facts.Gates[rmRoot].Open()
-		at := slices.IndexFunc(judged.line, func(entry record.LineEntry) bool { return entry.Issue.Key == rmImplementing })
-		returned := at >= 0 && judged.line[at].Kind == record.LineReturning && judged.line[at].ReadyTaskWork
-		held := slices.ContainsFunc(judged.slots, func(slot record.Slot) bool { return slot.Issue == rmImplementing })
-		if facts.StoppedIssues[rmImplementing] != stopped || !facts.ReadyTaskWork[rmImplementing] {
-			t.Fatalf("member %s: stopped %t, current ready task %t; want stopped %t and ready work",
-				rmImplementing, facts.StoppedIssues[rmImplementing], facts.ReadyTaskWork[rmImplementing], stopped)
-		}
-		if stopped && (held || at >= 0) {
-			t.Fatalf("the root's resume gave the stopped member %s a slot or a returning place", rmImplementing)
-		}
-		if stopped {
-			return nil
-		}
-		if open && !held && !returned {
-			t.Fatalf("the active returning member %s was absent from the line with its current ready task and its root's gate open", rmImplementing)
-		}
-		for _, held := range record.HeldList(judged.issues, judged.slots, judged.line, judged.dropped, facts) {
-			if slices.Contains(rmMembers, held.Issue) && held.Reason == record.HeldUnclassified {
-				t.Fatalf("admission classified a member with a current Dispatch read as unknown: %+v", held)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func returningMemberAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
-	t.Helper()
-	reader := quiet(t, cap)
-	reader.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-		got := issue(t, pool, key)
-		var parent *dispatch.WorkflowTaskReference
-		if parentKey := intake.ParentKey(got.Parent); parentKey != "" {
-			parent = &dispatch.WorkflowTaskReference{Issue: parentKey, TaskKey: "member-" + key}
-		}
-		return dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: got.LastDispatchSeq,
-			Open: true, Labeled: got.HandedOver || key == rmImplementing, Status: got.Status,
-			Parent:    parent,
-			Admission: dispatch.WorkflowAdmission{Eligible: true},
-			Tasks:     []dispatch.WorkflowTaskSlot{{Key: "current-work", Ready: key == rmImplementing}},
-		}, nil
-	}, func(string) {})
-	reader.UseTaskWorkReadiness(func(_ context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
-		return snapshot.Tasks[0].Ready, nil
-	})
-	return reader
-}
-
-func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow); err != nil {
-			t.Fatalf("release the slot of %s for a wait: %v", key, err)
-		}
-	})
-}
-
-type slotChange struct {
-	issue, from, to string
-}
-
-func slotChanges(t *testing.T, pool *pgxpool.Pool) []slotChange {
-	t.Helper()
-	var changes []slotChange
-	for _, change := range outboxEvents(t, pool, "state change", func(change record.StateChange) (string, string) { return change.Project, change.Run }) {
-		for _, field := range change.Changes {
-			if field.Field == record.StateFieldSlot {
-				changes = append(changes, slotChange{issue: change.Issue, from: string(field.Old), to: string(field.New)})
-			}
-		}
-	}
-	return changes
 }
 
 // If this test fails because it is brittle, delete it.

@@ -257,25 +257,3 @@ func workerStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Sup
 	}
 	return starts
 }
-
-func queuedWrites(t *testing.T, pool *pgxpool.Pool) []record.StatusWrite {
-	t.Helper()
-	var writes []record.StatusWrite
-	for _, queued := range effects(t, pool) {
-		if write, ok := queued.payload.(record.StatusWrite); ok {
-			writes = append(writes, write)
-		}
-	}
-	return writes
-}
-
-func queuedStarts(t *testing.T, pool *pgxpool.Pool) []record.SuperviseRequest {
-	t.Helper()
-	var starts []record.SuperviseRequest
-	for _, queued := range effects(t, pool) {
-		if start, ok := queued.payload.(record.SuperviseRequest); ok && string(start.Op) == "start" {
-			starts = append(starts, start)
-		}
-	}
-	return starts
-}
