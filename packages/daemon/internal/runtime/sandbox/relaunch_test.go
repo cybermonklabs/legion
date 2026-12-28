@@ -949,6 +949,71 @@ func TestAReplacementWhoseCreateFailsKeepsTheReplacedPodsRolesDisplaced(t *testi
 	}
 }
 
+func TestALaunchDeletesNoSandboxPutInPlaceOfTheSupersededOneItDecidedOn(t *testing.T) {
+	t.Parallel()
+	name, claimName := SandboxName(workerToken), IssueClaimName(workerToken)
+	claims := corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims")
+	const inItsPlace = types.UID("uid-sandbox-in-its-place")
+	g := supersededIssue(t)
+	var replaced atomic.Bool
+	var replaceErr error
+	g.onEviction(func(string, types.UID) {
+		read := g.sandbox(name)
+		if read == nil || !replaced.CompareAndSwap(false, true) {
+			return
+		}
+		next := *read
+		next.UID, next.ResourceVersion = inItsPlace, nextRigVersion()
+		u, err := encodeSandbox(next)
+		if err == nil {
+			err = g.dyn.Tracker().Update(sandboxGVR, u, testNamespace)
+		}
+		if err == nil {
+			err = g.kube.Tracker().Create(claims, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+				Name: claimName, Namespace: testNamespace, UID: "uid-claim-in-its-place",
+				OwnerReferences: []metav1.OwnerReference{{APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: name, UID: inItsPlace}},
+			}}, testNamespace)
+		}
+		replaceErr = err
+		g.clearActions()
+	})
+	g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, a.(k8stesting.DeleteAction).GetName())
+		if err != nil || object.(*unstructured.Unstructured).GetUID() != inItsPlace {
+			return false, nil, nil
+		}
+		if err := g.kube.Tracker().Delete(claims, testNamespace, claimName); err != nil && !apierrors.IsNotFound(err) {
+			return true, nil, err
+		}
+		return false, nil, nil
+	})
+	g.launcher(workerToken)
+	err := failedLaunch(t, g, workerSpec(t))
+	if !replaced.Load() || replaceErr != nil {
+		t.Fatalf("the Sandbox replaced under its name once the launch's eviction landed: %t, %v; want it replaced, or this case proves nothing", replaced.Load(), replaceErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "the Sandbox in its place") {
+		t.Errorf("a launch whose superseded Sandbox was replaced under its name before its delete = %v, want a refusal naming the Sandbox in its place", err)
+	}
+	var stands types.UID
+	if s := g.sandbox(name); s != nil {
+		stands = s.UID
+	}
+	if stands != inItsPlace {
+		t.Errorf("the issue's Sandbox after the launch is %q, want %s kept", stands, inItsPlace)
+	}
+	if _, err := g.kube.Tracker().Get(claims, testNamespace, claimName); err != nil {
+		t.Errorf("the volume claim of the Sandbox in its place: %v, want it kept", err)
+	}
+	var wrote []string
+	for _, w := range g.writes() {
+		wrote = append(wrote, w.verb+" "+w.resource+" "+w.name)
+	}
+	if len(wrote) != 0 {
+		t.Errorf("the launch wrote %v once the Sandbox in its place stood, want nothing", wrote)
+	}
+}
+
 func TestTheNameAReplacementKeptForItsGapGoesOnceTheReplacementCarriesIt(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
