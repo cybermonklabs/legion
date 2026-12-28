@@ -37,17 +37,19 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
-// only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
+// Result says whether Undo reversed a done row (undone) or whether a sent row stays sent
+// (sent_not_undone); only a read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,text,send"`
 	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
+	Result    string                `json:"result,omitempty" enum:"undone,sent_not_undone"`
 	Observation
 }
 
