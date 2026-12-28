@@ -157,11 +157,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, nil
 	}
-	// A child's authorized move back to todo is a move though its record already shows todo, as a todo
-	// kept while the child was held leaves it. On the native route the custody write cleared the
-	// child's stop on this same move (TodoMoveClearsStop), and the child re-enters on it.
-	moveBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && TodoMoveClearsStop(*issue, fact) ||
-		parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
+	// An authorized move back to todo is a move though the record already shows todo, as a todo kept
+	// while the issue was held leaves it, or an own write the record missed. On the native route the
+	// custody write cleared the stop on this same move (TodoMoveClearsStop): a child re-enters on it,
+	// and a root is left to admission, which re-admits it on that move. Kept status would record the
+	// move's sequence, and admission would read the fact as outdated.
+	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
 	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
