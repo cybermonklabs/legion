@@ -110,11 +110,11 @@ own or names a workflow command. A refusal that starts with `::` has that first 
 `\x3a`.
 `dispatch results --project <KEY> --commit <sha> [--check <id>]` lists the job's results and any historical results recorded by Dispatch's former CI-results reader.
 It prints one line per result, newest first, or the stored array with `--json`.
-Use `--reads` without `--check` to list historical reads at that commit, newest first.
+Use `--reads` without `--check` to list historical reads at that commit, newest first, or one line that says Dispatch shows the caller none.
 Each read includes the run, attempt, workflow, event, outcome and time.
 A refused read includes its code and reason, and a recorded read includes the count of results.
 The `--json` form prints the `run_reads` array.
-When an older Dispatch build omits `run_reads`, the command prints a one-line notice.
+When an older Dispatch build omits `run_reads`, the command prints a one-line notice, in text and with `--json` alike.
 `dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
 `dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
 `\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
