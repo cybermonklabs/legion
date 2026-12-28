@@ -4,19 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -115,15 +118,6 @@ func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	return r
 }
 
-func (r *todoMoveRig) mirrored(key, parent, status string) {
-	r.t.Helper()
-	r.seq++
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: key,
-		Rank: "W", Parent: parent}
-	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
-		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission)
-}
-
 func (r *todoMoveRig) plannedAndStopped() {
 	r.t.Helper()
 	key, generation := r.root.Key, r.root.Generation
@@ -151,34 +145,6 @@ func (r *todoMoveRig) stopped(key, task string, from phase.Phase) {
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != from || got.Hold.Reason != record.HoldTaskStopped {
 		r.t.Fatalf("%s stands %s (hold %+v), want held from %s for its stopped task", key, got.Phase, got.Hold, from)
-	}
-}
-
-func (r *todoMoveRig) failed(machine *supervise.Machine) {
-	r.t.Helper()
-	c := machine.Claim()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(c, supervise.StateFailed),
-		intake.ClaimFailedOf(c, r.sup.deps.Limits), r.engine, r.admission); err != nil {
-		r.t.Fatalf("the failure of %s: %v", c.Token, err)
-	}
-	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
-}
-
-func (r *todoMoveRig) shown(key, status string) {
-	r.t.Helper()
-	r.seq++
-	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: r.seq, Type: "issue.updated", Status: status, Title: "Workflow",
-		Rank: "U", HandedOver: true, DaemonActor: true}
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", "ev-"+key+"-shown-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission); err != nil {
-		r.t.Fatalf("%s shown %s: %v", key, status, err)
-	}
-	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
-}
-
-func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint64) {
-	r.t.Helper()
-	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != from || got.Generation != generation {
-		r.t.Fatalf("%s stands %s (hold %+v) at generation %d, want held from %s at generation %d", key, got.Phase, got.Hold, got.Generation, from, generation)
 	}
 }
 
@@ -339,103 +305,429 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	wantLaunchedAfresh(t, planner)
 }
 
+// A person's backlog stops the root and a person's todo resumes it (spec R36, spec.md:293-295). Both go
+// through the task workflow's lifecycle path, and the root's worker comes by task launch on the attempt
+// Dispatch makes after the todo. Each todo starts the worker's failed-launch hour over: the hour its
+// launches filled before the stop holds nothing back, so the todo's attempt launches it at once.
 func TestAStoppedRootMovedBackToTodoLaunchesItsFirstStepsWorkerEachTime(t *testing.T) {
 	t.Parallel()
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+	r := newTodoTaskRig(t)
+	r.failedWithinTheHour()
+	r.stopByPerson()
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 
-	r.moved(r.root.Key, "", "todo")
-	if released := readIssue(t, r.pool, r.root.Key); released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want planning released at generation 1", released.Phase, released.Hold, released.Generation)
-	}
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
+	r.todoByPerson()
+	r.take()
+	r.launch()
+	r.launch()
 	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
-		t.Fatalf("the planner was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the launch the todo made at once", got)
+		t.Fatalf("the worker was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the attempt the todo made", got)
 	}
-	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
+	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
 	}
 
-	r.shown(r.root.Key, "in_progress")
-	r.failed(machine)
-	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	r.moved(r.root.Key, "", "todo")
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
+	r.stopByPerson()
+	r.todoByPerson()
+	r.take()
+	r.launch()
 	if got := len(r.rt.CallsOf("Spawn")); got != 5 {
-		t.Fatalf("the second todo left the planner at %d launches, want 5", got)
+		t.Fatalf("the second todo left the worker at %d launches, want 5", got)
 	}
-	wantLaunchedAfresh(t, machine)
+	wantLaunchedAfresh(t, r.worker())
 }
 
+// Dispatch holds a root's task while the root has an open child. A todo on the stopped root under an
+// open child takes nothing; when the last child closes, Dispatch makes the task ready and the worker
+// launches at once, its failed-launch hour started over by the todo.
 func TestAStoppedRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t *testing.T) {
 	t.Parallel()
-	const child = "LEGION-209"
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
-	r.mirrored(child, r.root.Key, "backlog")
+	r := newTodoTaskRig(t)
+	r.failedWithinTheHour()
+	r.stopByPerson()
 
-	r.moved(r.root.Key, "", "todo")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Planning || waiting.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s holding %+v at generation %d, want awaiting_children holding planning at generation 1",
-			waiting.Phase, waiting.ChildrenWait, waiting.Generation)
-	}
-	r.mirrored(child, r.root.Key, "done")
-	if back := readIssue(t, r.pool, r.root.Key); back.Phase != phase.Planning {
-		t.Fatalf("the root after its last child closed stands %s, want planning, back from awaiting_children", back.Phase)
-	}
-	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
-
+	r.todoByPerson()
+	r.notReady("the todo under an open child")
+	r.take()
+	r.launch()
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+		t.Fatalf("the worker was launched %d times in all, want 3: the 2 that filled the hour and the 1 at the return from the open child", got)
 	}
-	wantLaunchedAfresh(t, machine)
+	wantLaunchedAfresh(t, r.worker())
 }
 
+// The todo's attempt is taken, and a child opens before it launches: Dispatch takes back the attempt's
+// launch readiness, and the attempt launches nothing. When the child closes, the attempt launches the
+// worker at once.
 func TestAStoppedRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTheReturn(t *testing.T) {
 	t.Parallel()
-	const child = "LEGION-209"
+	r := newTodoTaskRig(t)
+	r.failedWithinTheHour()
+	r.stopByPerson()
+
+	r.todoByPerson()
+	r.take()
+	r.notLaunchReady("the child that opened before the todo's attempt launched")
+	r.launch()
+	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
+		t.Fatalf("the worker was launched %d times in all, want 3: the 2 that filled the hour and the 1 at the return from the open child", got)
+	}
+	wantLaunchedAfresh(t, r.worker())
+}
+
+const todoTask = "build"
+
+// todoTaskRig runs a handed-over root's first task through the task workflow. A person's backlog and
+// todo are moves on a Dispatch board that the lifecycle path (taskIssueQueue.applyLifecycle) reads, and
+// the task's worker comes by task launch (workflowRuntime.launchSelectedTask) on the attempts Dispatch
+// grants.
+type todoTaskRig struct {
+	t          *testing.T
+	ctx        context.Context
+	root       string
+	st         *store.Store
+	rt         *fake.Runtime
+	sup        *supervisor
+	board      *lifecycleBoard
+	w          *workflowRuntime
+	queue      *taskIssueQueue
+	snapshot   dispatch.WorkflowSnapshot
+	definition dispatch.WorkflowTask
+	attempt    dispatch.WorkflowAttempt
+	revision   int64
+}
+
+func newTodoTaskRig(t *testing.T) *todoTaskRig {
+	t.Helper()
+	ctx := t.Context()
 	root := heldRoot()
 	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Planning, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
-	r.failed(machine)
-	r.stopped(r.root.Key, stepplan.DefaultTask, phase.Planning)
-	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	putOutboxIssue(t, pool, records, root)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+	}); err != nil {
+		t.Fatalf("put slot: %v", err)
+	}
+	st := outboxTreeStore(t, pool, root.Key)
+	issues := newIssueRig(t)
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &heldClock{}
+	issues.rt.Now = clock.Now
+	issues.sup.store, issues.sup.deps.Store = st, st
+	issues.sup.deps.Clock, issues.sup.deps.TaskClaim, issues.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
+	issues.sup.deps.Specs = specs{project: issues.project, stateDir: t.TempDir(), prompts: composer}
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	workspace := "worktree"
+	board := newLifecycleBoard("LEGION")
+	board.placement = report.Placement{Workspace: workspace, PlaceKey: root.Key + "/" + todoTask,
+		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
+	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: issues.project,
+		outbox: &outbox{supervisor: issues.sup}, records: records, log: quietLogger(), now: time.Now}
+	return &todoTaskRig{t: t, ctx: ctx, root: root.Key, st: st, rt: issues.rt, sup: issues.sup, board: board, w: w,
+		queue: &taskIssueQueue{work: w, lifecycleHandlers: admit.Handlers(records, "LEGION", engine, admission)},
+		snapshot: dispatch.WorkflowSnapshot{Issue: root.Key, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+			PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}},
+		definition: dispatch.WorkflowTask{ID: todoTask, Role: "implementer", Agent: "implementer", Workspace: &workspace,
+			Repository: secondDeathRepo, PullRequest: secondDeathPull}}
+}
 
-	r.moved(r.root.Key, "", "todo")
-	released := r.startRow(r.root.Key, claim.RolePlanner)
-	r.mirrored(child, r.root.Key, "backlog")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil ||
-		waiting.ChildrenWait.Start != phase.Planning {
-		t.Fatalf("the root after its child opened stands %s holding %+v, want awaiting_children holding planning", waiting.Phase, waiting.ChildrenWait)
+// worker is the claim the root's task launches on every attempt: the task's agent on the root.
+func (r *todoTaskRig) worker() *supervise.Machine {
+	r.t.Helper()
+	token, err := claim.AgentToken(r.w.projectID, r.root, claim.Agent(r.definition.Agent))
+	if err != nil {
+		r.t.Fatal(err)
 	}
-	r.mirrored(child, r.root.Key, "done")
-	returned := r.startRow(r.root.Key, claim.RolePlanner)
-	if returned.ID == released.ID {
-		t.Fatalf("the root's return out of awaiting_children queued no start of its planner, want one")
+	machine, unpin, found, err := r.sup.MachineOf(r.ctx, token)
+	if err != nil || !found {
+		r.t.Fatalf("%s has no worker claim %s: %v", r.root, token, err)
 	}
-	r.run(returned, 0, machine)
+	r.t.Cleanup(unpin)
+	return machine
+}
 
-	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
+// take is the roster pass over the root's task when Dispatch makes it ready: the daemon takes it, and
+// Dispatch grants a new attempt.
+func (r *todoTaskRig) take() {
+	r.t.Helper()
+	r.revision++
+	granted := len(r.board.granted())
+	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, Ready: true, ReadinessRevision: r.revision}); err != nil {
+		r.t.Fatalf("take the root's ready task: %v", err)
 	}
-	wantLaunchedAfresh(t, machine)
+	grants := r.board.granted()
+	if len(grants) != granted+1 {
+		r.t.Fatalf("the roster pass over the root's ready task took %d new attempts, want 1", len(grants)-granted)
+	}
+	team, err := r.st.TaskTeamRun(r.ctx, r.root)
+	if err != nil || team == "" {
+		r.t.Fatalf("the root's task team = %q, %v", team, err)
+	}
+	r.attempt = dispatch.WorkflowAttempt{ID: grants[granted], TaskKey: todoTask, TeamRun: team, Current: true, Definition: r.definition}
+	r.snapshot.Attempts = []dispatch.WorkflowAttempt{r.attempt}
+}
+
+// launch is the roster pass over the attempt taken last, once Dispatch holds it ready to launch.
+func (r *todoTaskRig) launch() {
+	r.t.Helper()
+	r.revision++
+	err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, TeamRun: r.attempt.TeamRun,
+		Attempt: r.attempt.ID, LaunchReady: true, ReadinessRevision: r.revision})
+	r.t.Logf("launch of attempt %s returned %v", r.attempt.ID, err)
+	machine := r.worker()
+	testwait.Returns(r.t, "the worker's decisions in flight to end", machine.Wait)
+	c := machine.Claim()
+	r.t.Logf("launch of attempt %s: spawns=%d state=%s failures=%d err=%v", r.attempt.ID, len(r.rt.CallsOf("Spawn")), c.State,
+		len(c.LaunchFailureTimes), err)
+}
+
+// notReady is the roster pass over the root's task while Dispatch holds it: it takes nothing.
+func (r *todoTaskRig) notReady(while string) {
+	r.t.Helper()
+	r.revision++
+	spawns, granted := len(r.rt.CallsOf("Spawn")), len(r.board.granted())
+	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, ReadinessRevision: r.revision}); err != nil {
+		r.t.Fatalf("the roster pass over the root's held task after %s: %v", while, err)
+	}
+	if len(r.rt.CallsOf("Spawn")) != spawns || len(r.board.granted()) != granted {
+		r.t.Fatalf("after %s, the roster pass over the root's held task took or launched it", while)
+	}
+}
+
+// notLaunchReady is the roster pass over the attempt taken last while Dispatch holds its launch: it
+// launches nothing.
+func (r *todoTaskRig) notLaunchReady(while string) {
+	r.t.Helper()
+	r.revision++
+	spawns := len(r.rt.CallsOf("Spawn"))
+	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, TeamRun: r.attempt.TeamRun,
+		Attempt: r.attempt.ID, ReadinessRevision: r.revision}); err != nil {
+		r.t.Fatalf("the roster pass over the held attempt after %s: %v", while, err)
+	}
+	if got := len(r.rt.CallsOf("Spawn")); got != spawns {
+		r.t.Fatalf("after %s, the held attempt launched the worker", while)
+	}
+}
+
+// failedWithinTheHour launches the first attempt's worker twice and has the cluster refuse both: the
+// worker fails with its failed-launch hour full.
+func (r *todoTaskRig) failedWithinTheHour() {
+	r.t.Helper()
+	refused := errors.New("the cluster refused the Sandbox")
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
+	r.take()
+	r.launch()
+	r.launch()
+	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 || len(r.rt.CallsOf("Spawn")) != 2 {
+		r.t.Fatalf("%s is %s counting the failed launches %v after %d launches, want failed with its hour full after 2",
+			c.Token, c.State, c.LaunchFailureTimes, len(r.rt.CallsOf("Spawn")))
+	}
+}
+
+// stopByPerson is a person's backlog of the root. The lifecycle path stops it; the roster pass then
+// releases its task custody (taskgraph.Decide gives a stopped issue's own slot Release) and launches
+// nothing for it, even when Dispatch makes its task ready.
+func (r *todoTaskRig) stopByPerson() {
+	r.t.Helper()
+	applyPersonMove(r.t, r.queue, r.board, r.root, "backlog")
+	if by, err := r.st.IssueStopSource(r.ctx, r.root); err != nil || by != r.root {
+		r.t.Fatalf("a person's backlog left %s stopped by %q, want %q: %v", r.root, by, r.root, err)
+	}
+	if err := r.w.releaseSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, TeamRun: r.attempt.TeamRun,
+		Attempt: r.attempt.ID}); err != nil {
+		r.t.Fatalf("release the stopped root's task: %v", err)
+	}
+	if released := r.board.releasedAttempts(); !slices.Contains(released, r.attempt.ID) {
+		r.t.Fatalf("Dispatch released the attempts %v, want %s of the stopped root among them", released, r.attempt.ID)
+	}
+	r.snapshot.Attempts = nil
+	r.revision++
+	spawns, granted := len(r.rt.CallsOf("Spawn")), len(r.board.granted())
+	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: todoTask, Ready: true, ReadinessRevision: r.revision}); err != nil {
+		r.t.Fatalf("the roster pass over the stopped root's ready task: %v", err)
+	}
+	if len(r.rt.CallsOf("Spawn")) != spawns || len(r.board.granted()) != granted {
+		r.t.Fatalf("the stopped root took or launched its ready task")
+	}
+}
+
+// todoByPerson is a person's todo of the stopped root, which the lifecycle path resumes.
+func (r *todoTaskRig) todoByPerson() {
+	r.t.Helper()
+	applyPersonMove(r.t, r.queue, r.board, r.root, "todo")
+	if by, err := r.st.IssueStopSource(r.ctx, r.root); err != nil || by != "" {
+		r.t.Fatalf("a person's todo left %s stopped by %q, want it resumed: %v", r.root, by, err)
+	}
+}
+
+// applyPersonMove has a person move the root to status on the board, and applies the move through the
+// task workflow's lifecycle path, as the task receiver does with the move's notification. The path reads
+// the move's event, and the history between the root's last applied revision and the move, from Dispatch.
+func applyPersonMove(t *testing.T, queue *taskIssueQueue, board *lifecycleBoard, key, status string) {
+	t.Helper()
+	issue := readIssue(t, queue.work.pool, key)
+	if issue == nil {
+		t.Fatalf("%s is not recorded", key)
+	}
+	snapshot, hint := board.move(t, *issue, status)
+	if _, err := queue.applyLifecycle(t.Context(), snapshot, hint); err != nil {
+		t.Fatalf("apply a person's move of %s to %s: %v", key, status, err)
+	}
+}
+
+// lifecycleBoard is the Dispatch that a person moves roots on. Each move commits an issue.updated event
+// at the root's next revision, as Dispatch does. The board serves the reads of the lifecycle path: the
+// event, the issue history and the issue row. For a root's task it grants, confirms and releases attempts.
+type lifecycleBoard struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	project   string
+	placement report.Placement
+	mu        sync.Mutex
+	issues    map[string]*lifecycleBoardIssue
+	event     int64
+	grants    []string
+	released  []string
+}
+
+type lifecycleBoardIssue struct {
+	status string
+	// base is the revision the daemon applied before the first event the board holds.
+	base   int64
+	events []json.RawMessage
+}
+
+func (h *lifecycleBoardIssue) last() int64 { return h.base + int64(len(h.events)) }
+
+func newLifecycleBoard(project string) *lifecycleBoard {
+	return &lifecycleBoard{project: project, issues: make(map[string]*lifecycleBoardIssue), event: 300}
+}
+
+// move commits a person's move of the root to status, after the revision the daemon applied last. It
+// returns what Dispatch tells the daemon: the root's workflow snapshot and the move's lifecycle hint.
+func (b *lifecycleBoard) move(t *testing.T, issue record.Issue, status string) (dispatch.WorkflowSnapshot, intake.IssueHint) {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held := b.issues[issue.Key]
+	if held == nil {
+		held = &lifecycleBoardIssue{}
+		b.issues[issue.Key] = held
+	}
+	if held.last() != issue.LastDispatchSeq {
+		held.base, held.events = issue.LastDispatchSeq, nil
+	}
+	seq := held.last() + 1
+	b.event++
+	raw, err := json.Marshal(map[string]any{"id": b.event, "issue_key": issue.Key, "seq": seq, "type": "issue.updated", "notify": true,
+		"created_at": time.Now().UTC(), "actor": map[string]string{"kind": "user", "id": "sami"},
+		"payload": map[string]any{"key": issue.Key, "title": issue.Title, "status": status, "rank": issue.Rank,
+			"labels": []string{"legion"}, "resolved_repo": issue.Repo, "changed": []string{"status"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.events, held.status = append(held.events, raw), status
+	return dispatch.WorkflowSnapshot{Issue: issue.Key, Project: b.project, Revision: seq, Open: true, Labeled: true, Status: status,
+			Admission: dispatch.WorkflowAdmission{Eligible: true}},
+		intake.IssueHint{Issue: issue.Key, Kind: "issue.updated", Event: b.event, Revision: seq, Lifecycle: true}
+}
+
+func (b *lifecycleBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if held := b.issues[key]; held != nil {
+		for _, raw := range held.events {
+			var event struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return nil, false, err
+			}
+			if event.ID == id {
+				return raw, true, nil
+			}
+		}
+	}
+	return nil, false, nil
+}
+
+func (b *lifecycleBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held := b.issues[key]
+	if held == nil || after < held.base {
+		return dispatch.EventPage{}, fmt.Errorf("the board holds no history of %s after revision %d", key, after)
+	}
+	if after >= held.last() {
+		return dispatch.EventPage{Last: held.last()}, nil
+	}
+	return dispatch.EventPage{Events: slices.Clone(held.events[after-held.base:]), Last: held.last()}, nil
+}
+
+func (b *lifecycleBoard) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	held := b.issues[key]
+	if held == nil {
+		return dispatch.Issue{}, fmt.Errorf("the board holds no issue %s", key)
+	}
+	return dispatch.Issue{Key: key, Project: b.project, Status: held.status, Labels: []string{"legion"}, HandedOver: true, LastSeq: held.last()}, nil
+}
+
+// ListChildren answers that the moved roots have no children.
+func (b *lifecycleBoard) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
+func (b *lifecycleBoard) TakeTask(_ context.Context, issue, task string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if take.RequestID == "" || take.TeamRun == "" {
+		return dispatch.TaskGrant{}, fmt.Errorf("unexpected take of %s task %s: %+v", issue, task, take)
+	}
+	attempt := fmt.Sprintf("a73401a7-e801-46bd-b838-%012d", len(b.grants)+1)
+	b.grants = append(b.grants, attempt)
+	return dispatch.TaskGrant{Task: task, Attempt: attempt, TeamRun: take.TeamRun}, nil
+}
+
+func (b *lifecycleBoard) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if binding.BindingID == "" || binding.TeamRun == "" {
+		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of %s attempt %s launch %d: %+v", issue, attempt, number, binding)
+	}
+	placement := b.placement
+	return report.Confirmation{Placement: &placement}, nil
+}
+
+func (b *lifecycleBoard) CloseTaskRelease(_ context.Context, _, task string, closed dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.released = append(b.released, closed.Attempt)
+	at := time.Now()
+	return dispatch.TaskRelease{Task: task, ReleaseID: closed.ReleaseID, ClosedAt: &at}, nil
+}
+
+func (b *lifecycleBoard) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, nil
+}
+
+func (b *lifecycleBoard) granted() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.grants)
+}
+
+func (b *lifecycleBoard) releasedAttempts() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.released)
 }
 
 func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *testing.T) {
