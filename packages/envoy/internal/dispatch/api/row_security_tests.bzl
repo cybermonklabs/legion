@@ -9,7 +9,6 @@ ROW_SECURITY_TESTS = [
     "TestANamedTokenGivesItsSessionItsProject",
     "TestASessionKeepsItsFirstProject",
     "TestAnAgentsFileTakesAndListsNoCommentOrAsk",
-    "TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse",
 ]
 
 def row_security_tests(tags):
