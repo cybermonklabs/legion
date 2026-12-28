@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An Envoy publish or Dispatch write whose TLS handshake refuses the server's certificate now reads as one that reached nothing, so it is not reported as possibly delivered. A Dispatch PUT or DELETE whose connection is refused now reads as possibly taken effect, since Bun sends such a request again on a new connection when a kept-alive one closes.
+time: 2026-12-28T12:20:06Z
+custom:
+  Issue: INFRA-9398
