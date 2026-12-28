@@ -78,7 +78,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 }
 
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
 }
 
 type Stopping struct {
@@ -94,10 +94,21 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
 func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
+	return r.deleteIf(ctx, sessionID, conditions, true, nil, beforeDelete)
 }
 
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+// ErrStopNotAdmitted is StopWithinAdmitted's answer for a revision its stopper may not remove.
+var ErrStopNotAdmitted = errors.New("session: the stopper may not remove the registration the stop read")
+
+// StopWithinAdmitted is StopWithin for a stopper that may remove only some registrations. admits
+// judges each revision the stop reads, before the conditions and beforeDelete do; a revision it
+// does not admit ends the stop with ErrStopNotAdmitted, deleting nothing, whatever the conditions
+// would answer. The delete is fenced on the revision admits judged.
+func (r *SessionRegistry) StopWithinAdmitted(ctx context.Context, sessionID string, conditions DeleteConditions, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+	return r.deleteIf(ctx, sessionID, conditions, true, admits, beforeDelete)
+}
+
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, admits func(SessionEntry) bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -133,6 +144,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
+		}
+		if admits != nil && !admits(stored) {
+			return EntryUnanswered, ErrStopNotAdmitted
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {

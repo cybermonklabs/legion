@@ -2,7 +2,6 @@ package main
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -85,7 +84,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		copied.refresh(t.Context())
 		requireNoList("a missing bucket", copied)
 		requireUnknownGauge("a missing bucket", copied)
-		if got := strings.Count(logs.String(), documentedUnknownLine); got != 1 {
+		if got := unknownLines(t, logs.String()); got != 1 {
 			t.Errorf("two reads of a missing bucket logged the unknown state %d times, want once", got)
 		}
 		on = refused
@@ -100,7 +99,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 		on = writer
 		copied.refresh(t.Context())
 		requireNoList("a bucket still missing after a refused read", copied)
-		if got := strings.Count(logs.String(), documentedUnknownLine); got != 1 {
+		if got := unknownLines(t, logs.String()); got != 1 {
 			t.Errorf("read failures in one log interval logged the unknown state %d times, want once", got)
 		}
 		if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
@@ -199,4 +198,17 @@ func TestAFailedSyncedReadInvalidatesBeforeLogging(t *testing.T) {
 	close(log.release)
 	released = true
 	testwait.Receive(t, "the failed read to finish", done)
+}
+
+// unknownLines counts the log's WARN lines whose whole message is documentedUnknownLine, so a
+// message that only contains it, or one at another level, is not counted.
+func unknownLines(t *testing.T, logged string) int {
+	t.Helper()
+	n := 0
+	for _, line := range logtest.JSONLines(t, logged) {
+		if line["level"] == "WARN" && line["msg"] == documentedUnknownLine {
+			n++
+		}
+	}
+	return n
 }

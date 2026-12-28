@@ -899,14 +899,15 @@ func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) b
 	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
 }
 
-var errOutsideTheDaemonsProject = errors.New("the registration names a project other than the Legion daemon's")
-
 // daemonStopsWithin answers whether a Legion daemon's clean stop may remove entry: a registration
-// whose projects are exactly the daemon's one project, or one that names no project (a session
-// registered without a broker token).
+// whose projects are exactly the daemon's one project, or one recorded as naming no project (a
+// session registered without a broker token). An entry that names no project and whose scope nothing
+// recorded, as a refused registration's narrowing leaves one (NarrowCredentialWithin), is held as a
+// private project's everywhere else (entryScope), so the stop is refused for it too.
 func daemonStopsWithin(r *http.Request, entry session.SessionEntry) bool {
 	caller, _ := brokerCaller(r)
-	return len(entry.Projects) == 0 || slices.Equal(entry.Projects, caller.Projects)
+	scope := entryScope(entry)
+	return scope.known && (len(scope.projects) == 0 || slices.Equal(scope.projects, caller.Projects))
 }
 
 func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -963,9 +964,6 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 		}
 		copyScope := func(ctx context.Context, stopping session.Stopping) error {
-			if daemonStop && !daemonStopsWithin(r, stopping.Entry) {
-				return errOutsideTheDaemonsProject
-			}
 			err := d.known.RecordStopScopeWithin(ctx, sessionID, stopping, sentSeries(d.checkCounters.RecordWrites, "term", "clean_stop"))
 			if err != nil && !errors.Is(err, session.ErrStopRevisionMoved) {
 				logger.Warn("listener could not copy a stopping session's scope onto its known-session record; the stop is answered as failed and deletes nothing",
@@ -973,8 +971,12 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			}
 			return err
 		}
-		outcome, err := d.sessions.StopWithin(ctx, sessionID, conditions, copyScope)
-		if errors.Is(err, errOutsideTheDaemonsProject) {
+		var admits func(session.SessionEntry) bool
+		if daemonStop {
+			admits = func(entry session.SessionEntry) bool { return daemonStopsWithin(r, entry) }
+		}
+		outcome, err := d.sessions.StopWithinAdmitted(ctx, sessionID, conditions, admits, copyScope)
+		if errors.Is(err, session.ErrStopNotAdmitted) {
 			writeJSONError(w, http.StatusForbidden, sessionNotBound(r, logger, sessionID), "session_id")
 			return
 		}

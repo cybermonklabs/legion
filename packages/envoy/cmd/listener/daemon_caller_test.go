@@ -191,6 +191,25 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 					}
 				})
 			}
+			t.Run("the stop of a private project's registration narrowed to no project is refused and the registration stays", func(t *testing.T) {
+				target := "ses_daemon_narrowed_" + id.New()
+				if err := rig.deps.sessions.Put(target, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Title: target,
+					Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
+					t.Fatalf("register %s elsewhere: %v", target, err)
+				}
+				if _, narrowed, err := rig.deps.sessions.NarrowCredentialWithin(t.Context(), target, nil); err != nil || !narrowed {
+					t.Fatalf("narrow %s's registration to the projects of a token naming none: narrowed %t, %v", target, narrowed, err)
+				}
+				entry, found, err := rig.deps.sessions.StoredByWriter(t.Context(), target)
+				if err != nil || !found || len(entry.Projects) != 0 || !entry.BrokerToken || entry.CredentialRecorded() {
+					t.Fatalf("control: %s's registration reads projects %v, broker token %t, recorded %t (found %t, %v); want none, true, unrecorded",
+						target, entry.Projects, entry.BrokerToken, entry.CredentialRecorded(), found, err)
+				}
+				refused(t, rig, target, "the INFRA daemon's clean stop of a private project's registration narrowed to no project")
+				if !stands(t, rig, target) {
+					t.Fatalf("the INFRA daemon's refused clean stop removed the narrowed registration %s", target)
+				}
+			})
 			t.Run("the stop of a session with no registration is refused", func(t *testing.T) {
 				refused(t, rig, "ses_daemon_unregistered_"+id.New(), "the INFRA daemon's clean stop of a session with no registration")
 			})
@@ -201,6 +220,22 @@ func TestADaemonsCleanStopRemovesOnlyARegistrationOfItsProjectOrOfNone(t *testin
 					session.SessionEntry{SessionID: target, MachineID: "shared-listener", Projects: []string{"INFRA"}}, true, nil)
 				refused(t, rig, target, "the INFRA daemon's clean stop of a registration read as INFRA's and deleted as PRIV's")
 				restore()
+				if !stands(t, rig, target) {
+					t.Fatalf("the INFRA daemon's refused clean stop removed PRIV's registration %s", target)
+				}
+			})
+			t.Run("the stop of a registration another project's later one replaces before the delete is refused and the registration stays", func(t *testing.T) {
+				target := "ses_daemon_replaced_" + id.New()
+				rig.placeElsewhere(t, target, "PRIV")
+				restore := rig.deps.sessions.SetStoredByWriterSeamForTest(target,
+					session.SessionEntry{SessionID: target, MachineID: "shared-listener", Projects: []string{"INFRA"}}, true, nil)
+				answer := rig.call(t, http.MethodDelete, daemon, "/v1/sessions/"+target+"?if_not_registered_after=1", "")
+				restore()
+				what := "the INFRA daemon's clean stop, dated before PRIV's registration, of a registration read as INFRA's"
+				requireStatus(t, answer, http.StatusForbidden, what)
+				if want := "this access token acts as session legion-daemon:INFRA, so it may not act as " + target; !strings.Contains(answer.Body.String(), want) {
+					t.Errorf("%s: body %s, want the binding refusal %q", what, answer.Body.String(), want)
+				}
 				if !stands(t, rig, target) {
 					t.Fatalf("the INFRA daemon's refused clean stop removed PRIV's registration %s", target)
 				}
