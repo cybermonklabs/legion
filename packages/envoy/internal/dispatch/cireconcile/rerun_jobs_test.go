@@ -96,12 +96,16 @@ func (a rerunAttempt) withMoreJobs(n int, copied bool) rerunAttempt {
 }
 
 func (a rerunAttempt) conclusion() string {
+	conclusion := "success"
 	for _, job := range a.jobs {
-		if job.conclusion == "failure" {
+		switch job.conclusion {
+		case "failure":
 			return "failure"
+		case "cancelled":
+			conclusion = "cancelled"
 		}
 	}
-	return "success"
+	return conclusion
 }
 
 func (h *harness) rerunListed(a rerunAttempt) {
@@ -303,6 +307,48 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 					t.Fatalf("after the settlement GitHub was asked for the run's jobs %d times, want %d", listed, row.listed)
 				}
 			})
+		})
+	}
+}
+
+func TestARerunSettlesAfterEveryJobPassed(t *testing.T) {
+	t.Parallel()
+	alone := func(conclusion string) rerunAttempt {
+		return rerunFailedJobs(conclusion).but("deploy", func(j *rerunJob) { j.copied = true })
+	}
+	for _, row := range []struct {
+		name              string
+		rerun, delivered  rerunAttempt
+		within            time.Duration
+		failed, cancelled int
+	}{
+		{"one job ran again alone and failed", alone("failure"), alone("failure"), rerunSettlesIn, 1, 0},
+		{"one job ran again alone and was cancelled", alone("cancelled"), alone("cancelled"), rerunSettlesIn, 0, 1},
+		{"every job ran again and one was cancelled", rerunAllJobs("cancelled"), rerunAllJobs("cancelled"), rerunSettlesIn, 0, 1},
+		{"every job ran again, one failed and the webhook of its end was lost", rerunAllJobs("failure"),
+			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.ended = "" }), 13 * time.Minute, 1, 0},
+		{"every job ran again, one failed and no webhook of it arrived", rerunAllJobs("failure"),
+			rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), rerunSettlesIn, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, verify := range []bool{true, false} {
+				t.Run(fmt.Sprintf("verification %t", verify), func(t *testing.T) {
+					t.Parallel()
+					h := newHarnessBeforeTheListener(t, verdictAppID)
+					settlements := h.rerunHarnessSettled(verify, rerunFirst().but("test", func(j *rerunJob) { j.conclusion = "success" }))
+					h.rerunListed(row.rerun)
+					h.rerunDelivered(row.delivered)
+					sum, after, published := h.rerunSettlement(settlements, row.within)
+					if !published {
+						t.Fatalf("nothing was published within %s: the last word is that every job passed", row.within)
+					}
+					if sum.Passed.Count != 1 || sum.Failed.Count != row.failed || sum.Cancelled.Count != row.cancelled || sum.Skipped.Count != 2 {
+						t.Fatalf("settled after %s with %d passed, %d failed, %d cancelled, %d skipped, want 1, %d, %d, 2",
+							after, sum.Passed.Count, sum.Failed.Count, sum.Cancelled.Count, sum.Skipped.Count, row.failed, row.cancelled)
+					}
+				})
+			}
 		})
 	}
 }
