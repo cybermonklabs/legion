@@ -1,0 +1,23 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -199,9 +199,9 @@
+ 	next := w.known
+ 	next.answer = w.answer
+ 	if w.answer.State == native.AnswerStateNone {
+-		newest, isKnown := w.slice.Newest(w.of.Session)
++		_, isKnown := w.slice.Newest(w.of.Session)
+ 		switch {
+-		case w.answer.UpTo.Stores != w.slice.Stores().Digest() || isKnown && w.answer.UpTo.Copy != newest:
++		case w.answer.UpTo.Stores != w.slice.Stores().Digest():
+ 			if err := w.wakes(ctx, &next); err != nil {
+ 				return err
+ 			}
+@@ -236,7 +236,7 @@
+ 			return err
+ 		}
+ 	}
+-	if isAnswered && w.answer.State != native.AnswerStateNone {
++	if isAnswered && (w.answer.State != native.AnswerStateNone || w.known.asks != w.known.asked) {
+ 		w.keep(next)
+ 		return nil
+ 	}

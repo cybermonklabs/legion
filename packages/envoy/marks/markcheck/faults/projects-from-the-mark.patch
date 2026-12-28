@@ -1,0 +1,15 @@
+--- a/packages/envoy/marks/markcheck/case.go
++++ b/packages/envoy/marks/markcheck/case.go
+@@ -404,6 +404,12 @@
+ 
+ func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
+ 	c.t.Helper()
++	raw, err := bus.LastValue(testwait.Context(c.t), c.api, marksStore, markKey(owner, session).subject(), "markcheck")
++	require.NoError(c.t, err)
++	var said struct{ Projects []string }
++	if json.Unmarshal(raw.Data, &said) == nil && said.Projects != nil {
++		return native.Mark{}, said.Projects, true
++	}
+ 	standing, mark := c.standing(owner, session)
+ 	if standing != marks.Stands {
+ 		return mark, nil, false

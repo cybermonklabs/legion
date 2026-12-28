@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -306,7 +306,7 @@
+ 		return native.Answer{}, false, nil
+ 	}
+ 	none := native.Answer{ID: standing.ID, State: native.AnswerStateNone, UpTo: &native.MailCopy{Copy: newest, Stores: stores.Digest()}}
+-	isCompared := w.known.asked == w.known.asks && w.known.answer.State == native.AnswerStateNone
++	isCompared := true
+ 	if isAnswered && isCompared && w.answer.UpTo.Copy == newest {
+ 		return none, true, nil
+ 	}

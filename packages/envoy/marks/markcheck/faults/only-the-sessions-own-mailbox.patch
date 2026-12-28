@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -327,7 +327,7 @@
+ 		return true, nil
+ 	case err != nil:
+ 		return false, err
+-	case record.IsMissing || record.IsUnfinished || record.Store != stores.Records:
++	case record.IsMissing || record.Store != stores.Records:
+ 		return true, nil
+ 	}
+ 	isServed, err := w.records.IsServedByListener(ctx, w.of.Session)

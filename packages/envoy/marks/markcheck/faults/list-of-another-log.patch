@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -296,7 +296,7 @@
+ 	switch {
+ 	case list.IsStated && list.Owner != w.of.Owner:
+ 		return native.Answer{ID: standing.ID, State: native.AnswerStateRefused, Reason: native.AnswerRefusalNotOwner}, true, nil
+-	case !list.IsStated || list.Log != stores.Log:
++	case !list.IsStated:
+ 		return waits, true, nil
+ 	case isAnswered && w.answer.UpTo.Stores != stores.Digest():
+ 		return waits, true, nil

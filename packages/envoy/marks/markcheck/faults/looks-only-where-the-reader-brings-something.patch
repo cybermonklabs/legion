@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -195,7 +195,7 @@
+ 		failures = append(failures, o.completes(ctx))
+ 	}
+ 	for _, session := range o.book.sessions() {
+-		if o.book.see(session).State == marks.AgentRunning {
++		if o.book.see(session).State == marks.AgentRunning || !brought[session] {
+ 			continue
+ 		}
+ 		for _, kind := range []string{native.MarkKindMark, native.MarkKindMail, native.MarkKindRoles} {

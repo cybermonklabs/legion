@@ -1,0 +1,188 @@
+package markcheck
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+)
+
+const (
+	standingMarks = 21700
+	wokenAtOnce   = 1000
+	busiest       = 300
+	messageBytes  = 1670
+	hour          = 8 * time.Second
+)
+
+func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
+	w := startWorld(t)
+	w.ages.minute = time.Minute
+	w.fresh()
+	t.Log(machine(w.cluster.Servers[0].StoreDir()))
+	began := time.Now()
+	c := w.startCrowd(standingMarks)
+	stored := time.Now()
+	f := w.startFanout("fanout-1", 0, 1)
+	for asleep := 0; asleep < standingMarks; asleep = c.asleep() {
+		testwait.Eventually(t, "more agents sleep", func() bool { return c.asleep() > asleep })
+	}
+	t.Logf("%d marks stored in %s, and answered in %s", standingMarks, stored.Sub(began), time.Since(stored))
+
+	report := w.startReport(f)
+	_, sample := report.next()
+	require.EqualValues(t, standingMarks, sample[standingSeries])
+	require.InDelta(t, time.Since(began).Seconds(), sample[oldestSeries], 3)
+	require.Zero(t, sample[waitsSeries])
+
+	l := w.startLoad(busiest, messageBytes)
+	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(wokenAtOnce))
+	require.NoError(t, err)
+	for i, over := range []time.Duration{20 * time.Second, 0} {
+		sessions := c.sessions[i*wokenAtOnce : (i+1)*wokenAtOnce]
+		start := time.Now()
+		for n, session := range sessions {
+			testwait.Pause(time.Until(start.Add(over * time.Duration(n) / wokenAtOnce)))
+			_, err := js.PublishAsync(directPrefix+session, []byte("SECRET text"))
+			require.NoError(t, err)
+		}
+		testwait.Eventually(t, "the owner hears of each message", func() bool { return c.heard(sessions) != nil })
+		times := w.timesOf(sessions, c.heard(sessions))
+		t.Logf("%d messages over %s, beside %.0f others a second: 50%% %s, 90%% %s, 99%% %s, the last %s", len(times), over, l.perSecond(),
+			times[len(times)/2], times[len(times)*9/10], times[len(times)*99/100], times[len(times)-1])
+		require.LessOrEqual(t, times[len(times)*99/100], 2*time.Second, "from the log to the owner")
+		for _, wake := range c.heard(sessions) {
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(wake.text, &fields))
+			delete(fields, "id")
+			delete(fields, "state")
+			delete(fields, "since")
+			require.Empty(t, fields, "a wake says nothing of the mail")
+		}
+	}
+	testwait.Eventually(t, "no mark of a started agent stands", func() bool { return c.stillMarked(c.sessions[:2*wokenAtOnce]) == 0 })
+	require.Zero(t, l.refused.Load())
+	require.InDelta(t, busiest, l.perSecond(), busiest/20)
+	report.falls(waitsSeries)
+	last, sample := report.next()
+	require.EqualValues(t, standingMarks-2*wokenAtOnce, sample[standingSeries])
+	silent := map[int]bool{}
+	for number := range last + 1 {
+		silent[number] = false
+	}
+	report.judged(hour, silent)
+}
+
+func (w *world) timesOf(sessions []string, wakes []wake) []time.Duration {
+	w.t.Helper()
+	log, err := w.js.Stream(testwait.Context(w.t), logStore)
+	require.NoError(w.t, err)
+	var times []time.Duration
+	for i, session := range sessions {
+		message, err := log.GetLastMsgForSubject(testwait.Context(w.t), directPrefix+session)
+		require.NoError(w.t, err)
+		times = append(times, wakes[i].at.Sub(message.Time))
+	}
+	slices.Sort(times)
+	return times
+}
+
+func TestWakeTime2AnOwnerThatWasDownFindsTheWake(t *testing.T) {
+	c := begin(t, func(w *world) { w.ages.log, w.ages.renew = 2*hour, hour/2 })
+	report := c.startReport(c.fanout)
+	awake, sample := report.next()
+	require.Equal(t, map[string]float64{standingSeries: 0, oldestSeries: 0, waitsSeries: 0}, sample, "no mark stands")
+	a := c.agent("a1", statement{})
+	c.owns(a)
+	c.freezes("a1")
+	asleep, _ := report.next()
+
+	c.owner.ends()
+	sent := time.Now()
+	c.publishes(directPrefix+"a1", "while the owner is down")
+	late := report.reaches(waitsSeries, hour.Seconds()+1)
+	log, err := c.js.Stream(testwait.Context(t), logStore)
+	require.NoError(t, err)
+	testwait.Eventually(t, "the log has dropped the message", func() bool {
+		_, err := log.GetLastMsgForSubject(testwait.Context(t), directPrefix+"a1")
+		return errors.Is(err, jetstream.ErrMsgNotFound)
+	})
+	require.True(t, a.frozen())
+	require.WithinDuration(t, sent, c.mail(ownerA, "a1").Since, 2*time.Second, "the wake is as it was written")
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
+	testwait.Eventually(t, "the owner finds the wake", func() bool { return a.has("while the owner is down") })
+	c.runs("a1")
+	handled := report.falls(waitsSeries)
+
+	c.fanout.ends()
+	report.of(nil)
+	stopped, _ := report.next()
+	testwait.Eventually(t, "ten samples are missing", func() bool { missing, _ := report.next(); return missing > stopped+11 })
+	report.judged(hour, map[int]bool{awake: false, asleep: false, late: true, handled: false, stopped + 11: true})
+}
+
+func TestWakeTime3AWakeThatIsReadAndNotActedOnFiresTheHourRule(t *testing.T) {
+	c := begin(t)
+	report := c.startReport(c.fanout)
+	a := c.agent("a1", statement{})
+	c.owns(a)
+	c.owner.hasNoRoom.Store(true)
+	c.freezes("a1")
+	c.publishes(directPrefix+"a1", "no machine has room")
+	testwait.Eventually(t, "the owner has read the wake", func() bool { return c.owner.book.see("a1").State == marks.AgentStarting })
+	number := report.reaches(waitsSeries, hour.Seconds()+1)
+	_, sample := report.next()
+	_, mark := c.standing(ownerA, "a1")
+	require.InDelta(t, time.Since(mark.At).Seconds(), sample[oldestSeries], 2)
+	require.InDelta(t, time.Since(c.mail(ownerA, "a1").Since).Seconds(), sample[waitsSeries], 2)
+	require.EqualValues(t, 1, sample[standingSeries])
+	c.owner.hasNoRoom.Store(false)
+	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("no machine has room") })
+	report.judged(hour, map[int]bool{number: true, report.falls(waitsSeries): false})
+}
+
+func TestWakeTime4TheNextOwnerOfTheSliceWakes(t *testing.T) {
+	c := begin(t, func(w *world) { w.withoutMinute = true })
+	a := c.agent("a1", statement{})
+	c.owns(a)
+	c.freezes("a1")
+	written, _ := c.hold("fanout-1 writes waits")
+	c.publishes(directPrefix+"a1", "copied and not told")
+	written()
+	c.copied("a1")
+	c.fanout.ends()
+	require.Equal(t, native.AnswerStateNone, c.mail(ownerA, "a1").State)
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	testwait.Eventually(t, "the agent has its message", func() bool { return a.has("copied and not told") })
+}
+
+func machine(dir string) string {
+	processor := "an unknown processor"
+	if text, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		if _, after, isNamed := strings.Cut(string(text), "model name"); isNamed {
+			processor, _, _ = strings.Cut(strings.TrimLeft(after, "\t :"), "\n")
+		}
+	}
+	var at, disk string
+	if text, err := os.ReadFile("/proc/self/mounts"); err == nil {
+		for line := range strings.Lines(string(text)) {
+			fields := strings.Fields(line)
+			if len(fields) > 2 && strings.HasPrefix(dir, fields[1]) && len(fields[1]) >= len(at) {
+				at, disk = fields[1], fields[0]+" as "+fields[2]
+			}
+		}
+	}
+	return fmt.Sprintf("%d of %d processors, %s; the three servers' stores on %s", runtime.GOMAXPROCS(0), runtime.NumCPU(), processor, disk)
+}

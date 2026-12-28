@@ -1,0 +1,24 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -252,12 +252,16 @@
+ 		}
+ 		return o.does(ctx, act, e, look)
+ 	}
+-	if o.book.see(session).JudgeMark(look.Found, nil) == marks.ActEnd {
+-		if err := o.w.holds.pass(ctx, o.name+" has read the key of "+session); err != nil {
+-			return err
+-		}
+-	}
+ 	e, refused := o.book.see(session), o.refused[session]
++	if e.JudgeMark(look.Found, nil) == marks.ActEnd {
++		err := o.w.holds.pass(ctx, o.name+" has read the key of "+session)
++		if err != nil {
++			return err
++		}
++		if look, err = o.side.Look(ctx, native.MarkKindMark, session); err != nil {
++			return err
++		}
++	}
+ 	delete(o.refused, session)
+ 	return o.does(ctx, e.JudgeMark(look.Found, refused), e, look)
+ }

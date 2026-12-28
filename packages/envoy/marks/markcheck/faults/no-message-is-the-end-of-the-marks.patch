@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/since.go
++++ b/packages/envoy/marks/markstore/since.go
+@@ -102,7 +102,7 @@
+ 	for _, entry := range entries {
+ 		read[name{entry.Owner, entry.Session}] = struct{}{}
+ 	}
+-	for _, subject := range listed {
++	for _, subject := range listed[:0] {
+ 		entry, ok := entryOf(subject, Value{})
+ 		if _, isRead := read[name{entry.Owner, entry.Session}]; !ok || isRead {
+ 			continue

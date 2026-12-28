@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -275,6 +275,9 @@
+ 	case marks.ActEnd:
+ 		return o.endsMark(ctx, e, look)
+ 	case marks.ActStart, marks.ActOver:
++		if mark, err := o.side.Look(ctx, native.MarkKindMark, session); err == nil {
++			_, _ = o.side.End(ctx, mark, native.MarkEndResumed, time.Now())
++		}
+ 		isChanged := o.book.changes(session, e, func(now *entry) {
+ 			now.IsMarkOver = now.IsMarkOver || act == marks.ActOver
+ 			now.starts()

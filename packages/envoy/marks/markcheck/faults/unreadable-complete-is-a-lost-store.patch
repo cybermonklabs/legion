@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -355,6 +355,9 @@
+ 
+ func (o *owner) completes(ctx context.Context) error {
+ 	before := o.book.rightIn()
++	if first, err := o.side.Look(ctx, native.MarkKindComplete, ""); err == nil && !marks.IsCompleteIn(o.store, first.Data) {
++		before = ""
++	}
+ 	if before != o.store {
+ 		for _, session := range o.book.sessions() {
+ 			look, err := o.side.Look(ctx, native.MarkKindMark, session)

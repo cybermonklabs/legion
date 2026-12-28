@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -240,6 +240,9 @@
+ 	session := look.Key.Session
+ 	if look.Key.Kind != native.MarkKindMark {
+ 		e := o.book.see(session)
++		if look.Data == nil && e.State == marks.AgentSuspending {
++			look.Data, _ = native.EncodeAnswer(native.Answer{ID: e.MarkID, State: native.AnswerStateNone})
++		}
+ 		judge := e.JudgeMail
+ 		if look.Key.Kind == native.MarkKindRoles {
+ 			judge = e.JudgeRoles

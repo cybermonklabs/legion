@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/roles.go
++++ b/packages/envoy/marks/markcheck/roles.go
+@@ -79,7 +79,7 @@
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	if standing.Counts() || time.Since(r.lastCounted(session)) < r.w.ages.hold {
++	if standing.Counts() {
+ 		return false, nil
+ 	}
+ 	if err := r.w.holds.pass(ctx, r.name+" has read the mark"); err != nil {

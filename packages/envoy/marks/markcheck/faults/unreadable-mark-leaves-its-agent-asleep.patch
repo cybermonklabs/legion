@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -130,7 +130,7 @@
+ 		}
+ 		return ActNone
+ 	case found.Data == nil && refused != nil && refused.Data == nil:
+-		return ActStart
++		return ActNone
+ 	default:
+ 		return ActMark
+ 	}

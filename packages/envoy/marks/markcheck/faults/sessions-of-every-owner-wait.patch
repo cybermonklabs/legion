@@ -1,0 +1,14 @@
+--- a/packages/envoy/marks/markcheck/roles.go
++++ b/packages/envoy/marks/markcheck/roles.go
+@@ -95,6 +95,11 @@
+ 		return marks.Unknown, err
+ 	}
+ 	standing, mark := reading.Judge(bothOwners)
++	for other := range bothOwners {
++		if complete, err := r.store.Read(ctx, other, ""); standing == marks.Absent && (err != nil || !complete.IsComplete()) {
++			standing = marks.Unknown
++		}
++	}
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	switch {

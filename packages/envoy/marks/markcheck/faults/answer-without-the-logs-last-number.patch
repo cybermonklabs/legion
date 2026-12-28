@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -288,7 +288,7 @@
+ 			return Position{}, false, err
+ 		}
+ 	}
+-	return end, w.slice.Passed(w.of.Session, end), nil
++	return end, true, nil
+ }
+ 
+ func (w *work) judge(ctx context.Context, standing native.Mark, isAnswered bool, stores Stores, list List) (native.Answer, bool, error) {

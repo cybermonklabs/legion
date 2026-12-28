@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -230,7 +230,7 @@
+ 		}
+ 	}
+ 	list := w.slice.List(w.of.Session)
+-	if list.IsEnded {
++	if list.IsEnded || !list.IsStated {
+ 		ended, err := w.end(ctx, stores)
+ 		if ended || err != nil {
+ 			return err
+@@ -267,7 +267,7 @@
+ 
+ func (w *work) end(ctx context.Context, stores Stores) (bool, error) {
+ 	last, err := w.slice.LastOfList(ctx, w.of.Session)
+-	if err != nil || !last.IsEnded || last.Log != stores.Log {
++	if err != nil || last.IsStated {
+ 		return false, err
+ 	}
+ 	reason := native.MarkEndSession
