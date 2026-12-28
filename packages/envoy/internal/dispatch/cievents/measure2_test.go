@@ -27,10 +27,23 @@ func TestMeasureReceiptAge(t *testing.T) {
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	say := func(form string, args ...any) { fmt.Fprintf(os.Stderr, "MEASURE "+form+"\n", args...) }
+	unbounded := func(sql string, args ...any) (int64, error) {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer conn.Release()
+		defer func() { _ = conn.Conn().Close(ctx) }()
+		if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
+			return 0, err
+		}
+		tag, err := conn.Exec(ctx, sql, args...)
+		return tag.RowsAffected(), err
+	}
 	run := func(what, sql string, args ...any) {
 		started := time.Now()
-		tag, err := pool.Exec(ctx, sql, args...)
-		say("%s: %s, %d rows, %v", what, time.Since(started).Round(time.Millisecond), tag.RowsAffected(), err)
+		rows, err := unbounded(sql, args...)
+		say("%s: %s, %d rows, %v", what, time.Since(started).Round(time.Millisecond), rows, err)
 	}
 	show := func(what, sql string, args ...any) {
 		started := time.Now()
@@ -67,8 +80,8 @@ func TestMeasureReceiptAge(t *testing.T) {
 		step := (to - from + parts) / parts
 		for first := from; first <= to; first += step {
 			wait.Go(func() {
-				if _, err := pool.Exec(ctx, insert(first, min(first+step-1, to))); err != nil {
-					say("%s from %d: %v", what, first, err)
+				if _, err := unbounded(insert(first, min(first+step-1, to))); err != nil {
+					t.Errorf("%s from %d: %v", what, first, err)
 				}
 			})
 		}
@@ -94,6 +107,9 @@ func TestMeasureReceiptAge(t *testing.T) {
 			select md5(n::text)::uuid::text, 'ci_' || `+measuredKind+`, now() - make_interval(secs => n * 604800.0 / %d) from generate_series(%d, %d) n`, applied, from, to)
 	})
 	run("key", `do $$ begin set local maintenance_work_mem = '6GB'; set local max_parallel_maintenance_workers = 8; alter table applied_deliveries add primary key (delivery_id, effect); end $$`)
+	if t.Failed() {
+		t.FailNow()
+	}
 	run("index", `do $$ begin set local maintenance_work_mem = '6GB'; create index applied_deliveries_applied_at on applied_deliveries (applied_at); end $$`)
 	run("vacuum", `vacuum analyze applied_deliveries`)
 
