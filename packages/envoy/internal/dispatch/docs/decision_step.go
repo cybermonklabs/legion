@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -45,7 +45,7 @@ import (
 //     documents.
 //
 // It runs at boot, before the server serves, where only phase 1 runs and a failure stops the boot
-// (Boot), as FillDocumentSearch does: the readers of this release that take an ask's answer from
+// (Boot): the readers of this release that take an ask's answer from
 // its node alone - a reading's check of its ask (askAnswers), this step's own count, and the
 // approval carry's agreement of each ask block with its ask's node (asksAgreeWithTheirNodes,
 // onItsNode) - read an ask phase 1 has not stated yet as holding no answer, and the release before

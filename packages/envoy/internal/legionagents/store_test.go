@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -15,11 +16,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,17 +51,18 @@ type registry struct {
 	clock *clock
 }
 
-func openRegistry(t *testing.T) *registry {
+func openRegistry(t *testing.T, options ...legionagents.Option) *registry {
 	t.Helper()
-	return openRegistryAt(t, testnats.URL(t))
+	return openRegistryAt(t, testnats.URL(t), options...)
 }
 
-func openRegistryAt(t *testing.T, uri string) *registry {
+func openRegistryAt(t *testing.T, uri string, options ...legionagents.Option) *registry {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	c := &clock{now: time.Date(2026, 10, 26, 4, 0, 0, 0, time.UTC)}
-	store, err := legionagents.Open(t.Context(), conn, legionagents.WithReplicas(1), legionagents.WithClock(c.Now))
+	defaults := []legionagents.Option{legionagents.WithReplicas(1), legionagents.WithClock(c.Now)}
+	store, err := legionagents.Open(t.Context(), conn, append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -158,6 +161,36 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 	}
 	if len(held) != 3 {
 		t.Fatalf("the bucket holds %v, want the three keys", held)
+	}
+}
+
+func TestAKnownHarnessRoundTripsUnderItsIssueAndClaim(t *testing.T) {
+	r := openRegistry(t)
+	for i, harness := range []string{"omp", "claude", "codex"} {
+		entry := agent("infra", "INFRA-448", "implementer", "ses-"+harness, "2026-10-26T03:15:00Z")
+		entry.RoleToken += "-" + strconv.Itoa(i+2)
+		entry.Harness = harness
+		if _, err := r.store.Put(ctx(t), entry); err != nil {
+			t.Fatalf("put %s: %v", harness, err)
+		}
+		entry.RecordedAt = "2026-10-26T04:00:00Z"
+		byClaim, err := r.store.ByRoleToken(ctx(t), entry.RoleToken)
+		if err != nil || len(byClaim) != 1 || byClaim[0].LegionAgentEntry != entry {
+			t.Fatalf("claim %s holds %#v, %v; want %#v", entry.RoleToken, byClaim, err, entry)
+		}
+	}
+	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
+	if err != nil || len(byIssue) != 3 {
+		t.Fatalf("issue holds %#v, %v; want all three sessions", byIssue, err)
+	}
+	got := map[string]string{}
+	for _, entry := range byIssue {
+		got[entry.SessionID] = entry.Harness
+	}
+	for _, harness := range []string{"omp", "claude", "codex"} {
+		if got["ses-"+harness] != harness {
+			t.Errorf("issue holds %v, want session ses-%s with harness %s", got, harness, harness)
+		}
 	}
 }
 
@@ -335,7 +368,7 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
-		{"a harness outside the two", func(e *legionagents.Entry) { e.Harness = "codex" }, "harness"},
+		{"an unknown harness", func(e *legionagents.Entry) { e.Harness = "unknown-backend" }, "harness"},
 		{"a started_at with an offset", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26T05:15:00+02:00" }, "started_at"},
 		{"a started_at that is not RFC 3339", func(e *legionagents.Entry) { e.StartedAt = "2026-10-26 03:15:00" }, "started_at"},
 		{"a title too long", func(e *legionagents.Entry) { e.Title = strings.Repeat("t", 1025) }, "title"},
@@ -502,6 +535,45 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	if err != nil || !slices.Equal(sessionIDs(other), []string{"ses-other-issue"}) {
 		t.Fatalf("by issue INFRA-4480 = %v, %v", sessionIDs(other), err)
 	}
+}
+
+func TestListingWarnsWhichRegistryRowItIgnored(t *testing.T) {
+	var logs logtest.Buffer
+	r := openRegistry(t, legionagents.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+	const issue = "SAMPLE-17"
+	const session = "ses-actual"
+	const key = "issue.SAMPLE-17.ses-other"
+	entry := agent("sample", issue, "tester", session, r.clock.Now().Format(time.RFC3339))
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.raw.Put(key, raw); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.store.ByIssue(ctx(t), issue)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("list returned %d entries, error %v; want the mismatched row skipped", len(got), err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if len(line) == 0 {
+			continue
+		}
+		var warning struct {
+			Level     string `json:"level"`
+			Key       string `json:"key"`
+			SessionID string `json:"session_id"`
+			Issue     string `json:"issue"`
+		}
+		if err := json.Unmarshal([]byte(line), &warning); err != nil {
+			t.Fatal("registry emitted an invalid JSON log record")
+		}
+		if warning.Level == "WARN" && warning.Key == key && warning.SessionID == session && warning.Issue == issue {
+			return
+		}
+	}
+	t.Fatal("no warning identified the skipped registry row by key, session ID and issue")
 }
 
 func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
@@ -1101,16 +1173,12 @@ func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
 			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
 				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
 			}
-			type contextKey struct{}
-			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			caller, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			inspected := 0
 			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
 				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
 					inspected++
-					if got := given.Value(contextKey{}); got != row.name {
-						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
-					}
 					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
 						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
 					}

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -36,6 +36,7 @@ type fakeGitHub struct {
 	runs            map[string][]object
 	suites          map[string][]object
 	statuses        map[string][]object
+	workflowRuns    map[string][]object
 	granted         map[string]string
 	minted          map[string]map[string]string
 	refusedStatuses map[string]struct{}
@@ -88,6 +89,7 @@ const (
 	checkRunsRoute    = "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"
 	checkSuitesRoute  = "GET /repos/{owner}/{repo}/commits/{sha}/check-suites"
 	statusRoute       = "GET /repos/{owner}/{repo}/commits/{sha}/status"
+	workflowRunsRoute = "GET /repos/{owner}/{repo}/actions/runs"
 	graphQLRoute      = "POST " + graphQLPath
 )
 
@@ -105,6 +107,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		runs:            map[string][]object{},
 		suites:          map[string][]object{},
 		statuses:        map[string][]object{},
+		workflowRuns:    map[string][]object{},
 		granted:         map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"},
 		minted:          map[string]map[string]string{},
 		refusedStatuses: map[string]struct{}{},
@@ -202,8 +205,18 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
+		digest := sha256.Sum256([]byte(body))
+		etag := `"` + hex.EncodeToString(digest[:8]) + `"`
+		f.mu.Lock()
+		f.etags[r.URL.RequestURI()] = etag
+		f.mu.Unlock()
+		w.Header().Set("ETag", etag)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, body)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = fmt.Fprint(w, body)
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -275,6 +288,13 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			"total_count": len(statuses),
 			"statuses":    onePage(w, r, statuses),
 		})
+	})
+	f.mux.HandleFunc(workflowRunsRoute, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		runs := f.workflowRuns[r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.URL.Query().Get("head_sha")]
+		f.mu.Unlock()
+		page := onePage(w, r, runs)
+		f.answer(w, r, map[string]any{"total_count": len(runs), "workflow_runs": page})
 	})
 	f.mux.HandleFunc(graphQLRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -579,6 +599,12 @@ func (f *fakeGitHub) setStatuses(repository, sha string, statuses ...object) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statuses[repository+"@"+sha] = statuses
+}
+
+func (f *fakeGitHub) setWorkflowRuns(repository, sha string, runs ...object) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.workflowRuns[repository+"@"+sha] = runs
 }
 
 func (f *fakeGitHub) setGrant(permissions map[string]string) {

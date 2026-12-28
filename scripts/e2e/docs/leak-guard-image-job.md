@@ -18,8 +18,12 @@
     The remote commit's author must be the implementer's identity, which the step sets, and the push must print the step's `legion jj: implementer: ` line and no `LEAK CHECK` line: the head's hook clears the push, and the control's guard finds nothing to say of it.
 
   - Where `kubectl`'s current context is a MultiKueue manager, the create answers `spec.managedBy: kueue.x-k8s.io/multikueue`, and the manager holds the Job and its Workload and no pod: the worker that the Workload's `status.clusterName` names runs a copy of the Job and the copy's pod, and deletes both, with the pod's log, seconds after the Job ends.
-    So the harness waits for that placement with no bound of its own but `kubectl wait`'s longest, a week, since a Job in the manager's queue has not failed, and reads the pod in the one context of `KUBECONFIG` whose name is the worker's or ends in `_<worker>`: it watches the pod's states there and follows its log while its container runs, and it creates, reads and deletes the Job on the manager.
-    A worker that no context names, or that two name, or whose context is the manager's own, is refused with exit 2, and so is a Job that another controller manages; the Job is then deleted, and no pod is read anywhere else.
+    So the harness waits for that placement with no bound of its own but `kubectl wait`'s longest, a week, since a Job in the manager's queue has not failed.
+    It reads the pod through the context named exactly as the worker, or through one context ending in `_<worker>` when no exact name exists.
+    It watches the pod's states there and follows its log while its container runs, and it creates, reads and deletes the Job on the manager.
+    A worker with no context, with multiple suffix matches but no exact match, or whose selected context is the manager's own is refused with exit 2.
+    A Job managed by another controller is also refused.
+    The Job is then deleted, and no pod is read anywhere else.
     Under a manager, run it as `KUBECONFIG=<manager kubeconfig>:<worker kubeconfigs> bash scripts/e2e/leak-guard-image-job.sh --namespace <build namespace> …`, with the manager's kubeconfig first, so that its context is the current one.
 
   The Job runs no launcher, so the daemon hands it neither the shared check nor the deployment's rule file.
@@ -28,7 +32,7 @@
   The probe the Job runs is `leak-guard-image-probe.sh` beside the harness, which reads it in and writes it into the Job's command, since a Job holds no checkout to read it from, so the two files are one recipe and neither is changed without the other.
   Needs a pod whose projected credential may create a Job (`kubectl -n <namespace> auth can-i create jobs` answers `yes`), the image to prove by digest (`--image`, from the `Worker Image` run's `Record digest` step), and the deployment's compute class (`--node-selector`), whose value is in that deployment's own declaration and in no file of this repository.
   Each arm also runs a negative control in the same Job: a `jj git push` of the message case with `/opt/legion/bin` taken off `PATH`, so the real jj and the real git push with no wrapper and no hook, which must land on the scratch remote.
-  Its second negative control (`--control`) is main's published image of the base the change merges onto (`git merge-base <head> origin/main`), by digest, which is the image of the newest commit at or below the base that has one where no commit after it changes a file the worker image builds from (`packages/daemon/docker/worker.Dockerfile` and its inputs, held by `.github/scripts/check-image-trigger-paths.sh`), since a base need not have an image of its own; the `worker_image / build` job of that commit's `Release Packages` run logs its digest (the harness's header says how to read it):
+  Its second negative control (`--control`) is main's published image of the base the change merges onto (`git merge-base <head> origin/main`), by digest, which is the image of the newest commit at or below the base that has one where no later commit changes `packages/daemon/docker/worker.Dockerfile` or any file its build reads, since a base need not have an image of its own; the `worker_image / build` job of that commit's `Release Packages` run logs its digest (the harness's header says how to read it):
   it carries the wrappers and the hook, and its `legion` runs the rule file the Job names, as the head's does, so every case gets the head's verdict on it but `local-path`.
   A run without `--control` proves only the head;
   `--dry-run` renders the manifest and validates it with `kubectl` without creating anything.

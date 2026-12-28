@@ -11,6 +11,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    size = "small",  # keep
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
@@ -22,17 +23,16 @@ go_test(
         "^TestTheAgentSecretsClientEnvironmentReadsAreListed$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
-    deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
         "//packages/envoy/testgo",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_test.tsv",
 )
 
 # keep
 go_test_part(
     name = "textcheck_cipher_deps_test",
+    size = "small",
     of = "textcheck_test",
     args = [
         "-test.run",
@@ -42,10 +42,8 @@ go_test_part(
         ":cipher_go_srcs",
         "//packages/pi-legion:scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt",
     ],
-    deadline = 900,
     tags = [],
     tools = ["go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/textcheck/textcheck_cipher_deps_test.tsv",
 )
 
 # keep

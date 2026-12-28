@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "argv.go",
         "claude.go",
+        "codex.go",
         "environment.go",
         "ghcredential.go",
         "launcher.go",
@@ -31,7 +32,6 @@ go_library(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -48,6 +48,7 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "@com_github_google_uuid//:uuid",
     ],
@@ -59,6 +60,7 @@ go_test(
         "argv_test.go",
         "claude_agent_test.go",
         "claude_test.go",
+        "codex_test.go",
         "controller_test.go",
         "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
@@ -121,18 +123,18 @@ go_test(
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = ["tmux"],  # keep
+    tools = [
+        "omp",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixturegit",
@@ -160,6 +162,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
