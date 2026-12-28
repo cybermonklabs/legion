@@ -87,30 +87,22 @@ go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_mo
 
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = [
-        "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-    ],
+    kind = "workspace",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_served",
-    srcs = [
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
-    ],
+    kind = "served",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
-    srcs = ["@@//tools:pinned_go_licenses"],
+    kind = "go_licenses",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
+    kind = "graph",
 )
 
 pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
