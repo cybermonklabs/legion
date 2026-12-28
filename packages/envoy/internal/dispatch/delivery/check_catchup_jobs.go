@@ -107,7 +107,7 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
 		}
 		var changed string
-		if _, _, err := decodeJobsPage(page.Body, runID, attempt); errors.Is(err, errJobOfOtherAttempt) {
+		if _, _, err := decodeJobsPage(page.Body, runID, attempt); errors.Is(err, errJobOfOtherAttempt) && number < 0 {
 			changed = fmt.Sprintf("page %d: %s", number, err)
 		} else if err != nil {
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
