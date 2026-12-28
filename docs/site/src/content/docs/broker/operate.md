@@ -1011,6 +1011,13 @@ over. An applied write is logged `broker: registered a pane to trade under a ses
 naming the machine, the session, the thumbprint and generation sent and stored, and the thumbprint
 it replaced where it put another key on a live registration.
 
+A name held with no expiry, as the broker holds a session an exchange entry fixes or the actor
+pilot's session while its binding is live, is refused that `409` too, and writes nothing, when
+this broker cannot tell whom its holder acts for: a replica that a rollout of those settings has
+not reached yet does not know the holder, so it fails closed rather than let another person's
+machine bind the name. The WARN line then names that holder as `holder`, with `binding` true and
+an empty `holder_person`.
+
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
 key. The exchange admits that trade only under a live, unreleased registration of that machine and
@@ -2147,6 +2154,12 @@ In the same transaction, the broker holds the session name for the pilot account
 on a retry of a valid registration. It refuses other identities' trades under that name and logs
 when registration takes the name from a live holder. Tokens already issued to that holder keep
 their expiry (`BROKER_ACCESS_TOKEN_SECONDS`).
+A broker whose settings do not name the pilot, as a replica does during a rollout that adds or
+changes `BROKER_ACTOR_PILOT`, keeps that hold while the binding is live: its start gives back the
+names that no setting fixes any longer, each with a 90-day expiry, but never the session of a live
+actor binding. It also refuses a pane registration under the pilot's session with
+`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, since it cannot tell whom the pilot acts for, and
+writes no pane row.
 The session exchanges its Google token and proof of the registered key at `POST /v1/oauth/token`. It gets no launcher credential.
 The answer carries `binding_id`, `owner` and `binding_generation`.
 To renew, the session sends a new Demonstrating Proof of Possession (DPoP) proof for `POST /v1/oauth/exchange/actor-bindings/{id}/renew`. Use the returned `binding_id` for `id`. Renewal needs no Google token.

@@ -122,19 +122,21 @@ func (s *Store) SessionHolder(ctx context.Context, session string) (string, erro
 }
 
 // LiveSessionHolding is a session name's live binding as LiveSessionHolder reads it: Holder the
-// principal it names, Pane whether that principal last claimed it through a pane's trade, and
-// Registrar and Person the machine and person the name's pane registration records
+// principal it names, Pane whether that principal last claimed it through a pane's trade, Fixed
+// whether it is a hold the configuration or an actor binding's registration makes (no expiry),
+// and Registrar and Person the machine and person the name's pane registration records
 // (pane_session_registrars), "" for none.
 type LiveSessionHolding struct {
 	Holder, Registrar, Person string
-	Pane                      bool
+	Pane, Fixed               bool
 }
 
 func (s *Store) LiveSessionHolder(ctx context.Context, session string) (LiveSessionHolding, error) {
 	var held LiveSessionHolding
-	err := s.db(ctx).QueryRow(ctx, `select binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
+	err := s.db(ctx).QueryRow(ctx, `select binding.principal, binding.pane, binding.expires_at = `+heldByConfiguration+`,
+			coalesce(registrar.machine, ''), coalesce(registrar.person, '')
 		from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
-		where binding.session = $1 and binding.expires_at > now()`, session).Scan(&held.Holder, &held.Pane, &held.Registrar, &held.Person)
+		where binding.session = $1 and binding.expires_at > now()`, session).Scan(&held.Holder, &held.Pane, &held.Fixed, &held.Registrar, &held.Person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LiveSessionHolding{}, nil
 	}
@@ -313,6 +315,12 @@ func (s *Store) PairedWith(principal string) []string {
 	return s.sessionPairs[principal]
 }
 
+// ReserveSessions holds each session name reserved maps to its principal with no expiry, unless
+// another principal holds it live, and answers those it left with their holders. It gives every
+// other hold with no expiry a SessionRetention expiry, so a name an earlier configuration fixed
+// lapses in time, but not a hold of a session a live actor binding holds: the binding's
+// registration made that hold, and a replica whose settings do not name the actor pilot, during a
+// rollout of those settings, must not shorten it.
 func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string) (map[string]string, error) {
 	sessions, principals := make([]string, 0, len(reserved)), make([]string, 0, len(reserved))
 	for session, principal := range reserved {
@@ -321,6 +329,8 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 	rows, err := s.db(ctx).Query(ctx, `with released as (
 			update oauth_session_bindings set expires_at = $3
 			where expires_at = `+heldByConfiguration+` and session <> all($1)
+				and not exists (select 1 from oauth_actor_bindings actor
+					where actor.session = oauth_session_bindings.session and actor.ended_at is null)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)
 			select session, principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)

@@ -136,7 +136,8 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
 // or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
 // who holds it: one whose live session binding an identity acting for another person than the
-// machine's holds is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
+// machine's holds, or that a hold with no expiry binds to an identity whose person this broker
+// cannot tell, is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
 // then binds the name to the person the machine's entry names, and a name that belongs to another
 // person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
 // bound before names were bound to a person belongs to the person its machine's entry names now
@@ -169,15 +170,21 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
 // session (oauthstore.Store.LiveSessionHolder) is held by an identity acting for a person other
 // than person (holdingPerson). A holder acting for no person refuses nothing here: no pane's trade
-// takes the name from it (samePersonHolder). The read takes no lock, since the registration grants
-// no name: the trade's claim decides who holds it.
+// takes the name from it (samePersonHolder). But a hold with no expiry, which only the
+// configuration or an actor binding's registration makes, whose holder this broker cannot tell
+// the person of is refused (Person ""): during a rollout of the settings that fix it, this
+// replica's settings may not name its holder, so it fails closed. The read takes no lock, since
+// the registration grants no name: the trade's claim decides who holds it.
 func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person string) error {
 	held, err := p.store.LiveSessionHolder(ctx, session)
 	if err != nil || held.Holder == "" {
 		return err
 	}
 	acting := p.holdingPerson(held)
-	if acting == "" || fold.Login(acting) == fold.Login(person) {
+	switch {
+	case acting == "" && held.Fixed:
+		return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Bound: true}
+	case acting == "", fold.Login(acting) == fold.Login(person):
 		return nil
 	}
 	return &oauthstore.PaneSessionHeldError{Session: session, Holder: held.Holder, Person: acting, Bound: true}
