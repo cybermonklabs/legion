@@ -12,6 +12,7 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
 import { engineOf } from "./stub/engine";
+import { stubRecording } from "./stub/selection";
 import { stubbed } from "./stub/stub-test";
 
 const title = "One page in every engine";
@@ -26,7 +27,29 @@ const test = stubbed(async () => {
  *  `stubProjects` names for the row's project (e2e/configurations.ts), not against the engine
  *  Playwright launched: a project set up with the wrong engine then fails here. */
 async function readIssuePage(page: Page, issue: string, testInfo: TestInfo): Promise<void> {
-  await page.goto(`/issues/${issue}`);
+  const recordedResponses = stubRecording()
+    ? [
+        page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            response.request().method() === "GET" &&
+            url.pathname === "/api/v1/me/replies" &&
+            url.searchParams.get("issue") === issue &&
+            url.searchParams.get("state") === "unread"
+          );
+        }),
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "PUT" &&
+            /^\/api\/v1\/me\/documents\/[^/]+\/read$/.test(new URL(response.url()).pathname)
+        ),
+      ]
+    : [];
+  const [, ...recorded] = await Promise.all([page.goto(`/issues/${issue}`), ...recordedResponses]);
+  for (const response of recorded) {
+    expect(response.ok(), response.url()).toBe(true);
+    expect(await response.finished(), response.url()).toBeNull();
+  }
   await expect(page).toHaveTitle(`${issue} · ${title} · Dispatch`);
   expect(await engineOf(page), "the engine the page runs in").toBe(
     stubProjects[testInfo.project.name]?.engine

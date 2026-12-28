@@ -8,6 +8,7 @@ import {
   BODY,
   commentA,
   endAsAReload,
+  everyTurnMounted,
   goneIn,
   goneLead,
   HELD,
@@ -15,6 +16,7 @@ import {
   inTheTab,
   keptLineNaming,
   listTurn,
+  mountedTurn,
   movedNote,
   NOTHING_READ,
   newQueryClient,
@@ -148,10 +150,13 @@ async function listed(): Promise<void> {
   await waitFor(() =>
     expect(document.querySelector('[data-turn="message:message-2"]')).not.toBe(null)
   );
+  await everyTurnMounted();
 }
 
 function turn(id: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const element = document.querySelector<HTMLElement>(
+    `[data-turn="message:${id}"]:not([data-turn-deferred])`
+  );
   if (element === null) throw new Error(`expected ${id}'s turn`);
   return element;
 }
@@ -415,6 +420,80 @@ for (const held of HELD) {
     }
   });
 }
+
+const newerComments = Array.from({ length: 25 }, (_, i) => ({
+  ...commentA,
+  body: `New thread ${i}`,
+  created_at: `2026-09-21T00:${String(i).padStart(2, "0")}:00Z`,
+  id: `newer-${i}`,
+}));
+
+test(`${HOST} · reloading a reply to a comment on page two keeps it with that comment`, async () => {
+  const user = userEvent.setup();
+  const reads = stubLists({ comments: [...newerComments, commentA] });
+  const open = () => render(tab(NOTHING_READ, true, signedInAsReader(newQueryClient())));
+  const load = async () => {
+    await user.click(await screen.findByRole("button", { name: "Load older conversations" }));
+    const turn = await mountedTurn(`comment:${commentA.id}`);
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+  };
+  let view = open();
+  try {
+    await load();
+    await write(user, BODY);
+    endAsAReload(view.unmount);
+    view = open();
+    await screen.findByRole("button", { name: "Load older conversations" });
+    await waitFor(() =>
+      expect(document.querySelectorAll('[data-turn^="comment:"]')).toHaveLength(25)
+    );
+    expect(document.querySelector(`[data-turn="comment:${commentA.id}"]`)).toBeNull();
+    await waitFor(() => expect(keptLineNaming("alice")).toBe(true));
+    expect(goneIn(composer())).toEqual({
+      discard: false,
+      line: undefined,
+      pressReply: true,
+      use: false,
+    });
+    await load();
+    await waitFor(() => expect(field().value).toBe(BODY));
+  } finally {
+    view.unmount();
+    reads.restore();
+  }
+});
+
+test(`${HOST} · reloading a reply while messages fail keeps it with its message`, async () => {
+  const user = userEvent.setup();
+  const reads = stubLists({ messages: [{ message: messageA, replies: [] }] });
+  const open = () => render(tab(NOTHING_READ, true, signedInAsReader(newQueryClient())));
+  let view = open();
+  try {
+    await mountedTurn(`message:${messageA.id}`);
+    await reply(user, messageA.id);
+    await write(user, BODY);
+    endAsAReload(view.unmount);
+    reads.lists.messagesFail = true;
+    view = open();
+    await screen.findByText("Could not load the messages.");
+    await waitFor(() => expect(keptLineNaming("alice")).toBe(true));
+    expect(goneIn(composer())).toEqual({
+      discard: false,
+      line: undefined,
+      pressReply: true,
+      use: false,
+    });
+    endAsAReload(view.unmount);
+    reads.lists.messagesFail = false;
+    view = open();
+    await mountedTurn(`message:${messageA.id}`);
+    await reply(user, messageA.id);
+    await waitFor(() => expect(field().value).toBe(BODY));
+  } finally {
+    view.unmount();
+    reads.restore();
+  }
+});
 
 test(`${HOST} · the message replied to leaves the list · typed`, async () => {
   const page = await openDocked(undefined, false, true);

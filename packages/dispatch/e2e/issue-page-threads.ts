@@ -43,7 +43,7 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
-import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
+import { presetChooser, presetMenu, presetRow } from "./issue-page";
 
 export const THREADS = "Threads";
 
@@ -144,7 +144,7 @@ export function threadsCount(page: Page): Locator {
 }
 
 export function threadsView(page: Page): Locator {
-  return issuePage(page).getByRole("region", { exact: true, name: THREADS });
+  return page.getByRole("region", { exact: true, name: THREADS });
 }
 
 export function threadsList(page: Page): Locator {
@@ -1270,7 +1270,6 @@ export async function expectThreadsDrawn(page: Page, where: string): Promise<voi
 
 export async function loadThreads(page: Page, key: string, id?: string): Promise<void> {
   await page.goto(threadsPath(key, id));
-  await expect(issuePage(page), `${threadsPath(key, id)} drew no [data-issue-page]`).toHaveCount(1);
   await expectThreadsDrawn(page, threadsPath(key, id));
 }
 

@@ -304,6 +304,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/comments/{id}/blocks":      {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
+	"GET /api/v1/issues/{key}/conversation-unread": {target: "/api/v1/issues/$issue/conversation-unread?since=1970-01-01T00:00:00Z&filter=all",
+		statement: statementOf(`\bfrom\s+comments\s+root\s+where\s+root\.issue_key\s*=\s*\$1\b`)},
 	"GET /api/v1/comments/{id}/history":      {target: "/api/v1/comments/$correctedComment/history", statement: statementOf(postHistoryStatement)},
 	"GET /api/v1/artifacts/{id}/asks":        {target: "/api/v1/artifacts/$guide/asks", statement: statementOf(`\bfrom\s+asks\s+a\b`)},
 	"GET /api/v1/artifacts/{id}/comments":    {target: "/api/v1/artifacts/$guide/comments", statement: statementOf(`\bfrom\s+comments\b`)},

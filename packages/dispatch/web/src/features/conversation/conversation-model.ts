@@ -1,3 +1,4 @@
+import { useMemo, useRef } from "react";
 import type {
   CommentDelivery,
   CommentWithTrees,
@@ -9,6 +10,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { conversationItemId } from "../issue/pins";
+
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import type { ListedReplies, ListedReply } from "./composer-model";
 import {
@@ -244,6 +246,15 @@ export function handoffFields(body: string): HandoffField[] | undefined {
   );
 }
 
+export type ConversationPosition = Pick<ConversationBase, "at" | "id">;
+
+export function compareConversationPositions(
+  left: ConversationPosition,
+  right: ConversationPosition
+) {
+  return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
+}
+
 export function buildConversations({
   asks,
   comments,
@@ -256,9 +267,7 @@ export function buildConversations({
     ...messages.map(messageConversation),
     ...handoffs.map(handoffConversation),
   ];
-  return conversations.sort(
-    (left, right) => compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id)
-  );
+  return conversations.sort(compareConversationPositions);
 }
 
 export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {
@@ -307,7 +316,7 @@ export function sameConversation(left: Conversation, right: Conversation): boole
 export function listedReplies(
   messages: readonly MessageRead[],
   comments: readonly ({ readonly id: string } & DeletablePost)[] = []
-): ListedReplies {
+): Map<string, ListedReply> {
   const listed = new Map<string, ListedReply>();
   const list = (post: { readonly id: string } & DeletablePost) =>
     listed.set(post.id, postDeletion(post) === null ? "standing" : "deleted");
@@ -317,6 +326,31 @@ export function listedReplies(
     for (const reply of replies ?? []) list(reply);
   }
   return listed;
+}
+
+export function useListedReplies(
+  issueKey: string,
+  messages: readonly MessageRead[] | undefined,
+  comments: readonly ({ readonly id: string } & DeletablePost)[],
+  stale: ReadonlySet<string> = new Set()
+): ListedReplies {
+  const listed = useMemo(() => listedReplies(messages ?? [], comments), [comments, messages]);
+  const deleted = useRef({ ids: new Set<string>(), issueKey });
+  if (deleted.current.issueKey !== issueKey) {
+    deleted.current = { ids: new Set<string>(), issueKey };
+  }
+  const kept = deleted.current.ids;
+  return useMemo(() => {
+    for (const [id, state] of listed) {
+      if (state === "deleted") kept.add(id);
+    }
+    const held = new Map(listed);
+    for (const id of stale) {
+      if (!kept.has(id)) held.delete(id);
+    }
+    for (const id of kept) held.set(id, "deleted");
+    return held;
+  }, [kept, listed, stale]);
 }
 
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {

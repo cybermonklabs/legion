@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Issue comment and question pages accept `order=conversation`.
+  It sorts by full activity timestamp, newest first, then by ascending UUID.
+  Existing `order=activity` callers keep their order and cursor format.
+custom:
+  Issue: INFRA-5939

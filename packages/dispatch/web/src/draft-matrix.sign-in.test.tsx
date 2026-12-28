@@ -126,6 +126,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),

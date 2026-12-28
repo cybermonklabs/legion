@@ -449,7 +449,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -1698,7 +1698,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { ...query, order: "activity" }
+      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -1794,7 +1794,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" },
+      query.order === undefined ? { ...query, order: "activity" } : { order: query.order, ...query },
       { signal }
     );
     if (!Array.isArray(answer)) return answer;
@@ -1966,8 +1966,26 @@ export class DispatchApiClient {
     return answer;
   }
 
-  listHandoffs(key: string) {
-    return this.read("/api/v1/issues/{key}/handoffs", { key });
+  async listHandoffs(key: string) {
+    const answer = await this.read("/api/v1/issues/{key}/handoffs", { key });
+    if (!Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
+  }
+
+  async listHandoffHistory(
+    key: string,
+    before: string | null,
+    limit: number,
+    signal?: AbortSignal
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues/{key}/handoffs",
+      { key },
+      { before: before ?? undefined, limit, order: "activity" },
+      { signal }
+    );
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
   }
 
   listSteps(key: string) {

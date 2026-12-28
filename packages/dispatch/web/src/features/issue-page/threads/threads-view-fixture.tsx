@@ -116,17 +116,21 @@ interface Held {
   close?: () => void;
   navigate?: NavigateFunction;
   pathname?: string;
+  search?: string;
 }
 
-function AtAddress({ held }: { held: Held }): ReactNode {
+function AtAddress({ held, issueTab }: { held: Held; issueTab: boolean }): ReactNode {
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
   const [issue, setIssue] = useState(ISSUE);
   held.close = () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" });
   held.navigate = useNavigate();
   held.pathname = pathname;
+  held.search = search;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
+  return route === undefined ? null : (
+    <ThreadsView issue={issue} issueTab={issueTab} route={route} />
+  );
 }
 
 interface DrawnThreads {
@@ -135,6 +139,7 @@ interface DrawnThreads {
   client: QueryClient;
   closeIssue(): void;
   go(to: string): void;
+  search(): string | undefined;
   view: RenderResult;
   done(): void;
 }
@@ -143,8 +148,13 @@ export function drawThreads(
   path: string,
   {
     client = signedInAsReader(newQueryClient()),
+    issueTab = false,
     published,
-  }: { readonly client?: QueryClient; readonly published?: PublishedReferences } = {}
+  }: {
+    readonly client?: QueryClient;
+    readonly issueTab?: boolean;
+    readonly published?: PublishedReferences;
+  } = {}
 ): DrawnThreads {
   const spies = [
     spyOn(api, "whoAmI").mockResolvedValue({ kind: "user", login: "alice" } as never),
@@ -157,7 +167,7 @@ export function drawThreads(
         {published === undefined ? null : <Publisher published={published} />}
         <NoTooltips>
           <main>
-            <AtAddress held={held} />
+            <AtAddress held={held} issueTab={issueTab} />
           </main>
         </NoTooltips>
       </AppProviders>
@@ -180,6 +190,9 @@ export function drawThreads(
       act(() => {
         void held.navigate?.(to);
       });
+    },
+    search(): string | undefined {
+      return held.search;
     },
     view,
     done(): void {

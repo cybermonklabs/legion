@@ -72,6 +72,13 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
 
   await page.getByRole("tab", { name: "Children" }).focus();
   await page.keyboard.press("ArrowLeft");
+  const threads = page.getByRole("tab", { name: /^Threads(?: |$)/ });
+  await expect(threads).toBeFocused();
+  await expect(threads).toHaveAttribute("aria-selected", "true");
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/threads$`));
+  await expect(page.getByRole("tabpanel", { name: /^Threads(?: |$)/ })).toBeVisible();
+
+  await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
   await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
     "aria-selected",

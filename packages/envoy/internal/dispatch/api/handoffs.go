@@ -135,6 +135,12 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	return handoff, nil
 }
 
+type handoffHistoryPage struct {
+	Handoffs  []model.HandoffSummary `json:"handoffs"`
+	Before    *string                `json:"before"`
+	Remaining int                    `json:"remaining"`
+}
+
 func handoffRecordedEvent(handoff model.HandoffSummary, actor model.Actor, body string) model.Event {
 	return issueOwner(handoff.IssueKey).event("handoff.recorded", actor, model.HandoffRecordedEventPayload{
 		HandoffID: handoff.ID, Phase: handoff.Phase, Version: handoff.Version, WaitsFor: model.HandoffWaitsFor(body),
@@ -154,6 +160,20 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 }
 
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	page, err := parseThreadPage(query, false)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if page != nil {
+		if page.author != "" {
+			writeError(w, r, apicode.InvalidQuery, "author is not a handoff history filter")
+			return
+		}
+		s.listHandoffHistoryPage(w, r, *page)
+		return
+	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
@@ -172,6 +192,41 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, handoffs)
+}
+
+func (s *server) listHandoffHistoryPage(w http.ResponseWriter, r *http.Request, page threadPage) {
+	var at, id any
+	if page.before != nil {
+		at, id = page.before.at, page.before.id
+	}
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+		select `+handoffColumns+`, count(*) over ()
+		from handoffs
+		where issue_key = $1 and ($2::timestamptz is null or (created_at, id) < ($2, $3::uuid))
+		order by created_at desc, handoffs.id desc
+		limit $4
+	`, r.PathValue("key"), at, id, page.limit)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var total int
+	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
+		return scanHandoff(row, &total)
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if handoffs == nil {
+		handoffs = []model.HandoffSummary{}
+	}
+	result := handoffHistoryPage{Handoffs: handoffs, Remaining: total - len(handoffs)}
+	if result.Remaining > 0 {
+		last := handoffs[len(handoffs)-1]
+		result.Before = new((threadPosition{at: last.CreatedAt, id: last.ID}).cursor(false))
+	}
+	WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {

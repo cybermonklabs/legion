@@ -61,6 +61,8 @@ import { priorityPath } from "./features/priorities/priority-routes";
 import { issuePageOf } from "./features/project/issue-page-fixture";
 import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
+import { replyRow } from "./features/threads/replies-fixture";
+import { issueUnreadRepliesQuery } from "./features/threads/waiting-rows";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
@@ -721,6 +723,38 @@ test("another person is asked nothing about the words and the writes of the pers
     expect(app.reload).toHaveBeenCalledTimes(1);
   } finally {
     realClock();
+    tab.close();
+    app.teardown();
+  }
+});
+
+test("switching accounts drops the previous reader's handoff and Waiting rows", async () => {
+  let login = "alice";
+  const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  const detail = ["handoff", "0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b"];
+  const waiting = issueUnreadRepliesQuery("CORE-1").queryKey;
+  const cached = () => [app.queryClient.getQueryData(detail), app.queryClient.getQueryData(waiting)];
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const body = { body: "Alice's private handoff" };
+    const replies = {
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [replyRow("alice-only")],
+      total: 1,
+    };
+    app.queryClient.setQueryData(detail, body);
+    app.queryClient.setQueryData(waiting, replies);
+    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+    expect(cached()).toEqual([body, replies]);
+
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await pageLoadedAgainFor("bob");
+    expect(cached()).toEqual([undefined, undefined]);
+  } finally {
     tab.close();
     app.teardown();
   }

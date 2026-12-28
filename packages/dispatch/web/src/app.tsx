@@ -30,9 +30,13 @@ import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed } from "./api/page-error";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import {
+  myRepliesCountQuery,
+  type SignedInUser,
+  userAgentStateQuery,
+  whoAmIQuery,
+} from "./api/queries";
 import { askAfterSignInNews, signInToldAt } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
@@ -93,7 +97,6 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
-  unknownToShell,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
@@ -139,6 +142,7 @@ import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { IssueAwaitingReplyCount } from "./features/threads/waiting-rows";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
@@ -467,7 +471,7 @@ function NavigationContents({
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const signOutFooter = useRef<HTMLDivElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
@@ -654,7 +658,7 @@ function LiveUpdatesStopped(): ReactNode {
   );
 }
 
-function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
+function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
@@ -698,6 +702,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
+  // The shell's first count can arrive before the lazy issue page mounts.
+  const issueAwaitingCount = useMemo(
+    () =>
+      queryClient.getQueryData(myRepliesCountQuery().queryKey) === undefined
+        ? detailsIssue
+        : undefined,
+    [detailsIssue, queryClient]
+  );
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
   const hasMargin = routeHasMargin(location.pathname, location.search);
@@ -803,8 +815,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
-  const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  const routeProject = routeProjectOf(location.pathname);
   useKeymap("global", [
     {
       effect: "moves the reader",
@@ -947,7 +958,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
   const pageIdentity =
-    (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
+    parseIssuePath(location.pathname)?.key ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
@@ -1186,7 +1197,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <IssueAwaitingReplyCount.Provider value={issueAwaitingCount}>
+                  <ShellRoutes />
+                </IssueAwaitingReplyCount.Provider>
               </Suspense>
             </ErrorBoundary>
             {}
@@ -1220,12 +1233,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>
@@ -1233,7 +1241,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
+function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
@@ -1384,6 +1392,8 @@ export function AuthGate(): ReactNode {
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
     if (writes.takenOver()) {
+      setGitHubSnippetReader("");
+      forgetReads(queryClient);
       setReloading(true);
       void reloadAfterSave();
       return;

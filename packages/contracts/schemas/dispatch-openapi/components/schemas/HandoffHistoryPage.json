@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "before": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "handoffs": {
+      "items": {
+        "$ref": "#/components/schemas/HandoffSummary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "remaining": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "handoffs",
+    "before",
+    "remaining"
+  ],
+  "type": "object"
+}

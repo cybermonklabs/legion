@@ -25,6 +25,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   ArtifactV2,
+  AuthenticatedUser,
   DeliveryLiveView,
   InboxRow,
   IssueDetails,
@@ -35,10 +36,17 @@ import type {
   ReferenceTarget,
 } from "./types";
 
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+    select: signedInUser,
   });
 
 export const goingCapabilityQuery = () =>
@@ -216,6 +224,14 @@ export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
     queryFn: () => api.listHandoffs(key),
+  });
+
+export const handoffHistoryQuery = (key: string, limit: number) =>
+  infiniteQueryOptions({
+    queryKey: ["handoffs", key, "history", limit],
+    queryFn: ({ pageParam, signal }) => api.listHandoffHistory(key, pageParam, limit, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.before,
   });
 
 export const artifactBlocksQuery = (id: string) =>
