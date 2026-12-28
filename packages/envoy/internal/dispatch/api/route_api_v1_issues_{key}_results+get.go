@@ -231,11 +231,11 @@ var _ = declareRoute(routeDecl{
 		"Each claim its holder completed or settled is also recorded for every Dispatch process, so each later read on " +
 		"any process takes the pair as answered and asks GitHub nothing about it until that hold ends. " +
 		"Where GitHub named no pull request headed at the commit, the hold lasts until Dispatch stores a pull request " +
-		"head at that commit, or for " + countWord(wholeDurationUnits(delivery.CommitPullHeldMost/2, time.Hour)) + " to " +
-		countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + " after the claim, whichever " +
-		"comes first, where Dispatch applied a GitHub pull_request delivery within the last " +
+		"head at that commit, where Dispatch applied a GitHub pull_request delivery within the last " +
 		countInWords(wholeDurationUnits(delivery.PullRequestEventsHeardWithin, time.Hour), "hour") + ", the repository read is no " +
-		"fork and keeps its name, and GitHub named no pull request of another repository. Otherwise the hold ends " +
+		"fork and keeps its name, and GitHub named no pull request of another repository. A result recorded at the commit " +
+		"a day or more after such an answer makes the next read ask GitHub once, and once an hour Dispatch releases " +
+		"the oldest such answers of commits with a result in the last 30 days for a new read. Otherwise the hold ends " +
 		countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +
 		"A read refused by a claim in flight answers that commit for its own request alone, from its own speculative " +

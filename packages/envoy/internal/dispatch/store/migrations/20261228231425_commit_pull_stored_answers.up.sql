@@ -11,7 +11,9 @@
 -- commit_pull_read_minutes: the commit-pulls reads each installation's account took in each clock
 --   minute. A read is taken only while the 61 minutes up to its own hold fewer than 2,000.
 -- commit_pull_answer_rereads: when the backstop last released answers, so it runs once an hour.
--- check_results_commit_sha: both reads above ask for the results at one commit.
+-- The index on check_results(commit_sha, created_at) that both reads use is built CONCURRENTLY by
+--   20261228231426, outside a transaction, so this migration's short lock on commit_pull_reads
+--   does not wait on a scan of check_results.
 --
 -- The release before this one neither reads nor writes the new column or tables. It holds a
 -- 9999-12-31 row as it held its own long holds; the down migration turns them into 72 h holds.
@@ -31,9 +33,6 @@ create table commit_pull_answer_rereads (
     name text primary key,
     released_at timestamptz not null
 );
-
--- squawk-ignore require-concurrent-index-creation
-create index check_results_commit_sha on check_results (commit_sha, created_at);
 
 do $$
 begin
