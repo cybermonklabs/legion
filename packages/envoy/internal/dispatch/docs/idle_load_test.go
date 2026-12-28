@@ -220,7 +220,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 		if err := database.Pool.QueryRow(context.Background(), `select state, query from pg_stat_activity where pid = $1`, int64(pid)).Scan(&state, &last); err != nil {
 			t.Fatalf("read the write's session: %v", err)
 		}
-		return state + ": " + last, state == "idle in transaction" && strings.HasPrefix(last, "set local idle_in_transaction_session_timeout")
+		return state + ": " + last, state == "idle in transaction" && strings.Contains(last, "set_config('idle_in_transaction_session_timeout'")
 	})
 	if _, err := database.Pool.Exec(context.Background(), `select pg_terminate_backend($1)`, int64(pid)); err != nil {
 		t.Fatalf("end the write's session: %v", err)

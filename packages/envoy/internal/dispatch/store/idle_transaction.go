@@ -27,22 +27,30 @@ const idleTransactionSetting = "idle_in_transaction_session_timeout"
 // AllowIdle lets tx sit idle until it ends while it waits for work that ends by its own limit. The session outlives the
 // work by IdleTransactionTimeout: were the session to end first, its locks would go while the work went on.
 func AllowIdle(ctx context.Context, tx pgx.Tx, limit time.Duration) error {
-	bound := strconv.FormatInt((limit + IdleTransactionTimeout).Milliseconds(), 10)
-	if _, err := tx.Exec(ctx, "set local "+idleTransactionSetting+" = "+bound); err != nil {
+	if _, err := tx.Exec(ctx, AllowIdleSetting(limit)); err != nil {
 		return fmt.Errorf("let the transaction wait for %s: %w", limit, err)
 	}
 	return nil
+}
+
+// AllowIdleSetting is AllowIdle's statement, for a transaction whose begin sends it along (pgx.TxOptions.BeginQuery) and so
+// pays no round trip for it.
+func AllowIdleSetting(limit time.Duration) string {
+	return "set local " + idleTransactionSetting + " = " + idleBound(limit)
+}
+
+func idleBound(limit time.Duration) string {
+	return strconv.FormatInt((limit + IdleTransactionTimeout).Milliseconds(), 10)
 }
 
 // AllowIdleDuring is AllowIdle for the time of one wait. The bound that tx had holds again once wait returns. Its error is
 // the transaction's own, and says nothing of what wait found.
 func AllowIdleDuring(ctx context.Context, tx pgx.Tx, limit time.Duration, wait func()) error {
 	var before string
-	if err := tx.QueryRow(ctx, "select current_setting('"+idleTransactionSetting+"')").Scan(&before); err != nil {
-		return fmt.Errorf("read the transaction's idle bound: %w", err)
-	}
-	if err := AllowIdle(ctx, tx, limit); err != nil {
-		return err
+	if err := tx.QueryRow(ctx, `
+		with before as materialized (select current_setting('`+idleTransactionSetting+`') as bound)
+		select bound, set_config('`+idleTransactionSetting+`', $1, true) from before`, idleBound(limit)).Scan(&before, nil); err != nil {
+		return fmt.Errorf("let the transaction wait for %s: %w", limit, err)
 	}
 	wait()
 	if _, err := tx.Exec(ctx, "set local "+idleTransactionSetting+" = '"+before+"'"); err != nil {

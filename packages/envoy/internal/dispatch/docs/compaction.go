@@ -124,14 +124,11 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 }
 
 func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginStoredRead + store.AllowIdleSetting(compactionReadTimeout)})
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := store.AllowIdle(ctx, tx, compactionReadTimeout); err != nil {
-		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
-	}
 	query, argument := rule.foldPointSQL()
 	var point *int64
 	if err := tx.QueryRow(ctx, query, room, argument).Scan(&point); err != nil {
