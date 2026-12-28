@@ -241,7 +241,7 @@ func (i *Importer) awaitAnswer(ctx context.Context, mark *personMark) (*readClai
 				update architecture_sources
 				set read_claim = $3, read_claim_until = now() + make_interval(secs => $4::double precision)
 				where project_key = $1 and id = $2 and `+claimFree+`
-				  and read_owed_at is not null and answered_marks < $5
+				  and $5::bigint >= 0
 				returning read_marks, settings_saves
 			`, mark.project, mark.id, claim.token, claimFor.Seconds(), mark.marks).Scan(&claim.marks, &claim.saves)
 			if errors.Is(err, pgx.ErrNoRows) {

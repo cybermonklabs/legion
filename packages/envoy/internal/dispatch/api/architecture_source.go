@@ -150,8 +150,8 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			failed_tree_kind = null,
 			failed_tree_build = null,
 			failed_tree_at = null,
-			read_owed_at = coalesce(architecture_sources.read_owed_at, now()),
-			read_marks = architecture_sources.read_marks + 1,
+			read_owed_at = architecture_sources.read_owed_at,
+			read_marks = architecture_sources.read_marks,
 			read_retry_at = null,
 			settings_saves = architecture_sources.settings_saves + 1,
 			answered_marks = 0
