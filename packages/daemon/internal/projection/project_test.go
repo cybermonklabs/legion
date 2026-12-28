@@ -927,13 +927,13 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 		t.Fatalf("Project with the gate opened last: %v", err)
 	}
 	if rank := got.Admission.Rank; rank == nil || rank.Unread != nil {
-		t.Fatalf("admission.rank with the returned keys swapped = %+v, want the decision current", rank)
+		t.Fatalf("admission.rank with the gate opened last = %+v, want the decision current", rank)
 	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want the returned keys in the line's own order, then Dispatch's, %#v", got.Admission.Waiting, want)
+	if !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the gate opened last = %#v, want the decision's returned order, not the gate's date, %#v", got.Admission.Waiting, want)
 	}
-	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting != nil {
-		t.Fatalf("admission.slots with a decision read for the returned keys in another order = %+v, want no belowFirstWaiting", slots)
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-10" {
+		t.Fatalf("admission.slots with the gate opened last = %+v, want LEGION-10 first waiting", slots)
 	}
 
 	store.rank.Decision.Bands[0].Returned = []string{"LEGION-12", "LEGION-10"}
@@ -942,11 +942,25 @@ func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project with the decision read for the new order: %v", err)
 	}
-	if want := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got.Admission.Waiting, want) {
-		t.Fatalf("admission.waiting with the gate opened last = %#v, want %#v", got.Admission.Waiting, want)
+	swapped := []string{"LEGION-12", "LEGION-10", "LEGION-20", "LEGION-11", "LEGION-30"}
+	if !reflect.DeepEqual(got.Admission.Waiting, swapped) {
+		t.Fatalf("admission.waiting with the decision's returned keys swapped = %#v, want %#v in Dispatch order", got.Admission.Waiting, swapped)
 	}
 	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-12" {
-		t.Fatalf("admission.slots with the decision read for the new order = %+v, want LEGION-12 first waiting", slots)
+		t.Fatalf("admission.slots with the swapped return order = %+v, want LEGION-12 first waiting", slots)
+	}
+
+	store.rank.Decision.Bands[0].Returned = []string{"LEGION-10", "LEGION-12"}
+	store.rank.Decision.First = "LEGION-10"
+	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project with the decision read for the line's order: %v", err)
+	}
+	if !reflect.DeepEqual(got.Admission.Waiting, want) {
+		t.Fatalf("admission.waiting with the decision read for the line's order = %#v, want %#v", got.Admission.Waiting, want)
+	}
+	if slots := got.Admission.Slots; slots == nil || slots.BelowFirstWaiting == nil || slots.BelowFirstWaiting.First != "LEGION-10" {
+		t.Fatalf("admission.slots with the decision read for the line's order = %+v, want LEGION-10 first waiting", slots)
 	}
 }
 

@@ -174,10 +174,18 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire(r))
 }
 
+// OrderLine puts returned work that has no ready task work first, then the rest of the line. Each part stands in the
+// committed order. What the committed order does not place follows the placed entries of its part, in the line's own order.
 func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slot) []LineEntry {
 	places := make(map[string]int, len(d.Committed.Keys))
 	for i, key := range d.Committed.Keys {
 		places[key] = i + 1
+	}
+	place := func(key string) int {
+		if at := places[key]; at != 0 {
+			return at
+		}
+		return len(d.Committed.Keys) + 1
 	}
 	compare := func(a, b string) int {
 		left, right := places[a], places[b]
@@ -196,14 +204,12 @@ func (d *RankDecision) OrderLine(line []LineEntry, waiting []string, slots []Slo
 	slices.SortStableFunc(ordered, func(a, b LineEntry) int {
 		left, right := a.Part == PartReturned && !a.ReadyTaskWork, b.Part == PartReturned && !b.ReadyTaskWork
 		switch {
-		case left && right:
-			return 0
-		case left:
+		case left && !right:
 			return -1
-		case right:
+		case right && !left:
 			return 1
 		default:
-			return compare(a.Issue.Key, b.Issue.Key)
+			return cmp.Compare(place(a.Issue.Key), place(b.Issue.Key))
 		}
 	})
 	counts := map[LinePart]int{}
@@ -247,6 +253,7 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 	for i := range band {
 		band[i] = -1
 	}
+	returned := make([][]int, len(decision.Bands))
 	starting := make([][]int, len(decision.Bands))
 	priorities := make([]Priority, len(decision.Bands))
 	named := make(map[string]struct{}, len(line))
@@ -275,7 +282,9 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 				named[key] = struct{}{}
 				if i, held := at[key]; held && line[i].Part == part.part {
 					band[i] = b
-					if part.part == PartStarting {
+					if part.part == PartReturned {
+						returned[b] = append(returned[b], i)
+					} else {
 						starting[b] = append(starting[b], i)
 					}
 				}
@@ -284,13 +293,10 @@ func RankLine(line []LineEntry, decision RankDecision) (ordered []LineEntry, ran
 	}
 	ordered = make([]LineEntry, 0, len(line))
 	for b, rankBand := range decision.Bands {
-		place := 0
-		for i, entry := range line {
-			if band[i] == b && entry.Part == PartReturned {
-				place++
-				entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place
-				ordered = append(ordered, entry)
-			}
+		for place, i := range returned[b] {
+			entry := line[i]
+			entry.Band, entry.Priority, entry.PartPlace = rankBand.Band, priorities[b], place+1
+			ordered = append(ordered, entry)
 		}
 		for place, i := range starting[b] {
 			entry := line[i]

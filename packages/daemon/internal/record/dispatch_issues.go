@@ -12,6 +12,7 @@ import (
 type DispatchIssueRow struct {
 	Key                string
 	Project            string
+	CreatedAt          *time.Time
 	Status             string
 	Blockers           []string
 	Seq                int64
@@ -34,6 +35,7 @@ func Carry[T any](value T) Carried[T] { return Carried[T]{Value: value, Carried:
 
 type DispatchReading struct {
 	Key, Project  string
+	CreatedAt     time.Time
 	Seq           int64
 	Status        Carried[string]
 	Parent        Carried[string]
@@ -64,14 +66,14 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
 	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
-			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
+			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq, created_at)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
 			$6, case when $7 then $3 else 0 end,
 			$8, case when $9 then $3 else 0 end,
 			$10, case when $11 then $3 else 0 end,
 			$12, case when $13 then $3 else 0 end,
-			case when $14 then $3 else 0 end)
+			case when $14 then $3 else 0 end, $16)
 		on conflict (key) do update set project = excluded.project,
 			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq),
 			status = case when $5 and (held.status_seq = 0 or held.status_seq < $3) then excluded.status else held.status end,
@@ -86,6 +88,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			labels_seq = case when $11 and (held.labels_seq = 0 or held.labels_seq < $3) then $3 else held.labels_seq end,
 			rank = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then excluded.rank else held.rank end,
 			rank_seq = case when $13 and (held.rank_seq = 0 or held.rank_seq < $3) then $3 else held.rank_seq end,
+			created_at = coalesce(held.created_at, excluded.created_at),
 			applied_seq = greatest(held.applied_seq, excluded.applied_seq)
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
@@ -93,14 +96,15 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			or ($15 and held.blockers_seq between 1 and $3)
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
-			or ($14 and held.applied_seq < $3)`,
+			or ($14 and held.applied_seq < $3)
+			or (held.created_at is null and excluded.created_at is not null)`,
 		reading.Key, reading.Project, reading.Seq,
 		status, reading.Status.Carried,
 		parent, reading.Parent.Carried,
 		blockers, reading.Blockers.Carried,
 		labels, reading.Labels.Carried,
 		rank, reading.Rank.Carried,
-		reading.Applied, reading.ClearBlockers)
+		reading.Applied, reading.ClearBlockers, KnownTime(reading.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
 	}
@@ -179,7 +183,7 @@ func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (st
 }
 
 const dispatchIssueColumns = `select i.key, i.project, i.status, i.blockers, i.dispatch_seq,
-	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank`
+	coalesce(c.claimed_by, ''), coalesce(c.claim_seq, 0), coalesce(i.parent, ''), i.labels, i.rank, i.created_at`
 
 const dispatchIssueFrom = ` from dispatch_issues i left join dispatch_claims c on c.key = i.key`
 
@@ -259,7 +263,7 @@ func queryDispatchIssues(ctx context.Context, tx pgx.Tx, query string, args ...a
 		var row DispatchIssueRow
 		var readAt *time.Time
 		if err := rows.Scan(&row.Key, &row.Project, &row.Status, &row.Blockers, &row.Seq,
-			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank,
+			&row.ClaimedBy, &row.ClaimSeq, &row.Parent, &row.Labels, &row.Rank, &row.CreatedAt,
 			&row.Merge, &readAt, &row.Accepted, &row.AcceptedGeneration); err != nil {
 			return nil, err
 		}

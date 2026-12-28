@@ -39,13 +39,15 @@ func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
 	}
 }
 
-func TestCommittedOrderKeepsReturnedAgeAndPutsUnplacedStartsLast(t *testing.T) {
+func TestCommittedOrderUsesTheOrderForReturnsAndPutsUnplacedEntriesLast(t *testing.T) {
 	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
+		{Issue: Issue{Key: "A-7"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-2"}, Part: PartReturned},
-		{Issue: Issue{Key: "A-1", Priority: P0}, Part: PartStarting},
+		{Issue: Issue{Key: "A-9", Priority: P0}, Part: PartStarting},
 		{Issue: Issue{Key: "A-4"}, Part: PartStarting},
+		{Issue: Issue{Key: "A-10"}, Part: PartStarting},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
 	}
 	order := CommittedOrder{Revision: 3, Keys: []string{"A-5", "A-2", "A-4", "A-3", "A-6"}}
@@ -55,7 +57,8 @@ func TestCommittedOrderKeepsReturnedAgeAndPutsUnplacedStartsLast(t *testing.T) {
 	for _, entry := range got {
 		keys = append(keys, entry.Issue.Key)
 	}
-	if !slices.Equal(keys, []string{"A-3", "A-2", "A-5", "A-4", "A-1"}) || decision.First != "A-5" ||
+	// The unplaced entries A-7, A-9 and A-10 keep the line's own order, which the daemon sets by creation time.
+	if !slices.Equal(keys, []string{"A-2", "A-3", "A-7", "A-5", "A-4", "A-9", "A-10"}) || decision.First != "A-5" ||
 		!slices.Equal(decision.Holders, []RankHolder{{Issue: "A-6", BelowFirst: true}}) {
 		t.Fatalf("committed order gave line %v, first %q and holders %+v", keys, decision.First, decision.Holders)
 	}
@@ -75,7 +78,7 @@ func TestReadyTaskWorkCompetesWithNewStartsInCommittedOrder(t *testing.T) {
 	}
 }
 
-func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
+func TestRankLineUsesTheDecisionOrderForReturns(t *testing.T) {
 	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
@@ -95,10 +98,10 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 		{PriorityFirst, []RankBand{
 			{Band: "P2", Returned: []string{"A-1", "A-3"}, Starting: []string{"A-5", "A-4"}},
 			{Band: "none", Returned: []string{"A-2"}},
-		}, []string{"A-3", "A-1", "A-5", "A-4", "A-2"}, []string{"P2", "P2", "P2", "P2", "none"},
+		}, []string{"A-1", "A-3", "A-5", "A-4", "A-2"}, []string{"P2", "P2", "P2", "P2", "none"},
 			[]Priority{P2, P2, P2, P2, NoPriority}, []int{1, 2, 1, 2, 1}},
 		{BoardRankAlone, []RankBand{{Band: "all", Returned: []string{"A-1", "A-2", "A-3"}, Starting: []string{"A-5", "A-4"}}},
-			[]string{"A-3", "A-2", "A-1", "A-5", "A-4"}, []string{"all", "all", "all", "all", "all"},
+			[]string{"A-1", "A-2", "A-3", "A-5", "A-4"}, []string{"all", "all", "all", "all", "all"},
 			[]Priority{NoPriority, NoPriority, NoPriority, NoPriority, NoPriority}, []int{1, 2, 3, 1, 2}},
 	} {
 		t.Run(string(tc.setting), func(t *testing.T) {
