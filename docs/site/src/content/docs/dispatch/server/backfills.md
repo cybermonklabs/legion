@@ -192,8 +192,8 @@ A lane runs at its start, on each notification of `dispatch_events`, which the q
 With nothing owed it holds no timer and sends no statement.
 So a version the release before inserts during a roll is read at once, while the backlog lane reads the files stored before the migration.
 It reaches the search table within about two seconds only where a search items worker of this release takes its queue row; where a worker of the release before takes it first, the file is found once the roll has ended.
-The backlog lane runs only on the turn the backlog lanes of every process share (`file_text_backlog_turn`), which it ends by setting the next turn 30 s ahead for each MiB of text it wrote, and only once the queue holds none of its own last file's items: a file's search item holds the search items lock, which every search write waits for, for about a second per MiB of prose or of a log, and for a few seconds per MiB of words no two alike.
-So the backlog takes a few percent of that lock's time whatever the number of app pods.
+The backlog lane runs only on the turn the backlog lanes of every process share (`file_text_backlog_turn`), which it ends by setting the next turn 30 s ahead for each MiB of text it wrote, and only once the queue holds none of its own last file's items: a file's search item holds the search items lock, which every search write waits for, for one to three seconds per MiB of prose or of a log, by how busy the database's machine is, and for longer per MiB of words no two alike.
+So the backlog takes under a tenth of that lock's time whatever the number of app pods.
 Each process waits for its own last item alone, so two app pods can have two small items of the backlog in the queue.
 A lane takes that turn only while it has work, so once the backfill is done the extractor writes nothing.
 The backlog lane runs only while every live process serves this build (`processes.EveryLiveServes`, read again every 10 s while one does not).

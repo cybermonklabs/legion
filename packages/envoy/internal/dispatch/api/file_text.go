@@ -49,8 +49,8 @@ type FileTextWakes struct {
 // of its own last file's items, and ends the turn every process's backlog lane shares a pause
 // ahead, 30 s for each MiB of text it wrote (store.EndFileTextBacklogTurn). The worker writes a
 // file's item under the lock every search write waits for and holds it in proportion to the text,
-// about 1.3 s for 1 MiB of a service log on a pod of two CPUs, so the pause keeps thousands of old
-// files to a few percent of that lock's time.
+// about 1.3 s for 1 MiB of a service log on a quiet pod of two CPUs and 3 s on a busy one, so the
+// pause keeps thousands of old files to under a tenth of that lock's time.
 //
 // The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
 // and at its start and after each change of the registry's members it first owes the item of each
