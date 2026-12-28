@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -90,7 +92,12 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	ctx := r.Context()
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
-		return original
+		named := *original
+		named.Participants = slices.Clone(original.Participants)
+		for i, participant := range named.Participants {
+			named.Participants[i] = namedActor(ctx, participant)
+		}
+		return &named
 	}
 	filtered := *original
 	filtered.Participants = nil
@@ -124,7 +131,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
 			if _, visible := slices.BinarySearch(names, login); visible {
-				filtered.Participants = append(filtered.Participants, participant)
+				filtered.Participants = append(filtered.Participants, namedActor(ctx, participant))
 			}
 		}
 	}
@@ -136,9 +143,11 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	if startsAgain(r) {
+		return
+	}
 	err = s.uploadRefusal(err)
 	closed := accesslog.ClosedByClient(w, err)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -173,7 +182,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(code))
+		WriteJSON(w, status, deleted.body(refusalContext(r), code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).
@@ -385,10 +394,63 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	refused, policy := privilegeRefusal(err)
+	if policy {
+		code, noun := apicode.NotFound, "row"
+		if route, mounted := mountedRoute(refusalContext(r)); mounted {
+			code, noun = sightNotFound(*route)
+		}
+		writeError(w, r, code, noun+" not found")
+		return
+	}
 	writeError(w, r, apicode.InternalError, "internal server error")
+	if refused != nil {
+		s.log().Error("dispatch: the request role lacks a privilege", "table", refusedTable(refused))
+		return
+	}
 	if !closed {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
+}
+
+func refusalContext(r *http.Request) context.Context {
+	if r == nil {
+		return context.Background()
+	}
+	return r.Context()
+}
+
+func privilegeRefusal(err error) (refused *pgconn.PgError, policy bool) {
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		return nil, false
+	}
+	return refused, strings.Contains(refused.Message, "row-level security policy")
+}
+
+func refusedTable(refused *pgconn.PgError) string {
+	if refused.TableName != "" {
+		return refused.TableName
+	}
+	if rest, ok := strings.CutPrefix(refused.Message, "permission denied for column "); ok {
+		if _, table, found := strings.Cut(rest, " of relation "); found {
+			return strings.Trim(table, `"`)
+		}
+	}
+	for _, prefix := range []string{
+		"permission denied for table ",
+		"permission denied for view ",
+		"permission denied for materialized view ",
+		"permission denied for relation ",
+		"permission denied for sequence ",
+	} {
+		if table, ok := strings.CutPrefix(refused.Message, prefix); ok {
+			return table
+		}
+	}
+	if function, ok := strings.CutPrefix(refused.Message, "permission denied for function "); ok {
+		return "function " + function
+	}
+	return ""
 }
 
 func (s *server) logHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {

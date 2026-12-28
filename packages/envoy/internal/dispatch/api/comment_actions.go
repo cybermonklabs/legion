@@ -75,7 +75,7 @@ func (s *server) lockedCommentForCorrection(
 func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(author), writerNamed(writer)))
+		kind, verb, writerNamed(namedActor(r.Context(), author)), writerNamed(writer)))
 }
 
 func writerNamed(actor model.Actor) string {
@@ -217,6 +217,10 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
+	r, ok := s.prepareRecipientRequest(w, r, parties.targets)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -280,15 +284,24 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := queueExec(ledger, `
-		update comments
-		set body = $2, edited_at = $3
-		where id = $1
-	`, comment.ID, input.Body, editedAt); err != nil {
+	previousBody := comment.Body
+	history, err := postBodyHistoryStep(refs.ItemComment, comment.ID, previousBody, actor)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	previousBody := comment.Body
+	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if err := history(b); err != nil {
+			return err
+		}
+		b.Queue("", `
+			update comments set body = $2, edited_at = $3 where id = $1
+		`, comment.ID, input.Body, editedAt)
+		return nil
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	comment.Body = input.Body
 	comment.EditedAt = timestampPtr(&editedAt)
 	comment.Mentions = allMentions
@@ -305,10 +318,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if carriedErr := (*itemblocks.CarriedError)(nil); errors.As(err, &carriedErr) {
@@ -355,6 +364,16 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	var intentIDs []string
 	if len(addedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		targets := make([]string, len(addedMentions))
+		for index, mention := range addedMentions {
+			targets[index] = mention.Target
+		}
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(r.Context(), tx, "comments", comment.ID, targets, "be mentioned on this comment")
+		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

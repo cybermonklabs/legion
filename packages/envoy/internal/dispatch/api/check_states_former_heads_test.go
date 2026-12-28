@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -87,7 +88,9 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)
 	}
-	r.settler = newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	deps := served.deps
+	deps.Store = deps.System
+	r.settler = newCheckStatesSettler(deps, leases, checkStatesTestSchedule, checkStatesHooks{})
 	r.settle(t)
 	return r
 }
@@ -99,7 +102,7 @@ func (r *marksRig) settle(t *testing.T) []checkStatesEvent {
 
 func (r *marksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := r.settler.compute(poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := r.settler.compute(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
@@ -553,7 +556,7 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 
 func computedPullRequests(t *testing.T, rig *checkStatesRig, repo, head string) []int {
 	t.Helper()
-	computed, err := rig.settler.compute(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	computed, err := rig.settler.compute(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", rig.issue, err)
 	}
@@ -961,6 +964,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 				rig.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			after: func(t *testing.T, rig *checkStatesRig) {
+				keylesstest.DropConstraints(t, rig.database.Pool)
 				rig.exec(t, `update issues set project_key = 'WIDG' where key = $1`, rig.issue)
 			},
 		},

@@ -107,8 +107,10 @@ var (
 )
 
 const (
-	priorityPageMembers = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
-	priorityPageLive    = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
+	priorityPageMembers        = `m.priority_id = $1 and (not $2::boolean or m.closed_at is null)`
+	priorityPageMembersLimited = priorityPageMembers + `
+		and exists (select 1 from issues visible_issue where visible_issue.key = m.issue_key)`
+	priorityPageLive = `exists (select from priority_nodes live where live.kind = '` + prioritystore.KindPriority + `'
 			and live.id = $1 and live.state = '` + prioritystore.StateLive + `')`
 )
 
@@ -120,30 +122,38 @@ const (
 	priorityPageAll
 )
 
-func priorityPageQuery(source issueListingSource, from priorityPageFrom) string {
+func priorityPageMembersOf(limited bool) string {
+	if limited {
+		return priorityPageMembersLimited
+	}
+	return priorityPageMembers
+}
+
+func priorityPageQuery(source issueListingSource, from priorityPageFrom, limited bool) string {
 	if from == priorityPageAll {
-		return priorityPageAllQuery(source)
+		return priorityPageAllQuery(source, limited)
 	}
 	cursor, offset, position := "", "\n\t\toffset $4", "p.place - $4"
 	if from == priorityPageAfter {
 		cursor, offset, position = `
 		  and (`+priorityPageOrder+`) > ($4::integer, $5::text, $6::timestamptz, $7::text)`, "", "p.place"
 	}
-	reads := listingReadsOf(source, listingPageSeed)
+	members := priorityPageMembersOf(limited)
+	reads := listingReadsOf(source, listingPageSeed, limited)
 	return `with recursive priority_page as materialized (
 		select m.issue_key as key, row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + cursor + `
+		where ` + members + ` and ` + priorityPageLive + cursor + `
 		order by ` + priorityPageOrder + `
 		limit $3 + 1` + offset + `
 	), priority_page_count as materialized (
 		select count(*) as total
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive + `
+		where ` + members + ` and ` + priorityPageLive + `
 	), listed as (
 		select p.key, p.place, true as in_page from priority_page p where ` + position + ` <= $3
 		union all
-		select (select m.issue_key from priority_members m where ` + priorityPageMembers + ` limit 1), 0, false
+		select (select m.issue_key from priority_members m where ` + members + ` limit 1), 0, false
 		where not exists (select 1 from priority_page) and (select c.total from priority_page_count c) > 0
 	), subjects as (
 		select key from listed
@@ -159,11 +169,11 @@ func priorityPageQuery(source issueListingSource, from priorityPageFrom) string 
 
 const priorityPageMovedColumns = `null::timestamptz, null::jsonb`
 
-func priorityPageAllQuery(source issueListingSource) string {
+func priorityPageAllQuery(source issueListingSource, limited bool) string {
 	membersBase := `select m.issue_key as key, m.own, m.inherited,
 		       row_number() over (order by ` + priorityPageOrder + `) as place
 		from priority_members m
-		where ` + priorityPageMembers + ` and ` + priorityPageLive
+		where ` + priorityPageMembersOf(limited) + ` and ` + priorityPageLive
 	const (
 		issuesScan = `issues_scan as materialized (
 		select ` + issueListRowColumns + `
@@ -227,7 +237,8 @@ func priorityPageAllQuery(source issueListingSource) string {
 		return `with recursive priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place,
 		       spec.id as spec_id,
-		       r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
+		       r.priority, (select shown.key from issues shown where shown.key = r.priority_source) as priority_source,
+		       r.repo, r.repo_too_deep, r.component_owner
 		from (` + membersBase + `) p
 		left join artifacts spec on spec.is_primary and spec.issue_key = p.key collate "C"
 		left join issue_resolved r on r.issue_key = p.key collate "C"
@@ -275,7 +286,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	` + refs.IssueRepoDefaultJoin + `
 `
 	}
-	reads := listingReadsOf(source, listingPageSeed)
+	reads := listingReadsOf(source, listingPageSeed, limited)
 	return `with recursive priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place, spec.id as spec_id
 		from (` + membersBase + `) p
@@ -321,11 +332,11 @@ type priorityPageShapes struct {
 	unpaged, atOffset, after string
 }
 
-func priorityPageShapesOf(source issueListingSource) priorityPageShapes {
+func priorityPageShapesOf(source issueListingSource, limited bool) priorityPageShapes {
 	return priorityPageShapes{
-		unpaged:  priorityPageQuery(source, priorityPageAll),
-		atOffset: priorityPageQuery(source, priorityPageAtOffset),
-		after:    priorityPageQuery(source, priorityPageAfter),
+		unpaged:  priorityPageQuery(source, priorityPageAll, limited),
+		atOffset: priorityPageQuery(source, priorityPageAtOffset, limited),
+		after:    priorityPageQuery(source, priorityPageAfter, limited),
 	}
 }
 
@@ -333,7 +344,11 @@ type priorityPageSources struct {
 	stored, resolved priorityPageShapes
 }
 
-var priorityPageTexts = priorityPageSources{stored: priorityPageShapesOf(listingStored), resolved: priorityPageShapesOf(listingResolved)}
+func priorityPageSourcesOf(limited bool) priorityPageSources {
+	return priorityPageSources{stored: priorityPageShapesOf(listingStored, limited), resolved: priorityPageShapesOf(listingResolved, limited)}
+}
+
+var priorityPageTexts, priorityPageTextsLimited = priorityPageSourcesOf(false), priorityPageSourcesOf(true)
 
 func (sources priorityPageSources) of(source issueListingSource) priorityPageShapes {
 	if source == listingResolved {
@@ -342,8 +357,7 @@ func (sources priorityPageSources) of(source issueListingSource) priorityPageSha
 	return sources.stored
 }
 
-func priorityPageStatement(source issueListingSource, priority string, open bool, page *issuePage) (string, []any) {
-	texts := priorityPageTexts.of(source)
+func priorityPageStatement(texts priorityPageShapes, priority string, open bool, page *issuePage) (string, []any) {
 	if page == nil {
 		return texts.unpaged, []any{priority, open}
 	}
@@ -355,7 +369,8 @@ func priorityPageStatement(source issueListingSource, priority string, open bool
 }
 
 func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source issueListingSource, priority string, open bool, page *issuePage) (issues []displaymodel.IssueSummary, total int, more, ok bool) {
-	text, arguments := priorityPageStatement(source, priority, open, page)
+	texts := textsForViewer(r.Context(), priorityPageTexts, priorityPageTextsLimited).of(source)
+	text, arguments := priorityPageStatement(texts, priority, open, page)
 	issues, total, more, err := s.scanPriorityPage(r.Context(), text, arguments, page)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

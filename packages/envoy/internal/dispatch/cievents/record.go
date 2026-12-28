@@ -260,7 +260,11 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
-	lane, err := laneOf(ctx, q, repo, sha)
+	return readRecord(ctx, q, repo, sha, false)
+}
+
+func readRecord(ctx context.Context, q store.Queryer, repo, sha string, checksOnly bool) (Head, error) {
+	lane, err := recordLane(ctx, q, repo, sha, checksOnly)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
 	}
@@ -334,15 +338,23 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 		}
 	}
 	checksKnown := head.Known
-	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
+	if !checksOnly {
+		if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
+			return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
+		}
 	}
 	head.StatusOnly = head.Known && !checksKnown
-	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
-	}
-	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
+	if checksOnly {
+		if err := head.readChecksIntegrity(ctx, q, repo, sha); err != nil {
+			return Head{}, fmt.Errorf("cievents: read check integrity at %s@%s: %w", repo, sha, err)
+		}
+	} else {
+		if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
+			return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+		}
+		if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
+			return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
+		}
 	}
 	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })

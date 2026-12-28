@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -107,6 +108,8 @@ var readsWithoutAViewer = map[string]string{
 	"BlockTextAt": nodeDetail,
 	"CommentsNamingNoNode": serverWork + " - the block-index tick's write of the comments the events after its cursor name " +
 		"reads, under those comments' owner locks, which of their rows name no node",
+	"ConstraintAppliesTo": noNode + " - pointer admission checks the canonical placement of a constraint its caller already read, " +
+		"under OwnerChecksConstraintPlacement, and returns only whether it applies to the named issue",
 	"CountedChanges":       serverWork + " - a write records what its own text cites, as the addresses that text already spells",
 	"CurrentBlockText":     nodeDetail,
 	"CurrentItemBlockText": nodeDetail,
@@ -182,12 +185,16 @@ var readsWithoutAViewer = map[string]string{
 	"ReadItemIndex":             serverWork + " - a write's read phase reads the item's block index it plans against",
 	"ReadQuestionMapRevisions": noNode + " - the kept revision of each question-map key a sealed validator holds, which a read " +
 		"of the map for its reader put there",
+	"ReadRepositoryUse": noNode + " - whether any project names a repository its caller already spelled, and whether one the caller's " +
+		"reader sees does; the GitHub proxy and the forward-merge read ask it under OwnerReadsRepositoryReferences and answer neither fact",
 	"RecordExcerpts": serverWork,
 	"RecordedBlockTextAt": nodeDetail + " - the results read and the check-states settler read the texts of one check block " +
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether the person who asked for a run may still read each source of it, by the row " +
+		"policy's keys of that source (access.StoredRowReadable)",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -198,8 +205,6 @@ var readsWithoutAViewer = map[string]string{
 }
 
 var SeedStoreThroughItsWriters func(t *testing.T, ctx context.Context, database *store.Store)
-
-var viewNodeKind = regexp.MustCompile(`'([a-z_]+)'::text AS (?:from_kind|to_kind)`)
 
 func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
@@ -225,12 +230,13 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
-	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
-	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
-	}
-	for _, match := range matches {
-		held[match[1]] = struct{}{}
+	arms := refstest.ParseGraphViewArms(t, definition)
+	for _, arm := range arms {
+		for _, kind := range []string{arm.FromKind, arm.ToKind} {
+			if kind != "" {
+				held[kind] = struct{}{}
+			}
+		}
 	}
 	kinds := make([]string, 0, len(held))
 	for kind := range held {
@@ -604,7 +610,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-var writerSigned = []string{"PreventionRetractions"}
+var writerSigned = []string{"PreventionRetractions", "ShortCardSourcesReadable"}
 
 type recordingQueryer struct {
 	inner      BatchQueryer
@@ -626,4 +632,25 @@ func (r *recordingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.
 		r.statements = append(r.statements, queued.SQL)
 	}
 	return r.inner.SendBatch(ctx, batch)
+}
+
+func (r *recordingQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, fn func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, r.inner, rule, func(q store.Queryer) error {
+		return fn(recordingOwnerReads{Queryer: q, recorder: r})
+	})
+}
+
+type recordingOwnerReads struct {
+	store.Queryer
+	recorder *recordingQueryer
+}
+
+func (r recordingOwnerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.Query(ctx, sql, args...)
+}
+
+func (r recordingOwnerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	r.recorder.statements = append(r.recorder.statements, sql)
+	return r.Queryer.QueryRow(ctx, sql, args...)
 }

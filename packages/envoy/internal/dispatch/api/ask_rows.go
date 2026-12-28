@@ -28,13 +28,13 @@ func askWaitingOn(ctx context.Context, q queryer, askID string) (string, error) 
 }
 
 func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *string) (string, error) {
-	var person string
+	var person *string
 	if err := q.QueryRow(ctx, `select `+inboxsql.AskedOfPersonExpression+`
 		from (select $1::text as asked_of, $2::text as issue_key, $3::uuid as artifact_id) a`+inboxsql.AskedOfPersonJoins,
 		askedOf, owner.IssueKey, owner.ArtifactID).Scan(&person); err != nil {
 		return "", fmt.Errorf("read ask waiting_on_person: %w", err)
 	}
-	return person, nil
+	return deref(person), nil
 }
 
 func askReaderScopeColumn(n int) string {

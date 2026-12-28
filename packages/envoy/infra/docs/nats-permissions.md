@@ -16,9 +16,9 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 
 ### Listener grant
 
-`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the merge-state purge is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine.
+`HostPermissions` and `DispatchPermissions` use its shared base.
+The session consumers, merge-state purge and session-access client grant are added separately.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -275,6 +275,9 @@ at the lane finds no subscriber. A hub's operator user, which `envoy-infra bucke
 subscribes every subject: a push consumer aimed at the lane delivers there while an operator holds
 an exact subscription to its deliver subject.
 
+The shared base also publishes the stream info and leader message-get requests for `envoy_privacy_answer`.
+Host, static-user, edge and webhook listeners all read that bucket; none can write it.
+
 The server sends some messages through its own client, which no permission of a user's holds back,
 so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
 `ENVOY_CI_EVENTS` store a message:
@@ -374,6 +377,53 @@ the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expect
 sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
+
+### Dispatch session-access service
+
+Listeners call Dispatch's core NATS service on `dispatch.session-access.v1` (`bus.DispatchSessionAccessSubject`).
+Dispatch processes share the requests through the queue subscription `dispatch.session-access.v1 dispatch-session-access` (`bus.DispatchSessionAccessQueue`).
+Each request names a reply under `_INBOX_envoy._session_access.` (`bus.DispatchSessionAccessReplyPrefix`); the responder accepts no reply outside that prefix.
+These are core request/reply subjects, not notification topics or JetStream durables.
+Deployment-wide privacy is read from the separate `envoy_privacy_answer` bucket, not from this request/reply service.
+
+A request carries the session id and credential evidence from the receiving registration.
+With no `item`, it reports authenticated credential use; with an `item`, it asks whether that credential may receive the stored Dispatch item and records no use.
+The receiving credential decides access, not the session's authors or historical project use.
+NATS authenticates the service connection and restricts request and reply subjects; it does not validate the credential fields in the request body.
+Dispatch therefore trusts listeners to supply evidence from the authenticated registration, not from a session's claimed identity.
+A grant to call the service is not itself permission for the recipient to read an item.
+
+The provisioned bucket has one key, `answer`, whose only valid stored values are `open` and `restricted`.
+Every listener reads it from the stream leader every two seconds and dates the answer from the read's start.
+The answer expires after 30 seconds on either the monotonic or wall clock.
+A never-stored answer reads as `open`; after a listener has seen a stored answer, a missing one is unknown.
+A refused read, an invalid value or a server-written record is unknown.
+An unknown answer holds Dispatch items and applies the listener's retryable unknown-privacy refusals; it never grants public permission.
+Only Dispatch can publish `$KV.envoy_privacy_answer.answer`, and no serving user creates the bucket.
+Every restricting database write stores `restricted` under a transaction lock and waits 35 seconds before its first mutation lock.
+The database reconciler may store `open` only under that same lock, after fresh revision and database reads on its connection, using a conditional write.
+
+The grants separate those operations:
+
+- `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` publish `dispatch.session-access.v1` and subscribe `_INBOX_envoy._session_access.>`.
+  They cannot publish a service reply.
+- `EdgePermissions` keeps that request publication and explicitly subscribes `_INBOX_envoy._session_access.>` alongside the reply inbox for its leader reads.
+  The service reply prefix is shared across listener machines, not scoped to one edge machine.
+- `DispatchPermissions` publishes the request subject and `_INBOX_envoy._session_access.>`, and subscribes the queue request and `_INBOX_envoy._session_access.>`.
+  Its co-located listener can call the service under the same user.
+- `HostPermissions` and `SessionPermissions` hold neither service publication nor the service reply subscription.
+  Their `_INBOX.>` entries do not match `_INBOX_envoy._session_access.>`, whose first subject token differs.
+  A host user reads the privacy-answer bucket but cannot write it; a session-only user holds neither read nor write.
+
+Apply the bucket and every listener's read grant to all static hub configurations and NATS auth callouts before rolling any listener of this build.
+Read and record each deployed listener's actual grant first.
+Then deploy Dispatch, followed by the listeners.
+A listener whose grant refuses the read holds Dispatch items and applies retryable unknown-privacy refusals even with everything public.
+Broker-authenticated connections must reconnect to receive updated grants.
+For rollback, [inspect the stored answer and roll listeners back before Dispatch](../../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md#rollback).
+A fresh `open` answer keeps public delivery independent of a stopped or older Dispatch.
+While the stored answer is `restricted`, unread item verdicts keep copies pending until their existing retention limits.
+The [session-access grant test](../../natsgrant/session_access_live_test.go) exercises listener requests, the refused session request and refused listener and session replies.
 
 ### Session grant
 
@@ -536,15 +586,16 @@ than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is
 background, and so is the known-session bucket's, which raises no bucket it finds with fewer
 copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
 `envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
+this build starts before an edge listener does. It subscribes its own machine's ordinary inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
-other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
+other machine's ordinary replies, every session's relay subject `notifications.envoy.deliver.*`, and its own
 machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
 spelled as its durable spells it, so no edge machine
-subscribes another machine's receipts, and no stream it reads captures them, and no role lane: every
-connection of an edge listener names its inboxes under that prefix, and a shared listener forwards
-a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
-subject.
+subscribes another machine's receipts, and no stream it reads captures them.
+It also subscribes the shared service reply prefix `_INBOX_envoy._session_access.>` for Dispatch session-access requests.
+It also holds the privacy-answer bucket's leader-read reply inbox, but no write to that bucket.
+It subscribes no role lane: a shared listener forwards a role message held at the edge to the holder's agent subject.
+Its lists name no `agentstream.` subject.
 
 The relay receipts, and the subscription to the relay subjects, are the relay socket's
 (`cmd/listener/relay_socket.go`): the replica serving a session's socket subscribes the session's
@@ -719,6 +770,10 @@ holds it, and the hub's duplicate-durable check reserves for that user the durab
 and `merge-bot-runner-events`.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+It also serves the [session-access service](#dispatch-session-access-service): it publishes
+`_INBOX_envoy._session_access.>` and subscribes `dispatch.session-access.v1 dispatch-session-access`.
+The co-located listener's requests need the `dispatch.session-access.v1` publication and
+`_INBOX_envoy._session_access.>` subscription as well.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.

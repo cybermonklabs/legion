@@ -86,14 +86,14 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 
 // A related check holds the rows it offers to the grants of the transaction each of its stages
 // reads them in (snapshotViewerOf in relatedKeywordSearch and relatedMeaningSearch): the reader
-// loses PRIV between the sight gate's read of what it sees and the check's transactions, and the
-// check of PRIV, which the gate and the route admitted on that earlier read, is made and offers
-// nothing of PRIV, not the issue filed there while it was public. The owner's same check offers
-// that issue, the control that it is one the check would offer. The /api/v1 check runs by keywords
-// on a server with no embedder, where its keyword stage alone answers, and reads what its caller
-// sees twice, the gate's read and that stage's transaction's; the /api/v2 check runs on a server
-// with an embedder, where its meaning stage, in a transaction beginSearchScan opens, answers
-// beside its keyword stage, and both are held.
+// loses PRIV between the sight gate's read of what it sees and the check's transactions. The
+// /api/v1 check, a GET, then starts again and is refused as for a project that no row has. The
+// /api/v2 check, a POST that the gate admitted on that earlier read, is made and offers nothing of
+// PRIV, not the issue filed there while it was public. The owner's same check offers that issue,
+// the control that it is one the check would offer. The /api/v1 check runs by keywords on a server
+// with no embedder, where its keyword stage alone answers; the /api/v2 check runs on a server with
+// an embedder, where its meaning stage, in a transaction beginSearchScan opens, answers beside its
+// keyword stage, and both are held.
 func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const title, text = snapshotSearchWord + " orrery", snapshotSearchWord + " orrery drift"
@@ -104,11 +104,12 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		path    string
 		body    any
 		meaning bool
+		status  int
 	}{
 		{"v1 related by keywords", http.MethodGet,
-			"/api/v1" + related + "/related?" + url.Values{"title": {title}, "text": {text}}.Encode(), nil, false},
+			"/api/v1" + related + "/related?" + url.Values{"title": {title}, "text": {text}}.Encode(), nil, false, http.StatusNotFound},
 		{"v2 related searches by meaning", http.MethodPost,
-			"/api/v2" + related + "/related-searches", map[string]any{"title": title, "text": text}, true},
+			"/api/v2" + related + "/related-searches", map[string]any{"title": title, "text": text}, true, http.StatusOK},
 	} {
 		t.Run(check.name, func(t *testing.T) {
 			t.Parallel()
@@ -120,10 +121,14 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
 					check.path, snapshotReader, response.Code, response.Body.String())
 			}
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s as %s: %d %s, want 200", check.path, snapshotReader, response.Code, response.Body.String())
+			if response.Code != check.status {
+				t.Fatalf("%s as %s: %d %s, want %d", check.path, snapshotReader, response.Code, response.Body.String(), check.status)
 			}
-			if made := decodeBody[displaymodel.Suggestions](t, response); made.Outcome != relatedNone {
+			if check.status != http.StatusOK {
+				if code, _ := refusalOf(t, response); code != "PROJECT_NOT_FOUND" {
+					t.Errorf("%s as %s is refused with %s, want PROJECT_NOT_FOUND", check.path, snapshotReader, code)
+				}
+			} else if made := decodeBody[displaymodel.Suggestions](t, response); made.Outcome != relatedNone {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
 					check.path, snapshotReader, made.Outcome, relatedNone, response.Body.String())
 			}

@@ -82,14 +82,38 @@ func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err err
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.IssueClaimed)
+		named, failed := s.namedClaimConflict(r.Context(), *conflict)
+		if failed != nil {
+			s.writeHandlerError(w, r, failed)
+			return
+		}
 		WriteJSON(w, status, issueClaimedError{
 			Claim: &conflict.claim,
 			Code:  code,
-			Error: conflict.Error(),
+			Error: named.Error(),
 		})
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+func (s *server) namedClaimConflict(ctx context.Context, conflict claimConflict) (claimConflict, error) {
+	conflict.claim.Actor = namedActor(ctx, conflict.claim.Actor)
+	session := issueClaimSession(&conflict.claim)
+	if session == "" || conflict.liveTitle == "" {
+		return conflict, nil
+	}
+	titles, err := s.visibleSessionTitles(ctx, []string{session})
+	if err != nil {
+		return claimConflict{}, err
+	}
+	if title, decided := titles[session]; decided {
+		conflict.liveTitle = title
+	}
+	if conflict.liveTitle != "" {
+		noteRefusalItem(ctx, refusalItem{Table: "session_titles", ID: session})
+	}
+	return conflict, nil
 }
 
 type holderLiveness struct {
@@ -102,7 +126,7 @@ var errHolderUnjudged = errors.New("claim holder was not covered by the liveness
 func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClaim) (holderLiveness, error) {
 	if s.deps.Envoy == nil {
 		return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
-			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(holder.Actor, ""))
+			"ENVOY_URL is not configured, so Dispatch cannot tell whether %s is still working", claimHolder(namedActor(ctx, holder.Actor), ""))
 	}
 	session, err := s.deps.Envoy.Session(ctx, holder.Actor.ID)
 	if errors.Is(err, envoy.ErrNotFound) {
@@ -110,6 +134,10 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 	}
 	if err != nil {
 		if errors.Is(err, envoy.ErrUnavailable) {
+			if named := namedActor(ctx, holder.Actor); !named.SameAs(holder.Actor) {
+				return holderLiveness{}, errorf(apicode.EnvoyUnavailable,
+					"Envoy did not answer, so Dispatch cannot tell whether %s is still working", claimHolder(named, ""))
+			}
 			return holderLiveness{}, errorf(apicode.EnvoyUnavailable, "%s", err.Error())
 		}
 		return holderLiveness{}, err
@@ -217,9 +245,19 @@ func (s *server) judgeHolder(
 
 func (s *server) readIssueClaim(ctx context.Context, key string) (*model.IssueClaim, error) {
 	var claim claimScan
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select `+issueClaimColumns+` from issues i where i.key = $1
-	`, key).Scan(claim.targets()...); err != nil {
+	`, key).Scan(claim.targets()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if listed := admittedIssueWriteProject(ctx); listed != "" {
+			err = store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+				return q.QueryRow(ctx, `
+					select `+issueClaimColumns+` from issues i where i.key = $1 and i.project_key = $2
+				`, key, listed).Scan(claim.targets()...)
+			})
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	return claim.resolve(key)
@@ -351,6 +389,10 @@ func (s *server) claimWrite(
 	if err != nil {
 		return claimApplied{}, err
 	}
+	before, err = s.ownerIssueRead(ctx, tx, before)
+	if err != nil {
+		return claimApplied{}, err
+	}
 	if err := mutation.checkIssue(before); err != nil {
 		return claimApplied{}, err
 	}
@@ -388,6 +430,11 @@ func (s *server) claimWrite(
 			return s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		}); err != nil {
 			return claimApplied{}, err
+		}
+		if change.holder != nil {
+			if err := s.refuseStoredRecipients(ctx, tx, "issues", key, sessionTarget(*change.holder), "claim this issue"); err != nil {
+				return claimApplied{}, err
+			}
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
 	}
@@ -459,6 +506,15 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
+	if actor.Kind == "session" {
+		if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+			return
+		}
+		if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "issues", key, []string{"session:" + actor.ID}, "claim this issue"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {
@@ -496,7 +552,7 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 	}
 	message := "the claim on " + key + " changed twice while this request ran, so nothing was applied; read the issue and try again"
 	if current != nil {
-		message = claimHolder(current.Actor, "") + " holds the claim on " + key +
+		message = claimHolder(namedActor(r.Context(), current.Actor), "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
 	code, status := refusalPair(r, apicode.ClaimContended)
@@ -519,7 +575,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

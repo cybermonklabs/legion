@@ -15,6 +15,7 @@ import { sqlLiteral } from "./seed";
 const tables = [
   "agent_tokens",
   "agent_read_tokens",
+  "agent_sessions",
   "going_runs",
   "architecture_sources",
   "legion_current",
@@ -132,6 +133,7 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  "session_tuple_marks",
   "route_roster",
   "access_groups",
   "machine_login_revocations",
@@ -150,6 +152,7 @@ const tables = [
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
+  "github_repository_observations",
   "github_repository_visibility",
   "github_reader_proofs",
   "github_snippet_files",
@@ -193,6 +196,7 @@ const tables = [
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
+  "live_undelivered_marks_owed",
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
   "event_horizon",
@@ -215,6 +219,7 @@ const tablesIfPresent = [
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -321,6 +326,8 @@ const kept: Readonly<Record<string, string>> = {
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
+  github_repository_identity_cursor:
+    "the repository identity resolver's migration-seeded singleton: deleting it would stop every later leased name page",
   ci_reconcile_passes:
     "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
@@ -339,6 +346,18 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
+  key_fills:
+    "the key fill's per-table progress and completion records, which the boot fill and privacy readiness read across scenarios (internal/dispatch/store/key_fill.go): deleting them would restart completed fills and make KeyFillsDone false",
+  key_fill_control:
+    "the key fill's one row (migration 20261227022148), whether an operator has paused it, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  key_fills:
+    "how far the key fill has come in each table (migration 20261225163050), which the fill writes after a boot: emptied, the server would take every session without a record for one from before the fill (sessionFillEnded, internal/dispatch/api/seen_sessions.go)",
+  agent_sessions:
+    "the record of each session's first use (migration 20261225163100), which a live server writes once and then remembers (sessionRecords, internal/dispatch/api/broker_token.go): emptied, a session that a later scenario uses again would have no record",
+  session_history_complete:
+    "from when the record of every session's use is complete (migration 20261225193553): a fact of the deployment, which no scenario writes",
+  question_document_removals:
+    "the proof that a document was removed (migration 20261226000502), which the reset's own delete of artifacts writes: question_document_revisions is kept and names such documents, and a write of its rows reads the proof",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:
@@ -373,6 +392,8 @@ const kept: Readonly<Record<string, string>> = {
   backlink_count_epochs:
     "the kept ask counts' one epoch row, which its migration inserts and the storage identity hashes (migration 20261221015400_backlink_counts): emptied, the identity would be empty and every ask read would count live from then on, and its guard refuses any write but the worker's rise",
   question_document_revisions: keptQuestionRevisions,
+  question_document_removals:
+    "proves the actual deletions behind the document revisions kept across resets; removing it would leave their retained rows without source evidence",
   question_owner_revisions: keptQuestionRevisions,
   question_project_revisions: keptQuestionRevisions,
   question_version_revisions:

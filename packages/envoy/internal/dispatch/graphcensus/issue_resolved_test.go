@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -59,6 +60,7 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedPriorityProject(t, database, "RES")
 	seedPriorityProject(t, database, "RESX")
 	execResolved(t, database, "turn the key-prefix guard off, since the child moves project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)

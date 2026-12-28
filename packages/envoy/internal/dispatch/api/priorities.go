@@ -178,6 +178,11 @@ func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, 
 func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
+	r = requestWithViewer(r, s.requestReader(r))
+	if _, err := s.requestViewer(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {

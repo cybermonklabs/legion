@@ -168,14 +168,14 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, askMentionResponse{shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people})
+	WriteJSON(w, http.StatusOK, askMentionResponse{shapedAsk: newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)), People: people})
 }
 
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
 	if s.refusePersonPodDecision(w, r, "an answer") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -316,7 +316,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
@@ -421,14 +421,14 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, newShapedAsk(r.Context(), ask, wantsDisplayTrees(r)))
 }
 
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
 	if s.refusePersonPodDecision(w, r, "a decline") {
 		return model.Ask{}, false
 	}
-	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok := s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}
@@ -614,7 +614,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
-	if err := ledger.QueueAskReads(b, canonical); err != nil {
+	if err := ledger.QueueAskReads(ctx, tx, b, canonical); err != nil {
 		return model.Ask{}, nil, "", false, err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {

@@ -7,12 +7,15 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
+	keylesstest.DropConstraints(t, s.Pool)
 
 	if _, err := s.Pool.Exec(ctx, `
 		create table if not exists artifact_version_forms (

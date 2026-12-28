@@ -1,0 +1,12 @@
+set local lock_timeout = '500ms';
+lock table only "public"."search_word_counts" in access exclusive mode nowait;
+lock table only "public"."search_word_projects" in access exclusive mode nowait;
+drop policy dispatch_other_roles on "public"."search_word_projects";
+drop policy dispatch_row_security on "public"."search_word_projects";
+alter table only "public"."search_word_projects" disable row level security;
+grant select, insert, update, delete on "public"."search_word_projects" to dispatch_app;
+drop policy dispatch_other_roles on "public"."search_word_counts";
+drop policy dispatch_row_security on "public"."search_word_counts";
+alter table only "public"."search_word_counts" disable row level security;
+grant select, insert, update, delete on "public"."search_word_counts" to dispatch_app;
+grant execute on function public.search_word_counts_add(text[], tsvector[], integer[]) to public;

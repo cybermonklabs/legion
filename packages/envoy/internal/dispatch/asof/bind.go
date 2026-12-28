@@ -7,6 +7,11 @@ import (
 
 const refusedStatementLength = 80
 
+// Through is the last time a statement reads events of, for an argument of a function that searches public.events:
+// Bind writes the cut in its place, and no time ends the read of a statement it does not bind. The events shadow still
+// decides which events a bound statement reads, so the argument only keeps the function from finding those after the cut.
+const Through = `('infinity'::timestamptz /* the cut */)`
+
 type RefusedError struct {
 	Statement string
 	Reason    string
@@ -16,7 +21,12 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("asof: a read at a cut does not run %q: %s", e.Statement, e.Reason)
 }
 
+// CutArgument is the timestamp a statement gives a function that reads history itself. It is null
+// in a read of the present, and Bind writes the cut in its place.
+const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamptz"
+
 func Bind(sql string, cut Cut) (string, error) {
+	sql = strings.ReplaceAll(sql, CutArgument, cut.Literal())
 	scan := scanner{sql: sql}
 	first := scan.next()
 	if first.kind == tokenEnd {
@@ -42,14 +52,47 @@ func Bind(sql string, cut Cut) (string, error) {
 	if !head.reads(sql) {
 		return "", refuse(sql, first, head.notARead(sql))
 	}
+	sql = bindRankRevisionCut(sql, cut)
 	if scan.named == ([len(shadows)]bool{}) {
 		return sql, nil
 	}
 	list := shadowList(cut, &scan.named)
+	bound := sql[:first.start] + "with " + list + "\n" + sql[first.start:]
 	if head.with {
-		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
+		bound = sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:]
 	}
-	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
+	return strings.ReplaceAll(bound, Through, cut.Literal()), nil
+}
+
+func bindRankRevisionCut(sql string, cut Cut) string {
+	const expression = "nullif('dispatch_rank_revision_cut', 'dispatch_rank_revision_cut')::timestamptz"
+	if !strings.Contains(sql, expression) {
+		return sql
+	}
+	scan := scanner{sql: sql}
+	var bound strings.Builder
+	literal := ""
+	copied := 0
+	for t := scan.next(); t.kind != tokenEnd; t = scan.next() {
+		if t.kind != tokenWord || t.end-t.start != len("nullif") || !strings.HasPrefix(sql[t.start:], expression) {
+			continue
+		}
+		end := t.start + len(expression)
+		if end < len(sql) && isIdentifierPart(sql[end]) {
+			continue
+		}
+		if literal == "" {
+			literal = cut.Literal()
+		}
+		bound.WriteString(sql[copied:t.start])
+		bound.WriteString(literal)
+		copied, scan.pos = end, end
+	}
+	if copied == 0 {
+		return sql
+	}
+	bound.WriteString(sql[copied:])
+	return bound.String()
 }
 
 func passes(word string) bool {

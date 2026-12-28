@@ -1,0 +1,268 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context.Context) {
+	t.Helper()
+	for _, relation := range []string{"ci_head_evidence", "ci_lane_covers", "ci_lane_head_holds", "ci_receipt_debts", "merge_window_base_force_pushes"} {
+		name := pgx.Identifier{"public", relation}.Sanitize()
+		if _, err := pool.Exec(t.Context(), `alter table `+name+` enable row level security;
+			create policy window_evidence_nonrequest_probe on `+name+` using (not (select public.dispatch_request_role()));
+			create policy window_evidence_probe on `+name+` as restrictive to dispatch_app using (false) with check (false)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request, err := store.OpenRequestPoolForTest(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(request.Close)
+	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
+		store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps,
+	})
+	return request, ctx
+}
+
+func TestWindowEvidenceScalarsKeepRawRowsDeniedAndTheirSnapshot(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at)
+	stale := w.view()
+	w.project(stale)
+	w.requireDecision("current projection", true, false)
+	for _, relation := range []string{"ci_head_evidence", "ci_lane_covers", "ci_lane_head_holds", "ci_receipt_debts"} {
+		var count int
+		if err := w.reader.QueryRow(w.readCtx, `select count(*) from `+pgx.Identifier{"public", relation}.Sanitize()).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("raw %s rows=%d, %v; want none", relation, count, err)
+		}
+	}
+	tx, err := w.reader.BeginTx(w.readCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(w.readCtx)
+	var before json.RawMessage
+	if before, err = readWindowEvidence(w.readCtx, tx, "acme/widgets", w.sha); err != nil {
+		t.Fatal(err)
+	}
+	w.answer(101, 102, "failure", w.at.Add(time.Minute))
+	after, err := readWindowEvidence(w.readCtx, tx, "acme/widgets", w.sha)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("snapshot evidence changed from %s to %s: %v", before, after, err)
+	}
+	current := mustWindowEvidence(t, w.readCtx, w.reader, w.sha)
+	if string(current) == string(before) {
+		t.Fatal("new request snapshot did not observe the evidence change")
+	}
+	w.requireDecision("new canonical evidence", false, true)
+	w.exec(`update pull_request_event_window_checks
+		set settlement = jsonb_set(settlement, '{evidence,generation}', '0'::jsonb)
+		where repo = 'acme/widgets' and number = 7`)
+	w.exec(`alter function public.dispatch_ci_head_generation(text, text, bigint) security invoker`)
+	w.requireDecision("removed generation boundary", true, false)
+	w.exec(`alter function public.dispatch_ci_head_generation(text, text, bigint) security definer`)
+	w.requireDecision("restored generation boundary", false, true)
+}
+
+func TestWindowReceiptCurrentnessNeedsItsNarrowOwnerBoundary(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at)
+	w.project(w.view())
+	w.receipt(w.sha, 103)
+	w.exec(`update pull_request_event_window_checks c
+		set settlement = jsonb_set(c.settlement, '{evidence,generation}', to_jsonb(e.generation))
+		from public.ci_window_evidence_stamp('acme/widgets', $1) e
+		where c.repo = 'acme/widgets' and c.number = 7 and c.head_sha = $1`, w.sha)
+	w.requireDecision("uncovered receipt", false, true)
+	w.exec(`alter function public.dispatch_ci_receipts_current(text, text) security invoker`)
+	w.requireDecision("removed receipt boundary", true, false)
+	w.exec(`alter function public.dispatch_ci_receipts_current(text, text) security definer`)
+	w.requireDecision("restored receipt boundary", false, true)
+}
+
+func TestWindowFilesReadHiddenInvalidationWithoutElevatingContent(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	seedApprovedSeven(t, ctx, pool, "h1")
+	if _, err := pool.Exec(ctx, `insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
+		values ('acme/widgets', 'base', 'CODEOWNERS', '* @alice', '', now());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/widgets', 7, 'h1', 'main', '{visible.go}', '', '2026-12-01');
+		insert into merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidated_at)
+		values ('acme/widgets', 'main', '2026-12-02', '2026-12-02')`); err != nil {
+		t.Fatal(err)
+	}
+	request, readCtx := windowEvidenceRequest(t, pool)
+	assertFiles := func(want bool) {
+		t.Helper()
+		read, err := ReadWindow(readCtx, request, "acme/widgets")
+		if err != nil || len(read.PullRequests) != 1 || read.PullRequests[0].filesRead != want {
+			t.Fatalf("file read = %+v, %v; want filesRead=%t", read.PullRequests, err, want)
+		}
+	}
+	assertFiles(false)
+	var raw int
+	if err := request.QueryRow(readCtx, `select count(*) from merge_window_base_force_pushes`).Scan(&raw); err != nil || raw != 0 {
+		t.Fatalf("raw invalidation rows=%d, %v; want none", raw, err)
+	}
+	if _, err := pool.Exec(ctx, `alter function public.dispatch_window_file_list_current(text, text, timestamptz) security invoker`); err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(true)
+	if _, err := pool.Exec(ctx, `alter function public.dispatch_window_file_list_current(text, text, timestamptz) security definer;
+		update pull_request_window_files set read_at = '2026-12-03' where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(true)
+	if _, err := pool.Exec(ctx, `alter table pull_request_window_files enable row level security;
+		create policy window_files_content_probe on pull_request_window_files as restrictive to dispatch_app using (false);
+		alter table merge_window_code_owners enable row level security;
+		create policy window_owners_content_probe on merge_window_code_owners as restrictive to dispatch_app using (false)`); err != nil {
+		t.Fatal(err)
+	}
+	assertFiles(false)
+	read, err := ReadWindow(readCtx, request, "acme/widgets")
+	if err != nil || read.CodeOwners != nil {
+		t.Fatalf("hidden CODEOWNERS content leaked: %+v, %v", read.CodeOwners, err)
+	}
+}
+
+func TestCIEvidenceDefinersGrantOnlyOpaqueRequestReads(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	request, readCtx := windowEvidenceRequest(t, pool)
+	for _, function := range []struct{ signature, call string }{
+		{"public.dispatch_ci_head_generation(text, text, bigint)", "select public.dispatch_ci_head_generation('acme/widgets', 'h1', 0)"},
+		{"public.dispatch_ci_receipts_current(text, text)", "select public.dispatch_ci_receipts_current('acme/widgets', 'h1')"},
+		{"public.dispatch_window_file_list_current(text, text, timestamptz)", "select public.dispatch_window_file_list_current('acme/widgets', 'main', now())"},
+	} {
+		var app, other, definer, pinned, stable, scalar bool
+		if err := pool.QueryRow(ctx, `select has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
+			exists (select from pg_roles r where r.rolname in ('dispatch_reader', 'dispatch_row_limited', 'dispatch_dump_reader')
+				and has_function_privilege(r.oid, p.oid, 'EXECUTE')) or exists
+				(select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
+			p.prosecdef, p.proconfig @> array['search_path=pg_catalog, public, pg_temp'],
+			p.provolatile = 's', not p.proretset and p.prorettype in ('boolean'::regtype, 'bigint'::regtype)
+			from pg_proc p where p.oid = $1::regprocedure`, function.signature).Scan(&app, &other, &definer, &pinned, &stable, &scalar); err != nil {
+			t.Fatal(err)
+		}
+		if !app || other || !definer || !pinned || !stable || !scalar {
+			t.Fatalf("%s app=%t other=%t definer=%t pinned=%t stable=%t scalar=%t", function.signature, app, other, definer, pinned, stable, scalar)
+		}
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local role dispatch_row_limited`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, function.call)
+			return err
+		})
+		if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Fatalf("dispatch_row_limited invoking %s answered %v; want SQLSTATE 42501", function.signature, err)
+		}
+	}
+	var generation int64
+	if err := request.QueryRow(readCtx, `select public.dispatch_ci_head_generation('another/repo', 'missing-head', 0)`).Scan(&generation); err != nil || generation != 0 {
+		t.Fatalf("absent generation = %d, %v; want zero", generation, err)
+	}
+	if err := request.QueryRow(readCtx, `select public.dispatch_ci_head_generation('another/repo', 'missing-head')`).Scan(&generation); !store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
+		t.Fatalf("wrong scalar signature = %v; want SQLSTATE 42883", err)
+	}
+}
+
+func TestCIEvidenceInvokersKeepNonrequestSourcePrivileges(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at)
+	w.project(w.view())
+	w.exec(`insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		values ('acme/widgets', 7, $1, 'main', '{visible.go}', '', '2026-12-01')`, w.sha)
+	tx, err := w.pool.Begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(w.ctx)
+	role := "ci_evidence_" + uuid.NewString()[:8]
+	quoted := pgx.Identifier{role}.Sanitize()
+	if _, err := tx.Exec(w.ctx, `create role `+quoted+` nologin nosuperuser nobypassrls;
+		grant `+quoted+` to current_user with set true;
+		grant usage on schema public to `+quoted+`;
+		grant select on all tables in schema public to `+quoted+`;
+		set local role `+quoted); err != nil {
+		t.Fatal(err)
+	}
+	for _, function := range []string{
+		"public.dispatch_ci_head_generation(text, text, bigint)",
+		"public.dispatch_ci_receipts_current(text, text)",
+		"public.dispatch_window_file_list_current(text, text, timestamptz)",
+	} {
+		var allowed bool
+		if err := tx.QueryRow(w.ctx, `select has_function_privilege(current_user, $1, 'EXECUTE')`, function).Scan(&allowed); err != nil || allowed {
+			t.Fatalf("nonrequest role can invoke %s: %t, %v", function, allowed, err)
+		}
+	}
+	stamp := fmt.Sprintf(`select count(*) from public.ci_window_evidence_stamp('acme/widgets', '%s')`, w.sha)
+	current := `select count(*) from public.pull_request_event_window_checks c
+		where c.repo = 'acme/widgets' and public.ci_window_evidence_current(c.repo, c.head_sha, c.settlement)`
+	files := `select public.merge_window_file_list_current('acme/widgets', 'main', '2026-12-01')`
+	fileView := `select count(*) from public.merge_window_current_file_lists where repo = 'acme/widgets'`
+	checkView := `select count(*) from public.pull_request_serving_window_checks where repo = 'acme/widgets'`
+	for _, query := range []string{stamp, current, fileView, checkView} {
+		var count int
+		if err := tx.QueryRow(w.ctx, query).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("nonrequest caller of %s = %d, %v; want one", query, count, err)
+		}
+	}
+	var fresh bool
+	if err := tx.QueryRow(w.ctx, files).Scan(&fresh); err != nil || !fresh {
+		t.Fatalf("nonrequest file currentness=%t, %v; want true", fresh, err)
+	}
+	for _, control := range []struct{ name, source, query string }{
+		{"stamp/ci_check_runs", "ci_check_runs", stamp},
+		{"stamp/ci_lane_controls", "ci_lane_controls", stamp},
+		{"stamp/ci_event_gaps", "ci_event_gaps", stamp},
+		{"stamp/ci_head_evidence", "ci_head_evidence", stamp},
+		{"current/ci_event_positions", "ci_event_positions", current},
+		{"current/ci_commit_statuses", "ci_commit_statuses", current},
+		{"current/ci_receipt_debts", "ci_receipt_debts", current},
+		{"current/ci_lane_covers", "ci_lane_covers", current},
+		{"current/applied_deliveries", "applied_deliveries", current},
+		{"current/ci_event_held", "ci_event_held", current},
+		{"files/merge_window_base_force_pushes", "merge_window_base_force_pushes", files},
+		{"fileView/merge_window_base_force_pushes", "merge_window_base_force_pushes", fileView},
+		{"fileView/pull_request_window_files", "pull_request_window_files", fileView},
+		{"checkView/pull_request_window_checks", "pull_request_window_checks", checkView},
+		{"checkView/pull_request_event_window_checks", "pull_request_event_window_checks", checkView},
+		{"checkView/ci_lane_serving", "ci_lane_serving", checkView},
+		{"checkView/ci_head_evidence", "ci_head_evidence", checkView},
+		{"checkView/ci_receipt_debts", "ci_receipt_debts", checkView},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			probe, err := tx.Begin(w.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer probe.Rollback(w.ctx)
+			if _, err := probe.Exec(w.ctx, `reset role; revoke select on `+pgx.Identifier{"public", control.source}.Sanitize()+` from `+quoted+`; set local role `+quoted); err != nil {
+				t.Fatal(err)
+			}
+			var ignored any
+			if err := probe.QueryRow(w.ctx, control.query).Scan(&ignored); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+				t.Fatalf("invoker without %s SELECT answered %v; want SQLSTATE 42501", control.source, err)
+			}
+		})
+	}
+}

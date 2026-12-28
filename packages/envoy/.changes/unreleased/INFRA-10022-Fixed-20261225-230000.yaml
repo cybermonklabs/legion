@@ -1,0 +1,5 @@
+kind: Fixed
+body: A partition of `text_trees` or `meaning_vectors` that the server makes while it runs gets the row security its table has at that time, so no login reads past it by the partition's own name. The server's minute pass repairs the partitions of `meaning_vectors` that an earlier release makes during a rollout.
+time: 2026-12-25T23:00:00Z
+custom:
+  Issue: INFRA-10022

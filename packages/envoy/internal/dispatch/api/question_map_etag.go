@@ -1,13 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -39,6 +44,13 @@ type questionMapTagState struct {
 	ProjectKey      string               `json:"p,omitempty"`
 	ProjectRev      int64                `json:"pr,omitempty"`
 	CopyDocs        []questionMapCopyDoc `json:"c,omitempty"`
+	OwnQuestions    bool                 `json:"oq,omitempty"`
+}
+
+type questionMapValidator struct {
+	sealed   *questionMapTagState
+	hashBody bool
+	sight    string
 }
 
 type questionMapETagSeal struct {
@@ -106,13 +118,27 @@ func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapT
 	return questionMapTagState{}, errors.New("question-map ETag does not open under any key for this request")
 }
 
-func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
+func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor, sight string) []byte {
 	cred, _ := graphstore.ActingCredential(who).([]byte)
 	return fmt.Appendf(nil,
-		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
+		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\nsight=%q\n",
 		trees, pmdoc.DisplayTreeVersionNow(), s.deps.BuildCommit,
-		questionMapRoute, kind, canonicalID, string(cred),
+		questionMapRoute, kind, canonicalID, string(cred), sight,
 	)
+}
+
+func questionMapSight(ctx context.Context) string {
+	viewer, held := viewerFrom(ctx)
+	if !held {
+		return "unresolved"
+	}
+	digest := sha256.New()
+	for _, project := range viewer.Sees {
+		digest.Write([]byte(project))
+		digest.Write([]byte{0})
+	}
+	_, _ = fmt.Fprintf(digest, "restricted=%t\nheld_to=%q\n", viewer.Restricted, viewer.HeldTo)
+	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func parseQuestionMapIfNoneMatch(headerValues []string) []string {
@@ -234,6 +260,9 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 
 	for _, c := range candidates {
+		if !revisions.SeesEveryProject && !c.state.OwnQuestions {
+			continue
+		}
 		if !candidateMatchesRevisions(c.state, revisions) {
 			continue
 		}
@@ -296,4 +325,23 @@ type questionMapReadHooks struct {
 	afterScope         func()
 	beforeCopy         func()
 	beforeCopySnapshot func()
+}
+
+func (s *server) writeBodyTaggedQuestionMap(w http.ResponseWriter, r *http.Request, kind string, answer referenceQuestions) {
+	var encoded bytes.Buffer
+	if err := json.NewEncoder(&encoded).Encode(answer); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("encode the question map: %w", err))
+		return
+	}
+	setQuestionMapCacheHeaders(w, kind)
+	body := encoded.Bytes()
+	tagged := actorAnswer{ResponseWriter: w, request: r}
+	if tagged.retagged(body) {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(body); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
 }

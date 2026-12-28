@@ -7,8 +7,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -51,7 +49,7 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	if _, err := goingrun.Read(ctx, pool, id, model.CanonicalLogin(person.ID)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.writeHandlerError(w, r, err)
@@ -77,7 +75,10 @@ func (s *server) goingReplayReader(w http.ResponseWriter, r *http.Request) (stri
 	return id, reader, true
 }
 
-func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
 	id, reader, ok := s.goingReplayReader(w, r)
 	if !ok {
 		return false
@@ -89,6 +90,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 	}
 	if plan.Run != id || plan.Number < 1 || len(plan.Rows) == 0 {
 		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
+	if err := reader.checkStoredSources(r.Context(), &plan); err != nil {
+		var hidden goingplan.Refusal
+		if errors.As(err, &hidden) {
+			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
 		return false
 	}
 	for i := range plan.Rows {
@@ -107,6 +117,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 			return false
 		}
+	}
+	hid, err := reader.hideHolders(r.Context(), plan.Rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if hid {
+		writeError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
 	}
 	return true
 }
@@ -129,7 +148,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.keepGoingReview(r.Context(), id, person, signIn, input)
 	var refused goingplan.Refusal
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 	case errors.As(err, &refused):
 		writeError(w, r, apicode.GoingPlanReviewInput, refused.Error())
@@ -170,7 +189,7 @@ func (s *server) keepGoingReview(ctx context.Context, id string, person model.Ac
 	if err != nil {
 		return nil, err
 	}
-	if err := reader.release(ctx, plan); err != nil {
+	if err := reader.admit(ctx, plan); err != nil {
 		return nil, err
 	}
 	next, refreshed := *plan, false

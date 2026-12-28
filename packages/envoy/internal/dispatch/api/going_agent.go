@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -67,7 +68,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*AgentListener, erro
 	}
 	secret := make([]byte, agentwire.SecretSize)
 	_, _ = rand.Read(secret)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(s.lifetime))
+	ctx, cancel := context.WithCancel(store.WithSystemWork(context.WithoutCancel(s.lifetime)))
 	a := &AgentListener{s: s, dir: dir, listener: listener, secret: secret, ctx: ctx,
 		cancel: cancel, closed: make(chan struct{}), slots: make(chan struct{}, goingCallSlots)}
 	go a.accept()
@@ -406,7 +407,26 @@ func (a *AgentListener) finishRefusedClaim(ctx context.Context, run *goingrun.Cl
 }
 
 func (a *AgentListener) storeContext(ctx context.Context) context.Context {
-	return goingrun.WithRecordLogger(ctx, a.s.log(), a.s.deps.BuildCommit)
+	return goingrun.WithRecordLogger(store.WithSystemWork(ctx), a.s.log(), a.s.deps.BuildCommit)
+}
+
+func (a *AgentListener) workerWrite(ctx context.Context, run, token string, write func(context.Context) error) error {
+	request := agentwire.CallRequest{Run: run, LeaseToken: token}
+	admitted := goingrun.WithWorkerAdmission(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, refusal := a.authorizeCallOn(ctx, tx, request, true); refusal != nil {
+			return refusal
+		}
+		return nil
+	})
+	err := write(admitted)
+	var refused *agentwire.Error
+	if !errors.As(err, &refused) || refused.Code != agentwire.CodeSignInUnavailable {
+		return err
+	}
+	if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		return refusal
+	}
+	return write(admitted)
 }
 
 func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (agentwire.StepAnswer, *agentwire.Error) {
@@ -431,10 +451,16 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			return agentwire.StepAnswer{}, refusal
 		}
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
-			return goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames)
+			return a.s.goingKeepLinkWords(ctx, tx, req.Run, caller.actor, frames)
 		}
 	}
-	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
+	var seq int64
+	err := a.workerWrite(ctx, req.Run, req.LeaseToken, func(ctx context.Context) error {
+		return a.s.withGoingSources(ctx, func() (err error) {
+			seq, err = goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
+			return err
+		})
+	})
 	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
 }
 
@@ -445,7 +471,11 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
-	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
+	var seq int64
+	err := a.workerWrite(ctx, req.Run, req.LeaseToken, func(ctx context.Context) (err error) {
+		seq, err = goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
+		return err
+	})
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
 }
 
@@ -471,7 +501,9 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 		return agentwire.EndAnswer{}, refusal
 	}
 	if req.State == agentwire.StateWaiting {
-		err := goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		err := a.workerWrite(a.storeContext(ctx), req.Run, req.LeaseToken, func(ctx context.Context) error {
+			return goingrun.ParkPlan(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken)
+		})
 		return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {
@@ -482,15 +514,21 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
-	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
-		State: req.State, Reason: req.Reason, Offers: req.Offers,
-		Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
-			ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
+	err := a.workerWrite(a.storeContext(ctx), req.Run, req.LeaseToken, func(ctx context.Context) error {
+		return goingrun.Finish(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{
+			State: req.State, Reason: req.Reason, Offers: req.Offers,
+			Used: goingrun.Used{Calls: req.Used.Calls, WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens,
+				ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS},
+		})
 	})
 	return agentwire.EndAnswer{}, goingWorkerError(agentwire.CallEnd, req.Run, err)
 }
 
 func goingWorkerError(call, run string, err error) *agentwire.Error {
+	var refusal *agentwire.Error
+	if errors.As(err, &refusal) {
+		return refusal
+	}
 	switch {
 	case err == nil:
 		return nil

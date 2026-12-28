@@ -86,7 +86,7 @@ func (s *server) refuseUploadBeforeItsObject(ctx context.Context, target artifac
 		if refusal := decisionsAreNodes(target, name); refusal != nil {
 			return "", refusal
 		}
-		slug, err := s.nextArtifactSlug(ctx, pool, target, name)
+		slug, _, err := s.nextArtifactSlug(ctx, pool, target, name)
 		if err != nil {
 			return "", err
 		}

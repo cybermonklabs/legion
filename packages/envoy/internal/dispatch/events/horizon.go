@@ -44,7 +44,8 @@
 // statement an EXECUTE's integer format() call (defined below) runs, read with 0 in each %s and
 // '0' in each %L, the statement an EXECUTE's session-name format() call (defined below) runs, read
 // with each literal as %L writes it and the placeholder text in each %I, and the constant query of
-// a direct ts_stat or ts_rewrite call.
+// a direct ts_stat or ts_rewrite call. SQL made at run time that it cannot read passes only in a
+// statement that the test's list runTimeSQLRead names, which review read.
 // Here a name is a String node of that tree, compared whole: a part of a name list (a type,
 // operator, collation or column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or
 // other statement names by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's

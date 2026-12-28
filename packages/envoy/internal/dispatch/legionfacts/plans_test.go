@@ -12,15 +12,44 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+func seedPlanIssues(t *testing.T, pool *store.Pool, count int, projects ...string) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee)
+		select project, project, 'alice' from unnest($1::text[]) as project
+	`, projects); err != nil {
+		t.Fatalf("seed the projects: %v", err)
+	}
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `alter table issues disable trigger user`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `
+			insert into issues (key, project_key, number, title, status, rank, created_by)
+			select project || '-' || n, project, n, 'An issue', 'triage', lpad(n::text, 8, '0'),
+			       '{"kind":"user","id":"alice"}'::jsonb
+			from unnest($1::text[]) as project, generate_series(1, $2::int) as n
+		`, projects, count); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `alter table issues enable trigger user`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
+}
+
 func TestReadClosedInReadsTheClosedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	seedPlanIssues(t, pool, 4000, "FA", "FB", "FC", "FD", "FE")
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(days => n % 365 + 10),
@@ -93,9 +122,8 @@ func TestTheOtherBuildsRowsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const running = "legion-envoy-running"
+	seedPlanIssues(t, pool, 4000, "FA", "FB", "FC", "FD", "FE")
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee)
-		select project, project, 'alice' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build)
 		select project, now(), 4000, 'legion-envoy-running' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_facts (project_key, issue_key, opened_at, written_build)
@@ -128,9 +156,8 @@ func TestTheOtherBuildsFilingsReadReadsTheWrittenBuildIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const running = "legion-envoy-running"
+	seedPlanIssues(t, pool, 4000, "FA", "FB", "FC", "FD", "FE")
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee)
-		select project, project, 'alice' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_facts_computed (project_key, computed_at, computed_rows, computed_build)
 		select project, now(), 4000, 'legion-envoy-running' from unnest(array['FA', 'FB', 'FC', 'FD', 'FE']) as project;
 		insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
@@ -163,6 +190,8 @@ func TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
+	seedPlanIssues(t, pool, 12000, "FC")
+	seedPlanIssues(t, pool, 500, "FA", "FB", "FD", "FE")
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at, root_key, tree_depth, bars)
 		select project, project || '-' || n, now() - make_interval(days => n % 365 + 1),
@@ -358,8 +387,8 @@ func TestTheStoredFilingsReadKeepsItsIndexesUnderAGenericPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := factsDatabase(t)
+	seedPlanIssues(t, pool, 3000, "FILE", "FOTH")
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('FILE', 'Filings', 'alice'), ('FOTH', 'Other', 'alice');
 		alter table issue_filings disable trigger issue_filings_changed;
 		insert into issue_filings (issue_key, project_key, filed_at, filer_role, filer_issue, class)
 		select project || '-' || n, project, now() - make_interval(hours => n),
@@ -462,6 +491,7 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
+	seedPlanIssues(t, pool, 4000, "FA", "FB", "FC", "FD", "FE")
 	if _, err := pool.Exec(ctx, `
 		insert into issue_facts (project_key, issue_key, opened_at, closed_at, merged_at)
 		select project, project || '-' || n, $1::timestamptz - make_interval(hours => n + 10),
@@ -473,9 +503,7 @@ func TestTheLostMergesReadProbesTheMergedFactsIndex(t *testing.T) {
 		t.Fatalf("seed the facts: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('FC', 'FC', 'alice');
-		insert into issues (key, project_key, number, title, status, rank, created_by)
-		values ('FC-1', 'FC', 1, 'A merged issue', 'done', '00000001', '{"kind":"user","id":"alice"}');
+		update issues set title = 'A merged issue', status = 'done' where key = 'FC-1';
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
 		select 'acme/' || lower(project_key), split_part(issue_key, '-', 2)::int, 'A pull request',
 		       'https://example.test/' || issue_key, 'alice', merged_at,

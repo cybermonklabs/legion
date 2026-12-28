@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -89,6 +91,13 @@ func (startup *startupState) prepareServices() {
 	startup.specForm = specForm
 }
 
+func requireRequestStore(served *store.Store) error {
+	if served == nil || !served.Pool.IsRequest() {
+		return errors.New("the API's store is not a request store: its statements would run as the tables' owner, which row security does not hold")
+	}
+	return nil
+}
+
 func (startup *startupState) configureRuntime() {
 	boot, ctx := startup.boot, startup.ctx
 	signingKey, webDistDir := startup.signingKey, startup.webDistDir
@@ -147,7 +156,8 @@ func (startup *startupState) configureRuntime() {
 		Identity:       requestIdentity,
 		IdentityCache:  identityCache,
 		SignIn:         signIn,
-		Store:          database,
+		Store:          startup.requests,
+		System:         database,
 		ServerURL:      serverURL,
 		Docs:           documentService,
 		SpecForm:       &specForm,
@@ -162,7 +172,11 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		GitHubFacts:    githubfacts.Store{DB: startup.requests.Pool},
+	}
+	if err := requireRequestStore(built.Store); err != nil {
+		slog.Error("dispatch: check the store the API serves requests on; refusing to start", "error", err)
+		startup.exitBoot()
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow
@@ -184,7 +198,7 @@ func (startup *startupState) configureRuntime() {
 			os.Exit(1)
 		}
 		boot.PodView.PersonDomain = boot.SignInDomain
-		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, startup.requests.Pool)
 	}
 	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
 	if err != nil {

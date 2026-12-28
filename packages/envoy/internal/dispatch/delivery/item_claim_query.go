@@ -1,0 +1,188 @@
+package delivery
+
+import (
+	"strconv"
+
+	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+type itemClaimSources struct {
+	repo, number, heads, deliveries, saved, words string
+}
+
+func storedItemClaimSources(repo, number string) itemClaimSources {
+	return itemClaimSources{
+		repo: repo, number: number, heads: "public.pull_request_heads",
+		deliveries: "public.delivery_pull_requests", saved: "public.pull_request_items",
+	}
+}
+
+const (
+	itemClaimOwnSources     = `('branch', 'title_body', 'title', 'commit_message')`
+	itemClaimDeliveryUnread = `(` + attributionInputsUnread + ` or attribution_commit_keys is null or attribution_commit_trailer_keys is null)`
+
+	itemClaimInputsDiffer = `(h.head_sha is distinct from s.own_inputs->>'head_sha'
+            or h.base_ref is distinct from s.own_inputs->>'base_ref'
+            or h.head_ref is distinct from s.own_inputs->>'head_ref'
+            or h.title is distinct from s.own_inputs->>'title'
+            or h.event_at is distinct from (s.own_inputs->>'event_at')::timestamptz)`
+
+	itemClaimHeadWords = `cross join lateral public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
+    cross join lateral public.pull_request_item_pick(
+        '', ak.title_keys, null::text[], ak.branch_keys, h.commit_keys,
+        n.repo, null::text[], h.commit_trailer_keys, ak.title_keys
+    ) p`
+)
+
+var (
+	itemClaimInputsCurrent = `(s.own_inputs->>'version')::integer = ` + strconv.Itoa(attributiontext.Version) + `
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
+        and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'`
+
+	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.event_at, h.issue_key, h.attribution_source,
+        case when ` + itemClaimCommitsCurrent + ` then h.commit_keys end as commit_keys,
+        case when ` + itemClaimCommitsCurrent + ` then h.commit_trailer_keys end as commit_trailer_keys`
+
+	itemClaimCommitsCurrent = `h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version)
+)
+
+func pullRequestItemClaimsQuery(source itemClaimSources) string {
+	words, claimWords, wordSource := "", "", "words"
+	if source.words != "" {
+		words = `
+    union all
+    select w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+    from ` + source.words + ` w cross join norm n
+    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
+		claimWords = `, claim_words as materialized (
+    select * from words
+    union all
+    select w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
+        w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
+    from ` + source.words + ` w cross join norm n
+    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete
+)`
+		wordSource = "claim_words"
+	}
+	return `with norm as (
+    select regexp_replace(lower(` + source.repo + `), '\.git$', '') as repo
+), heads as materialized (
+    select ` + itemClaimHeadColumns + `
+    from ` + source.heads + ` h cross join norm n
+    where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = ` + source.number + `
+), deliveries as materialized (
+    select d.issue_key, d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+        d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,
+        d.attribution_title_only_keys, d.attribution_head_repo,
+        ` + itemClaimDeliveryUnread + ` as unread
+    from ` + source.deliveries + ` d, norm n
+    where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = ` + source.number + `
+), saved as materialized (
+    select i.*
+    from ` + source.saved + ` i cross join norm n
+    where i.repo = n.repo and i.number = ` + source.number + `
+), kept as materialized (
+    select i.own_issue_keys, i.own_claims_unread as unread, true as observed
+    from public.pull_request_items i cross join norm n
+    where i.repo = n.repo and i.number = ` + source.number + `
+    union all
+    select m.own_issue_keys, m.own_unread, m.head_sha is not null
+    from public.pull_request_item_claim_marks m cross join norm n
+    where m.repo = n.repo and m.number = ` + source.number + `
+), words as materialized (
+    select d.url, d.attribution_title_keys as title_keys, d.attribution_cited_issues as cited_issues,
+        d.attribution_branch_keys as branch_keys, d.attribution_commit_keys as commit_keys,
+        d.attribution_body_trailer_keys as body_trailer_keys, d.attribution_commit_trailer_keys as commit_trailer_keys,
+        d.attribution_title_only_keys as title_only_keys, d.attribution_head_repo as head_repo
+    from deliveries d where not d.unread
+    union all
+    select s.own_inputs->>'url', parsed."TitleKeys", parsed."CitedIssues", parsed."BranchKeys", parsed."CommitKeys",
+        parsed."BodyTrailerKeys", parsed."CommitTrailerKeys", parsed."TitleOnlyKeys", parsed."HeadRepo"
+    from saved s
+    cross join lateral jsonb_to_record(s.own_inputs->'inputs') as parsed(
+        "TitleKeys" text[], "CitedIssues" text[], "BranchKeys" text[], "CommitKeys" text[],
+        "BodyTrailerKeys" text[], "CommitTrailerKeys" text[], "TitleOnlyKeys" text[], "HeadRepo" text)
+    where ` + itemClaimInputsCurrent + `
+        and not exists (select from heads h where ` + itemClaimInputsDiffer + `)` + words + `
+), linked as materialized (
+    select lk.issue_key
+    from norm n
+    cross join lateral (` + refs.GitHubItemLinkIssueKeysSQL("n.repo", source.number) + `) lk
+), decision as materialized (
+    select
+        exists (select from heads) as has_heads,
+        exists (select from heads) or exists (select from deliveries) or exists (select from kept where observed) as observed,
+        exists (select from words) as words_read,
+        exists (select from kept where kept.unread) as kept_unread,
+        case
+            when exists (select from heads) then
+                exists (select from heads where issue_key is not null and attribution_source in ` + itemClaimOwnSources + `)
+            when exists (select from deliveries where issue_key is not null) then
+                not exists (
+                    select from deliveries d cross join norm n
+                    where d.issue_key is not null and (
+                        d.unread
+                        or not exists (
+                            select from public.pull_request_item_pick(
+                                d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+                                d.attribution_commit_keys, n.repo, d.attribution_body_trailer_keys,
+                                d.attribution_commit_trailer_keys, d.attribution_title_only_keys
+                            ) p
+                            where p.issue_key = d.issue_key
+                                and p.source in ` + itemClaimOwnSources + `
+                                and regexp_replace(lower(coalesce(d.attribution_head_repo, '')), '\.git$', '') = n.repo
+                        )
+                    )
+                )
+            else false
+        end as own_decided,
+        (
+            exists (select from heads where attribution_source in ('external_link', 'github_issue_link') or issue_key is not null)
+            or exists (select from deliveries where issue_key is not null)
+            or exists (select from linked)
+        ) as is_linked
+)` + claimWords + `, claimed (issue_key) as (
+    select issue_key from heads where issue_key is not null
+    union
+    select issue_key from deliveries where issue_key is not null
+    union
+    select lk.issue_key from linked lk cross join decision dec where not dec.own_decided
+    union
+    select k.issue_key
+    from ` + wordSource + ` w
+    cross join norm n
+    cross join decision dec
+    cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
+    where not dec.own_decided and regexp_replace(lower(coalesce(w.head_repo, '')), '\.git$', '') = n.repo
+    union
+    select p.issue_key
+    from ` + wordSource + ` w
+    cross join norm n
+    cross join decision dec
+    cross join lateral public.pull_request_item_pick(
+        '', w.title_keys, null::text[], w.branch_keys, w.commit_keys,
+        n.repo, w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys
+    ) p
+    where not dec.own_decided and regexp_replace(lower(coalesce(w.head_repo, '')), '\.git$', '') = n.repo
+    union
+    select p.issue_key
+    from heads h
+    cross join norm n
+    cross join decision dec
+    ` + itemClaimHeadWords + `
+    where not dec.own_decided and not dec.words_read
+    union
+    select k.issue_key
+    from kept
+    cross join decision dec
+    cross join lateral unnest(kept.own_issue_keys) k(issue_key)
+    where not dec.has_heads
+)
+select
+    coalesce((select array_agg(distinct issue_key order by issue_key) from claimed where issue_key is not null), '{}'::text[]) as issue_keys,
+    (not dec.own_decided and not dec.words_read and dec.observed and dec.is_linked)
+        or (not dec.has_heads and dec.kept_unread) as unread
+from decision dec`
+}

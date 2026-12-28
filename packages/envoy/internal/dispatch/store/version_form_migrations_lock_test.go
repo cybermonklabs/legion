@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const versionFormHorizon = 20261224144057
+
 const taskRunStartsMigration = "20261224144057_version_task_run_starts.up.sql"
 
 var versionFormMigrations = []string{
@@ -102,7 +104,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		holders := holdThePreviousReleasesLocks(t, store)
 		before := recordedVersions(t, store)
 		start := time.Now()
-		err := store.Migrate(ctx)
+		err := store.MigrateThrough(ctx, versionFormHorizon)
 		took := time.Since(start)
 		if err != nil {
 			t.Fatalf("Migrate beside the held locks returned after %s: %v", took.Round(time.Millisecond), err)
@@ -114,8 +116,14 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				applied = append(applied, migration.Name)
 			}
 		}
-		if !slices.Equal(applied, versionFormMigrations) {
-			t.Errorf("Migrate applied %v, want the version form migrations, %v", applied, versionFormMigrations)
+		var want []string
+		for _, migration := range shippedMigrations(t) {
+			if migration.Version <= versionFormHorizon && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
+				want = append(want, migration.Name)
+			}
+		}
+		if !slices.Equal(applied, want) {
+			t.Errorf("Migrate applied %v, want the pending version form and cutover-era migrations, %v", applied, want)
 		}
 		for _, problem := range heldLockProblems(t, store, holders) {
 			t.Errorf("after Migrate: %s", problem)
@@ -150,7 +158,7 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				t.Errorf("the lock read of %s found %v, want AccessExclusiveLock on %s among them", name, findings, table)
 			}
 
-			set := migrationsThrough(t, latestVersion)
+			set := migrationsThrough(t, versionFormHorizon)
 			set["migrations/"+name] = &fstest.MapFile{Data: []byte(statement)}
 			holders := holdThePreviousReleasesLocks(t, store)
 			runCtx, cancel := context.WithCancel(ctx)
@@ -307,7 +315,7 @@ func versionFormSet(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	var set []pgmigrate.Migration
 	for _, migration := range shippedMigrations(t) {
-		if slices.Contains(versionFormMigrations, migration.Name) {
+		if migration.Version <= versionFormHorizon && slices.Contains(versionFormMigrations, migration.Name) {
 			set = append(set, migration)
 		}
 	}
@@ -346,10 +354,10 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name)
+		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion)
+	applyAbove(t, store, base, below, versionFormHorizon)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')

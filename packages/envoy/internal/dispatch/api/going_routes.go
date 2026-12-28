@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -152,7 +153,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *server) startGoingRun(ctx, answering context.Context, cancel context.CancelCauseFunc, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
-	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
+	storing, endStoring := s.clock().WithDeadline(store.WithSystemWork(ctx), request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
 		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
@@ -209,16 +210,16 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSearch(origin, request.Project, request.Author, caller)
-	if s.deps.GoingFrozenSearch != nil {
+	search := s.goingSearchForRequest(origin, request.Project, request.Author, caller, request.ID)
+	if s.deps.TestHooksEnabled && s.deps.GoingFrozenSearch != nil {
 		search = s.goingFrozenSeed(request.ID, request.Project, request.Words, search)
 	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
-		Bodies: s.goingBodies(request.ID),
-		Named:  s.goingNamed(request.Project, caller),
+		Bodies: s.goingBodies(request.ID, caller),
+		Named:  s.goingNamed(request.ID, request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
 			if first := outcome.FirstCall; first.Metered {
@@ -242,9 +243,13 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
+var goingSourceTables = map[string]string{
+	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
+}
+
+func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		ctx = withRequestViewer(ctx, caller)
+		ctx = s.requestContext(withRequestViewer(ctx, caller))
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
@@ -254,17 +259,37 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return nil, err
 		}
+		if requestID != "" {
+			var protection goingCopyProtection
+			for _, result := range found.Results {
+				protection.add(store.SourceOf(goingSourceTables[result.Kind], result.ID, result.Protection))
+			}
+			if err := s.fillGoingSources(ctx, &protection); err != nil {
+				return nil, err
+			}
+			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
+				return nil, err
+			}
+		}
 		return goingHits(found), nil
 	}
 }
 
-func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+func (s *server) goingNamed(requestID, project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		ctx = s.requestContext(withRequestViewer(ctx, caller))
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return goingNamedIssues(ctx, s.deps.Store.Pool, keys, project, viewer)
+		hits, protection, err := goingNamedProtected(ctx, s.deps.Store.Pool, keys, project, viewer)
+		if err != nil {
+			return nil, err
+		}
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
+			return nil, err
+		}
+		return hits, nil
 	}
 }
 
@@ -283,10 +308,17 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		ctx = s.requestContext(withRequestViewer(ctx, caller))
+		texts, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.fillGoingSources(ctx, &protection); err != nil {
+			return nil, err
+		}
+		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
 		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
@@ -307,7 +339,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, model.Actor{}, false
 	}
 	request, err := s.readGoingRequest(r.Context(), id.String())
-	if errors.Is(err, pgx.ErrNoRows) {
+	if goingRowMissing(err) {
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false
 	}
@@ -349,7 +381,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	reading, cancel := context.WithCancel(r.Context())
+	reading, cancel := context.WithCancel(withoutReadAttempt(r.Context()))
 	defer cancel()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
@@ -357,16 +389,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readAdmittedShortCardStream(ctx, request, after, actor)
 		if err != nil || ctx.Err() != nil {
 			return
-		}
-		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
-			if err != nil {
-				return
-			}
-			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
@@ -430,7 +455,6 @@ func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
 }
 
-// test of a run's owner the stream and a write made for a run (withinGoingRun) both apply. It is
 func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }

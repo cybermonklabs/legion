@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -113,6 +114,7 @@ type copyTable struct {
 func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[string][][]any) {
 	t.Helper()
 	ctx := context.Background()
+	keylesstest.DropConstraints(t, pool)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the fixture: %v", err)

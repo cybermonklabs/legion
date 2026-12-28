@@ -39,6 +39,28 @@ type Store struct {
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
+	system                         *Store
+}
+
+// RequestStore is s with pool in place of its owner-authorized pool, for the SQL that requests send.
+// It holds no copy of how keyword search ranks: s changes that while it serves, once a build of the
+// search indexes ends (EndSearchMove).
+func (s *Store) RequestStore(pool *Pool) *Store {
+	return &Store{
+		Pool:                    pool,
+		TextVersionsReachMargin: s.TextVersionsReachMargin,
+		IssueSessionsFillRows:   s.IssueSessionsFillRows,
+		CursorFillBatchSize:     s.CursorFillBatchSize,
+		locking:                 s.locking,
+		system:                  s,
+	}
+}
+
+func (s *Store) decidedRanking() *atomic.Pointer[SearchRanking] {
+	if s.system != nil {
+		return s.system.decidedRanking()
+	}
+	return &s.ranking
 }
 
 func (s *Store) clk() clock.Clock {
@@ -117,14 +139,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceilings are %d for requests and %d for the server's own work. Remove the parameter",
+			poolSizeParam, sizes.Request, sizes.System)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
+	config.MaxConns = sizes.System
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
@@ -252,7 +274,8 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
+		20261222175303, 20261222175305, 20261222175310,
+		20261225233022, 20261225233023, 20261225233024:
 		return true
 	}
 	return false
@@ -495,7 +518,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, nil
+	return applied, s.grantVersionTable(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
@@ -758,6 +781,8 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
+const issueRowSecurityMigration = "20261225194950_issue_row_security.up.sql"
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
@@ -767,6 +792,14 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 	}
 	if migration.Name == documentBlockPositionMigration {
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+		return ran, err
+	}
+	if migration.Name == issueRowSecurityMigration {
+		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
+		return ran, err
+	}
+	if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, table, attempt)
 		return ran, err
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
@@ -807,6 +840,16 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if migration.Name == documentBlockPositionMigration {
 			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
+		}
+		if migration.Name == issueRowSecurityMigration {
+			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
+		}
+		if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
+			if _, err := tx.Exec(ctx, "lock table only "+pgx.Identifier{"public", table}.Sanitize()+" in access exclusive mode nowait"); err != nil {
 				return executeError{err}
 			}
 		}

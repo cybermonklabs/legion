@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The references reads no longer name the parent of an issue, or the message that a reply answers, where the reader cannot see it. The node's `parent` is then null. This holds for the node asked for and for each node beside it.
+  An answer of the command bar that read a list of issues, or the title of an agent from before Dispatch kept a record of agents, is no longer readable by a person who cannot see the project once it is private.
+time: 2026-12-27T18:45:00Z
+custom:
+  Issue: INFRA-10019

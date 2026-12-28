@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 // AskEdits reads every rewording of the asks $1 (text[]) names from their ask.edited events,
@@ -19,18 +20,19 @@ func AskEdits(ctx context.Context) string {
 }
 
 // AskFollowers reads the sessions following each of the asks $1 names.
-const AskFollowers = `
-		select ask_id::text, session_id, since
-		from ask_followers
-		where ask_id = any($1::uuid[])
-		order by ask_id, since, session_id`
+var AskFollowers = `
+		select f.ask_id::text, f.session_id, f.since, ` + asof.FollowerActorSQL("f") + `
+		from ask_followers f
+		where f.ask_id = any($1::uuid[])
+		order by f.ask_id, f.since, f.session_id`
 
-// AskReaches reads, for each of the asks $1 names, the session holding the claim on its issue,
+// AskReaches reads, for each of the asks $1 names, the actor holding the claim on its issue,
 // only while a session holds it (the outbox's claimant route), and its issue's route; a project
-// document's ask joins no issue, so both are null.
+// document's ask joins no issue, so both are null. It reads the whole actor, because an id alone does
+// not tell who may see the session.
 const AskReaches = `
 		select a.id::text,
-			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
+			case when i.claimed_by->>'kind' = 'session' then i.claimed_by end,
 			nullif(i.route, '')
 		from asks a
 		left join issues i on i.key = a.issue_key

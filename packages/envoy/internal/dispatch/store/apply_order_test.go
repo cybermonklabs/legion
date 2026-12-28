@@ -668,16 +668,24 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_run_verdicts.conclusion":  {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
+	"block_grammar_owed.kind":       {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":      {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":            {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":         {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_run_verdicts.conclusion": {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
+	"check_state_sets": {
+		meets: "the stamp requires each named Verification document to exist, while a set without one keeps its null pointer",
+		rows:  []map[string]string{{"check_artifact_id": "(select id from artifacts order by id limit 1)"}, {}},
+	},
 	"check_state_sets.head_sha":      {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
 	"check_state_serials.basis_owed": {meets: "the transaction that made an issue owe Verification repair", literal: "'1'::xid8"},
 	"check_state_serials.parent_verification_owed": {
 		meets:   "the transaction that made an issue owe the parent Verification repair",
 		literal: "'1'::xid8",
+	},
+	"check_states.check_artifact_id": {
+		meets:   "the stamp requires a present Verification document without a foreign key",
+		literal: "(select id from artifacts order by id limit 1)",
 	},
 	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
 	"check_states.state":     {meets: "check_states_state_check", literal: "'yes'"},
@@ -696,6 +704,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"comment_fallback_copies": {
 		meets: "comment_fallback_copies_check, a session's copy or a target's, never both",
 		rows:  []map[string]string{{"target": "null"}, {"session_id": "'seed-session'"}},
+	},
+	"comment_fallback_copies.comment_id": {
+		meets:   "the stamp requires a present source comment without a foreign key",
+		literal: "(select id from comments order by id limit 1)",
 	},
 	"comment_mentions.delivery": {meets: "comment_mentions_delivery_check", literal: "'btw'"},
 	"comments": {
@@ -718,27 +730,46 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"delivery_intents.post_kind":   {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
-	"delivery_intents.reason":      {meets: "delivery_intents_reason_check", literal: "'mention'"},
-	"delivery_intents.state":       {meets: "delivery_intents_state_check", literal: "'pending'"},
-	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
-	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
-	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
+	"delivery_changes_pending.kind": {meets: "delivery_changes_pending_kind_check", literal: "'issue_facts'"},
+	"delivery_intents.post_kind":    {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
+	"delivery_intents.reason":       {meets: "delivery_intents_reason_check", literal: "'mention'"},
+	"delivery_intents.state":        {meets: "delivery_intents_state_check", literal: "'pending'"},
+	"delivery_run_jobs.conclusion":  {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
+	"delivery_runs.conclusion":      {meets: "delivery_runs_conclusion_check", literal: "'success'"},
+	"delivery_runs.kind":            {meets: "delivery_runs_kind_check", literal: "'deploy'"},
 	"delivery_settings": {
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":            {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":          {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":               {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":                {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":             {meets: "design_gates_step_check", literal: "'spec'"},
+	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
+	"document_search": {
+		meets: "the stamp requires a present document without a foreign key",
+		rows: []map[string]string{
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "(select id from artifacts order by id desc limit 1)"},
+		},
+	},
+	"embedding_issue_sources": {
+		meets: "the stamp requires a present issue without a foreign key",
+		rows: []map[string]string{
+			{"key": "(select min(key) from issues)"},
+			{"key": "(select max(key) from issues)"},
+		},
+	},
 	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
 	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
+	},
+	"event_write_ids.issue_key": {
+		meets:   "the stamp requires a present issue without a foreign key",
+		literal: "(select min(key) from issues)",
 	},
 	"file_text.state": {meets: "file_text_state_check and file_text_text_in_state_text, a row in state text with the text the seed writes", literal: "'text'"},
 	"github_connections": {
@@ -756,6 +787,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"read": "'ci_reconcile'", "cause": "'seed cause'"},
 		},
 	},
+	"github_repository_observations": {
+		meets: "github_repository_observations_source_check and observation_shape keep delivery pairs separate from REST query evidence; observation_times orders each fact's first and last reads",
+		rows: []map[string]string{
+			{"source": "'github_delivery'", "source_key": "'seed-delivery'", "repository_id": "3130",
+				"repository": "'example/new'", "previous_repository": "'example/old'", "queried_repository": "''",
+				"action": "'renamed'", "visibility": "''",
+				"observed_at": "'2026-01-01 00:00:00+00'", "last_observed_at": "'2026-01-01 00:00:00+00'"},
+			{"source": "'repository_authority_rest'", "source_key": "'seed-rest'", "repository_id": "3131",
+				"repository": "''", "previous_repository": "''", "queried_repository": "'example/query'",
+				"action": "''", "visibility": "'PUBLIC'",
+				"observed_at": "'2026-01-02 00:00:00+00'", "last_observed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
 	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
 	"going_plans": {
@@ -764,10 +808,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
-		meets: "going_request_posts_one_post, a comment's post and a message's",
+		meets: "going_request_posts_one_post, a comment's post and a message's, each naming an existing source required by the stamp",
 		rows: []map[string]string{
-			{"message_id": "null"},
-			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
+			{"comment_id": "(select id from comments order by id limit 1)", "message_id": "null"},
+			{"comment_id": "null", "message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
 	"going_run_grants.kind": {meets: "going_run_grants_kind_check", literal: "'header'"},
@@ -778,7 +822,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
 	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"issue_facts": {
+		meets: "the stamp requires the subject issue without requiring its optional root",
+		rows: []map[string]string{
+			{"issue_key": "(select min(key) from issues)"},
+			{"issue_key": "(select max(key) from issues)"},
+		},
+	},
+	"issue_filings": {
+		meets: "the stamp requires the filed issue without requiring its optional filer or root",
+		rows: []map[string]string{
+			{"issue_key": "(select min(key) from issues)"},
+			{"issue_key": "(select max(key) from issues)"},
+		},
+	},
+	"issue_filings.class": {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -788,6 +846,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_sessions": {
+		meets: "the stamp requires a present issue without a foreign key",
+		rows: []map[string]string{
+			{"issue_key": "(select min(key) from issues)"},
+			{"issue_key": "(select max(key) from issues)"},
+		},
+	},
+	"issue_task_progress_rules.issue_key": {
+		meets:   "the stamp requires a present issue without a foreign key",
+		literal: "(select min(key) from issues)",
+	},
 	"issues": {
 		meets: "issues_key_has_project_prefix, a key that begins with the key of the project the seed's key gives its row",
 		rows:  []map[string]string{{"key": "'SEEDA-1'"}, {"key": "'SEEDB-2'"}},
@@ -803,6 +872,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
+	},
+	"merge_bot_marks": {
+		meets: "merge_bot_marks_kind_check and judgement/claim checks, each marker kind with its own fields",
+		rows: []map[string]string{
+			{"repo": "'seed-merge-mark'", "kind": "'judgement'", "judgement": "1", "claimed_at": "null", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'outcome'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+			{"repo": "'seed-merge-mark'", "kind": "'staging'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "'2026-01-02 00:00:00+00'", "half_cursor_id": "'00000000-0000-4000-8000-000000000001'", "half_cursor_ordinal": "1"},
+			{"repo": "'seed-merge-mark'", "kind": "'tree'", "judgement": "null", "claimed_at": "'2026-01-03 00:00:00+00'", "half_cursor_at": "null", "half_cursor_id": "null", "half_cursor_ordinal": "null"},
+		},
 	},
 	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
 	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
@@ -835,6 +913,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
 	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
+	"merge_window_queues.entries":       {meets: "merge_window_queue_groups, whose compatibility trigger reads entries as an array", literal: "'[]'::jsonb"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -860,8 +939,26 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
 	"message_deliveries.state":    {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
-		meets: "messages_issue_or_target, an issue's message and a target's",
-		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
+		meets: "messages_issue_or_target, an issue's message and a target's; the live stamp takes an undelivered role only with its noted events, so neither row names one",
+		rows: []map[string]string{
+			{"undelivered_role": "null", "undelivered_event_ids": "null"},
+			{"target": "'seed-target'", "undelivered_role": "null", "undelivered_event_ids": "null"},
+		},
+	},
+	"messages.undelivered_role": {
+		meets:   "ordinary messages carry no undelivered-summary source role",
+		literal: "null",
+	},
+	"messages.undelivered_event_ids": {
+		meets:   "ordinary messages carry no undelivered-summary event ids",
+		literal: "null",
+	},
+	"message_send_request_keys": {
+		meets: "the stamp requires a present message without a foreign key",
+		rows: []map[string]string{
+			{"message_id": "(select id from messages order by id limit 1)"},
+			{"message_id": "(select id from messages order by id desc limit 1)"},
+		},
 	},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +
@@ -874,6 +971,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"outbox_role_copy_expiries": {
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
+	},
+	"outbox_role_undelivered_notes": {
+		meets: "the stamp requires a present source document when the note names one",
+		rows: []map[string]string{
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "null"},
+		},
+	},
+	"outbox_role_undelivered_notes.event_id": {
+		meets:   "the live stamp requires an existing source event on the note's issue",
+		literal: "(select min(id) from events where issue_key is not null)",
+	},
+	"outbox_role_undelivered_notes.issue_key": {
+		meets:   "the live stamp requires the note's issue to match its source event",
+		literal: "(select issue_key from events where issue_key is not null order by id limit 1)",
 	},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
 	"post_body_history": {
@@ -910,11 +1022,39 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
 	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
 	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
-	"question_owner_revisions": {
-		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's",
+	"question_document_revisions": {
+		meets: "a new revision requires a live document without a foreign key",
 		rows: []map[string]string{
-			{"artifact_id": "null"},
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "(select id from artifacts order by id desc limit 1)"},
+		},
+	},
+	"question_owner_revisions": {
+		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's, each with a present source",
+		rows: []map[string]string{
+			{"issue_key": "(select min(key) from issues)", "artifact_id": "null"},
 			{"issue_key": "null", "artifact_id": "(select id from artifacts order by id limit 1)"},
+		},
+	},
+	"question_version_revisions": {
+		meets: "a new version revision requires a live document without a foreign key",
+		rows: []map[string]string{
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "(select id from artifacts order by id desc limit 1)"},
+		},
+	},
+	"reference_excerpt_freshness": {
+		meets: "the stamp requires a present document without a foreign key",
+		rows: []map[string]string{
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "(select id from artifacts order by id desc limit 1)"},
+		},
+	},
+	"reference_excerpt_owed": {
+		meets: "the stamp requires a present document without a foreign key",
+		rows: []map[string]string{
+			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "(select id from artifacts order by id desc limit 1)"},
 		},
 	},
 	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
@@ -940,13 +1080,22 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
-	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
-	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
-	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},
-	"search_term_totals.snapshot":           {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
-	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
-	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
+	"search_items.kind":              {meets: "search_items_kind_check", literal: "'issue'"},
+	"search_records.fallback_reason": {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
+	"search_records.source":          {meets: "search_records_source_check", literal: "'/api/v1/search'"},
+	"search_records.status":          {meets: "search_records_status_check", literal: "'ok'"},
+	"search_term_totals.snapshot":    {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
+	"search_text_versions.body_from": {meets: "search_text_versions_body_from_check", literal: "'row'"},
+	"search_text_versions.kind":      {meets: "search_text_versions_kind_check", literal: "'issue'"},
+	"search_text_versions_spec": {
+		meets: "the stamp requires the exact retained issue history identity and sequence, not a current issue",
+		rows: []map[string]string{
+			{"id": "(select id from search_text_versions where kind = 'issue' order by id, event_seq limit 1)",
+				"event_seq": "(select event_seq from search_text_versions where kind = 'issue' order by id, event_seq limit 1)"},
+			{"id": "(select id from search_text_versions where kind = 'issue' order by id desc, event_seq desc limit 1)",
+				"event_seq": "(select event_seq from search_text_versions where kind = 'issue' order by id desc, event_seq desc limit 1)"},
+		},
+	},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
 	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
@@ -963,7 +1112,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
 		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
 	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
-	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
+	"user_agent_thread_dismissed": {
+		meets: "the stamp requires a present thread message without a foreign key",
+		rows: []map[string]string{
+			{"message_id": "(select id from messages order by id limit 1)"},
+			{"message_id": "(select id from messages order by id desc limit 1)"},
+		},
+	},
+	"user_threads.kind": {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
@@ -976,15 +1132,64 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"state": "'accepted'", "reason": "''"}, {"state": "'returned'", "reason": "'seed refusal'"}},
 	},
 	"write_suggestions": {
-		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
+		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; " +
+			"write_suggestions_check2, the second row's issue; the stamp requires each named suggested issue to exist",
 		rows: []map[string]string{
-			{"source_artifact_id": "null", "source_ask_id": "null"},
-			{"source_issue_key": "(select max(key) from issues)"},
+			{"source_artifact_id": "null", "source_ask_id": "null", "suggested_kind": "'issue'",
+				"suggested_id": "(select min(key) from issues)", "suggested_issue_key": "(select min(key) from issues)",
+				"suggested_project_key": "(select project_key from issues order by key limit 1)"},
+			{"source_issue_key": "(select max(key) from issues)", "suggested_kind": "'issue'", "suggested_id": "(select max(key) from issues)"},
 		},
 	},
 	"write_suggestions.role":        {meets: "write_suggestions_role_check", literal: "'related'"},
 	"write_suggestions.source_kind": {meets: "write_suggestions_source_kind_check", literal: "'issue'"},
 	"writing_check_events.outcome":  {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
+	"graph_nodes.kind":              {meets: "a person node with no missing projected parent", literal: "'person'"},
+	"graph_nodes.supertag":          {meets: "the person node's kind", literal: "'person'"},
+	"graph_nodes.visibility":        {meets: "graph node visibility", literal: "'project'"},
+	"graph_nodes.state":             {meets: "graph node state", literal: "'live'"},
+	"graph_nodes.made_by":           {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"graph_nodes.project_key":       {meets: "a person node has no semantic project", literal: "null"},
+	"graph_tuples.from_kind":        {meets: "an existing source node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.from_id":          {meets: "an existing source node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_kind":          {meets: "an existing target node", literal: "(select kind from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.to_id":            {meets: "an existing target node", literal: "(select id from graph_nodes order by kind, id limit 1)"},
+	"graph_tuples.kind":             {meets: "a live reference relation", literal: "'mentions'"},
+	"graph_tuples.who":              {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_nodes.kind":           {meets: "a workflow step before placement", literal: "'step'"},
+	"workflow_nodes.supertag":       {meets: "the workflow step's kind", literal: "'step'"},
+	"workflow_nodes.visibility":     {meets: "workflow node visibility", literal: "'project'"},
+	"workflow_nodes.state":          {meets: "workflow node state", literal: "'live'"},
+	"workflow_nodes.made_by":        {meets: "the unplaced workflow node's owner", literal: `'{"kind":"user","id":"alice"}'`},
+	"workflow_tuples.from_kind":     {meets: "an existing workflow source", literal: "'step'"},
+	"workflow_tuples.from_id":       {meets: "an existing workflow source", literal: "(select id from workflow_nodes order by kind, id limit 1)"},
+	"workflow_tuples.to_kind":       {meets: "a workflow attribute", literal: "'value'"},
+	"workflow_tuples.to_id":         {meets: "a workflow role value", literal: "'implementer'"},
+	"workflow_tuples.kind":          {meets: "a workflow role attribute", literal: "'role'"},
+	"workflow_tuples.who":           {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_nodes.kind":           {meets: "a strategic priority", literal: "'priority'"},
+	"priority_nodes.supertag":       {meets: "the priority node's kind", literal: "'priority'"},
+	"priority_nodes.visibility":     {meets: "priority node visibility", literal: "'project'"},
+	"priority_nodes.state":          {meets: "priority node state", literal: "'live'"},
+	"priority_nodes.made_by":        {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"priority_tuples.from_kind":     {meets: "an existing priority", literal: "'priority'"},
+	"priority_tuples.from_id":       {meets: "a priority before or after the node stamp is installed", literal: "coalesce((select id from priority_nodes order by id limit 1), 'seed-priority')"},
+	"priority_tuples.to_kind":       {meets: "a priority attribute", literal: "'value'"},
+	"priority_tuples.to_id":         {meets: "a priority title", literal: "'Seed priority title'"},
+	"priority_tuples.kind":          {meets: "a priority title attribute", literal: "'title'"},
+	"priority_tuples.who":           {meets: "a recorded writer", literal: `'{"kind":"user","id":"alice"}'`},
+	"refs.from_kind":                {meets: "a projected reference source", literal: "'comment'"},
+	"refs.from_id":                  {meets: "an existing projected reference source", literal: "(select id::text from comments order by id limit 1)"},
+	"refs.to_kind":                  {meets: "a projected reference target", literal: "'issue'"},
+	"refs.to_id":                    {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"block_refs.to_kind":            {meets: "a projected reference target", literal: "'issue'"},
+	"block_refs.to_id":              {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"ask_block_refs.to_kind":        {meets: "a projected reference target", literal: "'issue'"},
+	"ask_block_refs.to_id":          {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"comment_block_refs.to_kind":    {meets: "a projected reference target", literal: "'issue'"},
+	"comment_block_refs.to_id":      {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
+	"message_block_refs.to_kind":    {meets: "a projected reference target", literal: "'issue'"},
+	"message_block_refs.to_id":      {meets: "an existing projected reference target", literal: "(select key from issues order by key limit 1)"},
 }
 
 type seedTable struct {
@@ -1153,6 +1358,14 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 				parents[name] = append(parents[name], key.parent)
 			}
 		}
+		if table.schema == "public" {
+			entry := RowSecurityClasses[table.relname]
+			for _, parent := range slices.Concat(entry.Parents, entry.Targets) {
+				if parent.Required != "" && parent.Table != name && tables[parent.Table] != nil {
+					parents[name] = append(parents[name], parent.Table)
+				}
+			}
+		}
 	}
 	needed := map[string]bool{}
 	var next []string
@@ -1198,13 +1411,45 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 					cycle = append(cycle, name)
 				}
 			}
-			return nil, fmt.Errorf("the foreign keys of %s form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the key that closes the cycle",
+			return nil, fmt.Errorf("the foreign keys or required row-security parents of %s form a cycle, so no one of them can be written first: give one of them a table entry in applyOrderSeedValues whose rows set the foreign key that closes the cycle, or correct its required parent",
 				strings.Join(cycle, ", "))
 		}
 		placed[ready] = true
 		order = append(order, tables[ready])
 	}
 	return order, nil
+}
+
+func TestTheApplyOrderSeedOrdersOnlyRequiredCanonicalParents(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		want []string
+	}{
+		{"required subject", []string{"comments", "comment_fallback_copies"}},
+		{"required target", []string{"artifacts", "issues", "check_states"}},
+		{"retained history", []string{"search_text_versions", "search_text_versions_spec"}},
+		{"optional version cycle", []string{"artifact_versions", "artifacts"}},
+		{"optional reply cycle", []string{"asks", "comments", "messages"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tables := map[string]*seedTable{}
+			for _, name := range test.want {
+				tables[name] = &seedTable{name: name, schema: "public", relname: name}
+			}
+			order, err := seedOrder(tables)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, len(order))
+			for index, table := range order {
+				got[index] = table.name
+			}
+			if !slices.Equal(got, test.want) {
+				t.Errorf("seed order = %v, want %v", got, test.want)
+			}
+		})
+	}
 }
 
 func reachesItself(table string, parents map[string][]string, placed map[string]bool) bool {

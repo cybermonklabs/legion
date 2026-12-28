@@ -3,6 +3,8 @@ package delivery
 import (
 	"context"
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CIWholeRead is one whole-read request: pull request Number of Repo, named in any case, at the
@@ -17,8 +19,10 @@ type CIWholeRead struct {
 // whatever their count, so a caller that asks for several heads adds one statement: it sets each
 // request to its commit where the winning row is open and holds that commit as its head, and
 // writes nothing elsewhere, nor where the request names that commit already. With no reads it
-// sends nothing.
-func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) error {
+// sends nothing. It writes as the tables' owner (store.OwnerStoresPullRequestHeads), since the
+// head of a pull request is one for every reader, in a transaction of its own that runs no
+// before-commit hook.
+func RequestCIWholeReads(ctx context.Context, pool *store.Pool, reads []CIWholeRead) error {
 	if len(reads) == 0 {
 		return nil
 	}
@@ -26,7 +30,7 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
 	for i, read := range reads {
 		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
 	}
-	if _, err := q.Exec(ctx, `
+	if err := execDiscoveryWriteAsOwner(ctx, pool, store.OwnerStoresPullRequestHeads, `
 		update pull_request_heads h set ci_read_whole_sha = v.sha
 		from unnest($1::text[], $2::bigint[], $3::text[]) as v(repo, number, sha)
 		where lower(h.repo) = lower(v.repo) and h.number = v.number and h.state = 'open' and h.head_sha = v.sha

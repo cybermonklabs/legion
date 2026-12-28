@@ -61,6 +61,7 @@ var (
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
 	definedAskRefusal        = apicode.Refusal{Condition: apicode.DefinedAskMissing, Code: apicode.NotFound}
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
+	errDefinitionRecipient   = errors.New("the receiving registration's access withholds this definition")
 )
 
 type defineInput struct {
@@ -131,6 +132,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := v2Body[defineInput](r)
+	ctx := withRequestViewer(r.Context(), caller)
+	if err := s.requireDefinitionSource(ctx, input); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if s.deps.RewriteDefine == nil {
 		writeError(w, r, apicode.DefineNoModel,
 			"this deployment sets no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*)")
@@ -147,7 +153,6 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := withRequestViewer(r.Context(), caller)
 	where, err := s.defineSubject(ctx, input, person.ID, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -177,6 +182,15 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
+	var targets []string
+	if writer != "" {
+		targets = []string{"session:" + writer}
+	}
+	ctx, err = s.prepareRecipientCheck(ctx, targets)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
@@ -198,6 +212,10 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		returning created_at`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs,
 		writer, question, started).Scan(&created); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.refuseStoredRecipients(ctx, tx, "definitions", id, targets, "receive this definition's side question"); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -228,6 +246,36 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
+}
+
+func (s *server) requireDefinitionSource(ctx context.Context, input defineInput) error {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return err
+	}
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return nil
+	}
+	var held bool
+	if askID != "" {
+		if _, err := uuid.Parse(askID); err != nil {
+			return nil
+		}
+		err := s.deps.Store.Pool.QueryRow(ctx, `select true from asks where id = $1::uuid`, askID).Scan(&held)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errorf(apicode.NotFound, "no ask has the id %s", askID)
+		}
+		return err
+	}
+	if _, err := uuid.Parse(document); err != nil {
+		return nil
+	}
+	err = s.deps.Store.Pool.QueryRow(ctx, `select true from artifacts where id = $1::uuid`, document).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.ArtifactNotFound, "artifact not found")
+	}
+	return err
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -345,6 +393,14 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
+		if errors.Is(err, errDefinitionRecipient) {
+			retry, cancel := context.WithTimeout(s.postContext(), dispatchenvoy.CallWindow)
+			defer cancel()
+			_, releaseErr := s.deps.System.Pool.Exec(retry, `
+				update definitions set question_owed = true, side_question_claimed_at = null
+				where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+			return errors.Join(err, releaseErr)
+		}
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)
@@ -364,9 +420,11 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	target := "session:" + frame.writer
 	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
 	encoded, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
+		DefinitionID string      `json:"definition_id"`
+		Event        model.Event `json:"event"`
+		Delivery     any         `json:"delivery"`
 	}{
+		DefinitionID: frame.id,
 		Event: model.Event{
 			Type: "message.created", Actor: reviewerActor,
 			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
@@ -377,6 +435,23 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
 	carried, _ := model.EventBody(frame.body)
+	required, err := access.RecipientAccessRequired(ctx, s.deps.System.Pool)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+	}
+	if required {
+		actor, err := s.receivingActor(ctx, frame.writer)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+		}
+		allowed, err := access.RecipientMayReadStored(ctx, s.deps.System.Pool, actor, "definitions", frame.id)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errDefinitionRecipient, err)
+		}
+		if !allowed {
+			return errDefinitionRecipient
+		}
+	}
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
 		ExpectsReply: frame.expects,
@@ -544,7 +619,6 @@ func collapsedSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// refuseDeletedAskDocument checks the document an ask's record reads: the one it is held in,
 func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string) error {
 	if documentID == "" {
 		return nil
@@ -553,8 +627,6 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 	return err
 }
 
-// withinSeenDocument states, and an ask the caller does not see by the access package's rule of an
-// the answer of an ask_id no ask has, by the rule withinSeenTarget states, before its record is
 func (s *server) defineSubject(ctx context.Context, input defineInput, person string, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
@@ -564,7 +636,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		return defineSubject{}, errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", maxIntegerColumn)
 	}
 	if askID != "" {
-		if _, err := uuid.Parse(askID); err != nil {
+		id, err := uuid.Parse(askID)
+		if err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
 		viewer, err := s.requestViewer(ctx)
@@ -591,6 +664,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err != nil {
 			return defineSubject{}, err
 		}
+		noteRefusalItem(ctx, refusalItem{Table: "asks", ID: id.String()})
 		if err := refuseDeletedAskDocument(ctx, s.deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
@@ -613,7 +687,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
-	if _, err := uuid.Parse(document); err != nil {
+	id, err := uuid.Parse(document)
+	if err != nil {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "document is not a document's id")
 	}
 	var (
@@ -624,7 +699,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
 			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
@@ -645,6 +720,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		}
 	}
 	if err == nil {
+		noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: id.String()})
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 			return defineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -32,14 +33,15 @@ var (
 var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: apicode.NotAuthor}
 
 var (
-	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
-	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
-	messageInvalidRefusal     = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
-	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
-	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
-	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
-	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
-	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	commentInvalidRefusal        = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
+	bodyDecisionBlockRefusal     = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
+	messageInvalidRefusal        = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
+	messageInputRefusal          = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
+	mentionInvalidRefusal        = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
+	deleteRacedSendRefusal       = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
+	replyNotRecipientRefusal     = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
+	correctionOfDirectRefusal    = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	sessionOutsideProjectRefusal = apicode.Refusal{Condition: apicode.SessionCannotSeeItem, Code: apicode.SessionOutsideProject}
 )
 
 var (
@@ -52,7 +54,7 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 		anchorInvalidRefusal, artifactNotDocumentRefusal, postDeletedRefusal,
-		mentionInvalidRefusal,
+		mentionInvalidRefusal, sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
@@ -65,6 +67,7 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
 		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
+		sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 	}, more...)
 }
 
@@ -352,7 +355,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createCommentDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -505,7 +508,7 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(newPage(reads, listed.Total, query.pageQuery))
+	encoded, err := encodeListAnswer(r.Context(), newPage(reads, listed.Total, query.pageQuery))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -600,7 +603,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	input := v2Body[createDeliveryInput](r)
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -610,7 +613,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.requireMessageV2(w, r, id) {
+	if !receivedOnly(r.Context()) && !s.requireMessageV2(w, r, id) {
 		return
 	}
 	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
@@ -623,7 +626,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
-		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
+		message, err := loadReceivedMessage(r.Context(), s.deps.Store.Pool, id)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -649,9 +652,13 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
 	}
-	read, err := scanMessageDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
+	var read model.MessageDelivery
+	err = readReceived(r.Context(), s.deps.Store.Pool, func(q store.Queryer) (err error) {
+		read, err = scanMessageDelivery(q.QueryRow(r.Context(), `
 		select `+messageDeliveryColumns+` from message_deliveries where message_id = $1 and attempt = $2
 	`, messageID, attempt))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		s.writeHandlerError(w, r, missing)
 		return model.MessageDelivery{}, false
@@ -664,7 +671,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 }
 
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !receivedOnly(r.Context()) && !s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerMessageDelivery(w, r, v2Body[messageReplyInput](r), v2Query[messageRepliesV2Query](r).FollowUp, nil)
@@ -833,6 +840,14 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return handoffV2{HandoffSummary: summary, Body: &body}, err
 	})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	summaries := make([]*model.HandoffSummary, len(handoffs))
+	for index := range handoffs {
+		summaries[index] = &handoffs[index].HandoffSummary
+	}
+	if err := s.hideHandoffSessions(r.Context(), summaries...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

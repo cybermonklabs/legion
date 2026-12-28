@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -74,40 +75,42 @@ func (r *Reader) readMetrics(ctx context.Context, sessions []Session) map[string
 	}
 	ctx, cancel := context.WithTimeout(ctx, metricsDBTimeout)
 	defer cancel()
-	rows, err := r.metrics.db.Query(ctx, readMetricSnapshot, ids, r.cfg.SpendTable, r.cfg.CallsTable, SpendTTL.Seconds(), TurnsTTL.Seconds())
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: read the saved pod metrics", "error", err)
-		return nil
-	}
-	defer rows.Close()
-	result := make(map[string]metricReading, len(sessions))
+	var result map[string]metricReading
 	var needSpend, needTurns bool
-	for rows.Next() {
-		var metric, id string
-		var spend *float64
-		var turn, readAt *time.Time
-		var due bool
-		if err := rows.Scan(&metric, &id, &spend, &turn, &readAt, &due); err != nil {
-			slog.WarnContext(ctx, "dispatch: decode the saved pod metrics", "error", err)
-			return nil
+	err := store.AsOwnerIn(ctx, r.metrics.db, store.OwnerReadsPodMetrics, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, readMetricSnapshot, ids, r.cfg.SpendTable, r.cfg.CallsTable, SpendTTL.Seconds(), TurnsTTL.Seconds())
+		if err != nil {
+			return err
 		}
-		if metric == spendMetric {
-			needSpend = needSpend || due
-		} else {
-			needTurns = needTurns || due
+		defer rows.Close()
+		result = make(map[string]metricReading, len(sessions))
+		for rows.Next() {
+			var metric, id string
+			var spend *float64
+			var turn, readAt *time.Time
+			var due bool
+			if err := rows.Scan(&metric, &id, &spend, &turn, &readAt, &due); err != nil {
+				return err
+			}
+			if metric == spendMetric {
+				needSpend = needSpend || due
+			} else {
+				needTurns = needTurns || due
+			}
+			if readAt == nil {
+				continue
+			}
+			kept := result[id]
+			if metric == spendMetric {
+				kept.spend, kept.spendAt = spend, *readAt
+			} else {
+				kept.turn, kept.turnAt = turn, *readAt
+			}
+			result[id] = kept
 		}
-		if readAt == nil {
-			continue
-		}
-		kept := result[id]
-		if metric == spendMetric {
-			kept.spend, kept.spendAt = spend, *readAt
-		} else {
-			kept.turn, kept.turnAt = turn, *readAt
-		}
-		result[id] = kept
-	}
-	if err := rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err != nil {
 		slog.WarnContext(ctx, "dispatch: read the saved pod metrics", "error", err)
 		return nil
 	}
@@ -187,7 +190,7 @@ const releaseMetricRefresh = `update podview_metric_refreshes set held_until = '
 func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
 	// Start the local call bound before claiming, so it ends before the database can grant
 	// another lease, even if this process sees the claim's answer late.
-	ctx, cancel := context.WithTimeout(r.lifetime, bigQueryTimeout)
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(r.lifetime), bigQueryTimeout)
 	defer cancel()
 	claimCtx, cancelClaim := context.WithTimeout(ctx, metricsDBTimeout)
 	var started time.Time
@@ -227,7 +230,7 @@ func (r *Reader) refreshMetric(metric, source string, cadence time.Duration) {
 		}
 	}
 
-	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.lifetime), metricsDBTimeout)
+	finishCtx, cancelFinish := context.WithTimeout(store.WithSystemWork(context.WithoutCancel(r.lifetime)), metricsDBTimeout)
 	defer cancelFinish()
 	if err != nil || len(ids) == 0 {
 		if err != nil {

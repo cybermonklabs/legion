@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -52,12 +51,13 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
 		askInvalidRefusal, assigneeNotSignedInRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
-	}...), more...)
+	}...), append([]apicode.Refusal{sessionOutsideProjectRefusal, envoyUnreachableRefusal}, more...)...)
 }
 
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	followerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
+	followerSessionUnseenRefusal  = apicode.Refusal{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
@@ -307,7 +307,7 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *dis
 			resolveRoute(&thread.askReach)
 		}
 	}
-	if err := finishAsksV2(rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -319,7 +319,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 		return askWriteV2{}, err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	if err := finishAsksV2(rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return askWriteV2{}, err
 	}
 	reader.resolve()
@@ -345,7 +345,9 @@ func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	return nil
 }
 
-func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
+func (s *server) finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	var threaded []model.Ask
+	var threads []*askThread
 	for index := range rows {
 		row := &rows[index]
 		if row.Ask.OpenedEventID == nil {
@@ -353,9 +355,12 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		}
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
-		row.shape(reader)
+		if row.Thread != nil {
+			threaded, threads = append(threaded, row.Ask), append(threads, row.Thread)
+		}
+		row.shape(ctx, reader)
 	}
-	return nil
+	return s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads)
 }
 
 func askV2Ref(row askV2) string {
@@ -454,7 +459,10 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		err := s.readIssueWritePreflight(r.Context(), func(q queryer) error {
+			return q.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held)
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 			return false
 		}
@@ -547,7 +555,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
-		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
+		login, err := s.waitingOnLogin(r.Context(), waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -555,7 +563,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
+		author, err := s.sessionToRead(r.Context(), query.AuthorSession)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read.where("a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[" + read.argument(author) + "::text]) found))")
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))
@@ -569,13 +582,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
-	ctx := r.Context()
+	ctx := withRequestViewer(r.Context(), actor)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		_, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -593,7 +606,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
 			if err := tx.QueryRow(ctx, `select count(*),
@@ -813,10 +825,22 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+func (s *server) followerCallerV2(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return followerCaller{}, false
+	}
+	caller := followerCallerOf(actor, human)
+	if !human {
+		caller.person, caller.named = s.callerHoldsScope(r, model.ScopePerson), v2Body[actorInput](r).Actor
+	}
+	return caller, true
+}
+
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, ok := s.admittedCaller(w, r)
+	caller, ok := s.followerCallerV2(w, r)
 	if !ok {
 		return false
 	}
@@ -828,11 +852,9 @@ func (s *server) changeAskFollowerV2(
 	if !ok {
 		return false
 	}
-	actor = actor.Recorded()
-	if !human {
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return false
-		}
+	actor, ok := s.admitFollower(w, r, caller, sessionID, follow, askNotFollowed, nil)
+	if !ok {
+		return false
 	}
 	var back func(ctx context.Context, q queryer) error
 	if readBack != nil {
@@ -859,6 +881,34 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) authorizeStoredFollow(w http.ResponseWriter, r *http.Request, status int, _ []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !resolved || viewerSeesEveryRow(viewer) {
+		return true
+	}
+	every, err := s.seesEveryProject(r.Context(), viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if every {
+		return true
+	}
+	caller, ok := s.followerCallerV2(w, r)
+	if !ok {
+		return false
+	}
+	sessionID, ok := followerPathSession(w, r, true)
+	return ok && s.requireFollowerSession(w, r, caller, sessionID, true, "", nil)
 }
 
 func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {

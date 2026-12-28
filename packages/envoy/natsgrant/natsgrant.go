@@ -52,6 +52,7 @@ func listenerGrant(machineID string) Permissions {
 	for _, bucket := range bus.ListenerBuckets() {
 		publish = append(publish, KVWrite(bucket)...)
 	}
+	publish = append(publish, KVRead(bus.PrivacyAnswerBucket)...)
 	publish = append(publish, ListenerState(machineID)...)
 	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
@@ -112,6 +113,8 @@ func ConsumerRepairs() []string {
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
+// Listener alone, and the listener variants built on it, publish session-access requests and
+// subscribe to their replies. Host and session grants reach neither.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -121,6 +124,8 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">")
 	return built(grant)
 }
 
@@ -368,7 +373,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.DispatchSessionAccessReplyPrefix + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -510,9 +515,13 @@ func DispatchReservedDurables() []string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
-// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames and the document-room subjects.
+// refusal), the replies to session-access requests and the requests themselves, the privacy
+// answer's key (bus.PrivacyAnswerKey), and last the control store's two leader reads
+// (DispatchControlReads), allows with no deny beside them, so a hub takes them by a reload and no
+// deny digest changes. Subscribe: every session's agent stream frames, the document-room subjects,
+// and session-access requests and replies. Dispatch serves listener session-access requests on
+// DispatchSessionAccessQueue and publishes their replies. Its co-located listener can ask the same
+// service.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -610,10 +619,12 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, bus.DispatchSessionAccessReplyPrefix+">")
+	publish = append(publish, bus.DispatchSessionAccessSubject, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey)
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", bus.DispatchSessionAccessSubject+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }

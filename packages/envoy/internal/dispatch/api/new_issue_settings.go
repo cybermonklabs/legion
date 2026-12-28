@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,10 +9,12 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -42,7 +45,9 @@ func (s *server) configuredNewIssue(r *http.Request) (newIssueSettings, error) {
 		return newIssueSettings{}, err
 	}
 	var set newIssueSettings
-	err = pool.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	err = store.AsOwnerIn(r.Context(), pool, store.OwnerReadsNewIssueSettings, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `select label, session from new_issue_settings where singleton`).Scan(&set.Label, &set.Session)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return newIssueSettings{Label: s.deps.NewIssueLabel, Session: s.deps.NewIssueSession}, nil
 	}
@@ -54,6 +59,16 @@ func (s *server) getNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if set.Session != "" {
+		shown, err := s.shownSessions(r.Context(), []string{set.Session})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !shown(set.Session) {
+			set.Session = ""
+		}
 	}
 	WriteJSON(w, http.StatusOK, set)
 }
@@ -141,27 +156,83 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	_, err = tx.Exec(r.Context(), `
-		insert into new_issue_settings (singleton, label, session, updated_by)
-		values (true, $1, $2, $3)
-		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
-			updated_by = excluded.updated_by, updated_at = now()
-	`, set.Label, set.Session, by)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := s.saveNewIssueSettings(r.Context(), set, by); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, set)
+}
+
+func (s *server) saveNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	if set.Session != "" {
+		_, err := s.writeNewIssueSettings(ctx, set, by, false, nil)
+		return err
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return err
+	}
+	if viewerSeesEveryRow(viewer) {
+		_, err := s.writeNewIssueSettings(ctx, set, by, false, nil)
+		return err
+	}
+	for {
+		var stored *string
+		configured := s.deps.NewIssueSession
+		err := store.AsOwnerIn(ctx, pool, store.OwnerWritesNewIssueSettings, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `select session from new_issue_settings where singleton`).Scan(&stored)
+		})
+		switch {
+		case err == nil:
+			configured = *stored
+		case !errors.Is(err, pgx.ErrNoRows):
+			return fmt.Errorf("read the configured new-issue session: %w", err)
+		}
+		save := set
+		if configured != "" {
+			shown, err := s.shownSessions(ctx, []string{configured})
+			if err != nil {
+				return err
+			}
+			if !shown(configured) {
+				save.Session = configured
+			}
+		}
+		written, err := s.writeNewIssueSettings(ctx, save, by, true, stored)
+		if err != nil || written {
+			return err
+		}
+	}
+}
+
+func (s *server) writeNewIssueSettings(ctx context.Context, set newIssueSettings, by []byte, judged bool, stored *string) (bool, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var tag pgconn.CommandTag
+	if err := store.AsOwner(ctx, tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		var err error
+		tag, err = tx.Exec(ctx, `
+			insert into new_issue_settings (singleton, label, session, updated_by)
+			values (true, $1, $2, $3)
+			on conflict (singleton) do update set label = excluded.label, session = excluded.session,
+				updated_by = excluded.updated_by, updated_at = now()
+			where not $4::boolean or new_issue_settings.session = $5::text
+		`, set.Label, set.Session, by, judged, stored)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, tx.Commit(ctx)
 }
 
 func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +245,10 @@ func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
+	if err := store.AsOwner(r.Context(), tx, store.OwnerWritesNewIssueSettings, func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`)
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -734,3 +734,81 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 		t.Errorf("the guarded drop ran past its context")
 	}
 }
+
+func TestATextTreePartitionMadeAtRunTimeHoldsItsRootsPoliciesAndNoWiderRight(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	changeRow(t, store, `do $$ declare name text; begin
+		foreach name in array array['`+readRole+`', '`+readDumpRole+`', 'dispatch_row_limited'] loop
+			begin
+				if to_regrole(name) is null then execute format('create role %I nologin nobypassrls', name); end if;
+			exception when duplicate_object or unique_violation then null; end;
+		end loop;
+	end $$`)
+	changeRow(t, store, `grant select on public.text_trees to dispatch_dump_reader`)
+	changeRow(t, store, `create policy later_reader on public.text_trees as restrictive for select to dispatch_row_limited using (false)`)
+	changeRow(t, store, `create policy later_export on public.text_trees for select to dispatch_dump_reader using (true)`)
+	ensure(t, store, 1000001)
+	insertTextTrees(t, store, 1000001, 1, "run-time")
+	if missing := policiesOnlyOn(t, store, "text_trees", "text_trees_v1000001"); len(missing) != 0 {
+		t.Errorf("the partition lacks or changes the root's policies %q", missing)
+	}
+	if added := policiesOnlyOn(t, store, "text_trees_v1000001", "text_trees"); len(added) != 0 {
+		t.Errorf("the partition has policies of its own: %q", added)
+	}
+	for _, held := range []struct {
+		login, table string
+		want         bool
+	}{
+		{RequestRole, "text_trees_v1000001", false},
+		{readRole, "text_trees_v1000001", false},
+		{readDumpRole, "text_trees_v1000001", true},
+	} {
+		var got bool
+		if err := store.Pool.QueryRow(t.Context(), `select has_any_column_privilege($1, 'public.' || $2, 'SELECT')`, held.login, held.table).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != held.want {
+			t.Errorf("%s may read %s by its name: %t, want %t", held.login, held.table, got, held.want)
+		}
+	}
+	tx, err := store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	readerExec(t, tx, `set local role dispatch_dump_reader`)
+	readerWantStrings(t, tx, `select version::text from public.text_trees_v1000001`, []string{"1000001"})
+}
+
+func policiesOnlyOn(t *testing.T, store *Store, table, other string) []string {
+	t.Helper()
+	const shown = `select polname::text, polcmd::text, polpermissive, polroles, pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid)
+		from pg_policy where polrelid = `
+	rows, err := store.Pool.Query(t.Context(), `select polname from (`+shown+`format('public.%I', $1::text)::regclass except `+shown+`format('public.%I', $2::text)::regclass) only_here order by polname`, table, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func TestATextTreePartitionOfARootWithoutRowSecurityHasNone(t *testing.T) {
+	t.Parallel()
+	store := openEmptyTestStore(t)
+	changeRow(t, store, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null
+	) partition by range (version)`)
+	ensure(t, store, 12)
+	var protected bool
+	if err := store.Pool.QueryRow(t.Context(), `select relrowsecurity or exists (select from pg_policy where polrelid = c.oid)
+		from pg_class c where oid = 'public.text_trees_v12'::regclass`).Scan(&protected); err != nil {
+		t.Fatal(err)
+	}
+	if protected {
+		t.Error("the partition has row security that its root does not have")
+	}
+}

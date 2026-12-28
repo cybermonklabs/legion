@@ -30,14 +30,35 @@ func newLabelWorld(t *testing.T) *store.Store {
 	return database
 }
 
-func withoutLabel(t *testing.T, read string, parameters searchParameters) string {
-	t.Helper()
-	label := searchBM25Label(parameters.projectScope()) + " and "
-	scans := strings.Count(read, "from search_items s\n")
-	if labels := strings.Count(read, label); labels != scans || scans == 0 {
-		t.Fatalf("the read tests the project label %d times in its %d candidate scans of search_items, want once in each: %s", labels, scans, read)
+const searchSourceProject = `(case s.kind
+      when 'issue' then (select i.project_key from public.issues i where i.key = s.id)
+      when 'document' then (select a.project_key from public.artifacts a where a.id::text = s.id)
+      when 'comment' then (select coalesce(i.project_key, a.project_key) from public.comments c
+        left join public.issues i on i.key = c.issue_key
+        left join public.artifacts a on a.id = c.artifact_id where c.id::text = s.id)
+      when 'ask' then (select coalesce(i.project_key, a.project_key) from public.asks k
+        left join public.issues i on i.key = k.issue_key
+        left join public.artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id) where k.id::text = s.id)
+      when 'message' then (select i.project_key from public.messages m
+        join public.issues i on i.key = m.issue_key where m.id::text = s.id) end)`
+
+func withProjectLabel(statement, label string) string {
+	return searchLabelReplacement + label + " */\n" + statement
+}
+
+func withSourceProjects(statement string, parameters searchParameters) string {
+	projects := parameters.projects
+	if parameters.project != "" {
+		projects = []string{parameters.project}
 	}
-	return strings.ReplaceAll(read, label, "")
+	if len(projects) == 0 {
+		return withProjectLabel(statement, "true")
+	}
+	names := make([]string, len(projects))
+	for i, project := range projects {
+		names[i] = store.QuoteLiteral(project)
+	}
+	return withProjectLabel(statement, searchSourceProject+" = any(array["+strings.Join(names, ", ")+"]::text[])")
 }
 
 func bm25ReadRows(read searchBM25Read) []string {
@@ -58,14 +79,14 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, explainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
-				if node.Relation == "issues" && node.Alias == "i" {
+				if node.Relation == "issues" {
 					loops += node.Loops
 				}
 			}
 			return loops
 		}
 		read := bm25ReadOn(parameters, path)
-		if control := probes(withoutLabel(t, read, parameters)); control < labelCrowd {
+		if control := probes(withProjectLabel(read, "true")); control < labelCrowd {
 			t.Fatalf("on path %d the read without the label probed issues' owners %v times, want at least OTHER's %d: the fixture reaches no probe", path, control, labelCrowd)
 		}
 		if got := probes(read); got >= labelCrowd {
@@ -97,7 +118,7 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 					who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 				read := bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
-				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
+				want := bm25ReadAnswerOf(t, ctx, database, withSourceProjects(read, parameters), path, parameters)
 				if len(want.ids) == 0 {
 					t.Fatalf("the read without the label answers nothing for %q: the fixture tests no row", row.text)
 				}
@@ -127,7 +148,7 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	}
 	for path := range searchBM25Paths {
 		read := bm25ReadOn(parameters, path)
-		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
+		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withSourceProjects(read, parameters), path, parameters); holds(got) || !holds(want) {
 			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))
 		}
 	}

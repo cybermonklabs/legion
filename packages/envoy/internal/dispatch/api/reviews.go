@@ -284,7 +284,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReviewReads(reviews, reader)
+	reads := artifactReviewReads(r.Context(), artifact.Project, reviews, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
@@ -313,7 +313,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -433,7 +433,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	WriteJSON(w, http.StatusCreated, *review)
+	response := *review
+	response.Actor = visibleArtifactActor(r.Context(), artifact.Project, response.Actor)
+	WriteJSON(w, http.StatusCreated, response)
 }
 
 func (s *server) queueApprovalReviews(
@@ -533,6 +535,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 
+	if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -610,7 +615,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	if settled {
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
-			Approval:       newArtifactApprovalRead(*artifact.Approval, trees),
+			Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, *artifact.Approval, trees),
 			Coverage:       coverage,
 			CoverageUnread: coverageUnread}, true
 	}
@@ -686,11 +691,11 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	var askAnswer *shapedAsk
 	if ask != nil {
-		read := newShapedAsk(*ask, trees)
+		read := newShapedAsk(r.Context(), *ask, trees)
 		askAnswer = &read
 	}
 	return status, approvalRequestResponse{Ask: askAnswer, ArtifactID: artifact.ID, Version: version,
-		Approval:       newArtifactApprovalRead(approval, trees),
+		Approval:       newArtifactApprovalRead(r.Context(), artifact.Project, approval, trees),
 		Coverage:       coverage,
 		CoverageUnread: coverageUnread,
 		SpecForm:       formSummary}, true
@@ -794,10 +799,15 @@ func (s *server) openApprovalAsk(
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+		return s.refuseStoredRecipients(ctx, tx, "asks", ask.ID, sessionTarget(actor), "follow this ask")
+	}); err != nil {
+		return nil, nil, err
+	}
 	follow := asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		_, err := follow.Queue(b, graphstore.LatestEvent)
+		_, err := follow.Queue(ctx, b, graphstore.LatestEvent)
 		return err
 	}); err != nil {
 		return nil, nil, err
@@ -848,6 +858,9 @@ func (s *server) renewApprovalAsk(
 		}
 		appended = append(appended, handedBack)
 	}
+	if err := s.refuseStoredRecipients(ctx, tx, "asks", open.ID, sessionTarget(actor), "follow this ask"); err != nil {
+		return nil, err
+	}
 	follow, err := asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
 	if err != nil {
 		return nil, err
@@ -859,7 +872,7 @@ func (s *server) renewApprovalAsk(
 	var held graphstore.Uncaused
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
-		held, err = follow.Queue(b, followCause)
+		held, err = follow.Queue(ctx, b, followCause)
 		return err
 	}); err != nil {
 		return nil, err
@@ -1049,5 +1062,6 @@ func (s *server) recordPlanReview(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	s.publish(r.Context(), *reviewEvent)
+	review.Actor = visibleArtifactActor(r.Context(), artifact.Project, review.Actor)
 	WriteJSON(w, http.StatusCreated, review)
 }

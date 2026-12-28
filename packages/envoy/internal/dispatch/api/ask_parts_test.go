@@ -376,7 +376,7 @@ func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
 	answerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday, once dispatch://"+target.Key+" lands.")
 
 	requireReferencesChanged(t, handler, source.Key, "ask.answered", ask.ID, []model.ChangedReference{
-		{Kind: "issue", ID: target.Key},
+		{Kind: "issue", ID: target.Key, Project: new("CORE")},
 	})
 }
 

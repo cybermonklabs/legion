@@ -2425,6 +2425,11 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if afterTakeover {
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
+	if verdict.action == framePass {
+		if recipient := m.recipientWithholds(ctx, sessionID, msg); recipient.action != framePass {
+			return recipient, roleFrameResult{}
+		}
+	}
 	return verdict, roleFrameResult{}
 }
 
@@ -2547,6 +2552,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+	if verdict := m.recipientWithholds(ctx, run.sessionID, msg); verdict.action != framePass {
+		return errors.New("the receiving registration no longer authorizes the frame")
+	}
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)

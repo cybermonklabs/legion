@@ -89,15 +89,19 @@ picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 hits as (
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join issues i on i.search @@ w.tq
+    cross join lateral public.dispatch_issue_search_keys(w.tq, $1) matched(key)
+    join issues i on i.key = matched.key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join document_search d on d.search @@ w.tq
-    join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
-    join issues i on i.key = a.issue_key
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+    cross join lateral public.dispatch_document_search_keys(w.tq, $1, null) d
+    cross join lateral (
+      select i.key from artifacts a join issues i on i.key = a.issue_key
+       where a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
+         and i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+      offset 0
+    ) i
 ),
 scored as (
   select h.key, sum(h.idf) as weight, count(*)::int as shared, array_agg(h.lexeme) as shared_lex
@@ -255,7 +259,7 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginRelatedTerms(ctx)
 	if err != nil {
 		return nil, err
 	}

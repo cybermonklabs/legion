@@ -280,7 +280,7 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 				t.Fatalf("lapse the attempt's claim: %v", err)
 			}
 			for pass := range 2 {
-				if err := served.settleOwedDeliveries(context.Background()); err != nil {
+				if err := served.background().SettleDeliveries(context.Background()); err != nil {
 					t.Fatalf("sweep pass %d: %v", pass+1, err)
 				}
 				if sent := listener.answered(key); sent != 0 {
@@ -473,7 +473,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, live, overtaken, unclaimed)
 		return tag.RowsAffected(), err
 	})
-	if err := served.settleOwedDeliveries(context.Background()); err != nil {
+	if err := served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	relayBesideOnce(t, database)
@@ -517,7 +517,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.settleOwedDeliveries)
+		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.background().SettleDeliveries)
 	}()
 	first := start.Add(MaintenanceSweepInterval)
 	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
@@ -729,7 +729,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"attempts left pending":                    unsendable,
 	}
 	for pass := range 2 {
-		if err := served.settleOwedDeliveries(context.Background()); err != nil {
+		if err := served.background().SettleDeliveries(context.Background()); err != nil {
 			t.Fatalf("sweep pass %d: %v", pass+1, err)
 		}
 		reading := testwait.Until(t, "the relay to send the attempts the dead process owed on the closed issue",
@@ -751,7 +751,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
 		}
 	}
-	undeliverable, full, err := served.undeliverableDeliveries(context.Background())
+	undeliverable, full, err := served.undeliverableDeliveries(store.WithSystemWork(context.Background()))
 	if err != nil {
 		t.Fatalf("read what the pass cannot send: %v", err)
 	}
@@ -778,7 +778,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	rig := sweepRig{t: t, database: database}
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
-	ctx := context.Background()
+	ctx := store.WithSystemWork(context.Background())
 	owed, _, err := served.undeliverableDeliveries(ctx)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
@@ -853,7 +853,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 		t.Fatalf("the attempt the Retry overtook = %#v, want it still pending: the Retry settled nothing of it", sent[0])
 	}
 
-	if err := served.settleOwedDeliveries(context.Background()); err != nil {
+	if err := served.background().SettleDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, database, comment, "both attempts settled",

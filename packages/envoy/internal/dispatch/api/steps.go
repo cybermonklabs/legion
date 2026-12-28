@@ -321,7 +321,7 @@ func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
 		if ok {
-			person, ok = actSessionFromBody(w, r, person, supplied)
+			person, ok = s.actSessionFromBody(w, r, person, supplied)
 		}
 		return person, true, ok
 	}
@@ -389,7 +389,12 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	read := issueStepTasks(key, plans[key].Versions, steps)
+	if err := s.hideStepSessions(r.Context(), read.Tasks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {

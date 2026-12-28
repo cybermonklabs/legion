@@ -64,7 +64,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster: s.routeRosterOrUnknown(ctx),
+		roster: s.shownRosterOrUnknown(ctx),
 		now:    s.clock().Now(),
 	}
 	stream.targets = stream.row.targets()
@@ -97,6 +97,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		}
 		release()
 	}()
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return accesslog.StreamEndDatabase, err
+	}
 
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
 	batch := &pgx.Batch{}
@@ -202,10 +205,19 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 			stream.block.WriteByte('[')
 			stream.opened = true
 		}
+		start := stream.block.Len()
 		if err := stream.encoder.Encode(issues[index]); err != nil {
 			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
 		}
 		stream.block.Truncate(stream.block.Len() - 1)
+		redacted, changed, err := redactHiddenActors(ctx, stream.block.Bytes()[start:])
+		if err != nil {
+			return fmt.Errorf("hide the session actors of the issue %s of a streamed listing: %w", issues[index].Key, err)
+		}
+		if changed {
+			stream.block.Truncate(start)
+			stream.block.Write(redacted)
+		}
 	}
 	switch {
 	case !last:
@@ -221,6 +233,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
+		passProjectedAnswer(stream.w)
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true

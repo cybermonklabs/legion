@@ -5,11 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: callerRule{Kind: callerPersonApprove}, Versions: onlyV2,
+		Method:            http.MethodPatch,
+		Pattern:           "/me/agent-tokens/{id}",
+		Caller:            callerRule{Kind: callerPersonApprove},
+		Versions:          onlyV2,
+		OwnerRules:        []store.OwnerRule{store.OwnerManagesPersonalTokens},
 		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +

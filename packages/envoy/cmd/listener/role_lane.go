@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
@@ -98,6 +99,24 @@ func (f *roleForwarder) publish(sessionID string) {
 				continue
 			}
 			forward = refreshed
+		}
+		authCtx, cancelAuth := clock.WithShownTimeout(f.cfg.clk(), context.Background(), listenerSendRequestBudget)
+		allowed, authErr := f.cfg.recipientAllows(authCtx, forward.sessionID, forward.item)
+		cancelAuth()
+		if authErr != nil || !allowed {
+			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+			role, _ := roleframe.RoleOfTopic(forward.item.Topic)
+			reason := roleRecipientWithheld
+			if authErr != nil {
+				reason = roleRecipientUnread
+				logRecipientUnread(f.cfg, role, forward.sessionID, forward.item, authErr)
+			}
+			if !keepRoleLaneMessage(f.cfg, role, forward.item, reason, forward.sessionID) {
+				f.finish(forward, fmt.Errorf("the role message was not forwarded (%s), and its kept copy did not store", reason))
+			} else {
+				f.release()
+			}
+			continue
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})

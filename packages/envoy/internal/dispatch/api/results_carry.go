@@ -7,13 +7,17 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
@@ -99,8 +103,19 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if check.Attributes.Subject == "production" || check.Attributes.Subject == "graph" {
 		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
+	if pool, pooled := q.(*store.Pool); pooled && pool.IsRequest() {
+		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(ctx)
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+			return nil, err
+		}
+		q = tx
+	}
 	from := *input.CarriedFrom
-	repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+	repo, itemTargets, err := s.resultCarryRepository(ctx, q, check.IssueKey, from, input.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +173,7 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 		return nil, fmt.Errorf("standing pass of %s at %s was not found in its source rows", check.BlockID, from)
 	}
 	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
+	input.itemTargets = itemTargets
 	input.Observed = "carried from " + from + ": " + input.Reason
 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
 	if err != nil {
@@ -167,4 +183,22 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 		return &repo, nil
 	}
 	return nil, nil
+}
+
+func (s *server) resultCarryRepository(ctx context.Context, q queryer, issue, from, to string) (string, []string, error) {
+	if !s.deps.Store.Pool.IsRequest() {
+		repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, issue, from, to)
+		return repo, nil, err
+	}
+	var item delivery.SharedPullRequestItem
+	var found bool
+	err := s.withRawItemViewer(ctx, q, func(readCtx context.Context) error {
+		var err error
+		item, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
+		return err
+	})
+	if err != nil || !found {
+		return "", nil, err
+	}
+	return item.Head.Repo, item.TargetProjectKeys, nil
 }

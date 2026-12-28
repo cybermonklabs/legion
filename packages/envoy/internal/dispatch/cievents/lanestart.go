@@ -130,7 +130,10 @@ const readLaneState = `with latest as (
 
 func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, error) {
 	var l laneState
-	err := q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsCILaneEvidence, func(q store.Queryer) error {
+		return q.QueryRow(ctx, readLaneState, repo, sha, contracts.GithubStatusKind).
+			Scan(&l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck)
+	})
 	return l, err
 }
 

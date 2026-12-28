@@ -1042,7 +1042,8 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 	}
 	swept := make(chan error, 1)
 	go func() {
-		swept <- served.sweepClosedIssueAsksTx(ctx, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
+		call := withRequestViewer(served.requestContext(ctx), model.BrowserActor("alice"))
+		swept <- served.sweepClosedIssueAsksTx(call, issue.Key, nil, model.Actor{Kind: "user", ID: "alice"})
 	}()
 	if err, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the close's sweep", swept); early {
 		t.Fatalf("the sweep answered %v while this test held the issue's owner lock: it decided on the issue "+
@@ -1061,4 +1062,36 @@ func TestACloseSweepThatWaitedOutAReopenWritesNothing(t *testing.T) {
 		t.Fatalf("the sweep wrote the ask states of %s %d time(s) after a reopen committed while it waited: it "+
 			"read the issue as closed before the issue's owner lock", issue.Key, writes)
 	}
+}
+
+func TestIssueAskRepairWorkerNeedsNoRequestViewer(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	f.deps.Store = storetest.Request(t, f.database)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", "Context")
+	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	closer := repairActor("session-older-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	callers, err := f.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the issue ask repair worker to stop", stopped)
+	}()
+	testwait.Eventually(t, "the startup worker to withdraw the ask with separate request and system stores", func() bool {
+		return readBlockAsk(t, f.handler, ask).State == "resolved"
+	})
+	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
 }

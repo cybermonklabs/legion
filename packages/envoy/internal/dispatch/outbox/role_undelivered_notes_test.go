@@ -24,6 +24,12 @@ import (
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	t.Helper()
+	deps, _ = r.withIssueMessageAPI(t, deps)
+	return deps
+}
+
+func (r *roleRig) withIssueMessageAPI(t *testing.T, deps Deps) (Deps, http.Handler) {
+	t.Helper()
 	documents := docs.New(docs.Deps{Store: r.database, Events: r.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
@@ -36,16 +42,17 @@ func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
 	}
 	people := peoplestore.NewPgPeopleStore(r.database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store: r.database, Identity: identity.HeaderIdentity{People: people},
+		Store: storetest.Request(t, r.database), System: r.database, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: r.broker,
 	})
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
 	}
-	background := api.Register(http.NewServeMux(), t.Context(), apiDeps)
+	mux := http.NewServeMux()
+	background := api.Register(mux, t.Context(), apiDeps)
 	t.Cleanup(background.Wait)
 	deps.PostIssueMessage = background.PostSystemMessage
-	return deps
+	return deps, mux
 }
 
 type systemMessage struct {

@@ -918,6 +918,35 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 }
 
+// fixedCaseArm is the one arm that a CASE over a constant can answer. The visibility test of a node names the source
+// table of every kind, and a read of one kind reaches the table of that kind alone.
+func fixedCaseArm(held map[string]any) (arm any, fixed bool) {
+	constant := func(node any) (string, bool) {
+		wrapped, _ := node.(map[string]any)
+		held, _ := wrapped["A_Const"].(map[string]any)
+		text, _ := held["sval"].(map[string]any)
+		value, ok := text["sval"].(string)
+		return value, ok
+	}
+	asked, ok := constant(held["arg"])
+	if !ok {
+		return nil, false
+	}
+	arms, _ := held["args"].([]any)
+	for _, each := range arms {
+		wrapped, _ := each.(map[string]any)
+		when, _ := wrapped["CaseWhen"].(map[string]any)
+		value, ok := constant(when["expr"])
+		if !ok {
+			return nil, false
+		}
+		if value == asked {
+			return when["result"], true
+		}
+	}
+	return held["defresult"], true
+}
+
 func sqlTables(t *testing.T, sql string) []string {
 	t.Helper()
 	raw, err := pgparser.ParseToJSON(sql)
@@ -934,6 +963,12 @@ func sqlTables(t *testing.T, sql string) []string {
 	walk = func(node any) {
 		switch v := node.(type) {
 		case map[string]any:
+			if held, ok := v["CaseExpr"].(map[string]any); ok {
+				if arm, fixed := fixedCaseArm(held); fixed {
+					walk(arm)
+					return
+				}
+			}
 			if name, ok := v["ctename"].(string); ok && name != "" {
 				ctes[strings.ToLower(name)] = true
 			}
@@ -958,6 +993,27 @@ func sqlTables(t *testing.T, sql string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func TestSQLTablesFollowsOnlyTheArmThatAConstantCaseReaches(t *testing.T) {
+	t.Parallel()
+	for _, each := range []struct {
+		name, kind string
+		want       []string
+	}{
+		{"a constant", `'ask'`, []string{"asks", "read"}},
+		{"a constant of no arm", `'lens'`, []string{"others", "read"}},
+		{"a column", `read.kind`, []string{"asks", "comments", "others", "read"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			t.Parallel()
+			got := sqlTables(t, `select case `+each.kind+` when 'comment' then exists (select from comments)
+				when 'ask' then exists (select from asks) else exists (select from others) end from read`)
+			if !slices.Equal(got, each.want) {
+				t.Errorf("the tables read are %v, want %v", got, each.want)
+			}
+		})
+	}
 }
 
 func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) {
@@ -1550,10 +1606,16 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		}
 	}
 
-	key := uuid.NewString()
+	seedProject(t, ctx, pool, "BOUND")
+	seedIssue(t, ctx, pool, "BOUND-1", "BOUND", 1)
+	key, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "first", true)
+	execSQL(t, ctx, pool, "reset the first document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, key)
 	seedUnfoldedDocRows(t, ctx, db, key, 20)
 	if rows := docRows(t, ctx, pool, key); rows != 20 {
 		t.Fatalf("the burst left %d rows, want 20", rows)
+	}
+	if sum := docRev(t, ctx, pool, key); sum != 20 {
+		t.Fatalf("the burst left revision %d, want 20", sum)
 	}
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -1641,8 +1703,12 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	execSQL(t, ctx, pool, "restore autovacuum", `alter table question_document_revisions reset (autovacuum_enabled)`)
 
-	second := uuid.NewString()
+	second, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "second", false)
+	execSQL(t, ctx, pool, "reset the second document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, second)
 	seedUnfoldedDocRows(t, ctx, db, second, 20)
+	if sum := docRev(t, ctx, pool, second); sum != 20 {
+		t.Fatalf("the second burst left revision %d, want 20", sum)
+	}
 	firstSixteen, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder of the first sixteen: %v", err)

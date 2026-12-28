@@ -3,15 +3,22 @@ package api
 import (
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  readNoHistory,
+		Method:     http.MethodGet,
+		Pattern:    "/issues/{key}/pull-requests",
+		Caller:     callerRule{Kind: callerSignedIn},
+		Versions:   onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
+		Sight:      sightPath,
+		Read:       readNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
 			"An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +
@@ -39,6 +46,8 @@ const issuePullRequestsPage = `
 	with credited as materialized (
 		select h.repo, h.number, h.state from pull_request_heads h
 		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
+			and ($6::boolean or exists (select from unnest($4::text[], $5::int[]) admitted(repo, number)
+				where lower(admitted.repo) = lower(h.repo) and admitted.number = h.number))
 	), selected as (
 		select repo, number, state from credited
 		order by lower(repo), number limit $2 offset $3
@@ -56,7 +65,38 @@ func (s *server) listIssuePullRequestsV2(w http.ResponseWriter, r *http.Request)
 	var held bool
 	var revision string
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), issuePullRequestsPage, key, query.Limit, query.Offset).Scan(&held, &total, &revision, &pulls); err != nil {
+		ctx, tx, viewer, err := s.beginItemRead(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		defer tx.Rollback(ctx)
+		var repositories []string
+		var numbers []int
+		if !viewer.All && !viewer.EveryProject {
+			rows, err := tx.Query(ctx, `select h.repo, h.number from pull_request_heads h
+				where h.issue_key = $1 and `+delivery.HeadWinsItsSpellings, key)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			candidates, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.PullRequestKey])
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			uses, err := s.readPullRequestItemUses(ctx, tx, viewer, candidates)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			for i, candidate := range candidates {
+				if !uses[i].Hidden && !uses[i].UnobservedKind {
+					repositories, numbers = append(repositories, candidate.Repo), append(numbers, candidate.Number)
+				}
+			}
+		}
+		if err := tx.QueryRow(ctx, issuePullRequestsPage, key, query.Limit, query.Offset, repositories, numbers, viewer.All || viewer.EveryProject).Scan(&held, &total, &revision, &pulls); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

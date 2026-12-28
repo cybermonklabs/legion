@@ -1073,6 +1073,10 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if err != nil || !leads {
 		return err
 	}
+	allowed, err := recipientMayReceive(ctx, deps, item, handover.holder)
+	if err != nil || !allowed {
+		return err
+	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
 	if err := <-handover.forward(deps, sender, item); err != nil {

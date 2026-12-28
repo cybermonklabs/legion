@@ -30,7 +30,7 @@ func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, searchBM25Re
 
 // The tests' tracer finds the BM25 read in each form searchBM25ReadSQL writes, on each path: a
 // word's, which opens with the probe of the stored word counts' statistics (searchBM25Probe), and
-// a phrase's, which also reads its condition's first rows (searchBM25ConditionCandidates); and it
+// a phrase's, which also reads its condition's first rows (searchBM25ConditionCandidatesFor); and it
 // takes the capped count after the read (searchBM25CountSQL) for no read.
 //
 // Control: a test of the read's opening select finds no read that opens with a CTE.
@@ -67,7 +67,7 @@ func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
 		})
 }
 
-const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
+func isBM25CountSQL(sql string) bool { return sql == (searchParameters{}).statements().bm25Count }
 
 type bm25ReadTracer struct {
 	armed     atomic.Bool
@@ -98,7 +98,13 @@ func (r *bm25ReadTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx
 }
 
 func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if r.armed.Load() && data.Err == nil && strings.HasPrefix(data.SQL, bm25CountSQLStart) {
+	if !r.armed.Load() || data.Err != nil {
+		return
+	}
+	switch {
+	case isBM25ReadSQL(data.SQL):
+		r.once.Do(func() { close(r.answered) })
+	case isBM25CountSQL(data.SQL):
 		r.countOnce.Do(func() { close(r.counted) })
 	}
 }
@@ -240,7 +246,7 @@ func heldReadSearch(t *testing.T) heldBM25Read {
 	t.Helper()
 	trace := &statementTrace{}
 	embedder := newGatedQueryEmbedder("sextant", nil)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: batchStatementTrace{trace}, clock: clocktest.Held()})
 	endSearchStatementsAt(t, served, time.Hour)
 	served.searchFallbackBudget = pastTheRun
 	createInteractionIssue(t, handler, "HELDREAD", "Sextant calibration", "The sextant drifts by a degree.")

@@ -231,7 +231,7 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- rig.served.settleOwedDeliveries(context.Background()) }()
+	go func() { done <- rig.served.background().SettleDeliveries(context.Background()) }()
 	testwait.Until(t, "this build's delivery sweep to end "+when, func() (string, bool) {
 		requireSentOnce()
 		select {

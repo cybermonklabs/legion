@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,7 +118,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
+	ctx := withRequestViewer(r.Context(), actor)
 	key := r.PathValue("key")
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -127,7 +126,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	viewer, err := access.Resolve(ctx, tx, actor)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -141,8 +140,30 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := tx.Commit(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	record := state.projectControllerRecord
+	sessions := [...]**string{&record.Session, &record.StatusSession}
+	var ids []string
+	for _, session := range sessions {
+		if *session != nil {
+			ids = append(ids, **session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	for _, session := range sessions {
+		if *session != nil && !shown(**session) {
+			*session = nil
+		}
+	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	WriteJSON(w, http.StatusOK, state.projectControllerRecord)
+	WriteJSON(w, http.StatusOK, record)
 }
 
 const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"

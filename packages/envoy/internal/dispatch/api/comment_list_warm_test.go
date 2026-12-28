@@ -24,12 +24,15 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 	comment(small, "Only.")
 	world.settle(t)
-	if _, err := served.deps.Store.Pool.Exec(context.Background(),
+	if _, err := served.deps.System.Pool.Exec(context.Background(),
 		`update issues set last_event_at = now() - interval '2 hours' where key = $1`, quiet); err != nil {
 		t.Fatalf("age the quiet issue's newest event: %v", err)
 	}
+	seedMember(t, served.deps.System, served.deps, "carol", "restricted", "")
+	seedExec(t, served.deps.System, "a default assignee whose reads nobody shares", `update projects set default_assignee = 'carol' where key = 'WARMC'`)
+	seedExec(t, served.deps.System, "issues that name no assignee", `update issues set assignee = null where project_key = 'WARMC'`)
 
-	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 2, lists: 10})
+	served.warmCommentLists(served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 2, lists: 10})
 	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
 		kept := served.commentLists.get(commentListKey{owner: key, trees: true}) != nil
 		if kept != want {

@@ -184,7 +184,7 @@ func TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy(t *testi
 func checkEventHeldForItsMention(t *testing.T, database *store.Store, event model.Event, reached []string) {
 	t.Helper()
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}

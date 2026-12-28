@@ -4,13 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -227,6 +227,16 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		follow := id.String()
 		run.Continues = &follow
 	}
+	if chip != nil && chip.Project != "" {
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
+			run.InteractionProject = chip.Project
+		}
+	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -237,7 +247,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.kind, Login: grant.login,
 		Generation: grant.generation, Expires: grant.expires, Token: grant.token})
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 	case errors.Is(err, goingrun.ErrQueueFull):
 		writeError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
@@ -306,7 +316,7 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.deps.BuildCommit)
 	if err := goingrun.Stop(ctx, s.deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.writeHandlerError(w, r, err)
@@ -324,7 +334,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	login := model.CanonicalLogin(caller.ID)
 	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.writeHandlerError(w, r, err)

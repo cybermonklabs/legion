@@ -161,9 +161,10 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, "h1")
 	seedOlderBuildsView(t, ctx, pool)
+	request, readCtx := windowEvidenceRequest(t, pool)
 	facts := func() *WindowFacts {
 		t.Helper()
-		read, err := ReadWindow(ctx, pool, "acme/widgets")
+		read, err := ReadWindow(readCtx, request, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -399,18 +400,21 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 const windowStatusName = "ci/required"
 
 type eventWindowTest struct {
-	t     *testing.T
-	pool  *store.Pool
-	ctx   context.Context
-	sha   string
-	at    time.Time
-	epoch int64
+	t       *testing.T
+	pool    *store.Pool
+	ctx     context.Context
+	reader  *store.Pool
+	readCtx context.Context
+	sha     string
+	at      time.Time
+	epoch   int64
 }
 
 func newEventWindowTest(t *testing.T) *eventWindowTest {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
-	w := &eventWindowTest{t: t, pool: pool, ctx: ctx, sha: repairSHA(811), at: time.Now().UTC().Truncate(time.Second), epoch: 1}
+	reader, readCtx := windowEvidenceRequest(t, pool)
+	w := &eventWindowTest{t: t, pool: pool, ctx: ctx, reader: reader, readCtx: readCtx, sha: repairSHA(811), at: time.Now().UTC().Truncate(time.Second), epoch: 1}
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, w.sha)
 	cieventstest.ServeForTest(t, pool)
@@ -478,7 +482,7 @@ func (w *eventWindowTest) receipt(sha string, rawSeq uint64) {
 
 func (w *eventWindowTest) head() cievents.Head {
 	w.t.Helper()
-	h, err := (cievents.StoreReader{Queryer: w.pool}).Read(w.ctx, "acme/widgets", w.sha)
+	h, err := (cievents.StoreReader{Queryer: w.reader}).Read(w.readCtx, "acme/widgets", w.sha)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -515,7 +519,7 @@ func (w *eventWindowTest) rejectProjection(view cievents.WindowChecks) {
 
 func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread bool) {
 	w.t.Helper()
-	read, err := ReadWindow(w.ctx, w.pool, "acme/widgets")
+	read, err := ReadWindow(w.readCtx, w.reader, "acme/widgets")
 	if err != nil {
 		w.t.Fatal(err)
 	}

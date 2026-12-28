@@ -4,15 +4,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+		Method:     http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for " +
 			"any session; a bearer that holds no person scope names its session in actor, and acting on another session is " +
-			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
+			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND, with no change, for a session that does not follow it. " +
+			followerRemoveScope + " 404 ASK_NOT_FOUND, once the follower rule admits the caller.",
 		Handler:  s.unfollowAskV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
@@ -22,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},
+			{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerNotFound},
 		},
 	}
 })

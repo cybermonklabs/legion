@@ -45,6 +45,7 @@ type settlementReconciliation struct {
 	answers          []settledAnswer
 	copiedFrom       map[string]string
 	opened           map[string]string
+	openedChanges    map[string]model.ReferenceChanges
 	openedTies       map[string]graphstore.Uncaused
 	sources          askBlockSources
 	// kept for one release: roll-window-attributes
@@ -105,19 +106,18 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 	}
 	for block, targets := range moved {
 		ask := r.opened[block]
-		own := model.ReferenceChanges{TruncatedKinds: counted.TruncatedKinds}
-		for _, changed := range counted.Targets {
-			if slices.Contains(targets, refs.Target{Kind: changed.Kind, ID: changed.ID}) {
-				own.Targets = append(own.Targets, changed)
-			}
+		movedHere := func(changed []model.ChangedReference) []model.ChangedReference {
+			return slices.DeleteFunc(slices.Clone(changed), func(reference model.ChangedReference) bool {
+				return !slices.Contains(targets, refs.Target{Kind: reference.Kind, ID: reference.ID})
+			})
 		}
+		own := model.ReferenceChanges{Targets: movedHere(counted.Targets), Beside: movedHere(counted.Beside), TruncatedKinds: counted.TruncatedKinds}
 		for index, event := range r.events {
 			payload, isAsk := event.Payload.(model.AskEventPayload)
 			if !isAsk || event.Type != "ask.opened" || payload.ID != ask {
 				continue
 			}
-			named := model.ReferenceChanges{Targets: payload.ReferencesChanged, TruncatedKinds: payload.ReferencesChangedTruncatedKinds}
-			payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(named, own))
+			payload.ReferenceChangesPayload = model.NewReferenceChangesPayload(refs.MergeChanges(r.openedChanges[ask], own))
 			r.events[index].Payload = payload
 		}
 	}
@@ -222,7 +222,7 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 		for index := range claims {
 			claims[index].SourceEvent = cause
 		}
-		arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
+		arms, params, err := graphstore.WriteArms(ctx, 1, nil, nil, claims)
 		if err != nil {
 			return err
 		}
@@ -678,9 +678,10 @@ func (s *Service) reconcileAskBlocks(
 			}
 			reconciled.follows = append(reconciled.follows, opening)
 			if reconciled.opened == nil {
-				reconciled.opened = map[string]string{}
+				reconciled.opened, reconciled.openedChanges = map[string]string{}, map[string]model.ReferenceChanges{}
 			}
 			reconciled.opened[block.id] = ask.ID
+			reconciled.openedChanges[ask.ID] = changes
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
 			))
@@ -742,13 +743,6 @@ func (s *Service) reconcileAskBlocks(
 			if err != nil {
 				return settlementReconciliation{}, err
 			}
-			if err := writeExec(ctx, tx, "update reconciled ask", `
-				update asks
-				set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-				where id = $1
-			`, ask.ID, block.question, options, block.multiple, block.urgency, editedAt); err != nil {
-				return settlementReconciliation{}, err
-			}
 			ask.Question = block.question
 			ask.Options = block.options
 			ask.Multiple = block.multiple
@@ -761,12 +755,19 @@ func (s *Service) reconcileAskBlocks(
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
-			if err := write(ctx, tx, index); err != nil {
-				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
-			}
 			changes, parts, err := planAskPartsCounted(ctx, tx, reader, ask, indexed, editedAt, true, changes)
 			if err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
+			}
+			if err := writeExec(ctx, tx, "update reconciled ask", `
+				update asks
+				set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
+				where id = $1
+			`, ask.ID, block.question, options, block.multiple, block.urgency, editedAt); err != nil {
+				return settlementReconciliation{}, err
+			}
+			if err := write(ctx, tx, index); err != nil {
+				return settlementReconciliation{}, fmt.Errorf("index reconciled ask: %w", err)
 			}
 			if err := write(ctx, tx, parts); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
@@ -1165,7 +1166,7 @@ func createAskBlock(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13)
 		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, createdAt, nodeKind, nodeAddress)
 		var err error
-		*opening.followed, err = follow.Queue(b, graphstore.NoEvent)
+		*opening.followed, err = follow.Queue(ctx, b, graphstore.NoEvent)
 		return err
 	}); err != nil {
 		return model.Ask{}, openedFollow{}, err
@@ -1207,7 +1208,8 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 	var payload []byte
 	if err := tx.QueryRow(ctx, `
 		select payload from events
-		where type in ('ask.opened', 'ask.edited', 'ask.answered') and payload->>'id' = $1
+		where type in ('ask.opened', 'ask.edited', 'ask.answered')
+		  and id = any(array(select found.id from public.dispatch_ask_event_keys(array[$1::text]) found))
 		order by id desc limit 1
 	`, askID).Scan(&payload); err != nil {
 		return model.Ask{}, fmt.Errorf("load ask state before retraction: %w", err)

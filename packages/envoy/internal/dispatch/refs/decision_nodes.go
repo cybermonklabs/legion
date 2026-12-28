@@ -356,6 +356,7 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 		}
 	}
 	plan.stated.Tuples = append(plan.stated.Tuples, beside.Tuples...)
+	plan.stated.SourceLocks.Append(beside.SourceLocks)
 	return plan, nil
 }
 
@@ -382,6 +383,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	if err != nil {
 		return err
 	}
+	d.stated.SourceLocks.Append(d.blocks.stated.SourceLocks)
 	d.stated.Tuples = append(d.stated.Tuples, links...)
 	blocks := index.blocks
 	if len(d.blocks.placedIDs) > 0 {
@@ -407,6 +409,11 @@ func (d DecisionIndexing) Stated() graphstore.Uncaused {
 
 func (d DecisionIndexing) Held() BlockIndex {
 	return d.held
+}
+
+// AppendSourceLocks adds this decision write and every reference target it changes or retains.
+func (d DecisionIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	return d.stated.AppendSourceLocks(inputs, "")
 }
 
 func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
@@ -535,7 +542,8 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 	if err != nil {
 		return OpenedAskTies{}, err
 	}
-	plan.stated = graphstore.Uncaused{Tuples: tuples}
+	plan.stated = graphstore.Uncaused{Tuples: tuples, SourceLocks: plan.blocks.stated.SourceLocks}
+	plan.blocks.stated = plan.stated
 	plan.held = BlockIndex{blocks: index.blocks, respellable: index.respellable, links: held, stand: index.stand, placed: index.placed}
 	reached := make(map[Target]struct{}, len(plan.blocks.moved))
 	for _, target := range plan.blocks.moved {
@@ -560,6 +568,14 @@ func (o OpenedAskTies) Stated() graphstore.Uncaused {
 
 func (o OpenedAskTies) Held() BlockIndex {
 	return o.held
+}
+
+// AppendSourceLocks adds direct ask ties even when they emit no graph node or tuple.
+func (o OpenedAskTies) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	if o.blocks.scope == nil {
+		return nil
+	}
+	return o.blocks.AppendSourceLocks(inputs)
 }
 
 func (o OpenedAskTies) Queue(batch *store.WriteBatch) error {
@@ -663,6 +679,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	plan.stated = graphstore.PlanUncaused(placed, nil)
 	plan.stated.Tuples = slices.Concat(members, parents, links)
+	plan.stated.SourceLocks = b.stated.SourceLocks
 	b.stated = plan.stated
 	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
 	return plan, nil
@@ -674,6 +691,14 @@ func (c QuestionCitations) Stated() graphstore.Uncaused {
 
 func (c QuestionCitations) Held() BlockIndex {
 	return c.held
+}
+
+// AppendSourceLocks adds every question citation and its source before an earlier caller write.
+func (c QuestionCitations) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	if c.blocks.scope == nil {
+		return nil
+	}
+	return c.blocks.AppendSourceLocks(inputs)
 }
 
 func (c QuestionCitations) Queue(batch *store.WriteBatch) error {

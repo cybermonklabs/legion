@@ -156,7 +156,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			trace := &speedTrace{}
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 			var plainWorkMem int64
-			if err := served.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
+			if err := served.inPlainReadSnapshot(asRequest(served), func(tx pgx.Tx) error {
 				plainWorkMem = workMemOf(t, ctx, tx)
 				return nil
 			}); err != nil {

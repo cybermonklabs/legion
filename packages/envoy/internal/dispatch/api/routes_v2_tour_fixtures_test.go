@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -44,7 +45,9 @@ type routeTour struct {
 	personToken, scopelessToken string
 	rewriteModel                *modeltest.Model
 	statements                  *statementCounter
+	compatibilityPremortem      *compatibilityPremortemFixture
 	keys                        atomic.Int32
+	external                    *relationshipExternalFixture
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
@@ -76,8 +79,13 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
+	return newRouteTourOn(t, testServerOptions{})
+}
+
+func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
-	listenerURL := tourDeliveryListener(t, fakeURL)
+	listenerURL := tourDeliveryListener(t, fakeURL, listener)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
@@ -99,28 +107,29 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:                true,
-		envoyURL:                 listenerURL,
-		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:            githubURL,
-		agentSecretsURL:          secrets.server.URL,
-		brokerTokens:             stubBrokerTokens(t, brokerTokens),
-		oidc:                     serviceTokens.verifier(t),
-		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
-		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
-		privacyStores:            privacyTestStores(),
-		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
-		agentStream:              agentStream,
-		podView:                  &fakePodReader{},
-		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets:          holdingSourceMap(tourSourceMap),
-		identity:                 principals,
-		admins:                   []string{"alice"},
-		tracer:                   statements,
-		ciStamps:                 stampedCIStamps{},
-		pushPublicKey:            pushTestPublicKey,
-	})
+	options.testHooks = true
+	options.envoyURL = listenerURL
+	options.app = &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText}
+	options.githubAPIBase = githubURL
+	options.agentSecretsURL = secrets.server.URL
+	options.brokerTokens = stubBrokerTokens(t, brokerTokens)
+	options.oidc = serviceTokens.verifier(t)
+	options.projectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
+	options.accessAccounts = []ServiceSubject{{Subject: tourAccessAccount}}
+	options.privacyStores = privacyTestStores()
+	options.exclusionRosterReaders = map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService}
+	options.agentStream = agentStream
+	options.podView = &fakePodReader{}
+	options.rewriteDefine = NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules})
+	options.dashboardAssets = holdingSourceMap(tourSourceMap)
+	options.identity = principals
+	options.admins = []string{"alice"}
+	if options.tracer == nil {
+		options.tracer = statements
+	}
+	options.ciStamps = stampedCIStamps{}
+	options.pushPublicKey = pushTestPublicKey
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	principals.header = headerIdentity(database)
 	tour := &routeTour{
 		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
@@ -251,7 +260,18 @@ func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
 
 const tourRecipient = "session-tour-recipient"
 
-func tourDeliveryListener(t *testing.T, upstream string) string {
+func (f *fakeListener) registration(id string) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, session := range f.sessions {
+		if session["session_id"] == id && session["capabilities"] != nil {
+			return maps.Clone(session)
+		}
+	}
+	return nil
+}
+
+func tourDeliveryListener(t *testing.T, upstream string, listener *fakeListener) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	if err != nil {
@@ -263,7 +283,12 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, recipients, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			id := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+			if session := listener.registration(id); session != nil {
+				WriteJSON(w, http.StatusOK, session)
+				return
+			}
+			writeSessionRecord(t, w, recipients, id)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			WriteJSON(w, http.StatusOK, map[string]string{"event_id": "tour-envelope-" + uuid.NewString(), "recipient": tourRecipient})
 		default:
@@ -275,8 +300,9 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 }
 
 type tourGitHub struct {
-	mu      sync.Mutex
-	answers map[string]http.HandlerFunc
+	mu       sync.Mutex
+	answers  map[string]http.HandlerFunc
+	requests []string
 }
 
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
@@ -287,6 +313,7 @@ func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 
 func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
+	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
 	handler, ok := g.answers[r.Method+" "+r.URL.Path]
 	g.mu.Unlock()
 	if !ok {

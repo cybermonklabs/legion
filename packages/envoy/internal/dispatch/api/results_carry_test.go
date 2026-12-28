@@ -6,9 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -301,6 +306,7 @@ func TestACarryTakesOneLineOfReasonAndNothingToCopy(t *testing.T) {
 				for _, suffix := range []string{"", "/dry-run"} {
 					res := bearerRequest(t, r.handler, http.MethodPost, path+suffix, body)
 					requireCarryRefusal(t, res, http.StatusBadRequest, "RESULT_INPUT", row.field)
+					r.requireNoCarryWrite(t)
 				}
 			}
 		})
@@ -396,5 +402,180 @@ func TestACarryOfAPinnedCheckWhoseIndexIsOwedIsRefused(t *testing.T) {
 		if _, listed := rendered.Paths[pattern]["post"].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
 			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", pattern)
 		}
+	}
+}
+
+func newCarryProtectionRig(t *testing.T) (*privateProjectRig, string, string, string, string) {
+	t.Helper()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	checkIssue := rig.issue(t, brokerTestProject, "Owns the shared check", nil)
+	sourceIssue := rig.issue(t, privateTestProject, "Records the source pass", map[string]any{"parent": checkIssue})
+	targetIssue := rig.issue(t, brokerTestProject, "Records the carried pass", map[string]any{"parent": checkIssue})
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+checkIssue, "verification.md", twoChecks)
+	setDefaultRepository(t, rig.handler, brokerTestProject, marksOwnRepo)
+	pushed := time.Now()
+	pushHead(t, rig.database, marksOwnRepo, 70, "", formerA, checkIssue, pushed.Add(-2*time.Minute))
+	pushHead(t, rig.database, marksOwnRepo, 70, formerA, formerC, checkIssue, pushed.Add(-time.Minute))
+	pushHead(t, rig.database, marksOwnRepo, 70, formerC, formerB, checkIssue, pushed)
+	source := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+sourceIssue+"/results",
+		resultBody("dispatch://"+checkIssue+"/artifact/verification-md#b-k1", "pass", formerA, map[string]any{
+			"role": "", "run": "go test source.go", "surface": "api",
+		}))
+	requireTaken(t, "record the cross-project source pass", source, http.StatusCreated)
+	return rig, checkIssue, sourceIssue, targetIssue, decodeBody[recordedResult](t, source).Result.ID
+}
+
+func carryProtectionBody(checkIssue, from string) map[string]any {
+	return map[string]any{
+		"check":  "dispatch://" + checkIssue + "/artifact/verification-md#b-k1",
+		"commit": formerB, "carried_from": from, "reason": carryReason,
+	}
+}
+
+func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
+	t.Parallel()
+	rig, checkIssue, _, targetIssue, _ := newCarryProtectionRig(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	rig.makePrivate(t)
+	for _, version := range []string{"v1", "v2"} {
+		for _, suffix := range []string{"", "/dry-run"} {
+			path := "/api/" + version + "/issues/" + targetIssue + "/result-carries" + suffix
+			hidden := dispatchRequest(t, rig.handler, http.MethodPost, path, carryProtectionBody(checkIssue, formerA), "bob")
+			absent := dispatchRequest(t, rig.handler, http.MethodPost, path, carryProtectionBody(checkIssue, formerC), "bob")
+			if hidden.Code != http.StatusConflict || absent.Code != hidden.Code ||
+				responseCode(t, hidden) != "CARRY_SOURCE_HAS_NO_PASS" || responseCode(t, absent) != responseCode(t, hidden) {
+				t.Fatalf("hidden source = %d %s; absent pass = %d %s", hidden.Code, hidden.Body, absent.Code, absent.Body)
+			}
+		}
+	}
+	var count int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key=$1`, targetIssue).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("refused carries stored %d destination results: %v", count, err)
+	}
+	control := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries",
+		carryProtectionBody(checkIssue, formerA))
+	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
+}
+
+func TestACarriedPassCopiesSourceTargetsAndParties(t *testing.T) {
+	t.Parallel()
+	rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
+	seedExec(t, rig.database, "protect the source's previously copied words", `
+		update check_results set copied_owner_required=true, copied_parties=array['person:alice']
+		where id=$1
+	`, sourceID)
+	written := rig.asPerson(t, http.MethodPost, "/api/v2/issues/"+targetIssue+"/result-carries", carryProtectionBody(checkIssue, formerA))
+	requireTaken(t, "copy a result with person-level protection", written, http.StatusCreated)
+	carryID := decodeBody[recordedResult](t, written).Result.ID
+	request := storetest.Request(t, rig.database)
+	for _, reader := range []struct {
+		name     string
+		viewer   store.Viewer
+		expected int
+	}{
+		{"all source protection", store.Viewer{Person: "alice", Sees: []string{brokerTestProject, privateTestProject}}, 1},
+		{"missing source project", store.Viewer{Person: "alice", Sees: []string{brokerTestProject}}, 0},
+		{"missing source party", store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}}, 0},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			var count int
+			err := request.Pool.QueryRow(store.WithViewer(t.Context(), reader.viewer),
+				`select count(*) from check_results where id=$1`, carryID).Scan(&count)
+			if err != nil || count != reader.expected {
+				t.Fatalf("carried source protection returned %d rows: %v; want %d", count, err, reader.expected)
+			}
+		})
+	}
+}
+
+func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig, checkIssue, _, targetIssue, sourceID := newCarryProtectionRig(t)
+			seedMember(t, rig.database, rig.deps, "bob", "full", "")
+			path := "/api/" + version + "/issues/" + targetIssue + "/result-carries"
+			preview := rig.asPerson(t, http.MethodPost, path+"/dry-run", carryProtectionBody(checkIssue, formerA))
+			requireTaken(t, "preview the cross-project carry", preview, http.StatusOK)
+			var count int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key=$1`, targetIssue).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("carry preview stored %d results: %v", count, err)
+			}
+			written := rig.asPerson(t, http.MethodPost, path, carryProtectionBody(checkIssue, formerA))
+			requireTaken(t, "record the cross-project carry", written, http.StatusCreated)
+			got := decodeBody[recordedResult](t, written).Result
+			carryID := got.ID
+			if got.Run != "go test source.go" || got.Surface != "api" || got.CommitSHA != formerB || got.CarriedFrom == nil || *got.CarriedFrom != formerA ||
+				got.NegativeControl != "Broke what the check proves and the run failed." || got.Observed != "carried from "+formerA+": "+carryReason || got.Verdict != "pass" {
+				t.Fatalf("carried evidence or provenance changed: %+v", got)
+			}
+			captured := func() string {
+				t.Helper()
+				var held string
+				var project string
+				var targets, copied []string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(r)::text, project_key, target_project_keys, copied_project_keys
+					from check_results r where id=$1`, carryID).Scan(&held, &project, &targets, &copied); err != nil ||
+					project != brokerTestProject || !slices.Equal(targets, []string{brokerTestProject, privateTestProject}) ||
+					!slices.Equal(copied, []string{brokerTestProject, privateTestProject}) {
+					t.Fatalf("carried source keys project=%q targets=%v copied=%v error=%v", project, targets, copied, err)
+				}
+				return held
+			}
+			snapshot := captured()
+			request := storetest.Request(t, rig.database)
+			before := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}, Open: true})
+			if err := request.Pool.QueryRow(before, `select count(*) from check_results where id=$1`, carryID).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("authorized carried result = %d: %v", count, err)
+			}
+			rig.makePrivate(t)
+			if held := captured(); held != snapshot {
+				t.Fatalf("making the source project private changed the stored carry\nbefore: %s\nafter: %s", snapshot, held)
+			}
+			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
+			var sourceCount int
+			if err := request.Pool.QueryRow(after, `
+				select (select count(*) from check_results where id=$1),
+				       (select count(*) from check_results where id=$2)
+			`, sourceID, carryID).Scan(&sourceCount, &count); err != nil || sourceCount != 0 || count != 0 {
+				t.Fatalf("once the source's project is private: source=%d carry=%d error=%v, want neither", sourceCount, count, err)
+			}
+			readPath := "/api/v1/issues/" + checkIssue + "/results?at=" + formerB
+			if version == "v2" {
+				readPath = "/api/v2/issues/" + checkIssue + "/checks?at=" + formerB
+			}
+			checksOf := func(response *httptest.ResponseRecorder) []displaymodel.CheckBlock {
+				if version == "v1" {
+					return decodeBody[issueResults](t, response).Checks
+				}
+				read := decodeBody[issueChecksV2](t, response)
+				checks := make([]displaymodel.CheckBlock, len(read.Items))
+				for index, check := range read.Items {
+					checks[index] = check.CheckBlock
+				}
+				return checks
+			}
+			read := dispatchRequest(t, rig.handler, http.MethodGet, readPath, nil, "bob")
+			requireTaken(t, "read results without the copied source project", read, http.StatusOK)
+			for _, check := range checksOf(read) {
+				for _, result := range check.Results {
+					if result.ID == carryID {
+						t.Fatalf("results returned the copy of a result of a hidden project: %+v", result)
+					}
+				}
+			}
+			control := rig.asPerson(t, http.MethodGet, readPath, nil)
+			requireTaken(t, "read the historical carry with source access", control, http.StatusOK)
+			found := false
+			for _, check := range checksOf(control) {
+				for _, result := range check.Results {
+					found = found || result.ID == carryID
+				}
+			}
+			if !found {
+				t.Fatal("the authorized reader lost the historical carry")
+			}
+		})
 	}
 }

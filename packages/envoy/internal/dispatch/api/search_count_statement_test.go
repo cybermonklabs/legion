@@ -91,6 +91,7 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
@@ -267,7 +268,7 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	t.Parallel()
 	hook := &pageStatementWrite{}
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{tracer: hook})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: hook})
 	scope := createInteractionIssue(t, handler, "SCOPE", "Orrery calibration", "The orrery drifts by a degree.")
 	createProjectIssue(t, handler, "SCOPE", "Orrery gear train", "The orrery's gears need oiling.")
 	comments := make([]string, 3)
@@ -277,13 +278,12 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	awaitBackgroundWrites(t, served)
 	ctx := context.Background()
 	drainSearchItems(t, ctx, database)
-	runner := directServer(deps)
 	parameters := searchParameters{text: "orrery", project: "SCOPE", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	page := presentPageStatement(parameters, false)
 	search := func(t *testing.T) displaymodel.SearchResponse {
 		t.Helper()
-		response, err := runner.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), parameters, searchStatementBound)
+		response, err := served.runKeywordSearch(served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice"))), parameters, searchStatementBound)
 		if err != nil {
 			t.Fatalf("run the search: %v", err)
 		}
@@ -297,6 +297,7 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			setSearchReader(t, ctx, tx, parameters.viewer)
 			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}

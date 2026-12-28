@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  On a database that already holds rows, the background fill of stored rows' keys starts paused, and an operator must start it with `update key_fill_control set paused = false;`. The same statement with `true` pauses it at its next batch, and a restart or a later release keeps the choice. A new database fills at once. The fill does not read as done while it is paused. It spends at most a quarter of its time in batches and paces itself to 2 MiB of write-ahead log a second, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` change. The meaning vector fill keeps settings of its own, so pause it first where the database has little room for both.
+time: 2026-12-27T02:21:48Z
+custom:
+  Issue: INFRA-10019

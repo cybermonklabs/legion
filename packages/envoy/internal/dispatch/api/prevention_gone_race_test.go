@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +30,8 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 	}
 	risk := decodeBody[riskWritten](t, written)
 
+	// The index gets a version that the document has no row of, so its texts find no keys to copy.
+	keylesstest.DropConstraints(t, rig.database.Pool)
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the index pass: %v", err)

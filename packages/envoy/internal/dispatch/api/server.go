@@ -107,7 +107,10 @@ type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	Store    *store.Store
+	// Store executes caller SQL under row security.
+	Store *store.Store
+	// System resolves grants and runs owner-authorized server work. Nil defaults to Store.
+	System   *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
@@ -339,8 +342,8 @@ type Deps struct {
 	DefineBound time.Duration
 	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
 	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
-	// production's frozen answer to the question in place of the local search (goingSearch). Nil
-	// is a deployment's, which searches its own store.
+	// production's frozen answer to the question in place of the local search
+	// (goingSearchForRequest). Nil is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
 	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
@@ -532,9 +535,8 @@ const defaultStreamHeartbeat = 15 * time.Second
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
 // the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
-// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
-// either figure.
+// that waits in its viewer read is checked so too, since its checks run from its resolution on,
+// beside that read (liveSocketViewer): the wait adds nothing to either figure.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -554,15 +556,15 @@ const defaultCredentialCheck = time.Second
 // rather than keep it open on a membership not yet judged again. The reopened upgrade waits for
 // the same refresh, which Membership.Confirm shares per person, under its own request's time: no
 // check of a socket starts before its upgrade has resolved its caller (whileCallerResolves). Each
-// runs from that resolution on, beside the reads the upgrade's gate makes after it: the live
-// socket's viewer read (liveSocketViewer) and the document socket's viewer and room reads
-// (documentSocketViewer, seenDocumentSocket), so the gate's wait adds nothing to the nine seconds.
+// runs from that resolution on, beside the reads the upgrade makes after it: the live socket's
+// viewer read (liveSocketViewer) and the document socket's viewer and room reads
+// (documentSocketViewer, seenDocumentSocket), so their wait adds nothing to the nine seconds.
 const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	Store, System *store.Store
+	Identity      identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -785,6 +787,7 @@ type DepsInput struct {
 // NewDeps parses boot configuration once and returns API dependencies. It refuses an input with
 // no document service (DepsInput.Docs).
 func NewDeps(input DepsInput) (Deps, error) {
+	input.System = cmp.Or(input.System, input.Store)
 	newIssue, problem := newIssueSettingsFrom(input.NewIssueLabel, input.NewIssueSession)
 	switch problem {
 	case "label":
@@ -842,8 +845,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		githubapp.WithRateCounter(input.GitHubRate),
 		githubapp.WithConditionalReads(input.GitHubConditional),
 	}
-	if input.Store != nil {
-		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	if input.System != nil {
+		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.System.Pool)))
 	}
 	var github, resultsGitHub *githubapp.Client
 	var err error
@@ -859,8 +862,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		return Deps{}, err
 	}
 	var connections *store.GitHubConnections
-	if input.Store != nil && !input.GitHubTokenKeys.Empty() {
-		connections = store.NewGitHubConnections(input.Store.Pool, input.GitHubTokenKeys)
+	if input.System != nil && !input.GitHubTokenKeys.Empty() {
+		connections = store.NewGitHubConnections(input.System.Pool, input.GitHubTokenKeys)
 	}
 	var agentSecretsClient *cipher.Client
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
@@ -876,6 +879,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 	}
 	deps := Deps{
 		Store:                        input.Store,
+		System:                       input.System,
 		Identity:                     input.Identity,
 		IdentityCache:                identityCache,
 		AgentTokens:                  input.AgentTokens,
@@ -906,7 +910,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:                 architecture.NewImporter(input.System, github, input.Events),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
@@ -963,6 +967,12 @@ func NewDeps(input DepsInput) (Deps, error) {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+func (d Deps) systemWork() Deps {
+	d.System = cmp.Or(d.System, d.Store)
+	d.Store = d.System
+	return d
 }
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
@@ -1144,22 +1154,31 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	return register(mux, lifetime, deps).background()
 }
 
-// background is the Background of s, which Register answers.
+func asSystemWork(run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error { return run(store.WithSystemWork(ctx)) }
+}
+
 func (s *server) background() Background {
 	return Background{
-		Wait:                      s.waitBackground,
-		ListenAgent:               s.listenAgentAtItsDirectory,
-		ArmExit:                   s.natsExit.arm,
-		SettleDeliveries:          s.settleOwedDeliveries,
-		EventHead:                 s.eventFeedHead,
-		PageLogin:                 s.pageLogin,
-		EventHorizon:              s.horizon,
-		RunCheckStates:            s.runCheckStates,
-		PostSystemMessage:         s.postSystemMessage,
-		RelayIntent:               s.relayIntent,
-		TimeAuth:                  s.timeAuth,
-		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
-		PrepareOpenAPI:            s.openAPI.load,
+		Wait:             s.waitBackground,
+		ListenAgent:      s.listenAgentAtItsDirectory,
+		ArmExit:          s.natsExit.arm,
+		SettleDeliveries: asSystemWork(s.settleOwedDeliveries),
+		EventHead:        s.eventFeedHead,
+		PageLogin:        s.pageLogin,
+		EventHorizon:     s.horizon,
+		RunCheckStates: func(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+			s.runCheckStates(store.WithSystemWork(ctx), leases, wake)
+		},
+		PostSystemMessage: func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
+			return s.postSystemMessage(store.WithSystemWork(ctx), actor, message)
+		},
+		RelayIntent: s.relayIntent,
+		TimeAuth:    s.timeAuth,
+		RunGitHubSnippetEvictions: func(ctx context.Context, wake <-chan struct{}) {
+			s.runGitHubSnippetEvictions(store.WithSystemWork(ctx), wake)
+		},
+		PrepareOpenAPI: s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
@@ -1438,6 +1457,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	deps.System = cmp.Or(deps.System, deps.Store)
+	lifetime = store.WithSystemWork(lifetime)
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime, telemetry: deps.Telemetry,
@@ -1483,6 +1504,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+	}
+	if deps.Store != nil {
+		s.startSocketAccessRefresh(lifetime)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1608,9 +1632,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
-	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	handler = s.decideServiceToken(s.decideBrokerToken(s.routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1734,6 +1756,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.gateControllerRule(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		handler = s.holdToSight(route, handler)
+		handler = s.withinConversationUpload(route, handler)
 	} else {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
 		// whole id the handler reads (sight.go).
@@ -1745,6 +1768,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// (withinSeenTarget).
 	handler = s.withinSeenTarget(route, handler)
 	handler = s.resolveIDPrefixes(route, handler)
+	if !route.Caller.Kind.facts().noCredential {
+		handler = s.viewRequest(s.hideSessionActors(handler))
+	}
+	if route.Method == http.MethodGet {
+		handler = s.readAgainWhereGrantsChanged(route.Pattern, handler)
+	}
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		handler = s.readV2Query(decoder, handler)
@@ -1774,7 +1803,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	return handler
+	return s.withRouteOwnerRules(route, handler)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1782,14 +1811,20 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 const liveSocketPattern = accesslog.LiveSocketRoute
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, trackTransactions(s.socketGate(liveSocketPattern,
-		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
+	viewed := func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.liveSocketViewer(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		s.refuseUnstorableParameters(liveSocketPattern, serve)(w, r)
+	}
+	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.trackTransactions(s.socketGate(liveSocketPattern, viewed)))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
-// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
+// liveSocketViewer is the live socket's viewer read, which holds what its subscriptions relay. The
 // caller gate in front of it has resolved the caller (socketGate), and nothing behind it resolves
 // the caller again, so it observes the upgrade's time on authentication, signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
@@ -1825,7 +1860,7 @@ func socketCheckRefusal(ended error) error {
 	return ended
 }
 
-// liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
+// liveUpgradeResolvedKey carries, on a live socket's request, the channel the upgrade's viewer
 // read closes once the upgrade's own resolution of its caller has returned (liveSocketViewer,
 // liveUpgradeResolved). whileCallerResolves arms the socket's first check only once it has closed.
 type liveUpgradeResolvedKey struct{}
@@ -1846,21 +1881,15 @@ func liveUpgradeResolved(r *http.Request) {
 	}
 }
 
-// trackTransactions marks the request's context for the pool's nested-acquire check
-// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
-func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(s.requestContext(r.Context())))
 	}
 }
 
-// routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (ResultsCaller, deriveCIResults).
-func routeContext(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
+		ctx := githubrate.WithCaller(s.requestContext(r.Context()), GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1910,7 +1939,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // and no introspection while the entry it reads stands. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs on a timer of its own, once each
 // roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
-// upgrade's own read of the project, on a goroutine of its own and at most one at a time. The
+// upgrade's own read of the project, on a goroutine of its own and at most one at a time. It also
+// runs as soon as the access epoch of the last read ends, so a socket that relays nothing closes on
+// the notice of the change rather than at the timer, which then counts from that read. The
 // checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
 // and a check that is held delays neither its start nor its answer, which closes the socket as a
 // check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
@@ -1963,7 +1994,7 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
 // A document socket's checks start once its caller gate has resolved its caller
 // (refuseDocumentSocketCredential) and decideDocumentSocketCaller has decided who the socket is,
-// before the sight gate reads its viewer (documentSocketViewer) and its room's
+// before the reads of its viewer (documentSocketViewer) and its room's
 // project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
 // while any of these reads waits cancels it, and the upgrade is refused with what the check
 // found, its refusal as a request is refused, or 500 where it had no answer in time
@@ -2035,6 +2066,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			var readAt time.Time
 			var reads clock.Timer
 			var readDue <-chan time.Time
+			// roomEpoch closes when what the last read, the admission's at first, found of the
+			// caller's access may no longer hold.
+			var roomEpoch <-chan struct{}
 			defer func() {
 				if reads != nil {
 					reads.Stop()
@@ -2045,6 +2079,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				readAt = handOff.at.Add(roomReadInterval)
 				reads = s.clock().NewTimerAt(readAt)
 				readDue = reads.C()
+				roomEpoch = handOff.epoch
 			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
@@ -2076,13 +2111,15 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 			wakeAtKeptEnd()
 			// roomRead is the answer of the project read in flight, nil while none is. The loop
-			// takes the read's timer only while no read is in flight, as it takes a check's tick
-			// only while no check is, so a timer that fires during a read starts the next read as
-			// soon as that one has answered.
+			// takes the read's timer, and the end of the access epoch that the last read was made
+			// in, only while no read is in flight, as it takes a check's tick only while no check
+			// is, so either that comes during a read starts the next read as soon as that one has
+			// answered.
 			var roomRead <-chan error
 			readIsDue := func() {
 				readAt = s.clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
+				roomEpoch = s.socketAccess.Epoch()
 				s.roomReadsStarted.Add(1)
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
@@ -2095,8 +2132,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					tick = checks.C()
 				}
 				var due <-chan time.Time
+				var accessEnded <-chan struct{}
 				if roomRead == nil {
-					due = readDue
+					due, accessEnded = readDue, roomEpoch
 				}
 				select {
 				case <-ctx.Done():
@@ -2104,6 +2142,8 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case <-handedOn:
 					takeHandOff()
 				case <-due:
+					readIsDue()
+				case <-accessEnded:
 					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
@@ -2157,9 +2197,9 @@ type socketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
+// The live socket reads it once its viewer read has failed (liveSocketViewer), and
 // serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades; the document socket's gate reads it once its viewer read has failed
+// upgrades; the document socket reads it once its viewer read has failed
 // (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
 // hands the socket on. A check that closes the socket while any of those reads waits cancels that
 // read, and the upgrade answers the check.
@@ -2258,10 +2298,12 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
-// it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
-// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
-// checks, which judge the credential every CredentialCheck from memory.
-const roomReadInterval = 15 * time.Second
+// it still reads the protected row of the room's document (documentSocketStillReadsRoom), on a
+// timer of its own (whileCallerResolves). The read is statements, so it keeps that pace beside the
+// checks, which judge the credential every CredentialCheck from memory. The pace is that of the
+// access epochs (startSocketAccessRefresh), so a change of access whose notice was lost closes a
+// document socket as soon as it reaches a live one.
+const roomReadInterval = socketAccessRefreshInterval
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
 // and the status each version answers it with, and its message. writeHandlerError writes it for
@@ -2565,10 +2607,20 @@ func serviceCaller(issuer, subject string) string {
 	return issuer + "/" + subject
 }
 
-func recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+func (s *server) recordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	if !present {
 		var err error
-		if caller, err = bearerSessionActor(r, caller, supplied); err != nil {
+		if caller, err = s.bearerSessionActor(r, caller, supplied); err != nil {
+			return model.Actor{}, err
+		}
+	}
+	return caller.Recorded(), nil
+}
+
+func judgedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
+	if !present {
+		var err error
+		if caller, err = judgedSessionActor(r, caller, supplied); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -2620,7 +2672,20 @@ func actScopes(credential *model.Credential) []string {
 // names no session ID: it points the caller at whoami, which names the session the credential
 // proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
 // service-account token — keeps the rule above exactly.
-func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+func (s *server) bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := judgedSessionActor(r, authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, err
+	}
+	if err := s.recordNamedSession(r.Context(), authenticated, actor.ID); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+// judgedSessionActor is bearerSessionActor for a gate: it records no use of the session, since
+// the gate may still refuse the request.
+func judgedSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	// The origin of the body's actor is free text a reader is shown, so it is stored with line
 	// feeds alone (pmdoc.LineFeeds), as every free text a write stores is, on both branches below.
 	// The id is left as sent: it names the writer.
@@ -2724,7 +2789,7 @@ func (s *server) requireActor(w http.ResponseWriter, r *http.Request, supplied *
 	if !ok {
 		return model.Actor{}, false
 	}
-	actor, err := recordedActor(r, caller, human, supplied)
+	actor, err := s.recordedActor(r, caller, human, supplied)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -2952,7 +3017,7 @@ func cutText(cut time.Time) string {
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
 func (s *server) resolvePersonalToken(r *http.Request) *http.Request {
-	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.Store == nil {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided || s.deps.System == nil {
 		return r
 	}
 	if presented, _ := s.credentialOf(r); presented != credentialPersonalToken {
@@ -3038,7 +3103,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 		// The database's present time, read once a request. The context carries no cut yet, so
 		// the store sends the statement as it is written.
 		var now time.Time
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
+		if err := s.deps.System.Pool.QueryRow(r.Context(), `select now()`).Scan(&now); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read the database's present time to check as_of: %w", err))
 			return
 		}
@@ -3095,10 +3160,10 @@ func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Reque
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
 	}
-	return actingPersonOf(w, r, actor)
+	return s.actingPersonOf(w, r, actor)
 }
 
-func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+func (s *server) actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
 	session := actor.Credential.Session
 	if actor.Credential.TokenID != "" || session != "" {
 		sent := requestSessionSent(r)
@@ -3111,6 +3176,10 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 				return model.Actor{}, false
 			}
 			session = named
+			if err := s.recordNamedSession(r.Context(), actor, session); err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Actor{}, false
+			}
 		}
 	}
 	personWithCredential := personActor(actor, session)
@@ -3177,7 +3246,7 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 	return s.requireActor(w, r, supplied)
 }
 
-func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
+func (s *server) actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
 	warnLoneCRActSession(r, actor, supplied)
 	named := ""
 	if supplied != nil && supplied.Kind == "session" {
@@ -3189,6 +3258,14 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 	if actor.Act.Session != "" && actor.Act.Session != named {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
+		return model.Actor{}, false
+	}
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	if err := s.recordNamedSession(r.Context(), caller, named); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.

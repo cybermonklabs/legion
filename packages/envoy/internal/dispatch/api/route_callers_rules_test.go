@@ -25,11 +25,20 @@ func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *ht
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	found, sees, err := seen(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
+	found, _, err := seen(asof.WithoutCut(asked.Context()), w.database.Pool, asked, call.viewer)
+	if err != nil {
+		t.Fatalf("read whether %s's path names a row: %v", mount.name(), err)
+	}
+	if !found {
+		return false
+	}
+	// A row that a policy hides is hidden on the request's pool alone.
+	asked = requestWithViewer(asked.WithContext(w.served.requestContext(asked.Context())), call.actor)
+	reads, sees, err := seen(asof.WithoutCut(asked.Context()), w.served.deps.Store.Pool, asked, call.viewer)
 	if err != nil {
 		t.Fatalf("read whether %s's caller sees what its path names: %v", mount.name(), err)
 	}
-	return found && !sees
+	return !reads || !sees
 }
 
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {

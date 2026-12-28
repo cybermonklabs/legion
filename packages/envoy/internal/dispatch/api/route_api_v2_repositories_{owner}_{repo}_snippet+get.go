@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -16,6 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
+		OwnerRules: []store.OwnerRule{
+			store.OwnerReadsGitHubSnippetAuthority, store.OwnerClaimsGitHubSnippetRead,
+			store.OwnerReadsGitHubSnippetCache, store.OwnerPublishesGitHubSnippetRead,
+		},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
 			"blob contains the ref and path. A full hexadecimal ref of 40 digits, or 64 for a SHA-256 repository, names a commit. Other refs use the shortest " +
 			"split that resolves to a commit containing the file, including branch names with slashes. " +

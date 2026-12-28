@@ -222,10 +222,11 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if err != nil {
 		return frameKeyWithheld(err), true
 	}
+	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
+	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
 	switch {
-	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		frame := dispatchProjectableFrame{event: event, delivery: delivery}
-		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	case held(project) && (child == "" || held(child)):
+		projected := frame.project(data, held, nil, nil)
 		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -237,69 +238,163 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	case err != nil:
 		return frameKeyWithheld(err), true
 	case direct && ownFrameAgentSubject(sessionID, projects, subject):
-		return frameDrops(withheldProjectNotHeld), false
+		projected := frame.project(data, held, nil, nil)
+		return projected, projected.action != framePass
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
 }
 
+var followerEventTypes = []string{"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"}
+
 type dispatchProjectableFrame struct {
 	event    map[string]json.RawMessage
 	delivery json.RawMessage
+	session  string
 }
 
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {
+// project is what the frame's reader may see of it. sees answers for a project, seesUnplaced for a session or a referenced
+// item that no project is recorded for, and seesUnknownQuote for a quote whose source is not recorded; nil answers no.
+func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnplaced, seesUnknownQuote func() bool) frameVerdict {
 	if frame.event == nil {
 		return framePasses()
 	}
-	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
-	if !projection.Needed() {
-		return framePasses()
+	kind, source := jsonText(frame.event["type"]), jsonText(frame.event["project"])
+	actorHidden, err := frame.hideActor(source, sees)
+	if err != nil {
+		return frameKeyWithheld(err)
 	}
 	payload, err := exactJSONObject(frame.event["payload"])
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
-	if payload == nil {
-		return framePasses()
+	followerEvent := slices.Contains(followerEventTypes, kind)
+	var originalFollower json.RawMessage
+	if followerEvent {
+		originalFollower = payload["session_id"]
 	}
-	originalBody := payload["body"]
-	projected, err := projection.Apply(payload, sees, seesUnknownReplySource)
+	originalBody, originalSessions := payload["body"], payload["ask_sessions"]
+	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(frame.event["payload"], payload, source, sees, seesUnknownQuote,
+		func(string, string) bool { return seesUnplaced != nil && seesUnplaced() })
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	if projected == nil {
-		return framePasses()
-	}
-	frame.event["payload"] = projected
-	event, err := json.Marshal(frame.event)
-	if err == nil && frame.delivery != nil {
-		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
-	}
+	followersChanged, err := frame.keepOwnFollower(payload, originalFollower, originalSessions, seesUnplaced)
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
+	if followersChanged {
+		projected, err = contracts.EncodeInStoredOrder(frame.event["payload"], payload)
+		if err != nil {
+			return frameDrops(withheldDispatchProjectUnread)
+		}
+	}
+	if projected != nil {
+		frame.event["payload"] = projected
+	}
+	redacted, payloadActorHidden, err := contracts.RedactDispatchActors(frame.event["payload"], source, sees)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if !actorHidden && projected == nil && !payloadActorHidden {
+		return framePasses()
+	}
+	document := roleframe.TrimBOM(data)
+	envelope, err := exactJSONObject(document)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
 	if envelope == nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	envelope["payload"], _ = json.Marshal(string(event))
-	if body := payload["body"]; !bytes.Equal(body, originalBody) {
-		owner := jsonText(frame.event["issue_key"])
-		if slug := jsonText(payload["artifact_slug"]); slug != "" {
-			owner = jsonText(frame.event["project"]) + "/" + slug
+	stored := []byte(jsonText(envelope["payload"]))
+	storedEvent := stored
+	if frame.delivery != nil {
+		targeted, err := exactJSONObject(stored)
+		if err != nil {
+			return frameKeyWithheld(err)
 		}
-		summary := contracts.DispatchPayloadSummary(owner, jsonText(frame.event["type"]), jsonText(body))
-		envelope["payload_summary"], _ = json.Marshal(summary)
+		storedEvent = targeted["event"]
 	}
-	encoded, err := json.Marshal(envelope)
+	frame.event["payload"] = redacted
+	event, err := contracts.EncodeInStoredOrder(storedEvent, frame.event)
+	if err == nil && frame.delivery != nil {
+		event, err = contracts.EncodeInStoredOrder(stored, map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
+	}
 	if err != nil {
 		return frameDrops(withheldDispatchProjectUnread)
 	}
-	raw := json.RawMessage(encoded)
-	return frameVerdict{action: framePass, projected: &raw}
+	envelope["payload"], _ = json.Marshal(string(event))
+	if actorHidden {
+		delete(envelope, "source_session")
+	}
+	if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
+		owner := jsonText(frame.event["issue_key"])
+		if slug := jsonText(payload["artifact_slug"]); slug != "" {
+			owner = source + "/" + slug
+		}
+		detail := jsonText(body)
+		if followerEvent {
+			detail = jsonText(payload["session_id"])
+		}
+		rebuilt := contracts.DispatchPayloadSummary(owner, kind, detail)
+		envelope["payload_summary"], _ = json.Marshal(rebuilt)
+	}
+	encoded, err := contracts.EncodeInStoredOrder(document, envelope)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	return frameVerdict{action: framePass, projected: &encoded}
+}
+
+func (frame dispatchProjectableFrame) hideActor(source string, sees func(string) bool) (bool, error) {
+	fields, err := exactJSONObject(frame.event["actor"])
+	if err != nil {
+		return false, err
+	}
+	if _, err := exactJSONObject(fields["act"]); err != nil {
+		return false, err
+	}
+	actor, hidden, err := contracts.RedactDispatchActors(frame.event["actor"], source, sees)
+	if err != nil || !hidden {
+		return false, err
+	}
+	frame.event["actor"] = actor
+	return true, nil
+}
+
+func (frame dispatchProjectableFrame) keepOwnFollower(payload map[string]json.RawMessage, follower, sessions json.RawMessage, seesUnplaced func() bool) (bool, error) {
+	hidesUnplaced := func() bool { return seesUnplaced == nil || !seesUnplaced() }
+	changed := false
+	if follower != nil {
+		_, shown := payload["session_id"]
+		own := jsonText(follower) == frame.session
+		if own && !shown {
+			payload["session_id"] = follower
+			changed = true
+		} else if !own && shown && hidesUnplaced() {
+			delete(payload, "session_id")
+			changed = true
+		}
+	}
+	if sessions == nil {
+		return changed, nil
+	}
+	var followers []string
+	if err := json.Unmarshal(sessions, &followers); err != nil {
+		return false, err
+	}
+	own := slices.DeleteFunc(followers, func(id string) bool { return id != frame.session })
+	if len(own) != len(followers) {
+		if !hidesUnplaced() {
+			return changed, nil
+		}
+		sessions, _ = json.Marshal(own)
+	}
+	if bytes.Equal(payload["ask_sessions"], sessions) {
+		return changed, nil
+	}
+	payload["ask_sessions"] = sessions
+	return true, nil
 }
 
 func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {

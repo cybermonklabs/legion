@@ -98,7 +98,7 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time, configur
 	ctx := context.Background()
 	at = at.UTC().Truncate(time.Microsecond)
 	schema := "clock_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := database.Pool.Exec(ctx, "create schema "+schema); err != nil {
+	if _, err := database.Pool.Exec(ctx, "create schema "+schema+"; grant usage on schema "+schema+" to "+store.RequestRole); err != nil {
 		t.Fatalf("create the clock's schema: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(

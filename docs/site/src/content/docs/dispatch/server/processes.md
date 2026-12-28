@@ -180,6 +180,7 @@ What the two processes share, and what each keeps to itself:
 
 - Route status and the agents list come from one stored listener answer.
   Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
+  Each process judges the row for its reader: to somebody who may not see an agent, a role that only this agent holds and the agent's own session route read `no_holder`, in the field and in the `route_status` filter.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
@@ -228,6 +229,7 @@ What the two processes share, and what each keeps to itself:
 
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
+  The key fill (lease `key-fill`, `api.RunKeyFill`) follows it on the same goroutine and lease-pool connection, and tries again in the same way until every table it fills reads done and no operator holds it paused ([Backfills](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows)).
   The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
   When that fill's loop returns, its goroutine runs the BM25 counts fill (`api.RunBM25CountsFill`) under the same lease, and once that fill returns, the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`), all on the fill's reservation of the lease pool, so no two of them hold a connection at once: the walk walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
 
@@ -263,7 +265,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside its pools in production (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A warning of a deploy run that counts as no deploy is logged once across the processes.
@@ -277,7 +279,7 @@ What the two processes share, and what each keeps to itself:
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
-  That connection is one more per process outside the shared pool, under the test hooks alone.
+  That connection is one more per process outside its pools, under the test hooks alone.
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row at the [registry heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), on a [registry pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of its own, and counts as live while that heartbeat is within the [live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the database's `now()`;
@@ -503,6 +505,18 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
+
+- **Stored listener privacy answer.**
+  Apply the answer bucket and read grants to every hub configuration and NATS auth callout before any listener of this build starts, and read and record each deployed listener's actual grant first.
+  Then deploy Dispatch, followed by the listeners.
+  A fresh `open` answer or one never stored delivers Dispatch items without a running Dispatch.
+  A `restricted` answer needs Dispatch's current item verdict, and unknown answers hold items and cause affected requests to answer retryable `503`.
+  A use-report failure alone never delays or refuses registration or role claims.
+  For rollback, [inspect the stored answer and roll the listeners back before Dispatch](https://github.com/cybermonklabs/legion/blob/main/docs/rollbacks/sections/rolling-back-dispatch-session-access.md#rollback).
+  If no Dispatch of this build runs after a restriction is lifted or refused, a stored `restricted` answer keeps public items waiting.
+  An item to a session lasts up to the notification stream's 72 hours; a comment or message kept for a role fails after its default one-hour keep, and an event has up to three one-hour windows.
+  An item that expires is undelivered, not a successful wait.
+  The linked procedure gives the grant, recovery and expiry checks.
 
 - **Request bodies.**
   A new member is additive and ignorable.
@@ -750,6 +764,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
+  While a release that takes a right from `dispatch_app` or puts a policy on a table rolls out, the servers of the release before work as the tables' owner, and so they do after a rollback to it.
+  Where a project is private or being made private, or a person's access is limited, they keep `dispatch_app` instead, and their writes to the tables that the newer release closed fail.
 
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -54,6 +55,7 @@ const (
 	codeTokenUnavailable = "GITHUB_TOKEN_UNAVAILABLE"
 	codeUpstream         = "GITHUB_UPSTREAM"
 	codeRateLimited      = "GITHUB_RATE_LIMITED"
+	codeInternal         = "INTERNAL_ERROR"
 )
 
 const (
@@ -200,12 +202,21 @@ func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() 
 func (u *undecodable) Unwrap() error { return u.err }
 
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
-// holds none), else from GitHub as the App's installation.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
-	proxyREST(w, r, client, facts, proxyResponses)
+// holds none), else from GitHub as the App's installation. gate and itemGate are the caller's. A
+// repository that only projects hidden from the caller name answers as one the App is not installed
+// on, before anything is asked of GitHub. An item that belongs to a hidden project answers as one the
+// repository does not hold, after the repository's own failures and before the facts or GitHub are
+// asked for it. The caller's access can end while the read waits, and one reader's wait brings the
+// answer of every reader who joined it, so both are asked again after each wait.
+//
+// An item whose kind Dispatch never observed (api.RepositoryItemUse.UnobservedKind) is decided on an
+// issue's path from the body of a read made for this caller: a proven issue is served, and anything
+// else answers as missing. A pull request found that way goes to each of observed.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, gate api.RepositoryGate, itemGate api.RepositoryItemGate, observed ...api.ObservedPullRequestQueuer) {
+	proxyREST(w, r, client, facts, gate, itemGate, proxyResponses, observed...)
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, gate api.RepositoryGate, itemGate api.RepositoryItemGate, cache *responseCache, observed ...api.ObservedPullRequestQueuer) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
@@ -228,12 +239,40 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
+	repositoryUse := func(repository string) (refs.RepositoryUse, bool) {
+		use, err := gate(r.Context(), repository)
+		if err != nil {
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: GitHub proxy could not read which projects name a repository", "path", target, "error", api.LoggedRepositoryFault(err))
+			}
+			api.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "the GitHub proxy could not read which projects name the repository", "code": codeInternal})
+			return refs.RepositoryUse{}, false
+		}
+		return use, true
+	}
+	admitted := func() bool {
+		if client == nil {
+			return true
+		}
+		use, ok := repositoryUse(name)
+		if ok && use.Hidden() {
+			appNotInstalled(w, name, false)
+			return false
+		}
+		return ok
+	}
+	if !admitted() {
+		return
+	}
 	repository := responseKey{client: client, path: name}
 	if suspended, ok := cache.knownAbsent(repository); ok {
 		appNotInstalled(w, name, suspended)
 		return
 	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
+	if !admitted() {
+		return
+	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
@@ -255,13 +294,48 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": "GitHub installation token: " + err.Error(), "code": codeUpstream})
 		return
 	}
+	item := api.RepositoryItem{Kind: api.RepositoryItemNumber, ID: path[strings.LastIndexByte(path, '/')+1:]}
+	if read.group == checksGroup {
+		item = api.RepositoryItem{Kind: api.RepositoryItemCommit, ID: group}
+	} else if read.group == runsGroup {
+		item = api.RepositoryItem{Kind: api.RepositoryItemCommit, ID: r.URL.Query().Get(workflowRunsCommit)}
+	}
+	itemUse := func(repository string, item api.RepositoryItem) (api.RepositoryItemUse, bool) {
+		use, err := itemGate(r.Context(), repository, item)
+		if err != nil {
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: GitHub proxy could not read an item's protection", "path", target, "error", api.LoggedRepositoryFault(err))
+			}
+			api.WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "the GitHub proxy could not read the item's protection", "code": codeInternal})
+			return api.RepositoryItemUse{}, false
+		}
+		return use, true
+	}
+	var use api.RepositoryItemUse
+	itemAdmitted := func() bool {
+		var ok bool
+		if use, ok = itemUse(name, item); !ok {
+			return false
+		}
+		if use.Hidden || use.UnobservedKind && group != "issues" {
+			missingItem(w, read, group)
+			return false
+		}
+		return true
+	}
+	if !itemAdmitted() {
+		return
+	}
 	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
 		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+		if !admitted() || !itemAdmitted() {
+			return
+		}
 		switch {
 		case err != nil:
 			if !accesslog.ClosedByClient(w, err) {
-				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", err)
+				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub", "path", target, "error", api.LoggedRepositoryFault(err))
 			}
 		case ok:
 			w.Header().Set("Content-Type", "application/json")
@@ -279,7 +353,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+	fetch := func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {
@@ -301,7 +375,22 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			contentType = "application/json"
 		}
 		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
-	})
+	}
+	var answer proxyRead
+	asked := false
+	for {
+		readAnswer := cache.read
+		if use.UnobservedKind {
+			asked, readAnswer = true, cache.ask
+		}
+		answer, err = readAnswer(r.Context(), responseKey{client: client, path: target}, stales, fetch)
+		if !admitted() || !itemAdmitted() {
+			return
+		}
+		if asked || !use.UnobservedKind {
+			break
+		}
+	}
 	if answer.failedStatus != 0 || answer.limited != nil || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
 		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
@@ -339,12 +428,92 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		api.WriteJSON(w, http.StatusBadGateway, map[string]string{"error": message, "code": codeUpstream})
 		return
 	}
+	if asked || use.UnobservedKind {
+		found, ok := itemIn(answer.proxyResponse)
+		if ok {
+			if number := strconv.Itoa(found.number); !strings.EqualFold(found.repository, name) || number != item.ID {
+				destination, decided := repositoryUse(found.repository)
+				if !decided {
+					return
+				}
+				moved, decided := itemUse(found.repository, api.RepositoryItem{Kind: api.RepositoryItemNumber, ID: number})
+				if !decided {
+					return
+				}
+				if destination.Hidden() || moved.Hidden {
+					missingItem(w, read, group)
+					return
+				}
+			}
+			if found.pull && use.UnobservedKind {
+				for _, queue := range observed {
+					if err := queue(r.Context(), found.repository, found.number); err != nil && !accesslog.ClosedByClient(w, err) {
+						slog.Error("dispatch: GitHub proxy could not queue a pull request to have its words read", "path", target, "error", api.LoggedRepositoryFault(err))
+					}
+				}
+			}
+		}
+		if use.UnobservedKind && (!ok || found.pull) {
+			missingItem(w, read, group)
+			return
+		}
+	}
 	if answer.contentType != "" {
 		w.Header().Set("Content-Type", answer.contentType)
 	}
 	w.Header().Set(SourceHeader, SourceGitHub)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)
+}
+
+var itemAddress = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$`)
+
+type gitHubItem struct {
+	repository string
+	number     int
+	pull       bool
+}
+
+func itemIn(answer proxyResponse) (gitHubItem, bool) {
+	var body struct {
+		HTMLURL     string          `json:"html_url"`
+		PullRequest json.RawMessage `json:"pull_request"`
+	}
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &body) != nil {
+		return gitHubItem{}, false
+	}
+	match := itemAddress.FindStringSubmatch(body.HTMLURL)
+	if match == nil {
+		return gitHubItem{}, false
+	}
+	number, err := strconv.Atoi(match[3])
+	_, _, repoErr := refs.ParseGitHubRepo(match[1])
+	if err != nil || repoErr != nil {
+		return gitHubItem{}, false
+	}
+	return gitHubItem{repository: match[1], number: number, pull: match[2] == "pull" || len(body.PullRequest) != 0}, true
+}
+
+func missingItem(w http.ResponseWriter, read kind, group string) {
+	w.Header().Set(SourceHeader, SourceGitHub)
+	if read.group == runsGroup {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{\"total_count\":0,\"workflow_runs\":[]}\n"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if read.group == checksGroup {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/checks/runs#list-check-runs-for-a-git-reference","status":"422"}`, group)
+		return
+	}
+	documentation := "https://docs.github.com/rest/issues/issues#get-an-issue"
+	if group == "pulls" {
+		documentation = "https://docs.github.com/rest/pulls/pulls#get-a-pull-request"
+	}
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = fmt.Fprintf(w, `{"message":"Not Found","documentation_url":%q,"status":"404"}`, documentation)
 }
 
 func refusePath(w http.ResponseWriter) {

@@ -161,7 +161,7 @@ func TestAVersionThatSwapsACheckShowsAFollowerAHeadItMadeReady(t *testing.T) {
 func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := t.Context()
+	ctx := store.WithSystemWork(t.Context())
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
 	after := lastEventID(t, rig.database)
@@ -756,7 +756,7 @@ func TestACheckThatIsNotBeforeMergeHasNoState(t *testing.T) {
 func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	appeared := settleOwed(t, rig)
 	wantEvents(t, "H1 appears", appeared, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
@@ -832,7 +832,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 
 	after := lastEventID(t, rig.database)
-	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 
 	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" || row.reason != "" {
 		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
@@ -849,7 +849,7 @@ func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T
 	}
 	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
 	after = lastEventID(t, rig.database)
-	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+	rig.settler.pass(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())))
 	wantEvents(t, "the pass found the new approval without an ordinary mark",
 		checkStateEventsAfter(t, rig.database, after), stateWant{check, eachHeadH1, "no", "no_result"})
 }
@@ -884,7 +884,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 			repairs++
 		}
 	}
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	rig.settler.pass(ctx)
 	rig.settler.pass(ctx)
 	if repairs != 1 {
@@ -901,7 +901,7 @@ func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *t
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	wantEvents(t, "H1 appears", settleOwed(t, rig), stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
@@ -933,7 +933,7 @@ func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
-	ctx := poolguard.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(t.Context()))
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	settleOwed(t, rig)
 	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)

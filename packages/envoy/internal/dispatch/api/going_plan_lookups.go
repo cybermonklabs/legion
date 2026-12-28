@@ -5,19 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -29,6 +33,8 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
+	protection goingCopyProtection
+	inherits   bool
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -36,12 +42,24 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.goingPlanReader(ctx, q, person)
+	b, err := s.goingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.inherits = !viewerSeesEveryRow(b.viewer)
+	return b, nil
 }
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
 	credential := person.Credential
-	viewer, err := access.Resolve(ctx, q, goingVisibilityActor(person))
+	reader := goingVisibilityActor(person)
+	var viewer model.Viewer
+	var err error
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && !access.ResolvesAlike(carried.caller, reader) {
+		viewer, err = access.Resolve(ctx, q, reader)
+	} else {
+		_, viewer, err = snapshotViewerOf(withRequestViewer(ctx, reader), q)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -72,6 +90,7 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 	}
+	ctx = withHeldViewer(ctx, b.viewer)
 	switch change.Tool {
 	case "dispatch_issue":
 		project, err := b.project(ctx, args.Project)
@@ -256,6 +275,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 	if artifact.Kind != "doc" || artifact.Retired {
 		return issue, artifact, planTargetRefusal()
 	}
+	noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 	return issue, artifact, nil
 }
 
@@ -317,7 +337,7 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	shown.Item, shown.Issue = artifact.ID, issue.Key
 	shown.Fields = []string{string(goingtools.DocumentEdit)}
 	if issue.Claim != nil {
-		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID}
+		shown.Claim = &goingplan.Holder{Kind: issue.Claim.Actor.Kind, ID: issue.Claim.Actor.ID, Project: deref(issue.Claim.Actor.Project)}
 	}
 	shown.Before = goingValue(base)
 	shown.After = goingValue(struct {
@@ -327,11 +347,104 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	}{descriptor, summary, text.UnifiedDiff(before, after)})
 	return shown, nil
 }
+
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
+	if err := b.admit(ctx, plan); err != nil {
+		return err
+	}
+	_, err := b.hideHolders(ctx, plan.Rows)
+	return err
+}
+
+func (b *planBackend) hideHolders(ctx context.Context, rows []goingplan.Row) (bool, error) {
+	var holders []model.Actor
+	for _, row := range rows {
+		if row.Claim != nil {
+			holders = append(holders, holderActor(*row.Claim))
+		}
+	}
+	hides, err := b.hidesSession(ctx, holders)
+	if err != nil {
+		return false, err
+	}
+	hid := false
+	for i := range rows {
+		row := &rows[i]
+		if row.Claim == nil || !hides(holderActor(*row.Claim)) {
+			continue
+		}
+		hid = true
+		row.Claim = &goingplan.Holder{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+		if row.Class == goingtools.Claim {
+			row.Before = goingValue(row.Claim)
+		}
+	}
+	return hid, nil
+}
+
+func holderActor(holder goingplan.Holder) model.Actor {
+	actor := model.Actor{Kind: holder.Kind, ID: holder.ID}
+	if holder.Project != "" {
+		actor.Project = &holder.Project
+	}
+	return actor
+}
+
+var planSessionsStatement = `select listed.id, listed.recorded or ` + access.EveryProjectClause("$2") + ` from (` + access.RosterSessionsSQL + `) listed`
+
+func (b *planBackend) hidesSession(ctx context.Context, actors []model.Actor) (func(model.Actor) bool, error) {
+	if viewerSeesEveryRow(b.viewer) {
+		return func(model.Actor) bool { return false }, nil
+	}
+	var ids []string
+	for _, actor := range actors {
+		if actor.Kind == "session" {
+			ids = append(ids, actor.ID)
+		}
+	}
+	seen := make(map[string]bool, len(ids))
+	if len(ids) > 0 {
+		rows, err := b.q.Query(ctx, planSessionsStatement, ids, b.visibility)
+		if err != nil {
+			return nil, fmt.Errorf("query the sessions a plan's person sees: %w", err)
+		}
+		var id string
+		var shown bool
+		if _, err := pgx.ForEachRow(rows, []any{&id, &shown}, func() error {
+			seen[id] = shown
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read the sessions a plan's person sees: %w", err)
+		}
+	}
+	seesProject := func(project string) bool { return slices.Contains(b.viewer.Sees, project) }
+	return func(actor model.Actor) bool {
+		return actor.Kind == "session" && (!seen[actor.ID] || hidesDispatchActor(actor, "", seesProject))
+	}, nil
+}
+
+func (b *planBackend) admit(ctx context.Context, plan *goingplan.Plan) error {
+	if err := b.checkStoredSources(ctx, plan); err != nil {
+		return err
+	}
 	for i := range plan.Rows {
 		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkStoredSources refuses a plan whose stored row the run's person may not read: the row carries the protection of
+// what the plan copied, which the targets of its own rows do not name.
+func (b *planBackend) checkStoredSources(ctx context.Context, plan *goingplan.Plan) error {
+	var seen bool
+	if err := b.q.QueryRow(ctx, `select exists (select from going_plans p where p.run_id=$1::uuid and p.plan=$2 and `+
+		access.StoredRowReadable("going_plans", "p", "$3")+`)`, plan.Run, plan.Number, b.visibility).Scan(&seen); err != nil {
+		return err
+	}
+	if !seen {
+		return planTargetRefusal()
 	}
 	return nil
 }
@@ -433,6 +546,9 @@ func (b *planBackend) project(ctx context.Context, ref string) (string, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", planTargetRefusal()
 	}
+	if err == nil {
+		b.protection.projects = append(b.protection.projects, key)
+	}
 	return key, err
 }
 
@@ -460,6 +576,9 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + issueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
+var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+issueRowLinksColumn,
+	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), issueComponentsTerms, ``, false)
+
 func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
@@ -473,8 +592,14 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	var issue model.Issue
 	for _, key := range keys {
+		var row pgx.Row
+		if b.inherits {
+			row = b.q.QueryRow(ctx, goingPlanIssueRowVisible, key, b.visibility)
+		} else {
+			row = b.q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility)
+		}
 		var links []byte
-		next, _, err := scanIssueRow(b.q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+		next, _, err := scanIssueRow(row, &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -492,7 +617,9 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if issue.Key == "" {
 		return model.Issue{}, planTargetRefusal()
 	}
+	b.protection.projects = append(b.protection.projects, issue.Project)
 	b.issues[ref], b.issues[issue.Key] = issue, issue
+	noteRefusalItem(ctx, refusalItem{Table: "issues", ID: issue.Key})
 	return issue, nil
 }
 
@@ -516,10 +643,14 @@ func (b *planBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		id = candidate.ID
 	}
 	var ask goingPlanAsk
-	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key from asks a where a.id = $1::uuid and `+
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey)
+	var source displaymodel.SearchProtection
+	err := b.q.QueryRow(ctx, `select a.id::text, a.issue_key, a.project_key from asks a where a.id = $1::uuid and `+
+		access.StoredProjectClause("a.project_key", "$2"), id, b.visibility).Scan(&ask.ID, &ask.IssueKey, &source.Project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return goingPlanAsk{}, planTargetRefusal()
+	}
+	if err == nil {
+		b.protection.add(store.SourceOf("asks", ask.ID, source))
 	}
 	return ask, err
 }

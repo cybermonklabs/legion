@@ -98,7 +98,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		envoyUnreachableRefusal,
+		envoyUnreachableRefusal, sessionOutsideProjectRefusal,
 	}, more...)
 }
 
@@ -404,7 +404,7 @@ func loadReferenceRowsV2(ctx context.Context, q queryer, ids []string) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		documents[artifact.ID] = newArtifactV2(artifact, head)
+		documents[artifact.ID] = newArtifactV2(ctx, artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -430,6 +430,12 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 }
 
 func referenceRowsV2(ctx context.Context, q queryer, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+	if viewerHidesRows(ctx) {
+		links = slices.Clone(links)
+		if err := projectApprovalReferenceLinks(ctx, q, links); err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]referenceRowV2, len(links))
 	var documentRows []int
 	var ids []string
@@ -617,7 +623,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	parent := strings.TrimSpace(filters.Parent)
 	viewerArg := access.VisibilityArgument(viewer)
 
-	var filterSet v2IssueFilterSet
+	filterSet := v2IssueFilterSet{HidesRows: viewerHidesRows(r.Context())}
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -690,7 +696,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
@@ -790,7 +796,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := issueReachV2{}
 		if parts.issue.Route != nil || issueClaimSession(parts.issue.Claim) != "" {
-			roster := s.routeRosterOrUnknown(r.Context())
+			roster := s.shownRosterOrUnknown(r.Context())
 			reach.IssueRouteReach = roster.reach(parts.issue.Route)
 			reach.IssueClaimLiveness = roster.claimLiveness(parts.issue.Claim, time.Now())
 		}
@@ -811,6 +817,20 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if viewerHidesRows(r.Context()) {
+			keys := make([]string, 0, len(answer.BlockerEvidence.Dependents))
+			for _, dependent := range answer.BlockerEvidence.Dependents {
+				keys = append(keys, dependent.Key)
+			}
+			hidden, err := hiddenIssueKeys(r.Context(), s.deps.Store.Pool, keys)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answer.BlockerEvidence.Dependents = slices.DeleteFunc(answer.BlockerEvidence.Dependents, func(dependent issueBlockerDependent) bool {
+				return hidden[dependent.Key]
+			})
 		}
 	}
 	if parts.issue.Components.Mode == "none" {
@@ -875,7 +895,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !human {
 		var err error
-		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1069,10 +1089,16 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
+	read, reader, err := s.readIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, resultsView{captureItemIdentities: true})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if reader != nil {
+		if err := reader.projectItemIdentities(r.Context(), read.Checks); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	trees.resolve()
 	checks := make([]checkV2, len(read.Checks))
@@ -1206,7 +1232,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	tasks = issueStepTasks(key, plans[key].Versions, steps).Tasks
+	if err := s.hideStepSessions(r.Context(), tasks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {

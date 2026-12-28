@@ -2002,6 +2002,7 @@ func runDeps(t *testing.T, deps Deps) func() {
 
 func runOn(t *testing.T, outbox *Outbox) func() {
 	t.Helper()
+	outbox.deps = withRecipientAccess(outbox.deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { outbox.Run(ctx); close(done) }()

@@ -32,11 +32,11 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		roster = *known
 	} else if routeStatus != model.RouteUnknown {
 		var err error
-		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
+		if roster, err = s.readShownRoster(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
 		}
 	} else {
-		roster = s.routeRosterOrUnknown(r.Context())
+		roster = s.shownRosterOrUnknown(r.Context())
 	}
 	encoded, err := routeStatusArgumentOf(roster, routeStatus)
 	if err != nil {
@@ -69,7 +69,7 @@ func routeStatusArgumentOf(roster routeRoster, routeStatus string) ([]byte, erro
 }
 
 func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
-	roster, err := s.readRouteRoster(r.Context())
+	roster, err := s.readShownRoster(r.Context())
 	switch {
 	case err != nil:
 		s.writeHandlerError(w, r, err)

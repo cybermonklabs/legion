@@ -1,0 +1,265 @@
+package delivery
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func claimMarkExec(t *testing.T, q interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, sql string, args ...any) {
+	t.Helper()
+	if _, err := q.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claimMarkCount(t *testing.T, pool *store.Pool) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(t.Context(), `select count(*) from pull_request_item_claim_marks`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func TestItemClaimMarksRetainContendedRawInsertDeleteProvenance(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, refs.PullRequestHeadLock, "acme/marks", 1)
+	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
+		values ('Acme/Marks.git', 1, 'raw-head', 'raw-branch', 'main', 'open')`)
+	claimMarkExec(t, database.Pool, `delete from pull_request_heads where number = 1 and repo = 'Acme/Marks.git'`)
+	if count := claimMarkCount(t, database.Pool); count < 2 {
+		t.Fatalf("raw insert and delete left %d marks, want both provenance records", count)
+	}
+	var premature int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_item_heads where repo = 'acme/marks'`).Scan(&premature); err != nil || premature != 0 {
+		t.Fatalf("contended provenance rows=%d error=%v, want no mutation", premature, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var retained int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from pull_request_item_heads
+		where repo = 'acme/marks' and number = 1 and head_sha = 'raw-head' and head_ref = 'raw-branch'`).Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("retained raw head rows=%d error=%v, want one", retained, err)
+	}
+	if count := claimMarkCount(t, database.Pool); count != 0 {
+		t.Fatalf("settlement left %d marks", count)
+	}
+}
+
+func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	issue := seedHeadIssue(t, ctx, database.Pool, 901)
+	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
+		values ('acme/marks', 2, 'held-head', 'work', 'main', 'open', $1, 'external_link')`, issue)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, `select from pull_request_heads where repo = 'acme/marks' and number = 2 for no key update`)
+	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/marks/pull/2', 'url')`, issue)
+	if count := claimMarkCount(t, database.Pool); count == 0 {
+		t.Fatal("a skipped head left no repair mark")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItemClaimMarksBulkDefaultRepositoryUsesNoItemLocks(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	issue := seedHeadIssue(t, ctx, database.Pool, 902)
+	claimMarkExec(t, database.Pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
+		select 'acme/marks', n, 'bulk-' || n, 'work', 'main', 'open', $1, 'title' from generate_series(1, 1000) n`, issue)
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	claimMarkExec(t, tx, `update projects set default_repo = 'acme/another' where key = $1`, deliveryProject)
+	var locks, marks int
+	if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory'),
+		(select count(*) from pull_request_item_claim_marks)`).Scan(&locks, &marks); err != nil {
+		t.Fatal(err)
+	}
+	if locks != 0 || marks != 1000 {
+		t.Fatalf("bulk default repository update holds %d advisory locks and left %d marks, want 0 and 1000", locks, marks)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := database.DrainItemClaimMarks(ctx, "", 3)
+	if err != nil || taken != 3 || claimMarkCount(t, database.Pool) != 997 {
+		t.Fatalf("first committed drain took %d error=%v, want three items and 997 remaining", taken, err)
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItemClaimMarksSettlementPreservesLateMarks(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	claimMarkExec(t, database.Pool, `insert into pull_request_item_claim_marks (repo, number, head_sha) values ('acme/marks', 3, '')`)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	claimMarkExec(t, holder, `select pg_advisory_xact_lock(912734)`)
+	claimMarkExec(t, database.Pool, `create function claim_mark_late_gate() returns trigger language plpgsql as $$
+		begin perform pg_advisory_xact_lock(912734); return new; end $$;
+		create trigger claim_mark_late_gate before insert on pull_request_items for each row execute function claim_mark_late_gate()`)
+	drained := make(chan error, 1)
+	go func() {
+		_, err := database.DrainItemClaimMarks(ctx, "", 1)
+		drained <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	claimMarkExec(t, database.Pool, `insert into pull_request_item_claim_marks (repo, number, head_sha) values ('acme/marks', 3, 'late-head')`)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the captured mark to settle", drained); err != nil {
+		t.Fatal(err)
+	}
+	if count := claimMarkCount(t, database.Pool); count != 1 {
+		t.Fatalf("captured settlement left %d marks, want the later mark", count)
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItemClaimMarksKeepTheEarliestOpenTransactionStart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	issue := seedHeadIssue(t, ctx, database.Pool, 903)
+	begin := func() (pgx.Tx, time.Time) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		var started time.Time
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		return tx, started
+	}
+	open := func(want int) []time.Time {
+		t.Helper()
+		var created []time.Time
+		if err := database.Pool.QueryRow(ctx, `select array_agg(created_at order by id) from pull_request_item_claim_marks
+			where repo = 'acme/marks' and number = 5`).Scan(&created); err != nil {
+			t.Fatal(err)
+		}
+		if len(created) != want {
+			t.Fatalf("the item has %d open marks, want %d", len(created), want)
+		}
+		return created
+	}
+
+	first, started := begin()
+	claimMarkExec(t, first, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/marks/pull/5', 'url')`, issue)
+	var pastStart bool
+	if err := first.QueryRow(ctx, `select statement_timestamp() > now()`).Scan(&pastStart); err != nil || !pastStart {
+		t.Fatalf("the marking transaction is past its start: %t, %v; want true", pastStart, err)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if created := open(1); !created[0].Equal(started) {
+		t.Fatalf("the first mark was created at %s, want its transaction's start %s", created[0], started)
+	}
+
+	late, lateStarted := begin()
+	claimMarkExec(t, late, `insert into pull_request_item_claim_marks (repo, number, head_sha) values ('acme/marks', 5, 'late-head')`)
+	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/marks/pull/5/files', 'url')`, issue)
+	if created := open(2); !created[0].Equal(started) || !created[1].After(started) {
+		t.Fatalf("marking the item again left the creation times %v, want the first at %s and the second after it", created, started)
+	}
+	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := late.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if created := open(1); !created[0].Equal(lateStarted) {
+		t.Fatalf("the mark the settling did not see was created at %s, want its transaction's start %s", created[0], lateStarted)
+	}
+}
+
+func TestItemClaimMarksMarkedHeadRefreshesSynchronously(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	tx, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	claimMarkExec(t, tx, refs.PullRequestHeadLock, gadgetsRepo, 904)
+	claimMarkExec(t, tx, refs.PullRequestWritersMark, []string{gadgetsRepo}, []int64{904})
+	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source)
+		values ($1, 904, 'new-build', 'work', 'main', 'open', $2, 'title')`, gadgetsRepo, hiddenIssue)
+	var keys []string
+	var unread bool
+	if err := tx.QueryRow(rig.ctx, `select item_claim_issue_keys, item_claims_unread from pull_request_heads where repo = $1 and number = 904`, gadgetsRepo).Scan(&keys, &unread); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keys, []string{hiddenIssue}) || unread {
+		t.Fatalf("same-transaction claims=%v unread=%t, want [%s] false", keys, unread, hiddenIssue)
+	}
+}
+
+func TestItemClaimMarksInvalidDrainLimitWritesNothing(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.DrainItemClaimMarks(t.Context(), "", 0); err == nil {
+		t.Fatal("drain accepted zero batch size")
+	}
+	for _, relation := range []string{"pull_request_items", "pull_request_item_claim_marks"} {
+		var count int
+		if err := database.Pool.QueryRow(t.Context(), fmt.Sprintf("select count(*) from %s", relation)).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("invalid drain changed %s: count=%d error=%v", relation, count, err)
+		}
+	}
+}

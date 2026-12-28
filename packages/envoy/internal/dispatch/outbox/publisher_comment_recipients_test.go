@@ -224,7 +224,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 func checkSessionRecipients(t *testing.T, database *store.Store, checks []recipientCheck) {
 	t.Helper()
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -619,7 +619,7 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 			breakDocumentCredits(t, database, document)
 
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := withRecipientAccess(Deps{Store: database, Publisher: publisher})
 			holder := holding(t, deps).instance
 			scan := func(t *testing.T) {
 				t.Helper()
@@ -698,7 +698,7 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 	anchored := appendIssueCommentEvent(t, database, broker, "T-2", "comment.created", sami, model.Comment{ID: healthyComment, Anchor: &model.Anchor{ArtifactID: healthy}})
 
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: publisher})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -753,7 +753,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 	reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 	broken := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}}
+	deps := withRecipientAccess(Deps{Store: database, Publisher: &recordingPublisher{}})
 	holder := holding(t, deps).instance
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the broken reply's batch: %v", err)
@@ -957,7 +957,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		commented := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment})
 		message := appendIssueMessage(t, database, broker)
 
-		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
+		deps := withRecipientAccess(Deps{Store: database, Publisher: &recordingPublisher{}})
 		holder := holding(t, deps).instance
 		pending, _, _, err := readBatch(context.Background(), deps)
 		if err != nil {
@@ -984,7 +984,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 			t.Fatalf("record both of the reply's owner subjects reached: %v", err)
 		}
 
-		deps := Deps{Store: database, Publisher: &recordingPublisher{}}
+		deps := withRecipientAccess(Deps{Store: database, Publisher: &recordingPublisher{}})
 		holder := holding(t, deps).instance
 		pending, _, _, err := readBatch(context.Background(), deps)
 		if err != nil {

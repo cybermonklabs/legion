@@ -40,7 +40,23 @@ type SearchResult struct {
 	DeletedBy               *model.Actor          `json:"deleted_by,omitempty"`
 	Ask                     *SearchAsk            `json:"ask,omitempty"`
 	Author                  *model.Actor          `json:"author,omitempty"`
+	Protection              SearchProtection      `json:"-"`
 	model.NamedDocument
+}
+
+// SearchProtection is the stored source protection captured with a search hit's words.
+type SearchProtection struct {
+	Project             *string
+	Owner               *string
+	Parties             []string
+	TargetProjectKeys   []string
+	TargetOwnerRequired bool
+	TargetParties       []string
+
+	// Table and ID name the row that holds this protection.
+	Table, ID string
+	// Unfilled says that the row has no keys yet, so what protects its words is not known.
+	Unfilled bool
 }
 
 type SearchResponse struct {

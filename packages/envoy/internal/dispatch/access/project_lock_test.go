@@ -33,7 +33,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			return err
 		}, writeProjectRow},
 		{"SetVisibility", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
-			_, _, err := SetVisibility(ctx, tx, ev, "PUB", model.ProjectPrivate, by)
+			_, _, err := SetVisibility(ctx, tx, ev, "PUB", model.ProjectPrivate, by, noWaitRestriction)
 			return err
 		}, writeProjectRow},
 		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
