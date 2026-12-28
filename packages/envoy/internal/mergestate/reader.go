@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,6 +21,9 @@ type Reader struct {
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
+	// Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
+	// where none does. Nil takes one installation for each owner.
+	Installation func(ctx context.Context, owner, repo string) (int64, error)
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
@@ -92,7 +97,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			})
 		}
 	}
-	for _, chunk := range dueChunks(recs, now) {
+	for _, chunk := range r.dueChunks(ctx, b, recs, now) {
 		if err := r.readChunk(ctx, b, chunk); err != nil {
 			r.log().Warn("merge state read failed", slog.String("repo", chunk[0].Owner+"/"+chunk[0].Repo), slog.String("error", err.Error()))
 		}
@@ -100,84 +105,99 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 	return next
 }
 
-func dueChunks(recs []Record, now time.Time) [][]PullRequest {
-	byRepo := map[[2]string][]PullRequest{}
-	var repos [][2]string
+func (r *Reader) dueChunks(ctx context.Context, b Bucket, recs []Record, now time.Time) [][]PullRequest {
+	of := map[repository]string{}
+	due := map[string][]PullRequest{}
+	var installations []string
 	for _, rec := range recs {
 		if !validNumber(rec.Number) || rec.TopicOnly || !rec.Due(now) {
 			continue
 		}
-		repo := [2]string{rec.Owner, rec.Repo}
-		if _, seen := byRepo[repo]; !seen {
-			repos = append(repos, repo)
+		installation, known := of[rec.repository()]
+		if !known {
+			var err error
+			if installation, err = r.installation(ctx, rec.Owner, rec.Repo); err != nil {
+				r.log().Warn("merge state installation lookup failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
+				for _, same := range recs {
+					if same.repository() == rec.repository() && !same.TopicOnly {
+						r.failLookup(b, same.PullRequest, err, now)
+					}
+				}
+			}
+			of[rec.repository()] = installation
 		}
-		byRepo[repo] = append(byRepo[repo], rec.PullRequest)
+		if installation == "" {
+			continue
+		}
+		if _, seen := due[installation]; !seen {
+			installations = append(installations, installation)
+		}
+		due[installation] = append(due[installation], rec.PullRequest)
 	}
 	var chunks [][]PullRequest
-	for _, repo := range repos {
-		prs := byRepo[repo]
-		slices.SortFunc(prs, func(a, b PullRequest) int { return compareNumbers(a.Number, b.Number) })
-		for len(prs) > 0 {
-			n := min(QueryChunk, len(prs))
-			chunks = append(chunks, prs[:n])
-			prs = prs[n:]
-		}
+	for _, installation := range installations {
+		chunks = slices.AppendSeq(chunks, slices.Chunk(due[installation], QueryChunk))
 	}
 	return chunks
 }
 
-func compareNumbers(a, b string) int {
-	if len(a) != len(b) {
-		return len(a) - len(b)
+func (r *Reader) installation(ctx context.Context, owner, repo string) (string, error) {
+	if r.Installation == nil {
+		return strings.ToLower(owner), nil
 	}
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
+	id, err := r.Installation(ctx, owner, repo)
+	if err != nil {
+		return "", err
 	}
-	return 0
+	return strconv.FormatInt(id, 10), nil
+}
+
+func (r *Reader) failLookup(b Bucket, p PullRequest, cause error, now time.Time) {
+	wait := LadderWait
+	if errors.Is(cause, ErrNoInstalledRepository) {
+		wait = UnresolvedWait
+	}
+	_, _, err := update(b, p, false, func(rec *Record) error {
+		if !rec.Due(now) {
+			return ErrUnchanged
+		}
+		rec.Fail(now)
+		rec.NextReadAt = ms(now.Add(wait))
+		return nil
+	})
+	if err != nil {
+		r.log().Warn("merge state failure not written", "repo", p.Owner+"/"+p.Repo, "error", err)
+	}
 }
 
 func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
 	defer cancel()
-	claims := map[string]Claim{}
-	var numbers []string
+	claims := map[PullRequest]Claim{}
+	var asked []PullRequest
 	for _, p := range chunk {
 		claim, ok, err := take(b, p, r.now())
 		if err != nil {
 			return err
 		}
 		if ok {
-			claims[p.Number] = claim
-			numbers = append(numbers, p.Number)
+			claims[p] = claim
+			asked = append(asked, p)
 		}
 	}
-	if len(numbers) == 0 {
+	if len(asked) == 0 {
 		return nil
 	}
-	if err := CheckNumbers(numbers); err != nil {
-		return err
-	}
-	owner, repo := chunk[0].Owner, chunk[0].Repo
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	answers, readErr := r.GitHub.MergeStates(ctx, owner, repo, numbers)
-	var errs []error
-	if readErr != nil {
-		errs = append(errs, readErr)
-	}
+	read, readErr := r.GitHub.MergeStates(ctx, asked)
+	errs := []error{readErr}
 	at := r.now()
-	for _, n := range numbers {
-		p := PullRequest{Owner: owner, Repo: repo, Number: n}
-		a, ok := answers[n]
-		if readErr != nil || !ok {
-			errs = append(errs, fail(b, p, claims[n], at))
+	for _, p := range asked {
+		a, ok := read.Answers[p]
+		if readErr != nil || !ok || a.Err != nil {
+			errs = append(errs, a.Err, fail(b, p, claims[p], at))
 			continue
 		}
-		if _, err := apply(b, a, claims[n], at); err != nil {
+		if _, err := apply(b, a, claims[p], at); err != nil {
 			errs = append(errs, err)
 		}
 	}

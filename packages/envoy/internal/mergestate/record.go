@@ -90,6 +90,8 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
+	// Err is why GitHub gave no answer for this pull request alone.
+	Err error `json:"-"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")

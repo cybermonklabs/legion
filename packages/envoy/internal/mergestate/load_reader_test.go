@@ -8,20 +8,10 @@ import (
 
 type loadShared struct{}
 
-func (p *loadProcess) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	pulls := make([]PullRequest, len(numbers))
-	for i, number := range numbers {
-		pulls[i] = PullRequest{Owner: owner, Repo: repo, Number: number}
-	}
+func (p *loadProcess) MergeStates(ctx context.Context, pulls []PullRequest) (Read, error) {
+	began := time.Now()
 	answers, err := p.ask(ctx, pulls)
-	if err != nil {
-		return nil, err
-	}
-	byNumber := make(map[string]Answer, len(answers))
-	for pull, answer := range answers {
-		byNumber[pull.Number] = answer
-	}
-	return byNumber, nil
+	return Read{Answers: answers, Sent: true, Took: time.Since(began)}, err
 }
 
 func runLoadReader(ctx context.Context, p *loadProcess, _ *loadShared) {

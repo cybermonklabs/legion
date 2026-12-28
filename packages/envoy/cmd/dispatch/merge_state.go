@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -40,8 +41,9 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			}
 			return bucket, nil
 		},
-		GitHub: appMergeStates{github},
-		Log:    logger,
+		GitHub:       appMergeStates{github},
+		Installation: appMergeStates{github}.Installation,
+		Log:          logger,
 		NewResolver: func() mergestate.RepositoryResolver {
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
@@ -53,22 +55,40 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 
 type appMergeStates struct{ client *githubapp.Client }
 
-func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
-	if err := mergestate.CheckNumbers(numbers); err != nil {
-		return nil, err
+func (g appMergeStates) MergeStates(ctx context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
+	if err := mergestate.CheckPulls(pulls); err != nil {
+		return mergestate.Read{}, err
 	}
-	token, err := g.client.RepositoryToken(ctx, owner, repo)
+	token, err := g.client.RepositoryToken(ctx, pulls[0].Owner, pulls[0].Repo)
 	if err != nil {
-		return nil, err
+		return mergestate.Read{}, mergeStateError(err)
 	}
-	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
+	query, variables := mergestate.Query(pulls)
+	body, status, _, times, err := g.client.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)
+	read := mergestate.Read{Sent: times.Sent, Took: times.GitHub}
 	if err != nil {
-		return nil, err
+		return read, mergeStateError(err)
 	}
 	if status != http.StatusOK {
-		return nil, errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
+		return read, errors.New("the merge-state query answered " + githubapp.StatusText(status, body))
 	}
-	return mergestate.ParseAnswer(owner, repo, numbers, body)
+	read.Answers, err = mergestate.ParseAnswer(pulls, body)
+	return read, err
+}
+
+func (g appMergeStates) Installation(ctx context.Context, owner, repo string) (int64, error) {
+	id, err := g.client.RepositoryInstallation(ctx, owner, repo)
+	return id, mergeStateError(err)
+}
+
+func mergeStateError(err error) error {
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		return &mergestate.HeldError{Wait: limited.Wait, Err: err}
+	}
+	if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+		return fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+	}
+	return err
 }
 
 type appRepositoryCatalog struct{ client *githubapp.Client }

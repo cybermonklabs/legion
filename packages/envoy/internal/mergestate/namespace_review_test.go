@@ -60,18 +60,13 @@ type namespaceGitHub struct {
 	conflicts bool
 }
 
-func (g *namespaceGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	answers := map[string]Answer{}
-	for _, n := range numbers {
-		p := PullRequest{Owner: owner, Repo: repo, Number: n}
-		g.seen = append(g.seen, p)
-		mergeable := Mergeable
-		if g.conflicts {
-			mergeable = Conflicting
-		}
-		answers[n] = Answer{PullRequest: p, State: "OPEN", Head: "head", Base: "main", Mergeable: mergeable}
+func (g *namespaceGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+	g.seen = append(g.seen, pulls...)
+	mergeable := Mergeable
+	if g.conflicts {
+		mergeable = Conflicting
 	}
-	return answers, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: "head", Base: "main", Mergeable: mergeable}), nil
 }
 
 func TestReviewTopicResolutionKeepsCanonicalStorage(t *testing.T) {
