@@ -234,8 +234,10 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 		if !strings.Contains(string(opened[login].Body), title) {
 			t.Fatalf("%s's timeline lacks the title while VAULT is public: %s", login, opened[login].Body)
 		}
+		// The event feed marks an open view, and a page that joins a marked view waits for a quiet that only this
+		// test's clock can pass.
+		hub.settlePastQuiet(t)
 	}
-	hub.settle(t)
 
 	epoch := rig.served.socketAccess.Epoch()
 	makeMessageProjectPrivate(t, rig.served.deps)
