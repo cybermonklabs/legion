@@ -82,10 +82,13 @@ func (s *Service) recordPublishedLoss(write *liveWrite) {
 
 func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.Queryer, write *liveWrite, others bool) ([]int, error) {
 	room := write.artifactID
-	if live := s.residentRoomAt(room, write.deletes); live != nil {
+	if live := s.residentRoomForWrite(write); live != nil {
 		current := true
 		if others {
 			outcome, err := s.catchUpRoom(ctx, rooms, room, live)
+			if outcome == catchUpReplaced {
+				s.catchUps.request(room, catchUpAsked)
+			}
 			current = err == nil && (outcome == catchUpCurrent || outcome == catchUpApplied)
 		}
 		if current {
