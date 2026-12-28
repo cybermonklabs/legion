@@ -31,7 +31,10 @@ genrule(
         "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
         "0x51a7 300 60 $(OUTS)",
     ]),
-    tags = ["block-network"],
+    tags = [
+        "block-network",
+        "no-remote-exec",
+    ],
     tools = [
         "//bazel/tools:jq",
         "//bazel/tools:quint",

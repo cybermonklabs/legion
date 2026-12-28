@@ -66,7 +66,7 @@ def _host_runtime_impl(rctx):
         fail("host_runtime supports Linux x86_64 and arm64, not %s/%s" % (rctx.os.name, rctx.os.arch))
     programs = []
     for row, path in getattr(rctx.attr, machine).items():
-        fields = rctx.read(row).split()
+        fields = rctx.read(row).strip().split(" ")
         if len(fields) != 3:
             fail("host_runtime: %s holds no ci_tools_archive row" % row)
         program = rctx.path(row).dirname.get_child(path.replace("{version}", fields[1]))
