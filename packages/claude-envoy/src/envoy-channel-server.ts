@@ -341,9 +341,13 @@ export function terminalNotifier(
       if (eventId !== undefined && findDurable !== undefined) {
         const scan = await findDurable(eventId)
         if (scan.answer !== undefined) return "taken"
-        // Only grant serverVerifiedAbsent when the scan completed
-        // without I/O errors — EACCES/EIO means unknown state.
-        verified = scan.definitive
+        if (!scan.definitive) {
+          // Cannot confirm whether the event is already in the JSONL.
+          // Proceeding would risk appending an unverified duplicate.
+          // Throw to NAK the delivery for retry.
+          throw new Error("durable scan inconclusive (I/O error); retry later")
+        }
+        verified = true
         skipHint = scan.position
       }
       const answer = await claude.show({
@@ -461,13 +465,13 @@ async function scanTranscript(
   const handle = await open(path, "r")
   try {
     const baseline = await handle.stat()
-    // If the file has been truncated below our skip offset, the bytes
-    // we scanned before no longer exist — restart from zero.
     let offset = startOffset <= baseline.size ? startOffset : 0
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
     let partial = ""
 
-    const scanChunk = (raw: Buffer): boolean => {
-      const text = partial + raw.toString("utf8")
+    const scanChunk = (raw: Buffer, final: boolean): boolean => {
+      const decoded = decoder.decode(raw, { stream: !final })
+      const text = partial + decoded
       partial = ""
       let from = 0
       for (;;) {
@@ -488,7 +492,7 @@ async function scanTranscript(
       signal.throwIfAborted()
       const chunk = await readChunk(handle, offset, Math.min(256 * 1024, baseline.size - offset))
       if (chunk.length === 0) break
-      if (scanChunk(chunk)) {
+      if (scanChunk(chunk, offset + chunk.length >= baseline.size)) {
         signal.throwIfAborted()
         return "found"
       }
@@ -497,8 +501,23 @@ async function scanTranscript(
 
     for (;;) {
       signal.throwIfAborted()
-      const current = await stat(path).catch(() => undefined)
-      if (current === undefined || current.dev !== baseline.dev || current.ino !== baseline.ino) {
+      // Use fstat on the already-open handle to compare identity.
+      // A path-based stat() has a TOCTOU window during rotation:
+      // the path may already point to a new file while we still
+      // hold the old fd.
+      const current = await handle.stat().catch(() => undefined)
+      if (current === undefined) return "replaced"
+      // If the inode changed under us (shouldn't happen with an open fd
+      // but covers edge cases), treat as replaced.
+      if (current.dev !== baseline.dev || current.ino !== baseline.ino) return "replaced"
+      // Also check whether the path itself now points to a different inode,
+      // which means a rotation happened and our handle is stale.
+      const pathStat = await stat(path).catch(() => undefined)
+      if (
+        pathStat === undefined ||
+        pathStat.dev !== baseline.dev ||
+        pathStat.ino !== baseline.ino
+      ) {
         return "replaced"
       }
       // File truncated (e.g. log rotation in place) — restart.
@@ -508,7 +527,7 @@ async function scanTranscript(
       if (current.size > offset) {
         const chunk = await readChunk(handle, offset, Math.min(256 * 1024, current.size - offset))
         if (chunk.length > 0) {
-          if (scanChunk(chunk)) {
+          if (scanChunk(chunk, false)) {
             signal.throwIfAborted()
             return "found"
           }
@@ -523,6 +542,13 @@ async function scanTranscript(
   }
 }
 
+export class ReceiptTimeoutError extends Error {
+  constructor() {
+    super("delivery receipt timed out waiting for transcript row")
+    this.name = "ReceiptTimeoutError"
+  }
+}
+
 export function claudeDeliveryReceipt(
   configDir: string,
   sessionId: string,
@@ -530,42 +556,76 @@ export function claudeDeliveryReceipt(
 ): DeliveryReceipt {
   let cachedPath: string | undefined
   return async (answer, content, skipHint) => {
-    // Only use the skip offset when the same inode is opened.
-    let skipTo: number | undefined
-    if (skipHint !== undefined) {
-      skipTo = skipHint.scannedBytes
-    }
-    const deadline = Date.now() + RECEIPT_TIMEOUT_MS
-    for (;;) {
-      signal.throwIfAborted()
-      if (Date.now() > deadline) return  // bounded lifecycle: give up
-      const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
-      if (path !== undefined) {
-        cachedPath = path
-        // Verify inode identity before applying skip offset.
-        let startOffset = 0
-        if (skipTo !== undefined) {
-          const pathStat = await stat(path).catch(() => undefined)
-          if (
-            pathStat !== undefined &&
-            skipHint !== undefined &&
-            pathStat.dev === skipHint.dev &&
-            pathStat.ino === skipHint.ino &&
-            skipTo <= pathStat.size
-          ) {
-            startOffset = skipTo
-          }
-          // Only try skip on first attempt with this path
-          skipTo = undefined
-        }
-        const result = await scanTranscript(
-          path, sessionId, answer, content, signal, startOffset,
-        )
-        if (result === "found") return
-        // After rotation/replacement/truncation, reset path and restart
+    // Derive a child signal that aborts on either the parent signal
+    // or our receipt-specific deadline.
+    const timeoutCtrl = new AbortController()
+    const timer = setTimeout(() => timeoutCtrl.abort(), RECEIPT_TIMEOUT_MS)
+    const onParentAbort = (): void => timeoutCtrl.abort()
+    signal.addEventListener("abort", onParentAbort, { once: true })
+    const receiptSignal = timeoutCtrl.signal
+
+    try {
+      let skipTo: number | undefined
+      if (skipHint !== undefined) {
+        skipTo = skipHint.scannedBytes
       }
-      cachedPath = undefined
-      await delay(RECEIPT_POLL_MS, undefined, { signal })
+      for (;;) {
+        // Check parent signal for clean abort messages.
+        signal.throwIfAborted()
+        // Check receipt deadline — reject observably.
+        if (receiptSignal.aborted) throw new ReceiptTimeoutError()
+
+        const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+        if (path !== undefined) {
+          cachedPath = path
+          // Verify inode identity before applying skip offset by opening
+          // the file and using fstat, avoiding a TOCTOU window.
+          let startOffset = 0
+          if (skipTo !== undefined && skipHint !== undefined) {
+            let verifyHandle: FileHandle | undefined
+            try {
+              verifyHandle = await open(path, "r")
+              const fileStat = await verifyHandle.stat()
+              if (
+                fileStat.dev === skipHint.dev &&
+                fileStat.ino === skipHint.ino &&
+                skipTo <= fileStat.size
+              ) {
+                startOffset = skipTo
+              }
+            } catch {
+              // Cannot verify — start from zero
+            } finally {
+              await verifyHandle?.close()
+            }
+            // Only try skip on first attempt with this path
+            skipTo = undefined
+          }
+          const result = await scanTranscript(
+            path, sessionId, answer, content, receiptSignal, startOffset,
+          )
+          if (result === "found") return
+          // After rotation/replacement/truncation, reset path and restart
+        }
+        cachedPath = undefined
+        await delay(RECEIPT_POLL_MS, undefined, { signal: receiptSignal })
+      }
+    } catch (err) {
+      // Convert AbortError from the timeout controller into
+      // ReceiptTimeoutError so the caller can distinguish it from
+      // an external abort.
+      if (
+        !signal.aborted &&
+        receiptSignal.aborted &&
+        err instanceof DOMException &&
+        err.name === "AbortError"
+      ) {
+        throw new ReceiptTimeoutError()
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onParentAbort)
     }
   }
 }
@@ -611,10 +671,17 @@ async function findDurableEventInTranscript(
     let offset = 0
     let partial = ""
     let lastLineEnd = 0
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
     while (offset < size) {
       const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
       if (chunk.length === 0) break
-      const text = partial + chunk.toString("utf8")
+      // Track the byte offset of the last complete line in this chunk.
+      // \n is 0x0A in UTF-8 — a single byte never part of a multi-byte
+      // sequence — so lastIndexOf on the raw buffer is correct.
+      const lastNl = chunk.lastIndexOf(0x0a)
+      if (lastNl !== -1) lastLineEnd = offset + lastNl + 1
+      const decoded = decoder.decode(chunk, { stream: offset + chunk.length < size })
+      const text = partial + decoded
       partial = ""
       let from = 0
       for (;;) {
@@ -623,8 +690,6 @@ async function findDurableEventInTranscript(
           partial = text.slice(from)
           break
         }
-        // Track byte offset of the boundary after each complete line.
-        lastLineEnd = offset + Buffer.byteLength(text.slice(0, nl + 1), "utf8")
         if (nl > from) {
           const line = text.slice(from, nl)
           if (line.includes(eventId)) {

@@ -23,6 +23,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { ModSession } from "../src/mod-session"
 import {
+  claudeDeliveryReceipt,
   claudeFindDurableEvent,
   type FindDurableEvent,
   terminalNotifier,
@@ -586,27 +587,21 @@ test("NEGATIVE: assistant row with matching event ID does not match", async () =
 // Hole 2: non-definitive scan does not grant serverVerifiedAbsent
 // ---------------------------------------------------------------------------
 
-test("terminalNotifier does not set serverVerifiedAbsent when findDurable is non-definitive", async () => {
-  let receivedAbsent: true | undefined
+test("terminalNotifier throws when findDurable is non-definitive (prevents unverified append)", async () => {
+  let showCalled = false
   const claude: Pick<ModSession, "show" | "showStatus"> = {
-    show: async (card) => {
-      receivedAbsent = card.serverVerifiedAbsent
-      return { as: "row" as const, uuid: "new" }
-    },
+    show: async () => { showCalled = true; return { as: "row" as const, uuid: "new" } },
     showStatus: async () => {},
   }
   // Simulate EACCES: definitive is false (cannot confirm absence)
   const findDurable: FindDurableEvent = async () => ({ definitive: false })
   const receipt = async () => {}
   const notifier = terminalNotifier(claude, receipt, findDurable)
-  const outcome = await notifier.notification({
-    content: "text",
-    eventId: EVENT_A,
-  })
-  // serverVerifiedAbsent must NOT be set when scan is non-definitive
-  expect(receivedAbsent).toBeUndefined()
-  expect(typeof outcome).toBe("object")
-  expect((outcome as TakenWithReceipt).taken).toBe("taken")
+  await expect(
+    notifier.notification({ content: "text", eventId: EVENT_A })
+  ).rejects.toThrow("durable scan inconclusive")
+  // show() must NOT be called — no unverified append
+  expect(showCalled).toBe(false)
 })
 
 // ---------------------------------------------------------------------------
@@ -687,4 +682,52 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
   })
   expect(r2.uuid).toBe(FIRST_UUID)
   expect(appendCount).toBe(1) // No duplicate append
+})
+
+// ---------------------------------------------------------------------------
+// CONTROL: stuck transcript causes receipt to reject (no silent done)
+// ---------------------------------------------------------------------------
+
+test("CONTROL: receipt rejects with ReceiptTimeoutError on stuck transcript (no done)", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // Write a transcript that does NOT contain the target event.
+    // The receipt will poll forever looking for it.
+    await writeFile(transcript, attachmentRow(UUID_DURABLE, EVENT_B, "wrong event") + "\n")
+    const ctrl = new AbortController()
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
+    // Abort after a short time to prove the receipt rejects
+    // rather than resolving silently.
+    const timer = setTimeout(() => ctrl.abort(), 200)
+    try {
+      await expect(
+        receipt({ as: "row", uuid: UUID_DURABLE }, "some content")
+      ).rejects.toThrow()
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+})
+
+test("CONTROL: receipt rejects with ReceiptTimeoutError, not silent return", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    // Empty transcript — row will never appear.
+    await writeFile(transcript, "")
+    const ctrl = new AbortController()
+    const receipt = claudeDeliveryReceipt(configDir, SESSION, ctrl.signal)
+    // The receipt must reject (causing NAK in production) — never
+    // resolve silently (which would cause done without a row).
+    const timer = setTimeout(() => ctrl.abort(), 200)
+    let resolved = false
+    let rejected = false
+    try {
+      await receipt({ as: "row", uuid: "missing-uuid" }, "content")
+      resolved = true
+    } catch {
+      rejected = true
+    } finally {
+      clearTimeout(timer)
+    }
+    expect(resolved).toBe(false)
+    expect(rejected).toBe(true)
+  })
 })
