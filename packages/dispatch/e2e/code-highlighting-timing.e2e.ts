@@ -1,8 +1,17 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import { type ChildProcess, spawn } from "node:child_process";
 import type { CDPSession } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
+
+const busy: ChildProcess[] = [];
+test.beforeAll(() => {
+  for (let one = 0; one < 8; one += 1) busy.push(spawn("sh", ["-c", "while :; do :; done"]));
+});
+test.afterAll(() => {
+  for (const child of busy.splice(0)) child.kill("SIGKILL");
+});
 
 declare global {
   interface Window {
@@ -119,6 +128,8 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
+  console.log(`HELD ${JSON.stringify([...new Set(held)])}`);
+  console.log(`PLAIN ${JSON.stringify([...plainRequests].filter((one) => !one.includes("/assets/")))}`);
   test.info().annotations.push({
     description: reading,
     type: "main thread up to the first draw (ms)",
