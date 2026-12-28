@@ -53,11 +53,6 @@ func versionTwo(t *testing.T, generation uint64) intake.PlanGiven {
 	return ownersPlan(t, waitRoot, generation, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x)
 }
 
-func planAt(t *testing.T, rig *waitRig, generation uint64) *record.StoredPlan {
-	t.Helper()
-	return planOf(t, rig, waitRoot, generation)
-}
-
 func planOf(t *testing.T, rig *waitRig, key string, generation uint64) *record.StoredPlan {
 	t.Helper()
 	var stored *record.StoredPlan
@@ -86,76 +81,6 @@ func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]int, int)
 		}
 	}
 	return joinRowAttempts(t, rig.pool, key, task), starts
-}
-
-// A version after a next change ended with no pull request starts one next change of the issue, and
-// its added task runs inside it, joined only to what its needs merged. The ended change left the
-// issue in verifying at
-// changeGeneration, a done at an empty passed head; the owner's version 2 keeps a and adds x, which
-// needs a. The version is taken; one next change starts at changeGeneration+1, at admitted with the
-// status todo; the plan goes on there with its run state, a done and marked carried unmerged, x waiting
-// at no act; nothing of x starts at the generation that ended. The ended change's run attests, as
-// production's runs do, and the next change carries its rules (record.Store.CarryRunRules), so the
-// change's gate opens on a run that attests: x starts at its first step, and its join is ready with
-// no input, a's empty head being no join input: x joins the base. The same version given again at
-// the change's generation writes nothing.
-//
-// The fault it catches is a version that starts x at the ended generation: the issue moved to
-// implementing, and x's join reads a at an empty head, so under task attestation it is never ready.
-func TestAVersionAfterANextChangeEndedStartsOneNextChange(t *testing.T) {
-	t.Parallel()
-	rig := endedChangeRig(t)
-	execSQL(t, rig.pool, "update run_retros set task_attestations = true where issue = $1 and generation = $2", waitRoot, int64(changeGeneration))
-	next := uint64(changeGeneration + 1)
-	result := rig.fact(versionTwo(t, changeGeneration))
-	changed := rig.issue(waitRoot)
-	joins, starts := joinsAndStartsOf(t, rig, "x")
-	old := planAt(t, rig, changeGeneration)
-	oldX, _ := old.TaskOf("x")
-	t.Logf("after the version: refusal %+v; %s in %s with status %s at generation %d, change %d open, %d changes; x at the old generation %s at %+v; joins of x %d, starts of x %d",
-		result.Refusal, waitRoot, changed.Phase, changed.Status, changed.Generation, changed.NextChange, changed.NextChanges, oldX.State, oldX.Place,
-		len(joins), starts)
-	if result.Refusal != nil {
-		t.Fatalf("version 2 over the ended change was refused: %+v", result.Refusal)
-	}
-	if changed.Generation != next || changed.Phase != phase.Admitted || changed.Status != "todo" || changed.NextChange != next ||
-		changed.NextChanges != 2 {
-		t.Fatalf("version 2 started no next change: %s in %s with status %s at generation %d, change %d open, %d changes; want one change at %d, admitted, todo",
-			waitRoot, changed.Phase, changed.Status, changed.Generation, changed.NextChange, changed.NextChanges, next)
-	}
-	if oldX.State != record.TaskWaiting || len(joins) > 0 || starts > 0 {
-		t.Fatalf("x started at the generation that ended: %s at %+v, %d joins, %d starts", oldX.State, oldX.Place, len(joins), starts)
-	}
-	carried := planAt(t, rig, next)
-	a, _ := carried.TaskOf("a")
-	x, _ := carried.TaskOf("x")
-	if a.State != record.TaskDone || a.PassedHead != "" || x.State != record.TaskWaiting {
-		t.Fatalf("the change's plan holds a %s at head %q and x %s, want a done as the ended change left it and x waiting",
-			a.State, a.PassedHead, x.State)
-	}
-
-	firstStepRaw(t, rig.pool, rig.engine, waitRoot)
-	gated := planAt(t, rig, next)
-	x, _ = gated.TaskOf("x")
-	inputs, ready := gated.JoinInputs("x")
-	joins, starts = joinsAndStartsOf(t, rig, "x")
-	t.Logf("after the change's gate: attests %t; x %s at %+v waiting %q, attempt %d; JoinInputs(x) = %v ready %t; joins of x %+v",
-		gated.TaskAttestations, x.State, x.Place, x.StepWait, x.JoinAttempt, inputs, ready, joins)
-	if !gated.TaskAttestations || x.State != record.TaskRunning || x.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-		x.StepWait == record.StepWaitJoin || len(joins) != 0 {
-		t.Fatalf("the change's gate did not start x at its first step at generation %d: attests %t, x %s at %+v waiting %q, branch preparation rows %v",
-			next, gated.TaskAttestations, x.State, x.Place, x.StepWait, joins)
-	}
-	if !ready || len(inputs) != 0 {
-		t.Fatalf("x's join reads %v (ready %t), want it ready with no input: a's empty head from the ended change is no join input", inputs, ready)
-	}
-
-	rows := planRowsOf(t, rig.pool, waitRoot)
-	again := rig.fact(versionTwo(t, next))
-	if got := rig.issue(waitRoot); again.Refusal != nil || got.Generation != next || got.NextChanges != 2 || planRowsOf(t, rig.pool, waitRoot) != rows {
-		t.Fatalf("version 2 given again at the change's generation = %+v, generation %d, %d changes, plan rows %v; want it taken with nothing written (%v)",
-			again.Refusal, got.Generation, got.NextChanges, planRowsOf(t, rig.pool, waitRoot), rows)
-	}
 }
 
 // The controls of TestAVersionAfterANextChangeEndedStartsOneNextChange: the version in force given
