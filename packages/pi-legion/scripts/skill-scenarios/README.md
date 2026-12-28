@@ -16,9 +16,8 @@ It creates no directory in the checkout.
 
 ## Controller process checks
 
-`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller without a startup prompt; `:bun_test_controller_p0_t37` checks scratch Dispatch writes and Envoy sends.
 Each target selects one case and keeps a 60-second deadline.
-T38 sends no prompt and keeps its 3000 ms startup cap.
 `:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
 The controller's current-prebuilt batch preparation checks the binaries with `build --compile`; historical checkouts and other scenarios still run the default checks during preparation.
 `:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
@@ -29,7 +28,7 @@ The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkou
 Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
 A checkout that changes after that cannot use them.
 
-T36 and T38 share the scored-case input set; T37 has the capture input set.
+T36 uses the scored-case input set; T37 uses the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
 The guard names each missing import, literal path, computed read declared by the case, or file in a listed directory.
 Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
