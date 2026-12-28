@@ -242,7 +242,7 @@ type liveAheadDocuments map[string]owedDocument
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
 // without reading and keeps up to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
-	ctx = withSchemaContext(ctx, readerSchema(ctx))
+	ctx = withSchemaContext(ctx, operationSchema(ctx))
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}
 	}
@@ -501,7 +501,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
-	markdown, blocks, _, hasState, err := s.indexedRead(ctx, artifactID)
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	markdown, blocks, _, hasState, err := s.indexedRead(ctx, artifactID, schema)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -836,7 +840,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, tree, hasState, err := s.indexedRead(ctx, document.id)
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	markdown, blocks, tree, hasState, err := s.indexedRead(ctx, document.id, schema)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -851,14 +859,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	// rendering are not measured again; the index itself reads only the text.
 	var totalsTree *pmdoc.Node
 	if unreadable == nil && hasState {
-		_, stored, err := readStoredTotals(ctx, s.store.Pool, document.id, markdown, readerSchema(ctx))
+		_, stored, err := readStoredTotals(ctx, s.store.Pool, document.id, markdown, schema)
 		if err != nil {
 			return false, false, err
 		}
 		if !stored {
 			totalsTree = tree
 			if totalsTree == nil {
-				totalsTree, _ = s.indexedTree(ctx, document.id)
+				totalsTree, _ = s.indexedTree(ctx, document.id, schema)
 				if ctx.Err() != nil {
 					return false, false, ctx.Err()
 				}
@@ -956,8 +964,8 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // history hands its tree over beside its rendering, so the owed-document pass measures the
 // version's totals over it (recordVersionTotals) rather than loading the document a second time
 // (indexedTree). A rendering from the read cache or the resident room comes with no tree.
-func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, hasState bool, err error) {
-	read, tree, err := s.readDocument(ctx, artifactID)
+func (s *Service) indexedRead(ctx context.Context, artifactID string, schema pmdoc.SchemaContext) (markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node, hasState bool, err error) {
+	read, tree, err := s.readDocument(ctx, artifactID, schema)
 	switch {
 	case err != nil:
 		return "", nil, nil, false, err
@@ -966,7 +974,7 @@ func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown 
 	case tree == nil:
 		return "", nil, nil, false, nil
 	}
-	rendered, err := renderDocumentTree(tree)
+	rendered, err := renderDocumentTree(schema, tree)
 	if err != nil {
 		return "", nil, tree, false, err
 	}
@@ -977,13 +985,12 @@ func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown 
 // text (textWithBlocksAndState): the resident room's, or the stored state's where no room holds
 // it. The pass measures its version's totals over it (recordVersionTotals), which a rendering's
 // text alone cannot give: a list whose spread the tree does not hold reads back holding one.
-func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	ctx = withSchemaContext(ctx, readerSchema(ctx))
-	tree, held, err := s.heldTree(ctx, artifactID)
+func (s *Service) indexedTree(ctx context.Context, artifactID string, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
+	tree, held, err := s.heldTree(ctx, artifactID, schema)
 	if err != nil || held {
 		return tree, err
 	}
-	return s.storedTree(ctx, artifactID)
+	return s.storedTree(ctx, artifactID, schema)
 }
 
 // backfillVersionTotals records, for at most blockIndexDocumentBatch documents past after in id
@@ -1053,14 +1060,15 @@ func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick 
 // tree the server serves (indexedTree), where that tree's rendering holds the version's text by the
 // rule the owed-document pass indexes by (holdsRendering), and reports whether it measured them.
 func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (bool, error) {
-	if _, captured := ctx.Value(schemaContextKey{}).(pmdoc.SchemaContext); !captured {
-		ctx = context.WithValue(ctx, schemaContextKey{}, pmdoc.CurrentSchemaContext())
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return false, err
 	}
-	markdown, _, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	markdown, _, hasState, err := s.textWithBlocksAndState(ctx, artifactID, schema)
 	if err != nil || !hasState {
 		return false, err
 	}
-	tree, err := s.indexedTree(ctx, artifactID)
+	tree, err := s.indexedTree(ctx, artifactID, schema)
 	if err != nil || tree == nil {
 		return false, err
 	}

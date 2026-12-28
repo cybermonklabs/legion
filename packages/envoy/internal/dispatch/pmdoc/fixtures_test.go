@@ -77,7 +77,7 @@ func FromJSON(b []byte) (*Node, error) {
 }
 
 func (j *jsonNode) toNode() *Node {
-	n := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
+	n := &Node{Type: j.Type, Attrs: active.Load().decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	for _, m := range j.Marks {
 		n.Marks = append(n.Marks, Mark{Type: m.Type, Attrs: decodeMarkAttrs(m.Type, m.Attrs, false)})
 	}

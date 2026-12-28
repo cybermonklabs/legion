@@ -167,7 +167,7 @@ func readingWithoutAnswer(reading askReading, answers map[string]askAnswer) erro
 	return fmt.Errorf("%s %q stands in %s, and that ask has no answer yet: a %s reads a decision, and an ask is one only once a person answers it, so write the %s after the answer", reading.kind, reading.reading, ask, reading.kind, reading.kind)
 }
 
-func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.SparseDocument) error {
+func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.SparseDocument, schema pmdoc.SchemaContext) error {
 	held := map[askReading]struct{}{}
 	for _, reading := range askReadings(prior) {
 		held[reading] = struct{}{}
@@ -176,7 +176,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 	var blockIDs []string
 	var blocks []askBlock
 	tree.WalkRead(func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		before := len(introduced)
@@ -190,7 +190,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 		}
 		id := node.ID()
 		blockIDs = append(blockIDs, id)
-		if block, err := parseAskBlock(node); err == nil {
+		if block, err := parseAskBlockForSchema(schema, node); err == nil {
 			blocks = append(blocks, block)
 		}
 		return true
@@ -228,19 +228,19 @@ func shownAskAnswers(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs
 	return readingAnswers(ctx, tx, blockIDs, rows, sources)
 }
 
-func readingShownAsks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, ids []string) (map[string]refs.ShownAsk, error) {
+func readingShownAsks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, ids []string, schema pmdoc.SchemaContext) (map[string]refs.ShownAsk, error) {
 	wanted := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		wanted[id] = struct{}{}
 	}
 	var blocks []askBlock
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
 		if _, want := wanted[id]; want {
-			if block, err := parseAskBlock(node); err == nil {
+			if block, err := parseAskBlockForSchema(schema, node); err == nil {
 				blocks = append(blocks, block)
 			}
 		}

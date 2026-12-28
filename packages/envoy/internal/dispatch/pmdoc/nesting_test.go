@@ -156,10 +156,10 @@ func TestParseRefusesAnUnsupportedDirectiveInTheDeepestQuoteForWhatItIs(t *testi
 func TestInlineReadBackRefusesDefinitionsNestedPastTheBound(t *testing.T) {
 	t.Parallel()
 	definitions := func(depth int) string { return "a\n\n" + strings.Repeat("[^a]: ", depth) + "x" }
-	if _, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting), []string{"a"}, inlineMarkdown); err != nil {
+	if _, _, err := active.Load().parseInlineWithDefinitions(definitions(expectedMaxNesting), []string{"a"}, inlineMarkdown); err != nil {
 		t.Fatalf("a run before %d nested definitions: %v, want it read", expectedMaxNesting, err)
 	}
-	_, _, err := parseInlineWithDefinitions(definitions(expectedMaxNesting+1), []string{"a"}, inlineMarkdown)
+	_, _, err := active.Load().parseInlineWithDefinitions(definitions(expectedMaxNesting+1), []string{"a"}, inlineMarkdown)
 	refusal := fmt.Sprintf("line 3 opens a block inside %d blocks", expectedMaxNesting)
 	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("a run before %d nested definitions: %v, want ErrSchema saying %q", expectedMaxNesting+1, err, refusal)
@@ -258,7 +258,7 @@ func TestOrdinaryNestedInlineMarksReadAndRenderUnchanged(t *testing.T) {
 func TestARunOfBracketsTheirClosersTurnBackIntoTextIsOneText(t *testing.T) {
 	t.Parallel()
 	source := []byte(strings.Repeat("[", 15_000) + strings.Repeat("]", 15_000))
-	pc, _ := blockReader.readContext(false, NewWriteBudget(), 0)
+	pc, _ := blockReader.readContextWithManifest(active.Load(), false, NewWriteBudget(), 0)
 	root := readSource(blockReader.md.Parser(), source, pc)
 	paragraph := root.FirstChild()
 	if paragraph == nil || paragraph.Kind() != ast.KindParagraph || paragraph.NextSibling() != nil {

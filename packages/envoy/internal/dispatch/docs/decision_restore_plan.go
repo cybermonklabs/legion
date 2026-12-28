@@ -147,7 +147,7 @@ func (r *issueRestore) decisionsRow(id string) (model.Ask, bool) {
 
 // kept for one release: decisions-step
 func (r *issueRestore) removalOf(ctx context.Context, ask, blockID string) (*declinedAsk, string, *pmdoc.Node, error) {
-	removal, err := readSpecRemoval(ctx, r.tx, r.issue, r.spec.id, r.rows[ask], blockID)
+	removal, err := readSpecRemoval(ctx, r.tx, r.issue, r.spec.id, r.rows[ask], blockID, r.schema)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -194,7 +194,7 @@ type specRemoval struct {
 	held    *pmdoc.Node
 }
 
-func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string, ask model.Ask, blockID string) (specRemoval, error) {
+func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string, ask model.Ask, blockID string, schema pmdoc.SchemaContext) (specRemoval, error) {
 	rows, err := q.Query(ctx, `select number from artifact_versions where artifact_id = $1::uuid order by number desc`, specID)
 	if err != nil {
 		return specRemoval{}, fmt.Errorf("read the versions of the spec of %s: %w", issue, err)
@@ -205,7 +205,6 @@ func readSpecRemoval(ctx context.Context, q store.Queryer, issue, specID string,
 	}
 	removing, holder := 0, 0
 	var held *pmdoc.Node
-	schema := readerSchema(ctx)
 	for _, number := range numbers {
 		tree, _, _, readable, err := approvedVersion(ctx, ledgerFrom(ctx).logger(), q, specID, number, schema)
 		if err != nil {
@@ -253,7 +252,7 @@ func ReturnDeclined(ctx context.Context, q store.Queryer, work graphcensus.Resto
 	if err != nil {
 		return false, fmt.Errorf("read the ask %s the restore returns to %s: %w", work.Ask, work.Spec, err)
 	}
-	removal, err := readSpecRemoval(ctx, q, work.Issue, specID, ask, work.BlockID)
+	removal, err := readSpecRemoval(ctx, q, work.Issue, specID, ask, work.BlockID, operationSchema(ctx))
 	if err != nil {
 		return false, err
 	}

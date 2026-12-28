@@ -131,8 +131,8 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	var reconciliation settlementReconciliation
 	reconciliation.repairAskInStep(pmdoc.CurrentSchemaContext(), read["early"], "early", true, early, "", nil)
 	reconciliation.repairAskInStep(pmdoc.CurrentSchemaContext(), read["late"], "late", true, late, "", nil)
-	reconciliation.withholdAnswersWithoutRoom(nil, "the document", tree, before)
-	if !reconciliation.repairLive(live) {
+	reconciliation.withholdAnswersWithoutRoom(pmdoc.CurrentSchemaContext(), nil, "the document", tree, before)
+	if !reconciliation.repairLive(pmdoc.CurrentSchemaContext(), live) {
 		t.Fatal("settlement's repairs changed nothing in the live document")
 	}
 	for name, document := range map[string]*pmdoc.Node{"the tree settlement versions": tree, "the live document": live} {

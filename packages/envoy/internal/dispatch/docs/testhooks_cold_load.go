@@ -29,7 +29,7 @@ func (s *Service) ColdLoadRenderingForTest(ctx context.Context, artifactID strin
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
 	}
-	rendering := s.loadRendering(ctx, &liveWrite{artifactID: artifactID, private: fork, cold: true})
+	rendering := s.loadRendering(ctx, &liveWrite{artifactID: artifactID, private: fork, cold: true, schema: operationSchema(ctx)})
 	if rendering == nil {
 		return "", errors.New("docs: the cold load rendered no layout of the document")
 	}

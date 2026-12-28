@@ -641,10 +641,6 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 	return failed
 }
 
-func nodeToken(node *pmdoc.Node) (string, error) {
-	return nodeTokenSchema(pmdoc.CurrentSchemaContext(), node)
-}
-
 func nodeTokenSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (string, error) {
 	encoded, err := schema.EncodeTokenJSON(node, nil)
 	if err != nil {
@@ -668,10 +664,6 @@ func tokenHash(encoded []byte) string {
 	copy(buf[:], prefix)
 	hex.Encode(buf[len(prefix):], sum[:])
 	return string(buf[:])
-}
-
-func encodedTokens(tree *pmdoc.Node) (document string, blocks map[string]string, err error) {
-	return encodedTokensSchema(pmdoc.CurrentSchemaContext(), tree)
 }
 
 func encodedTokensSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) (document string, blocks map[string]string, err error) {
@@ -766,10 +758,6 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 		return &ErrInvalidPrecondition{Reason: "an upload's precondition names the token of the version it replaces as document"}
 	}
 	return nil
-}
-
-func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
-	return checkEditPreconditionSchema(pmdoc.CurrentSchemaContext(), tree, precondition)
 }
 
 func checkEditPreconditionSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
@@ -1143,9 +1131,10 @@ type batchWrite struct {
 	// Current callers collect table-deletion checks in prevalidateLiveOperations,
 	// so this embedded collector receives none.
 	tableAnchorChecks
-	dropped   map[string]struct{}
-	dropAfter *pmdoc.SparseDocument
-	by        dropper
+	dropped    map[string]struct{}
+	dropAfter  *pmdoc.SparseDocument
+	dropSchema pmdoc.SchemaContext
+	by         dropper
 	// precondition is the guard the edit was sent with, nil for an unconditional edit, which the
 	// trials of a placement refusal are held to as the edit is (qualifyPlacementRetries).
 	precondition *model.EditPrecondition
@@ -1262,7 +1251,7 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidSparseDocument,
 		Changed:        after != b.before,
 		Unchanged:      b.unchanged,
 		Token:          after,
-		AddedAskBlocks: addedAskBlocks(b.beforeTree, b.tree),
+		AddedAskBlocks: addedAskBlocks(b.schema, b.beforeTree, b.tree),
 	}, valid, nil
 }
 
@@ -1861,10 +1850,6 @@ type batchTree struct {
 	write  *liveWrite
 }
 
-func newBatchTree(node *pmdoc.Node) *batchTree {
-	return batchTreeForSchema(pmdoc.CurrentSchemaContext(), node)
-}
-
 func batchTreeForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) *batchTree {
 	return &batchTree{schema: schema, doc: pmdoc.WholeDocument(node)}
 }
@@ -1894,7 +1879,7 @@ func (t *batchTree) readBacks() blockReadBacks {
 func (t *batchTree) validated(operation string) (pmdoc.ValidSparseDocument, error) {
 	if !t.done {
 		t.done = true
-		if t.sparse != nil {
+		if t.sparse != nil && t.sparse.layout != nil {
 			t.valid, t.err = t.sparse.layout.ValidateSparseDocument(t.doc, operation)
 		} else {
 			t.valid, t.err = t.schema.ValidateSparseDocument(t.doc, operation)
@@ -2308,7 +2293,7 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 		}
 		pmdoc.EnsureBlockIDs(whole)
 	}
-	if err := validateEditedAskBlocks(batch.beforeTree, batch.tree); err != nil {
+	if err := validateEditedAskBlocks(batch.schema, batch.beforeTree, batch.tree); err != nil {
 		return editBatch{}, &ErrInvalidAskBlock{Reason: err}
 	}
 	return batch, nil
@@ -2540,8 +2525,8 @@ func tableAnchorCheck(tree *batchTree, op model.EditOp) (tableAnchorSnapshot, []
 	}, marks, true, nil
 }
 
-func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp) ([]tableAnchorSnapshot, error) {
-	start := batchTreeForSchema(readerSchema(ctx), tree)
+func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, schema pmdoc.SchemaContext) ([]tableAnchorSnapshot, error) {
+	start := batchTreeForSchema(schema, tree)
 	start.write = joinedLiveWrite(ctx, artifactID)
 	return s.prevalidateTableOperations(ctx, artifactID, start, ops, "")
 }
@@ -2893,7 +2878,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		if err != nil {
 			return out, err
 		}
-		return out, refuseOptionMovedOutOfOpenAsk(tree.doc, out, op.Block)
+		return out, refuseOptionMovedOutOfOpenAsk(tree.schema, tree.doc, out, op.Block)
 	case "retype":
 		if op.Block == "" {
 			return nil, invalidOp("block")
@@ -2919,13 +2904,13 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 	}
 }
 
-func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.SparseDocument, id string) error {
-	ask := openAskHolding(before, id)
+func refuseOptionMovedOutOfOpenAsk(schema pmdoc.SchemaContext, before, after *pmdoc.SparseDocument, id string) error {
+	ask := openAskHolding(schema, before, id)
 	if ask == nil {
 		return nil
 	}
 	askID := ask.ID()
-	if owner := optionOwner(after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type && keepsDirectOptions(ask, owner) {
+	if owner := optionOwner(schema, after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type && keepsDirectOptions(ask, owner) {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
@@ -2959,8 +2944,8 @@ func directOptions(block *pmdoc.Node) []string {
 	return ids
 }
 
-func openAskHolding(tree *pmdoc.SparseDocument, id string) *pmdoc.Node {
-	owner := optionOwner(tree, id)
+func openAskHolding(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, id string) *pmdoc.Node {
+	owner := optionOwner(schema, tree, id)
 	if owner == nil {
 		return nil
 	}
@@ -2970,10 +2955,10 @@ func openAskHolding(tree *pmdoc.SparseDocument, id string) *pmdoc.Node {
 	return owner
 }
 
-func optionOwner(tree *pmdoc.SparseDocument, id string) *pmdoc.Node {
+func optionOwner(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, id string) *pmdoc.Node {
 	path := pathToBlock(tree, id)
 	for at := len(path) - 2; at >= 0; at-- {
-		if !pmdoc.TypeWaitsOnPerson(path[at].Type) {
+		if !schema.TypeWaitsOnPerson(path[at].Type) {
 			continue
 		}
 		if slices.ContainsFunc(path[at+1:], func(node *pmdoc.Node) bool { return node.Type == "bullet_list" }) {
@@ -3098,7 +3083,7 @@ func applyDelete(tree *batchTree, op model.EditOp, target deleteTarget) (*pmdoc.
 	if out, removed, err := valid.DeleteTextblock(target.text); err != nil || removed {
 		return out, invalidSchemaOp("find", err)
 	}
-	empty, err := parseInput("")
+	empty, _, err := parseWrittenReplacingSchema(tree.schema, nil, "", nil)
 	if err != nil {
 		return nil, err
 	}

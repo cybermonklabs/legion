@@ -28,7 +28,8 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	if !standing {
 		return HeadingDecision{}, false, nil
 	}
-	tree, _, err := s.loadTree(ctx, artifactID)
+	schema := operationSchema(ctx)
+	tree, _, err := s.loadTree(ctx, artifactID, schema)
 	if err != nil || tree == nil {
 		return HeadingDecision{}, false, err
 	}
@@ -42,7 +43,7 @@ func (s *Service) DecisionHeading(ctx context.Context, q store.Queryer, artifact
 	if section == nil {
 		return HeadingDecision{}, false, nil
 	}
-	markdown, offsets, err := renderTreeWithOffsets(tree)
+	markdown, offsets, err := renderTreeForSchema(schema, tree)
 	if err != nil {
 		return HeadingDecision{}, false, err
 	}

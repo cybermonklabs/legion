@@ -47,7 +47,7 @@ func TestAMarginCommitOnANonIncrementalLayoutRendersNothing(t *testing.T) {
 			sh.check(t)
 			m.expect(t, renderPaths{noteUntouched: 1})
 
-			tree, err := service.storedTree(context.Background(), artifactID)
+			tree, err := service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
 			if err != nil {
 				t.Fatalf("read the document after the margin commit: %v", err)
 			}

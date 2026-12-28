@@ -61,14 +61,15 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	if exchangeHeaderFault(header) {
 		return "", fmt.Errorf("%w: the header holds U+0000 or a string that is not UTF-8", ErrExchange)
 	}
-	if err := doc.Validate(); err != nil {
+	m := active.Load()
+	if err := m.validateNode(doc, 0); err != nil {
 		return "", err
 	}
 	if err := exchangeTreeError(doc); err != nil {
 		return "", err
 	}
 	written := charactersWrittenTree(writtenTree(doc, true, true), false)
-	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
+	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision, manifest: m}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
 			return "", err
@@ -93,6 +94,7 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 }
 
 type exchangeWriter struct {
+	manifest *compiledManifest
 	labels   footnoteLabelSet
 	revision func(blockID string) string
 	blocks   []exchangeBlock
@@ -108,7 +110,7 @@ type exchangeBlock struct {
 
 func (w *exchangeWriter) collect(block *Node, depth int) error {
 	w.deepest = max(w.deepest, depth)
-	kind, ok := exchangeKind(block.Type)
+	kind, ok := w.manifest.exchangeKind(block.Type)
 	if !ok {
 		return fmt.Errorf("%w: %q is no block", ErrSchema, block.Type)
 	}
@@ -155,7 +157,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 			return "", nil
 		}
 		paragraph := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: block.Children}}}
-		r := renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false, nil)
+		r := w.manifest.renderBlocks(paragraph, w.labels, htmlOnBreakLines(paragraph, paragraph), false, 0, false, nil)
 		if r.err != nil {
 			return "", r.err
 		}
@@ -216,7 +218,9 @@ func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exc
 	if exchangeHeaderFault(header) {
 		return Exchange{}, fmt.Errorf("%w: line 1: the header holds U+0000, which no document holds", ErrExchange)
 	}
+	m := active.Load()
 	reader := exchangeReader{
+		manifest:  m,
 		text:      markdown,
 		at:        len(firstLine) + 1,
 		line:      1,
@@ -230,19 +234,20 @@ func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exc
 	}
 	keys := KeyFootnoteLabels(FootnoteDefinitionLabels(doc))
 	for _, inline := range reader.inline {
-		children, err := readExchangeInline(inline.body, keys, inline.line, budget)
+		children, err := m.readExchangeInline(inline.body, keys, inline.line, budget)
 		if err != nil {
 			return Exchange{}, fmt.Errorf("the body of the %s at line %d: %w", exchangeBlockName(inline.node), inline.line, err)
 		}
 		inline.node.Children = children
 	}
-	if err := doc.Validate(); err != nil {
+	if err := m.validateNode(doc, 0); err != nil {
 		return Exchange{}, fmt.Errorf("the exchange's blocks: %w", err)
 	}
 	return Exchange{Header: header, Doc: doc, Revisions: reader.revisions}, nil
 }
 
 type exchangeReader struct {
+	manifest  *compiledManifest
 	text      string
 	at        int
 	line      int
@@ -385,9 +390,9 @@ func (p *exchangeReader) open(value string) (*Node, error) {
 	if first, repeated := p.ids[header.ID]; repeated {
 		return nil, p.refusal("block id %q names two blocks, the one opened at line %d and this one", header.ID, first)
 	}
-	kind, ok := exchangeKind(header.Type)
+	kind, ok := p.manifest.exchangeKind(header.Type)
 	if !ok {
-		if !active.Load().nodes[header.Type] {
+		if !p.manifest.nodes[header.Type] {
 			return nil, unknownElement(fmt.Errorf("%w: exchange line %d: node %q", ErrSchema, p.line, header.Type), header.Type)
 		}
 		return nil, p.refusal("%q is no block: the document is the exchange's first line, and an inline node is its block's body", header.Type)
@@ -395,7 +400,7 @@ func (p *exchangeReader) open(value string) (*Node, error) {
 	if header.Kind != kind {
 		return nil, p.refusal("a %s is a %s, and its header names kind %q", BlockNoun(header.Type), kind, header.Kind)
 	}
-	block := &Node{Type: header.Type, Attrs: decodeNodeAttrs(header.Type, header.Attributes, false, false)}
+	block := &Node{Type: header.Type, Attrs: p.manifest.decodeNodeAttrs(header.Type, header.Attributes, false, false)}
 	if kind == NodeElement {
 		if fault := exchangeAttributeFault(header.Type, block.Attrs); fault != "" {
 			return nil, fmt.Errorf("%w: exchange line %d: %s", ErrSchema, p.line, fault)
@@ -469,7 +474,7 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 	return fmt.Errorf("%w: line %d: %s", ErrExchange, p.line, fmt.Sprintf(format, args...))
 }
 
-func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
+func (m *compiledManifest) readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
 	for _, label := range labels {
@@ -477,7 +482,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, keepLeadingMark, false, "", budget, nil)
+	doc, err := m.parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, keepLeadingMark, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -527,12 +532,11 @@ func exchangeBodyOf(typeName string) exchangeBody {
 	return exchangeNoBody
 }
 
-func exchangeKind(typeName string) (ElementKind, bool) {
-	manifest := active.Load()
-	if _, typed := manifest.types[typeName]; typed {
+func (m *compiledManifest) exchangeKind(typeName string) (ElementKind, bool) {
+	if _, typed := m.types[typeName]; typed {
 		return TypedBlockElement, true
 	}
-	if manifest.nodes[typeName] && typeName != "doc" && !isInlineNodeType(typeName) {
+	if m.nodes[typeName] && typeName != "doc" && !isInlineNodeType(typeName) {
 		return NodeElement, true
 	}
 	return "", false

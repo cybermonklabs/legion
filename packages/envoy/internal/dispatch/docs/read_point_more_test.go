@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // readPointOtherProcessText is what the row's other process types into the block its catch-up
@@ -374,7 +375,7 @@ func readPointAbandonParkedDependencyRow(t *testing.T) {
 			return fmt.Errorf("the operation after the abandon: %w", err)
 		}
 		updates = readPointWriteUpdates(t, ctx, artifactID)
-		token, err := service.currentToken(ctx, artifactID)
+		token, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			return fmt.Errorf("the joined read after that insertion: %w", err)
 		}

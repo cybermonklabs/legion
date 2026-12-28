@@ -160,10 +160,6 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 	}
 }
 
-func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
-	return pmdoc.WithoutCarryAskAttributes(tree)
-}
-
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
 	return pmdoc.WithoutCarryCheckMarks(version, approvedCheckMarks(approved))
 }
@@ -226,7 +222,7 @@ func carryVerdict(input carryInput) (string, bool, error) {
 
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
 	if input.context.Identity() == (pmdoc.StoredTaskContext{}) {
-		input.context = pmdoc.CurrentSchemaContext()
+		return "", false, errSchemaUnpinned
 	}
 	approvedText, err := input.context.RenderCounting(input.approved, input.write.wholeRenders())
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
@@ -285,7 +281,10 @@ var turnCases = []carryCase{attributeRemovalCase}
 
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
-	initial, schema := captureCarryRendering(ctx, rendered)
+	initial, schema, err := captureCarryRendering(ctx, rendered)
+	if err != nil {
+		return false, err
+	}
 	if initial.tree == nil {
 		parsed, err := storedTreeForSchema(schema, versions.Stored{Text: initial.markdown, SchemaVersion: initial.declared})
 		if err != nil {
@@ -319,10 +318,6 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
-}
-
-func renderSame(a, b *pmdoc.Node) (bool, error) {
-	return renderSameForSchema(pmdoc.CurrentSchemaContext(), a, b, nil)
 }
 
 func renderSameForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node, count pmdoc.WholeRenderCount) (bool, error) {

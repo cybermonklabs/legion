@@ -498,7 +498,7 @@ func TestAnEditAfterItsForkIsRebuiltIsRefusedWhenItsTextIsLost(t *testing.T) {
 	if rebuilt != write.storedState || write.storedStateCause != storedStateAbandoned {
 		t.Fatal("the next operation did not take the production abandoned-state rebuild path")
 	}
-	prior, err := treeOfUnshared(rebuilt)
+	prior, err := treeOfUnshared(rebuilt, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestABatchKeepsShiftedItemsWhileAConcurrentDeletionLandsBesideIt(t *testing
 			if versions := specVersions(t, service.store, artifactID); versions != 2 {
 				t.Fatalf("the batch left %d versions, want exactly one new version after the seeded one", versions)
 			}
-			stored, err := service.storedTree(context.Background(), artifactID)
+			stored, err := service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
 			if err != nil {
 				t.Fatalf("read the stored document: %v", err)
 			}

@@ -62,10 +62,9 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 		{Name: "issue", Kind: "issue", Value: "dispatch://ACME-2"},
 	}
 	for name, read := range map[string]func(*testing.T) []blockwire.BlockAttributeValue{
-		"tree attributes": func(t *testing.T) []blockwire.BlockAttributeValue { return TypedBlockAttributes(node) },
 		"typed encoder": func(t *testing.T) []blockwire.BlockAttributeValue {
-			typ, _ := typedBlock("plan_task")
-			values, err := typedAttributeValues(node, typ)
+			typ, _ := active.Load().typedBlock("plan_task")
+			values, err := active.Load().typedAttributeValues(node, typ)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +86,12 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return TypedBlockAttributes(again.Children[0])
+			typ, _ := active.Load().typedBlock("plan_task")
+			values, err := active.Load().typedAttributeValues(again.Children[0], typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return values
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

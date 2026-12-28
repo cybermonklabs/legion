@@ -92,8 +92,8 @@ func TestTypedAttributeValuesHoldNoSlotForAnAttributeNotWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	typ, _ := typedBlock("plan_task")
-	values, err := typedAttributeValues(doc.Children[0], typ)
+	typ, _ := active.Load().typedBlock("plan_task")
+	values, err := active.Load().typedAttributeValues(doc.Children[0], typ)
 	if err != nil {
 		t.Fatal(err)
 	}

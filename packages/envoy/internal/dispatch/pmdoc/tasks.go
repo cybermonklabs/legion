@@ -21,7 +21,7 @@ func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	root, _, _, err := blockReader.readWithManifest(active.Load(), source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
 		return TaskProgress{}, err
 	}

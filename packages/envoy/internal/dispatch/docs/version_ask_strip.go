@@ -26,9 +26,6 @@ import (
 // render of the stripped tree writes; the splice reads a block beyond the stripped ones only where
 // it decides that block again, and a splice it declines reads and renders the document whole.
 
-// askBlockType is the node type of an ask block, which the rendering's offsets name it by.
-const askBlockType = "ask"
-
 // renderedAskBlock is what a rendering says of one of its ask blocks without reading it: the
 // block's id and which of the strip's inputs its opening line wrote.
 type renderedAskBlock struct {
@@ -54,11 +51,11 @@ type renderedAskBlock struct {
 // every document holding none.
 func renderedAskBlocks(schema pmdoc.SchemaContext, offsets []pmdoc.BlockOffset) []renderedAskBlock {
 	var blocks []renderedAskBlock
-	server := schema.ServerAttributesInMarkdown(askBlockType)
 	for _, offset := range offsets {
-		if offset.Type != askBlockType {
+		if !schema.TypeWaitsOnPerson(offset.Type) {
 			continue
 		}
+		server := schema.ServerAttributesInMarkdown(offset.Type)
 		block := renderedAskBlock{id: offset.ID, from: offset.From, to: offset.To}
 		for _, attribute := range offset.Attributes {
 			if !slices.Contains(server, attribute.Name) {
@@ -196,7 +193,7 @@ func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, writ
 		}
 		for top, holder := range whole.Children {
 			pmdoc.Walk(holder, func(node *pmdoc.Node) bool {
-				if node.Type == askBlockType {
+				if rendered.schema.TypeWaitsOnPerson(node.Type) {
 					if _, wanted := wantedIDs[node.ID()]; wanted {
 						nodes[node.ID()] = askBlockRead{holder: holder, node: node, top: top}
 					}
@@ -227,7 +224,7 @@ func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, writ
 			nodes[block.id] = askBlockRead{top: top}
 			continue
 		}
-		node := askBlockNodeOf(child, block.id)
+		node := askBlockNodeOf(rendered.schema, child, block.id)
 		if node == nil {
 			return nil, fmt.Errorf("the version's ask strip found no ask block %s in top-level block %d", block.id, top)
 		}
@@ -246,7 +243,7 @@ func (s *Service) askBlockNodes(ctx context.Context, rendered renderedTree, writ
 			continue
 		}
 		holder := read[held.top]
-		node := askBlockNodeOf(holder, block.id)
+		node := askBlockNodeOf(rendered.schema, holder, block.id)
 		if node == nil {
 			return nil, fmt.Errorf("the version's ask strip found no ask block %s in top-level block %d", block.id, held.top)
 		}
@@ -353,12 +350,12 @@ func topLevelBlocksOf(offsets []pmdoc.BlockOffset, wanted []renderedAskBlock) (m
 	return placed, walk.count
 }
 
-// askBlockNodeOf is the ask block node of node carrying id, wherever it stands under it, and nil
-// where none does.
-func askBlockNodeOf(node *pmdoc.Node, id string) *pmdoc.Node {
+// askBlockNodeOf is the node of node carrying id whose type waits on a person under schema,
+// wherever it stands under it, and nil where none does.
+func askBlockNodeOf(schema pmdoc.SchemaContext, node *pmdoc.Node, id string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(node, func(child *pmdoc.Node) bool {
-		if child.Type != askBlockType {
+		if !schema.TypeWaitsOnPerson(child.Type) {
 			return true
 		}
 		if held := child.ID(); held == id {

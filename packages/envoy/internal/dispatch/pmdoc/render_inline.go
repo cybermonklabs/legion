@@ -426,7 +426,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			src, alt, title := image.Src.Value(), image.Alt.Value(), image.Title.Value()
-			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			r.writeSyntax("![" + r.manifest.imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)
@@ -479,13 +479,13 @@ func (r *renderer) endLine(continues bool) {
 		case htmlBlock:
 		case readFrom != lineFrom && readFrom == r.htmlLine && r.htmlLine > 0:
 			head := r.htmlProbeHead() + "\n" + before
-			reads = slices.Equal(blockKinds(head+judged), blockKinds(head+rewritten))
+			reads = slices.Equal(r.manifest.blockKinds(head+judged), r.manifest.blockKinds(head+rewritten))
 		default:
 			var footnote string
 			if readFrom == r.footnoteLineAt && r.footnoteLabel != "" {
 				footnote = r.footnoteLabel
 			}
-			reads = lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
+			reads = r.manifest.lineReadsAsText(before, judged, rewritten, candidate.prefix, footnote)
 		}
 		if reads {
 			return

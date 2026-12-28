@@ -32,6 +32,10 @@ func (c SchemaContext) RenderCounting(doc *Node, count WholeRenderCount) (string
 // TypeWaitsOnPerson reports this context's ask classification.
 func (c SchemaContext) TypeWaitsOnPerson(name string) bool { return c.manifest.waitingTypes[name] }
 
+// WaitingTypes returns the types that wait on a person under this context, in manifest order.
+// Callers must not modify the returned slice.
+func (c SchemaContext) WaitingTypes() []string { return c.manifest.waitingOrder }
+
 // IsTypedBlock reports whether this context declares the block type.
 func (c SchemaContext) IsTypedBlock(name string) bool {
 	_, held := c.manifest.typedBlock(name)

@@ -13,7 +13,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 	fused := r.writeInlineRun(nodes, "", context, runSpelling{})
 	needs := runNeedsOf(nodes, context, fused, r.misflanked(0))
 	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
-	deepest := readsBackUnder(r.b.Bytes(), "", labels, signature)
+	deepest := active.Load().readsBackUnder(r.b.Bytes(), "", labels, signature)
 	spellings := runSpellings(needs)
 	every := append(spellings, lastResorts(needs, spellings)...)
 	if final {
@@ -24,7 +24,7 @@ func deepestWholeSpelling(nodes []*Node, final bool) int {
 		if r.writeInlineRun(nodes, "", context, spelling) && spelling.discardsFused() {
 			continue
 		}
-		deepest = max(deepest, readsBackUnder(r.b.Bytes(), "", labels, signature))
+		deepest = max(deepest, active.Load().readsBackUnder(r.b.Bytes(), "", labels, signature))
 	}
 	return deepest
 }
@@ -42,7 +42,7 @@ func TestARunNoOneSpellingReadsBackIsWrittenInOneForEachSegment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, misread, refused, err := documentMisread(doc); misread.reason != "" || refused != nil || err != nil {
+	if _, misread, refused, err := active.Load().documentMisread(doc, nil); misread.reason != "" || refused != nil || err != nil {
 		t.Fatalf("%q reads back otherwise: %q, %v, %v", rendered, misread.reason, refused, err)
 	}
 	if _, err := ParseForWrite(rendered, nil); err != nil {
@@ -68,7 +68,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 	if again, err := Render(doc); err != nil || again != markdown {
 		t.Fatalf("second Render = %q, %v, want %q", again, err, markdown)
 	}
-	if reading, refused, err := storedMisread(doc, markdown); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := active.Load().storedMisread(doc, markdown); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Fatalf("%q reads back otherwise: %q, %v, %v", markdown, reading.misread().reason, refused, err)
 	}
 	for _, edit := range []struct {
@@ -100,7 +100,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 				t.Errorf("%s: block %d and those before it changed bytes: %q", edit.name, index, spliced)
 			}
 		}
-		if reading, refused, err := storedMisread(next, spliced); reading.misread().reason != "" || refused != nil || err != nil {
+		if reading, refused, err := active.Load().storedMisread(next, spliced); reading.misread().reason != "" || refused != nil || err != nil {
 			t.Errorf("%s: %q reads back otherwise: %q, %v, %v", edit.name, spliced, reading.misread().reason, refused, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 	if limit := 6 * len(rendered); read > limit {
 		t.Errorf("rendering %d bytes read back %d bytes, want at most %d", len(rendered), read, limit)
 	}
-	if reading, refused, err := storedMisread(doc, rendered); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := active.Load().storedMisread(doc, rendered); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Errorf("the rendering reads back otherwise: %q, %v, %v", reading.misread().reason, refused, err)
 	}
 }

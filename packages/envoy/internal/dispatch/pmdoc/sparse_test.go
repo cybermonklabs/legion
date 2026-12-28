@@ -226,7 +226,7 @@ func sparseOperationRows(whole *Node, index int) []sparseOperationRow {
 			return nil, false, err
 		}},
 	}
-	if _, typed := typedBlock(block.Type); typed && id != "" {
+	if _, typed := active.Load().typedBlock(block.Type); typed && id != "" {
 		rows = append(rows,
 			sparseOperationRow{name: "set block attributes on the typed block", fills: fills, run: func(valid ValidDocument) (*Node, bool, error) {
 				return applied(valid.SetBlockAttributes(id, nil))

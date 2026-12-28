@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -486,7 +487,7 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 
 func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
+	_, token, err := renderTokenTree(pmdoc.CurrentSchemaContext(), persistedProofTree(t, database, artifactID))
 	if err != nil {
 		t.Fatalf("render the stored document's token: %v", err)
 	}

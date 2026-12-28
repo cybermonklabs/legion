@@ -213,11 +213,7 @@ func (l *Layout) WithWholeStoredTaskIDs(markdown string) *Layout {
 		return l
 	}
 	next := *l
-	context := CurrentSchemaContext()
-	if l.tasks != nil {
-		context = SchemaContext{manifest: l.tasks.manifest}
-	}
-	context.recordTaskIDs(&next, markdown)
+	l.schemaContext().recordTaskIDs(&next, markdown)
 	return &next
 }
 

@@ -199,7 +199,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
 	write := &liveWrite{
-		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}), schema: pmdoc.CurrentSchemaContext(),
+		artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{}), schema: operationSchema(ctx),
 		// The record the rooms of this document add their commits to while the write is open,
 		// made with the write and never replaced, so a room that loads under the write reads it
 		// off the writer slot under the record's own lock (keepRendering, liveWriteRegistration).
@@ -728,22 +728,22 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 
 // docTree is the document whole, as the transaction reads it (documentTree): a rendering of an
 // agent edit that read only the blocks it touched is read again whole from the write's state.
-func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	tree, write, err := s.documentTree(ctx, artifactID)
+func (s *Service) docTree(ctx context.Context, artifactID string, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
+	tree, write, err := s.documentTree(ctx, artifactID, schema)
 	if err != nil {
 		return nil, err
 	}
 	if whole, err := tree.Whole(); err == nil {
 		return whole, nil
 	}
-	valid, err := s.readForkTree(ctx, write)
+	valid, err := s.readForkTree(ctx, write, schema)
 	return valid.Node(), err
 }
 
 // documentTree is the document as the transaction reads it, with the transaction's write of it
 // where it holds one: that write's rendering where the write can take it (reuseRendering), which
 // is sparse after an agent edit that read only the blocks it touched, and otherwise a whole read.
-func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.SparseDocument, *liveWrite, error) {
+func (s *Service) documentTree(ctx context.Context, artifactID string, schema pmdoc.SchemaContext) (*pmdoc.SparseDocument, *liveWrite, error) {
 	fork, err := s.joinRead(ctx, artifactID)
 	if err != nil {
 		return nil, nil, err
@@ -753,15 +753,14 @@ func (s *Service) documentTree(ctx context.Context, artifactID string) (*pmdoc.S
 		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
 			return rendering.tree, write, nil
 		}
-		valid, err := s.readForkTree(ctx, write)
+		valid, err := s.readForkTree(ctx, write, schema)
 		return pmdoc.WholeDocument(valid.Node()), write, err
 	}
-	tree, err := s.roomTree(ctx, artifactID)
+	tree, err := s.roomTree(ctx, artifactID, schema)
 	return pmdoc.WholeDocument(tree), nil, err
 }
 
-func (s *Service) roomTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
-	schema := readerSchema(ctx)
+func (s *Service) roomTree(ctx context.Context, artifactID string, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	ctx = withSchemaContext(ctx, schema)
 	head, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
@@ -790,7 +789,7 @@ func (s *Service) roomTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		return nil, err
 	}
 	if stale {
-		return s.storedTree(ctx, artifactID)
+		return s.storedTree(ctx, artifactID, schema)
 	}
 	if behind {
 		return s.storedWithUpdates(ctx, artifactID, unstored, schema)
@@ -798,10 +797,10 @@ func (s *Service) roomTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 	return tree, nil
 }
 
-func (s *Service) readForkTree(ctx context.Context, write *liveWrite) (pmdoc.ValidDocument, error) {
+func (s *Service) readForkTree(ctx context.Context, write *liveWrite, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
 	write.countForkTreeRead("ReadInTransaction")
-	return s.readWriteState(ctx, write)
+	return s.readWriteState(ctx, write, schema)
 }
 
 func (s *Service) reuseRendering(write *liveWrite, at string) (renderedTree, bool) {

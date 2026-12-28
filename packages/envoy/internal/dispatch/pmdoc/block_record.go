@@ -264,9 +264,9 @@ const (
 
 // emptyBlockRecord is the record of the one empty paragraph a document with no content holds,
 // which the render writes as nothing: it weighs nothing, reads back and is counted.
-func emptyBlockRecord() blockRecord {
+func (m *compiledManifest) emptyBlockRecord() blockRecord {
 	return blockRecord{flags: blockReadsBack | blockCounted | blockReadsOneNode | blockReadsAsWritten,
-		c: 1, typ: "paragraph", hw: fingerprint(&Node{Type: "paragraph"}, true)}
+		c: 1, typ: "paragraph", hw: m.fingerprint(&Node{Type: "paragraph"}, true)}
 }
 
 // blockLabels is the footnote labels one top-level block defines, kept under the block's index:
@@ -313,8 +313,8 @@ type blockElements struct {
 // (opensFrontMatterItLeavesOpen): no block of it reads as its own bytes alone, so its labels and
 // its flags are the whole parse's (flagFromTheWholeParse) and its blocks are measured whole by
 // every caller (measuredBlocks), as a document holding a flagged block is.
-func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnoteLabelSet, wholeFront bool) {
-	l.emptyRootAttrs = len(writtenAttrs(written)) == 0
+func (l *Layout) recordStructure(m *compiledManifest, written *Node, markdown []byte, escaped footnoteLabelSet, wholeFront bool) {
+	l.emptyRootAttrs = len(m.writtenAttrs(written)) == 0
 	// A block holds a label record only where finish flagged it as holding a definition, so the
 	// records are sized once, to that count, rather than grown by doubling.
 	defining := 0
@@ -337,14 +337,14 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 	l.labelsFold = foldedLabels(l.FootnoteLabels())
 	var sources []string
 	if wholeFront {
-		sources = l.flagFromTheWholeParse(written, string(markdown))
+		sources = l.flagFromTheWholeParse(m, written, string(markdown))
 	} else {
 		for index := range written.Children {
 			own := markdown[l.start(index):l.ends[index]]
 			if !bytes.Contains(own, []byte("[^")) {
 				continue
 			}
-			if labels := sourceLabelsAt(string(own), index == 0); len(labels) > 0 {
+			if labels := m.sourceLabelsAt(string(own), index == 0); len(labels) > 0 {
 				l.sources = append(l.sources, blockLabels{block: int32(index), labels: labels})
 				sources = appendUnheldLabels(sources, labels)
 			}
@@ -360,7 +360,7 @@ func (l *Layout) recordStructure(written *Node, markdown []byte, escaped footnot
 		if block.Type != "frontmatter" {
 			l.marked = append(l.marked, int32(index))
 		}
-		if l.declinesAt(block, markdown, index, keys) {
+		if l.declinesAt(m, block, markdown, index, keys) {
 			l.flags[index] |= blockVerbatimText
 		}
 	}
@@ -403,7 +403,7 @@ func (m *compiledManifest) appendMeasured(records *blockRecords, index int, bloc
 	records.since = append(records.since, int32(m.documentSince(block)))
 	m.recordUncreatable(records, index, block)
 	m.recordApproval(records, index, block)
-	return stored, records.recordCarry(index, carry, own)
+	return stored, records.recordCarry(m, index, carry, own)
 }
 
 // holdsFlaggedBlock reports whether a block of l holds text the renderer writes as it stands that
@@ -524,8 +524,8 @@ func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size Docu
 		return measuredSize(len(markdown), int(totals.Weight), int(totals.Nodes), int(totals.Padding))
 	}
 	records := l.recorded()
-	if l == nil || !l.measuredBlocks || len(records.blocks) != len(l.ends) {
-		return measureMarkdown(markdown)
+	if !l.measuredBlocks || len(records.blocks) != len(l.ends) {
+		return l.manifest.measureMarkdown(markdown)
 	}
 	counted := true
 	for _, record := range records.blocks {
@@ -535,7 +535,7 @@ func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size Docu
 		counted = counted && record.flags&blockCounted != 0
 	}
 	if !counted {
-		return measureMarkdown(markdown)
+		return l.manifest.measureMarkdown(markdown)
 	}
 	return measuredSize(len(markdown), weight, nodes, padding)
 }

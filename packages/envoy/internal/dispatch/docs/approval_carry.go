@@ -113,7 +113,7 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 		return err
 	}
 	logger := ledgerFrom(ctx).logger()
-	rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, schema: pmdoc.CurrentSchemaContext()}
+	rendered := renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, schema: operationSchema(ctx)}
 	held := false
 	if ledger := ledgerFrom(ctx); ledger != nil {
 		if written, ok := ledger.wholeTexts[artifactID]; ok && written.markdown == markdown {
@@ -134,7 +134,10 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if newest.Kind == ReviewKindParentOwner {
 		return nil
 	}
-	initial, schema := captureCarryRendering(ctx, rendered)
+	initial, schema, err := captureCarryRendering(ctx, rendered)
+	if err != nil {
+		return err
+	}
 	tree, _ := initial.tree.Whole()
 	shown, agrees, err := asksAgreeWithTheirNodesForSchema(ctx, tx, artifactID, initial, read, schema)
 	if err != nil || !agrees {
@@ -436,7 +439,7 @@ func versionAskNodesForSchema(rendered renderedTree, read func(tops map[int]stru
 		if !read {
 			holder = filled[top]
 		}
-		node := askBlockNodeOf(holder, id)
+		node := askBlockNodeOf(schema, holder, id)
 		if node == nil {
 			return nil, false, fmt.Errorf("the carry found no ask block %s in top-level block %d of the version", id, top)
 		}
@@ -577,10 +580,6 @@ func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, e
 	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
 		"room", artifactID, "version", number, "error", LoggedError(err))
 	return nil
-}
-
-func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
-	return askNodesForSchema(pmdoc.CurrentSchemaContext(), tree)
 }
 
 func askNodesForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {

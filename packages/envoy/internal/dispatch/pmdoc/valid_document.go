@@ -37,8 +37,5 @@ func (d ValidDocument) Node() *Node {
 
 // SchemaContext identifies the manifest that validated this document.
 func (d ValidDocument) SchemaContext() SchemaContext {
-	if d.schema.manifest != nil {
-		return d.schema
-	}
-	return CurrentSchemaContext()
+	return d.schema
 }

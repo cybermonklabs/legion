@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ func reviewerSchema(t *testing.T, server bool) pmdoc.BlockSchema {
 	t.Helper()
 	schema := sizeSchema(t, server)
 	for index := range schema.Types {
-		if schema.Types[index].Name != askBlockType {
+		if schema.Types[index].Name != "ask" {
 			continue
 		}
 		schema.Types[index].Attributes = append(slices.Clone(schema.Types[index].Attributes), pmdoc.BlockAttribute{
@@ -31,8 +32,8 @@ func reviewerSchema(t *testing.T, server bool) pmdoc.BlockSchema {
 func installClientOwned(t *testing.T, service *Service, took pmdoc.SchemaContext, clientOwned pmdoc.BlockSchema) func() {
 	t.Helper()
 	hook := installAsTheInstaller(t, service, clientOwned)
-	if !slices.Contains(took.ServerAttributesInMarkdown(askBlockType), "reviewer") ||
-		slices.Contains(pmdoc.CurrentSchemaContext().ServerAttributesInMarkdown(askBlockType), "reviewer") {
+	if !slices.Contains(took.ServerAttributesInMarkdown("ask"), "reviewer") ||
+		slices.Contains(pmdoc.CurrentSchemaContext().ServerAttributesInMarkdown("ask"), "reviewer") {
 		t.Error("the fixture's install leaves reviewer as the ask block's server attribute it was")
 	}
 	return hook
@@ -122,7 +123,7 @@ func TestAVersionStripsUnderTheSchemaItsCaptureTook(t *testing.T) {
 	t.Run("a version holding a copied ask", func(t *testing.T) {
 		served, unwaited := servedBlockSchema(t), servedBlockSchema(t)
 		for index := range unwaited.Types {
-			if unwaited.Types[index].Name == askBlockType {
+			if unwaited.Types[index].Name == "ask" {
 				unwaited.Types[index].WaitsOnPerson = false
 			}
 		}
@@ -135,7 +136,7 @@ func TestAVersionStripsUnderTheSchemaItsCaptureTook(t *testing.T) {
 		if hook := installAsTheInstaller(t, service, unwaited); hook != nil {
 			hook()
 		}
-		if pmdoc.CurrentSchemaContext().TypeWaitsOnPerson(askBlockType) {
+		if pmdoc.CurrentSchemaContext().TypeWaitsOnPerson("ask") {
 			t.Fatal("the install left the ask type waiting on a person")
 		}
 		ctx := context.Background()
@@ -209,5 +210,47 @@ func TestTheVersionsOfAPinnedOperationKeepItsSchemaAcrossAnInstall(t *testing.T)
 	}
 	if _, stored, err := readStoredTotals(t.Context(), service.store.Pool, secondID, markdown, pmdoc.CurrentSchemaContext()); err != nil || stored {
 		t.Errorf("the second version stored totals under the schema installed after the operation pinned its own (stored %t, %v)", stored, err)
+	}
+}
+
+// An install that stops the ask type waiting on a person lands after an agent's delete of an open
+// ask block took its schema. The edit counts the ask blocks it drops under the schema it took, so
+// the delete is refused and the ask stays open.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnInstallInsideAnEditKeepsItsOpenAskRefusal(t *testing.T) {
+	served, unwaited := servedBlockSchema(t), servedBlockSchema(t)
+	for index := range unwaited.Types {
+		if unwaited.Types[index].Name == "ask" {
+			unwaited.Types[index].WaitsOnPerson = false
+		}
+	}
+	pmdoctest.UseBlockSchema(t, served)
+	service, artifactID, askID, _, _ := blockAskHarness(t)
+	var hook func()
+	installed := false
+	service.afterForkAuthorsTake = func(room string) {
+		if room == artifactID && !installed {
+			installed = true
+			hook = installAsTheInstaller(t, service, unwaited)
+		}
+	}
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: "decision"}}, editingSession, nil)
+	service.afterForkAuthorsTake = nil
+	if hook != nil {
+		hook()
+	}
+	if !installed {
+		t.Fatal("the edit made no fork read, so no install landed inside it")
+	}
+	if pmdoc.CurrentSchemaContext().TypeWaitsOnPerson("ask") {
+		t.Fatal("the install left the ask type waiting on a person")
+	}
+	var invalidAsk *ErrInvalidAskBlock
+	if !errors.As(err, &invalidAsk) || !strings.Contains(err.Error(), "decision") {
+		t.Fatalf("the delete of the open ask block across the install = %v, want it refused for the block it drops", err)
+	}
+	if state, _ := askRowState(t, service, askID); state != "open" {
+		t.Fatalf("the refused delete left the ask %q, want it open", state)
 	}
 }

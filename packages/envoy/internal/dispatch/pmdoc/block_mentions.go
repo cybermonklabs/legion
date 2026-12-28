@@ -118,12 +118,12 @@ func (c blockCarry) questionText(own string, first bool) string {
 // it opens the document, which they entered in c. A block holding no fence run leaves each code
 // state as it found it, so only a block that may open or close a fence is read for one, by each
 // reader from the text it reads of the block.
-func (c blockCarry) after(own string, first bool) blockCarry {
+func (c blockCarry) after(m *compiledManifest, own string, first bool) blockCarry {
 	out := blockCarry{fence: c.fence, questionFence: c.questionFence, frontMatter: frontMatterAfter(own, first, c.frontMatter)}
 	if holdsFenceRun(own) {
 		scan, _ := c.mentionText(own, first)
 		out.fence = fenceLeftOpen(scan)
-		out.questionFence = questionFenceLeftOpen(c.questionText(own, first))
+		out.questionFence = m.questionFenceLeftOpen(c.questionText(own, first))
 	}
 	return out
 }
@@ -209,14 +209,14 @@ type blockQuestion struct {
 
 // recordCarry records what the scan carries into top-level block index, whose own bytes are own,
 // and the question blocks the block declares there, and answers what the scan carries out of it.
-func (records *blockRecords) recordCarry(index int, carry blockCarry, own string) blockCarry {
+func (records *blockRecords) recordCarry(m *compiledManifest, index int, carry blockCarry, own string) blockCarry {
 	if carry.carries() {
 		records.carried = append(records.carried, blockCarried{block: int32(index), carry: carry})
 	}
-	for _, question := range QuestionBlocks(carry.questionText(own, index == 0)) {
+	for _, question := range m.scanBlocks(carry.questionText(own, index == 0), false).blocks {
 		records.questions = append(records.questions, blockQuestion{block: int32(index), question: question})
 	}
-	return carry.after(own, index == 0)
+	return carry.after(m, own, index == 0)
 }
 
 // carryScan takes old block old's question blocks and the state the scan stands in where it
@@ -237,11 +237,11 @@ func (s *splicer) carryScan(old, index int, markdown string) {
 		if old+1 < len(s.l.ends) {
 			s.scan = s.carriedAt(old + 1)
 		} else {
-			s.scan = s.scan.after(markdown, old == 0)
+			s.scan = s.scan.after(s.r.manifest, markdown, old == 0)
 		}
 		return
 	}
-	s.scan = s.records.recordCarry(index, s.scan, markdown)
+	s.scan = s.records.recordCarry(s.r.manifest, index, s.scan, markdown)
 }
 
 // carriedAt walks the sparse records in old-block order, including the next block
@@ -343,7 +343,7 @@ func (l *Layout) MentionsIn(markdown string, first, last int, origins text.Origi
 			mention.Offset += start - prefix
 			located = append(located, mention)
 		}
-		if carry = carry.after(own, index == 0); l.scanned(index, last, carry) {
+		if carry = carry.after(l.manifest, own, index == 0); l.scanned(index, last, carry) {
 			return located, index, nil
 		}
 		index++
@@ -363,7 +363,7 @@ func (l *Layout) QuestionBlocksIn(markdown string, first, last int) ([]QuestionB
 	var seen map[string]struct{}
 	for {
 		own := l.blockMarkdown(markdown, index)
-		for _, question := range QuestionBlocks(carry.questionText(own, index == 0)) {
+		for _, question := range l.manifest.scanBlocks(carry.questionText(own, index == 0), false).blocks {
 			if _, found := seen[question.ID]; found {
 				continue
 			}
@@ -373,7 +373,7 @@ func (l *Layout) QuestionBlocksIn(markdown string, first, last int) ([]QuestionB
 			seen[question.ID] = struct{}{}
 			blocks = append(blocks, question)
 		}
-		if carry = carry.after(own, index == 0); l.scanned(index, last, carry) {
+		if carry = carry.after(l.manifest, own, index == 0); l.scanned(index, last, carry) {
 			return blocks, index
 		}
 		index++

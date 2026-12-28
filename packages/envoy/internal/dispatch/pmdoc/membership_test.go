@@ -175,7 +175,7 @@ func TestTheBoundaryRowsOfTheSpec(t *testing.T) {
 			for _, key := range server {
 				raw[key] = nil
 			}
-			ask.Attrs = decodeNodeAttrs(ask.Type, raw, false, false)
+			ask.Attrs = active.Load().decodeNodeAttrs(ask.Type, raw, false, false)
 			if err := doc.Validate(); err != nil {
 				return fmt.Errorf("the read refuses the pasted ask: %w", err)
 			}

@@ -191,8 +191,8 @@ const clearSeededTaskProgress = `
 // (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
 // and the head is read under it.
 func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
-	schema := readerSchema(ctx)
-	ctx = withStoredTaskSchema(withSchemaContext(ctx, schema), schema)
+	schema := operationSchema(ctx)
+	ctx = withSchemaContext(ctx, schema)
 	if progress != SeedCounted && progress != SeedUncounted {
 		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
 	}
@@ -208,7 +208,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		if node := seed.Node(); node != nil {
 			counted = pmdoc.CountTasks(node)
 		} else {
-			rendered, err := pmdoc.ParseRendering(markdown)
+			rendered, err := schema.ParseRendering(markdown)
 			if err != nil {
 				return model.Version{}, uncountedSeed(err)
 			}
@@ -236,18 +236,18 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	schemaVersion := pmdoc.SchemaVersion()
-	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
-		schemaVersion = pmdoc.DocumentSince(parsed)
+	schemaVersion := schema.Version()
+	if parsed, err := schema.ParseRendering(markdown); err == nil {
+		schemaVersion = schema.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, pmdoc.StoredTaskIDsFromText(markdown), []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, schema.StoredTaskIDsFromText(markdown), []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, schema)
 	if err != nil {
 		return model.Version{}, err
 	}
 	// The version records the state it seeded where markdown is that tree's rendering; a version
 	// of other markdown is one no state renders, as one written before the states were recorded.
 	if seeded != nil {
-		if rendered, _, layout, err := pmdoc.RenderWithLayout(seed.Node()); err == nil && rendered == markdown {
+		if rendered, _, layout, err := schema.RenderWithLayout(seed.Node()); err == nil && rendered == markdown {
 			if err := storeVersionState(ctx, tx, artifactID, version.Number, markdown, layout, seeded); err != nil {
 				return model.Version{}, err
 			}

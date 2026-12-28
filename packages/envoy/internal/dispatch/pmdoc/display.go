@@ -26,12 +26,17 @@ const (
 )
 
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}), mode)
+	return readDisplayed(markdown, mode, unvisitedDisplay{})
 }
 
-func displayModeSteps(doc *Node, mode DisplayMode) *Node {
+func readDisplayed(markdown string, mode DisplayMode, visit displayVisitor) *Node {
+	m := active.Load()
+	return m.displayModeSteps(m.readForDisplay(markdown, mode, visit), mode)
+}
+
+func (m *compiledManifest) displayModeSteps(doc *Node, mode DisplayMode) *Node {
 	if mode != DisplayVersion {
-		StripServerOwnedAttrs(doc)
+		SchemaContext{manifest: m}.StripServerOwnedAttrs(doc)
 	}
 	if mode == DisplayBody {
 		readAsBody(doc)
@@ -39,9 +44,9 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 	return doc
 }
 
-func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
+func (m *compiledManifest) readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
+	return m.displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
 }
 
 type displayVisitor interface {
@@ -75,7 +80,7 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 	),
 )}
 
-func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (doc *Node) {
+func (m *compiledManifest) displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
@@ -86,7 +91,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	source := []byte(markdown)
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
+	root, context, err := m.displayRoot(body, unclosedFrontmatter, NewWriteBudget())
 	if err != nil {
 		visit.literal()
 		return literalDocument(markdown)
@@ -94,11 +99,11 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	spans := displaySpans(body, root)
 	visit.spans(rest, spans)
 	visit.parsed(root, body, 0)
-	children, err := displayChildren(body, root, context, mode)
+	children, err := m.displayChildren(body, root, context, mode)
 	if err == nil {
 		visit.drawn(root, body, 0)
 	} else {
-		children = displayBlockByBlock(body, spans, mode, visit)
+		children = m.displayBlockByBlock(body, spans, mode, visit)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -109,8 +114,8 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	return &Node{Type: "doc", Children: children}
 }
 
-func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
-	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
+func (m *compiledManifest) displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
+	root, count, context, err := displayReader.readWithManifest(m, body, unclosedFrontmatter, budget, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -121,27 +126,27 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (as
 	return root, context, nil
 }
 
-func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
+func (m *compiledManifest) displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
 	if padding, _ := context.Get(tablePaddingErrorKey).(error); padding != nil {
 		return nil, padding
 	}
 	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
-	drawDisplayBlocks(root, body, mode)
-	if err := displayRefusals(root, body); err != nil {
+	m.drawDisplayBlocks(root, body, mode)
+	if err := m.displayRefusals(root, body); err != nil {
 		return nil, err
 	}
-	doc, err := parseBlock(root, body, footnoteLabels(root), 0)
+	doc, err := m.parseBlock(root, body, footnoteLabels(root), 0)
 	if err != nil {
 		return nil, err
 	}
 	sortNodeMarks(doc)
 	for _, child := range doc.Children {
-		if !isBlockNodeType(child.Type) {
+		if !m.isBlockNodeType(child.Type) {
 			return nil, errUnreadableForDisplay
 		}
-		if err := child.Validate(); err != nil {
+		if err := m.validateNode(child, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -171,19 +176,19 @@ func displaySpans(body []byte, root ast.Node) []textRange {
 	return spans
 }
 
-func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor) []*Node {
+func (m *compiledManifest) displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
+		children = append(children, m.displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
 	}
 	return children
 }
 
-func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
-	if root, context, err := displayRoot(part, false, budget); err == nil {
+func (m *compiledManifest) displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
+	if root, context, err := m.displayRoot(part, false, budget); err == nil {
 		visit.parsed(root, part, offset)
-		if children, err := displayChildren(part, root, context, mode); err == nil {
+		if children, err := m.displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children
 		}
@@ -282,15 +287,15 @@ func (n *displayHTML) Kind() ast.NodeKind {
 
 var displayFillAttr = []byte("pmdoc-display-fill-paragraph")
 
-func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
+func (m *compiledManifest) drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 	for child := parent.FirstChild(); child != nil; {
 		next := child.NextSibling()
 		if entersDisplayBlocks(child) {
-			drawDisplayBlocks(child, source, mode)
+			m.drawDisplayBlocks(child, source, mode)
 		}
 		switch block := child.(type) {
 		case *typedDirective:
-			drawDisplayDirective(parent, block, source)
+			m.drawDisplayDirective(parent, block, source)
 		case *ast.HTMLBlock:
 			drawDisplayHTML(parent, block, source, mode)
 		default:
@@ -311,9 +316,9 @@ func entersDisplayBlocks(node ast.Node) bool {
 	return false
 }
 
-func drawDisplayDirective(parent ast.Node, directive *typedDirective, source []byte) {
-	if values, known := displayTypedValues(directive); known {
-		if fill, fits := displayContentFit(directive.Name, displayChildTypes(directive)); fits {
+func (m *compiledManifest) drawDisplayDirective(parent ast.Node, directive *typedDirective, source []byte) {
+	if values, known := m.displayTypedValues(directive); known {
+		if fill, fits := m.displayContentFit(directive.Name, displayChildTypes(directive)); fits {
 			directive.values = values
 			if fill {
 				directive.SetAttribute(displayFillAttr, true)
@@ -390,15 +395,15 @@ func drawDisplayHTML(parent ast.Node, block *ast.HTMLBlock, source []byte, mode 
 	parent.ReplaceChild(parent, block, drawn)
 }
 
-func displayTypedValues(directive *typedDirective) (Attrs, bool) {
-	typ, known := typedBlock(directive.Name)
+func (m *compiledManifest) displayTypedValues(directive *typedDirective) (Attrs, bool) {
+	typ, known := m.typedBlock(directive.Name)
 	if !known {
 		return Attrs{}, false
 	}
 	if err := undeclaredAttributes(directive.Name, directive.Attrs, typ.Attributes); err != nil {
 		return Attrs{}, false
 	}
-	values := Attrs{Block: defaultAttributes(typ)}
+	values := Attrs{Block: m.defaultAttributes(typ)}
 	for name, raw := range directive.Attrs {
 		if name == BlockIDAttr {
 			values.BlockID = Some(raw.(string))
@@ -454,20 +459,20 @@ func displayNodeType(block ast.Node) string {
 	return ""
 }
 
-func displayContentFit(name string, children []string) (fill, fits bool) {
-	typ, known := typedBlock(name)
+func (m *compiledManifest) displayContentFit(name string, children []string) (fill, fits bool) {
+	typ, known := m.typedBlock(name)
 	if !known {
 		return false, false
 	}
 	content := children
-	for len(content) > 0 && AdmitsAfterContent(name, content[len(content)-1]) {
+	for len(content) > 0 && m.admitted[name][content[len(content)-1]] {
 		content = content[:len(content)-1]
 	}
 	empty := len(content) == 0 && len(children) > 0
 	switch typ.Content {
 	case BlockContentBlocks:
 		for _, child := range content {
-			if !isBlockNodeType(child) {
+			if !m.isBlockNodeType(child) {
 				return false, false
 			}
 		}
@@ -495,7 +500,7 @@ func displayContentFit(name string, children []string) (fill, fits bool) {
 	return false, false
 }
 
-func displayRefusals(root ast.Node, source []byte) error {
+func (m *compiledManifest) displayRefusals(root ast.Node, source []byte) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -509,7 +514,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 		case *typedDirective:
 			return ast.WalkContinue, nil
 		}
-		if err := blockRefusal(node, source, 1, htmlFlow); err != nil {
+		if err := m.blockRefusal(node, source, 1, htmlFlow); err != nil {
 			return ast.WalkStop, err
 		}
 		switch node.(type) {

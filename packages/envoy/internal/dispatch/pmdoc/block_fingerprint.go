@@ -22,10 +22,6 @@ func (h storedFingerprint) equal(other storedFingerprint, aside bool) bool {
 	return h.hs == other.hs && (aside || h.hv == other.hv)
 }
 
-func fingerprint(node *Node, written bool) storedFingerprint {
-	return active.Load().fingerprint(node, written)
-}
-
 func (m *compiledManifest) fingerprint(node *Node, written bool) storedFingerprint {
 	h := fingerprintWriter{manifest: m, shape: sha256.New(), spread: sha256.New()}
 	h.node(node, written)

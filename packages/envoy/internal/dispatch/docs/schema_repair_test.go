@@ -338,7 +338,7 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 			{Type: "code_block", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}},
 		},
 	}}}
-	reason := validateStoredAskBlocks(broken)
+	reason := validateStoredAskBlocks(pmdoc.CurrentSchemaContext(), broken)
 	if reason == nil {
 		t.Fatal("an ask holding a code block after its question breaks no content rule")
 	}

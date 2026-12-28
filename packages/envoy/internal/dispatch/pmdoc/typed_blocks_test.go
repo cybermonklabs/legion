@@ -406,7 +406,7 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			if !read || err != nil || again != rendering {
 				t.Errorf("RenderingOf(%q) = %q, %t, %v; want %q", markdown, again, read, err, rendering)
 			}
-			if !readsAsRendering(markdown, rendering) || !FragmentReadsAs(markdown, rendering) {
+			if !active.Load().readsAsRendering(markdown, rendering) || !FragmentReadsAs(markdown, rendering) {
 				t.Errorf("%q does not read as %q", markdown, rendering)
 			}
 
@@ -1286,7 +1286,7 @@ func TestTableRowFragmentRefusalNamesTheCallersLine(t *testing.T) {
 		rows:        "line 2,",
 		"\n" + rows: "line 3,",
 	} {
-		_, _, err := parseTableRows(markdown, 1, NewWriteBudget())
+		_, _, err := active.Load().parseTableRows(markdown, 1, NewWriteBudget())
 		if err == nil || !strings.Contains(err.Error(), want+` ":::callout{`) {
 			t.Errorf("parseTableRows(%q) = %v, want a refusal naming %s", markdown, err, want)
 		}
@@ -1451,14 +1451,14 @@ func TestTypedBlockContentRulesValidateTheirChildSequences(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateTypedBlock(
+			err := active.Load().validateTypedBlock(
 				&Node{Type: "test", Children: tc.children},
 				BlockTypeSchema{
 					Name:       "test",
 					Content:    tc.content,
 					Attributes: BlockAttributes{},
-				},
-			)
+				})
+
 			if (err == nil) != tc.valid {
 				t.Fatalf("validate content %q with children %#v = %v, valid = %t", tc.content, tc.children, err, tc.valid)
 			}

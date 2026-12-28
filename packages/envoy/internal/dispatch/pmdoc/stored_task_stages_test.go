@@ -112,7 +112,7 @@ func TestStoredTaskIDsFinalStripStagePrecedence(t *testing.T) {
 }
 
 func storedTaskStageLayout(pieces []string) (string, *Layout) {
-	layout := &Layout{}
+	layout := &Layout{manifest: active.Load()}
 	end := 0
 	for index, piece := range pieces {
 		if index > 0 {

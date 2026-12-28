@@ -61,7 +61,7 @@ func documentIndexOwed(ctx context.Context, tx pgx.Tx, artifactID string, rule i
 }
 
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
-	ctx = withSchemaContext(ctx, readerSchema(ctx))
+	ctx = withSchemaContext(ctx, operationSchema(ctx))
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, errUnjoined
@@ -108,8 +108,12 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, rendered.offsets, typedTree, blockPointers(rendered.offsets, rendered.tree),
-		typedSources(ctx, tx, artifactID, typedTree, settled))
+		typedSources(ctx, tx, artifactID, typedTree, settled, schema))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -277,7 +281,11 @@ func (s *Service) indexVersion(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled, schema))
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -983,7 +991,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 	for _, document := range drifted {
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
-		markdown, blocks, _, hasState, err := s.indexedRead(ctx, document.FromID)
+		markdown, blocks, _, hasState, err := s.indexedRead(ctx, document.FromID, operationSchema(ctx))
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, ctx.Err()

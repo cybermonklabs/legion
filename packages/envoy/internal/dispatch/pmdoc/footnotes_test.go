@@ -239,7 +239,7 @@ func TestFootnoteReferencesResolveAsGoldmarksParserResolvesThem(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			source := []byte(test.markdown)
-			pc, _ := blockReader.readContext(false, NewWriteBudget(), 0)
+			pc, _ := blockReader.readContextWithManifest(active.Load(), false, NewWriteBudget(), 0)
 			ours := footnoteNumbering(readSource(blockReader.md.Parser(), source, pc))
 			theirs := footnoteNumbering(goldmark.New(goldmark.WithExtensions(extension.Footnote)).Parser().Parse(gmtext.NewReader(source)))
 			if ours != theirs {
@@ -329,7 +329,7 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 
 func footnoteResolutions(t *testing.T, markdown string) []string {
 	t.Helper()
-	pc, _ := blockReader.readContext(false, NewWriteBudget(), 0)
+	pc, _ := blockReader.readContextWithManifest(active.Load(), false, NewWriteBudget(), 0)
 	source := []byte(markdown)
 	root := readSource(blockReader.md.Parser(), source, pc)
 	definitions := map[int]string{}
@@ -370,14 +370,14 @@ func TestEveryFootnoteDefinitionHoldsItsOpener(t *testing.T) {
 	defining := 0
 	check := func(t *testing.T, name, markdown string, first bool) {
 		t.Helper()
-		read := readSourceLabels(markdown, first)
+		read := active.Load().readSourceLabels(markdown, first)
 		if len(read) > 0 {
 			defining++
 			if !strings.Contains(markdown, "]:") {
 				t.Errorf("%s: %q defines %q and holds no `]:`", name, markdown, read)
 			}
 		}
-		if got := sourceLabelsAt(markdown, first); !slices.Equal(got, read) {
+		if got := active.Load().sourceLabelsAt(markdown, first); !slices.Equal(got, read) {
 			t.Errorf("%s: sourceLabelsAt(%q) = %q; a read of the bytes finds %q", name, markdown, got, read)
 		}
 	}

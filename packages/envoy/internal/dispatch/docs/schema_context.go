@@ -27,24 +27,13 @@ func schemaContextOf(ctx context.Context) (pmdoc.SchemaContext, error) {
 	return pmdoc.SchemaContext{}, errSchemaUnpinned
 }
 
-func readerSchema(ctx context.Context) pmdoc.SchemaContext {
-	if schema, ok := ctx.Value(schemaContextKey{}).(pmdoc.SchemaContext); ok {
+// operationSchema is the schema an operation starting at ctx works under: the one an enclosing
+// operation pinned in ctx, and otherwise the schema served now. Only an entry point reads it, once.
+func operationSchema(ctx context.Context) pmdoc.SchemaContext {
+	if schema, err := schemaContextOf(ctx); err == nil {
 		return schema
 	}
 	return pmdoc.CurrentSchemaContext()
-}
-
-type storedTaskSchemaKey struct{}
-
-func withStoredTaskSchema(ctx context.Context, schema pmdoc.SchemaContext) context.Context {
-	return context.WithValue(ctx, storedTaskSchemaKey{}, schema)
-}
-
-func storedTaskSchema(ctx context.Context) (pmdoc.SchemaContext, error) {
-	if schema, ok := ctx.Value(storedTaskSchemaKey{}).(pmdoc.SchemaContext); ok {
-		return schema, nil
-	}
-	return pmdoc.SchemaContext{}, errSchemaUnpinned
 }
 
 func schemaTreeReader(tree *pmdoc.Node) func(int) (*pmdoc.Node, error) {

@@ -174,7 +174,7 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 	if want := `typed block "reading" "r1" stands only at the end of a decision or an ask, after that block's own content`; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("a reading at the document's level = %v, want %q", err, want)
 	}
-	if IsTypedBlock("reading") && isBlockNodeType("reading") {
+	if IsTypedBlock("reading") && active.Load().isBlockNodeType("reading") {
 		t.Errorf("the reading is in the block group, want it in none")
 	}
 }

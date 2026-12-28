@@ -65,7 +65,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, budget)
+				_, err := active.Load().parseForWriteHolding(markdown, nil, nil, true, "", dropLeadingMark, budget, nil)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -359,7 +359,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 		"conclusion":          {repeated(":::conclusion{}\n:::\n\n"), repeated(":::conclusion{}\nc\n:::\n\n")},
 	}
 	oneADocument := map[string]bool{"doc": true, "frontmatter": true}
-	types := typedBlockNames()
+	types := active.Load().typedBlockNames()
 	for typeName := range active.Load().nodes {
 		types = append(types, typeName)
 	}

@@ -1630,12 +1630,12 @@ func TestAStoredPlanTaskSizeIsKeptBeforeTheRaise(t *testing.T) {
 	for _, typ := range embedded.schema.Types {
 		for _, attribute := range typ.Attributes {
 			element := Element{Kind: AttributeElement, Block: typ.Name, Name: attribute.Name}
-			if bridgesMinutes(element) && element != size {
+			if active.Load().bridgesMinutes(element) && element != size {
 				t.Errorf("the build before the raise cannot create %s, a minutes attribute no stored size was written for", element)
 			}
 		}
 	}
-	if !bridgesMinutes(size) {
+	if !active.Load().bridgesMinutes(size) {
 		t.Fatalf("the build before the raise creates %s", size)
 	}
 	plan := func(task, other string) string {
@@ -1730,7 +1730,7 @@ func TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
-	if !bridgesMinutes(Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}) {
+	if !active.Load().bridgesMinutes(Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}) {
 		t.Fatal("the build before the raise creates plan_task's size")
 	}
 	plan := func(task, other string) string {

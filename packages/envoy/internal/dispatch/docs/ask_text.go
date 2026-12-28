@@ -41,10 +41,10 @@ func (s *Service) KeptTexts(ctx context.Context, artifactIDs []string, withBlock
 	return s.askedTexts(ctx, artifactIDs, withBlocks, true)
 }
 
-func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
+func servedAskTree(schema pmdoc.SchemaContext, tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 	// kept for one release: stored-ask-state
 	if kept {
-		return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		return withBlocksOfTypeChanged(tree, schema.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 			_, invalid := pmdoc.AskOf(node).Invalid()
 			if !invalid && !holdsAnswerWords(node) {
 				return node, false
@@ -58,22 +58,24 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 			return &shown, true
 		})
 	}
-	return withoutAskServerAttributes(tree)
+	return schema.WithoutCarryAskAttributes(tree)
 }
 
 func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, kept bool) (AskedText, error) {
-	held := s.heldAskedRead(ctx, artifactID, withBlocks)
+	schema := operationSchema(ctx)
+	held := s.heldAskedRead(ctx, artifactID, withBlocks, schema)
 	if held.cold {
 		held.read, held.tree, held.err = s.coldRead(ctx, artifactID)
 	}
-	return s.askedFrom(ctx, artifactID, withBlocks, kept, held)
+	return s.askedFrom(ctx, artifactID, withBlocks, kept, held, schema)
 }
 
 func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBlocks, kept bool) ([]AskedText, error) {
 	held := make([]askedRead, 0, len(artifactIDs))
 	var cold []string
+	schema := operationSchema(ctx)
 	for _, artifactID := range artifactIDs {
-		document := s.heldAskedRead(ctx, artifactID, withBlocks)
+		document := s.heldAskedRead(ctx, artifactID, withBlocks, schema)
 		held = append(held, document)
 		if document.failed() {
 			break
@@ -94,7 +96,7 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 			}
 			held[index].read, held[index].tree, held[index].err = s.coldReadAt(ctx, artifactID, stamp, err)
 		}
-		text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index])
+		text, err := s.askedFrom(ctx, artifactID, withBlocks, kept, held[index], schema)
 		if err != nil {
 			return texts, err
 		}
@@ -117,7 +119,7 @@ func (held askedRead) failed() bool {
 	return held.err != nil && (held.stored == nil || !errors.Is(held.err, ErrDocumentUnloadable))
 }
 
-func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool) askedRead {
+func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool, schema pmdoc.SchemaContext) askedRead {
 	var held askedRead
 	if !withBlocks {
 		version, versionToken, served, err := s.storedText(ctx, artifactID)
@@ -132,12 +134,12 @@ func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBloc
 			held.stored, held.token = &version, versionToken
 		}
 	}
-	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRenderedWithAsks)
+	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRenderedWithAsks, schema)
 	held.read, held.tree, held.err, held.cold = read, tree, err, err == nil && !isHeld
 	return held
 }
 
-func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, kept bool, held askedRead) (AskedText, error) {
+func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, kept bool, held askedRead, schema pmdoc.SchemaContext) (AskedText, error) {
 	if held.served != nil {
 		return *held.served, nil
 	}
@@ -146,7 +148,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	}
 	read, tree, err := held.read, held.tree, held.err
 	if err != nil {
-		return s.storedAskedText(ctx, artifactID, *held.stored, held.token, err, kept)
+		return s.storedAskedText(ctx, artifactID, *held.stored, held.token, err, kept, schema)
 	}
 	text := read
 	switch {
@@ -160,15 +162,15 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	var answer AskedText
 	// kept for one release: stored-ask-state
 	keptRendered := false
-	if pmdoc.HoldsAskBlock(tree) {
-		served, took := servedAskTree(tree, kept)
-		if answer.Asks, err = s.textAsks(ctx, artifactID, served); err != nil {
+	if schema.HoldsAskBlock(tree) {
+		served, took := servedAskTree(schema, tree, kept)
+		if answer.Asks, err = s.textAsks(ctx, artifactID, served, schema); err != nil {
 			return AskedText{}, err
 		}
 		if took {
 			// kept for one release: stored-ask-state
 			if !kept {
-				if answer.Kept, err = keptMarkdown(tree, text); err != nil {
+				if answer.Kept, err = keptMarkdown(schema, tree, text); err != nil {
 					return AskedText{}, err
 				}
 				// kept for one release: stored-ask-state
@@ -179,7 +181,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	}
 	switch {
 	case text == nil && withBlocks:
-		rendered, err := renderDocumentTree(tree)
+		rendered, err := renderDocumentTree(schema, tree)
 		if err == nil {
 			err = rendered.tokenErr
 		}
@@ -188,7 +190,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 		}
 		answer.Markdown, answer.Token, answer.Blocks = rendered.markdown, rendered.token, rendered.modelBlocks()
 	case text == nil:
-		if answer.Markdown, answer.Token, err = renderTokenTree(tree); err != nil {
+		if answer.Markdown, answer.Token, err = renderTokenTree(schema, tree); err != nil {
 			return AskedText{}, err
 		}
 	case withBlocks:
@@ -204,15 +206,16 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 }
 
 // kept for one release: stored-ask-state
-func keptMarkdown(tree *pmdoc.Node, rendered *documentRead) (string, error) {
-	keptTree, took := servedAskTree(tree, true)
+func keptMarkdown(schema pmdoc.SchemaContext, tree *pmdoc.Node, rendered *documentRead) (string, error) {
+	keptTree, took := servedAskTree(schema, tree, true)
 	if !took && rendered != nil {
 		return rendered.markdown, nil
 	}
-	return documentMarkdown(keptTree)
+	markdown, _, err := documentMarkdownForSchema(schema, keptTree)
+	return markdown, err
 }
 
-func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool) (AskedText, error) {
+func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool, schema pmdoc.SchemaContext) (AskedText, error) {
 	tree, err := ReadStoredVersion(stored)
 	if errors.Is(err, ErrDocNewerContent) {
 		return AskedText{}, err
@@ -220,7 +223,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 	if err != nil {
 		return AskedText{}, unloadable
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, false, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, false, kept, schema)
 }
 
 func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
@@ -235,33 +238,33 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
-	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: markdown}, tree, withBlocks, kept, operationSchema(ctx))
 }
 
-func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
+func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool, schema pmdoc.SchemaContext) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown
-	served, took := servedAskTree(tree, kept)
+	served, took := servedAskTree(schema, tree, kept)
 	var err error
 	switch {
 	case withBlocks:
-		text.Markdown, text.Blocks, err = documentBlocks(served)
+		text.Markdown, text.Blocks, err = documentBlocks(schema, served)
 	case took:
-		text.Markdown, err = documentMarkdown(served)
+		text.Markdown, _, err = documentMarkdownForSchema(schema, served)
 	}
 	if err != nil {
 		return AskedText{}, err
 	}
-	if text.Asks, err = s.textAsks(ctx, artifactID, served); err != nil {
+	if text.Asks, err = s.textAsks(ctx, artifactID, served, schema); err != nil {
 		return AskedText{}, err
 	}
 	return text, nil
 }
 
-func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node) ([]model.TextAsk, error) {
+func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.Node, schema pmdoc.SchemaContext) ([]model.TextAsk, error) {
 	var blocks []*pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if pmdoc.TypeWaitsOnPerson(node.Type) {
+		if schema.TypeWaitsOnPerson(node.Type) {
 			blocks = append(blocks, node)
 		}
 		return true
@@ -273,7 +276,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	for index, node := range blocks {
 		entries[index] = model.TextAsk{BlockID: node.ID()}
 	}
-	nodes, readable := askNodes(tree)
+	nodes, readable := askNodesForSchema(schema, tree)
 	if !readable || len(nodes) == 0 {
 		return entries, nil
 	}
@@ -281,7 +284,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 		parsedBlocks := make([]askBlock, 0, len(nodes))
 		parsed := make(map[string]bool, len(nodes))
 		for id, node := range nodes {
-			if block, err := parseAskBlock(node); err == nil {
+			if block, err := parseAskBlockForSchema(schema, node); err == nil {
 				parsedBlocks, parsed[id] = append(parsedBlocks, block), true
 			}
 		}

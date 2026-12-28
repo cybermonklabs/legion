@@ -6,20 +6,23 @@ import (
 )
 
 func AdmitsChild(parent, child string) bool {
-	manifest := active.Load()
-	if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
+	return active.Load().admitsChild(parent, child)
+}
+
+func (m *compiledManifest) admitsChild(parent, child string) bool {
+	if _, typed := m.types[child]; !typed && !m.nodes[child] {
 		return false
 	}
 	if parent == "" {
 		parent = "doc"
 	}
-	typ, typed := manifest.types[parent]
-	if !typed && !manifest.nodes[parent] {
+	typ, typed := m.types[parent]
+	if !typed && !m.nodes[parent] {
 		return false
 	}
 	switch parent {
 	case "doc", "blockquote", "footnote_definition", "list_item":
-		return isBlockNodeType(child)
+		return m.isBlockNodeType(child)
 	case "paragraph", "heading":
 		return isInlineNodeType(child)
 	case "bullet_list", "ordered_list":
@@ -40,14 +43,14 @@ func AdmitsChild(parent, child string) bool {
 	if !typed {
 		return false
 	}
-	if keepsAnyOrder(parent) {
-		return isBlockNodeType(child) || AdmitsAfterContent(parent, child)
+	if m.keepsAnyOrder(parent) {
+		return m.isBlockNodeType(child) || m.admitted[parent][child]
 	}
 	switch typ.Content {
 	case BlockContentParagraphs:
 		return child == "paragraph"
 	case BlockContentBlocks:
-		return isBlockNodeType(child)
+		return m.isBlockNodeType(child)
 	case BlockContentParagraphsOptionalBulletList:
 		return child == "paragraph" || child == "bullet_list"
 	default:
@@ -71,7 +74,8 @@ func CheckAttribute(node, key string, value any) error {
 	if nestsPast(value, maxNodeAttrNesting) {
 		return attrNestingError("node", node, maxNodeAttrNesting, BlockValues{key: value}, nil)
 	}
-	typ, typed := typedBlock(node)
+	m := active.Load()
+	typ, typed := m.typedBlock(node)
 	if !typed {
 		return nil
 	}
@@ -85,7 +89,7 @@ func CheckAttribute(node, key string, value any) error {
 	if !declared {
 		return undeclaredAttributes(node, BlockValues{key: value}, typ.Attributes)
 	}
-	if nullReadsAbsent(typ, BlockAttribute{Name: key, BlockAttributeSchema: definition}, value) {
+	if m.nullReadsAbsent(typ, BlockAttribute{Name: key, BlockAttributeSchema: definition}, value) {
 		return nil
 	}
 	if err := validateAttributeValue(node, key, definition, value); err != nil {
@@ -95,12 +99,13 @@ func CheckAttribute(node, key string, value any) error {
 }
 
 func SetOutsideBound(node, key string, value any) (float64, bool) {
-	typ, typed := typedBlock(node)
+	m := active.Load()
+	typ, typed := m.typedBlock(node)
 	if !typed {
 		return 0, false
 	}
 	definition, declared := typ.Attributes.Lookup(key)
-	if !declared || definition.Kind != BlockAttributeMinutes || bridgesMinutes(Element{Kind: AttributeElement, Block: node, Name: key}) {
+	if !declared || definition.Kind != BlockAttributeMinutes || m.bridgesMinutes(Element{Kind: AttributeElement, Block: node, Name: key}) {
 		return 0, false
 	}
 	count, held := heldMinutesValue(value)
@@ -120,10 +125,11 @@ func CheckMark(place, mark string, payload any) error {
 		return nil
 	}
 	typ := yattrToMarkName(mark)
-	if !active.Load().marks[typ] {
+	m := active.Load()
+	if !m.marks[typ] {
 		return unknownElement(fmt.Errorf("%w: node %q contains unknown mark %q", ErrSchema, place, typ), typ)
 	}
-	if !AdmitsChild(place, "text") {
+	if !m.admitsChild(place, "text") {
 		return fmt.Errorf("%w: node %q cannot contain text bearing mark %q", ErrSchema, place, typ)
 	}
 	if place == "code_block" && !markAllowedInTextblock(typ, place) {

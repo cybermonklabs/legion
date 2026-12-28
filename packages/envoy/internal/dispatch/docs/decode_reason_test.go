@@ -9,6 +9,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -39,7 +40,7 @@ func TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce(t *testing.T) {
 			}
 			artifactID := storeCut()
 			_, coldRead := service.persistence.(*PgVersioned).LoadDocument(context.Background(), artifactID)
-			_, _, admission := service.loadTree(context.Background(), storeCut())
+			_, _, admission := service.loadTree(context.Background(), storeCut(), pmdoc.CurrentSchemaContext())
 			_, coldWrite := joinedApplyOps(service, storeCut(),
 				[]model.EditOp{{Op: "replace", Find: "first", With: "second"}},
 				model.Actor{Kind: "user", ID: "alice"}, nil)

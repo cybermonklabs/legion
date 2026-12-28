@@ -56,7 +56,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 				if len(drop) == 0 {
 					return nil
 				}
-				_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.decisions.id), txn, func(live *pmdoc.Node) bool {
+				_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.decisions.id), txn, current.SchemaContext(), func(live *pmdoc.Node) bool {
 					next, took := withoutBlocksFilled(live, dropped)
 					if !took {
 						return false
@@ -149,7 +149,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 			if err != nil {
 				return err
 			}
-			_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.spec.id), txn, func(live *pmdoc.Node) bool {
+			_, err = rewriteInTransaction(joinedLiveWrite(ctx, r.spec.id), txn, current.SchemaContext(), func(live *pmdoc.Node) bool {
 				for _, block := range added {
 					id := block.ID()
 					if blockIDHeld(live, id) {
@@ -325,7 +325,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				_, err = rewriteInTransaction(joinedLiveWrite(ctx, id), txn, func(live *pmdoc.Node) bool {
+				_, err = rewriteInTransaction(joinedLiveWrite(ctx, id), txn, current.SchemaContext(), func(live *pmdoc.Node) bool {
 					return r.writePresent(current.SchemaContext(), id, live, edits, withAsk)
 				})
 				return err
@@ -424,7 +424,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	}
 	if source != nil {
 		content, _ := pmdoc.TypedContent(source)
-		if block, asks, err := askBlockFrom(typ, attrs, content, readings, decided); err == nil && asks {
+		if block, asks, err := askBlockFrom(schema, typ, attrs, content, readings, decided); err == nil && asks {
 			return kept(block), nil
 		}
 	}
@@ -438,7 +438,7 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 	} else if list != nil {
 		content = append(content, list)
 	}
-	block, asks, err := askBlockFrom(typ, attrs, content, readings, decided)
+	block, asks, err := askBlockFrom(schema, typ, attrs, content, readings, decided)
 	if err != nil {
 		return nil, fmt.Errorf("write the block of ask %s: %w", restore.row.ID, err)
 	}
@@ -463,14 +463,14 @@ func restoredBlockType(ask string, source *pmdoc.Node, indexed string) (string, 
 }
 
 // kept for one release: decisions-step
-func askBlockFrom(typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
+func askBlockFrom(schema pmdoc.SchemaContext, typ string, attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
 	attrs.Block = maps.Clone(attrs.Block)
 	block, err := parsedTypedBlock(&pmdoc.Node{Type: typ, Attrs: attrs, Children: children})
 	if err != nil {
 		return nil, false, err
 	}
-	read, err := parseAskBlock(block)
+	read, err := parseAskBlockForSchema(schema, block)
 	return block, err == nil && read.asks(decided), nil
 }
 

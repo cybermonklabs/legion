@@ -58,7 +58,7 @@ type BlockOffset struct {
 }
 
 func Render(doc *Node) (string, error) {
-	r, err := render(doc, maxSpanCells)
+	r, err := active.Load().render(doc, maxSpanCells)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +72,7 @@ func NewSpanBudget() *SpanBudget {
 }
 
 func (b *SpanBudget) Render(doc *Node) (string, error) {
-	r, err := render(doc, b.cells)
+	r, err := active.Load().render(doc, b.cells)
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +81,11 @@ func (b *SpanBudget) Render(doc *Node) (string, error) {
 }
 
 func RenderWithBlockOffsets(doc *Node) (string, []BlockOffset, error) {
-	return renderWithBlockOffsets(doc, true)
+	r, err := active.Load().renderDocument(doc, maxSpanCells, true, false)
+	if err != nil {
+		return "", nil, err
+	}
+	return r.b.String(), r.blockOffsets, nil
 }
 
 func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
@@ -92,24 +96,8 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 	return r.b.String(), r.blockOffsets, nil
 }
 
-func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
-	if err != nil {
-		return "", nil, err
-	}
-	return r.b.String(), r.blockOffsets, nil
-}
-
-func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
-}
-
-func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
-	return renderTree(doc, spanCells, true, false)
-}
-
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
-	return active.Load().renderDocument(doc, spanCells, validate, recordLayout)
+func (m *compiledManifest) render(doc *Node, spanCells int) (*renderer, error) {
+	return m.renderDocument(doc, spanCells, true, false)
 }
 
 func (m *compiledManifest) renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
@@ -120,10 +108,6 @@ func (m *compiledManifest) renderDocument(doc *Node, spanCells int, validate, re
 func (m *compiledManifest) renderDocumentCounting(count WholeRenderCount, doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	count.started()
 	return m.renderDocument(doc, spanCells, validate, recordLayout)
-}
-
-func renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
-	return active.Load().renderTree(doc, spanCells, validate, recordLayout)
 }
 
 func (m *compiledManifest) renderTree(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
@@ -170,14 +154,10 @@ func (m *compiledManifest) renderTree(doc *Node, spanCells int, validate, record
 
 // renderBlocks writes doc's blocks. Where it records a layout, it records each top-level block's
 // carry unit too (renderer.blocks), sources being doc's blocks as the tree held them.
-func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources []*Node) *renderer {
-	return active.Load().renderBlocks(doc, labels, breakLineHTML, bareEmptyCode, spanCells, recordLayout, sources)
-}
-
 func (m *compiledManifest) renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, sources []*Node) *renderer {
 	r := &renderer{manifest: m, footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
 	if recordLayout {
-		r.layout = newLayout(len(doc.Children))
+		r.layout = newLayout(m, len(doc.Children))
 		r.layout.census = &[]blockCarryUnit{}
 		r.carrySources = sources
 	}
@@ -423,7 +403,7 @@ func (r *renderer) block(n *Node, prefix string) {
 		if blockOffset >= 0 {
 			r.blockOffsets[blockOffset].Attributes = values
 		}
-		colons := typedFence(n, len(prefix))
+		colons := r.manifest.typedFence(n, len(prefix))
 		fence := strings.Repeat(":", colons)
 		if holdsOnlyAnEmptyParagraph(n) && r.itemBelowQuotes() != nil && !itemWritesOnly(r.itemBelowQuotes(), n) {
 			r.writeSyntax(fence + n.Type + "{" + attrs + "}\n" + prefix + fence)
@@ -450,8 +430,8 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 }
 
-func typedFence(n *Node, column int) int {
-	return max(3, closingColons(n, column)+1)
+func (m *compiledManifest) typedFence(n *Node, column int) int {
+	return max(3, m.closingColons(n, column)+1)
 }
 
 func (r *renderer) heading(n *Node, prefix string) {
@@ -528,7 +508,7 @@ func (r *renderer) itemBlocks(container *Node, from int, spread bool, prefix, in
 			previous := blocks[index-1]
 			blanks := r.itemSeparation(previous, child, spread, spreadElsewhere(container, from))
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
-			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+			if blanks == 0 && afterParagraph && r.manifest.opensWithListThatCannotInterrupt(child) {
 				r.writeSyntax(">\n" + indent)
 			}
 		}

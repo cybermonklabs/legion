@@ -9,11 +9,12 @@ import (
 )
 
 type Layout struct {
-	ends    []uint32
-	flags   []blockFlags
-	records *layoutRecords
-	partial *partialRecords
-	tasks   *storedTaskInventory
+	manifest *compiledManifest
+	ends     []uint32
+	flags    []blockFlags
+	records  *layoutRecords
+	partial  *partialRecords
+	tasks    *storedTaskInventory
 	// stampedStored belongs to one edit: old byte-span readings with the IDs its stamp assigned,
 	// while shared records and aggregate measurements still describe the original rendering.
 	stampedStored  map[int]blockStored
@@ -91,15 +92,11 @@ const (
 const blockMarkerClass = blockEmptyParagraph | blockBulletList | blockOrderedList
 
 func RenderWithLayout(doc *Node) (string, []BlockOffset, *Layout, error) {
-	return renderWithLayout(doc, true)
+	return active.Load().renderWithLayout(doc, true)
 }
 
 func (d ValidDocument) RenderWithLayout() (string, []BlockOffset, *Layout, error) {
 	return d.SchemaContext().manifest.renderWithLayout(d.doc, false)
-}
-
-func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout, error) {
-	return active.Load().renderWithLayout(doc, validate)
 }
 
 // RenderWithLayout renders and records task facts under this captured context.
@@ -132,14 +129,15 @@ func exactOffsets(offsets []BlockOffset) []BlockOffset {
 	return exact
 }
 
-func newLayout(blocks int) *Layout {
-	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
+func newLayout(m *compiledManifest, blocks int) *Layout {
+	return &Layout{manifest: m, ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
 func (manifest *compiledManifest) onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
-		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, measuredBlocks: true, emptyRootAttrs: true,
-		records: heldRecords(&blockRecords{blocks: []blockRecord{emptyBlockRecord()}, since: []int32{int32(DocumentSince(&Node{Type: "paragraph"}))}}),
+		manifest: manifest,
+		ends:     []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, measuredBlocks: true, emptyRootAttrs: true,
+		records: heldRecords(&blockRecords{blocks: []blockRecord{manifest.emptyBlockRecord()}, since: []int32{int32(manifest.documentSince(&Node{Type: "paragraph"}))}}),
 		tasks:   &storedTaskInventory{exact: true, schema: manifest.taskContext, manifest: manifest},
 	}
 }
@@ -152,22 +150,22 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 	if uint64(end) > math.MaxUint32 || l.carriesState {
 		l.incremental = false
 	}
-	l.appendRendered(renderedFlags(written, otherMarker), end, spans-r.spanBudget)
+	l.appendRendered(r.manifest.renderedFlags(written, otherMarker), end, spans-r.spanBudget)
 }
 
 // renderedFlags is what a top-level block, written as written, flags of its own shape wherever a
 // render writes it (Layout.record, splicer.render): its marker class, whether a front-matter
 // opener the browser leaves unclosed hides it (blockBrowserDrops), and whether it was written with
 // its kind's other list marker (other).
-func renderedFlags(written *Node, other bool) blockFlags {
+func (m *compiledManifest) renderedFlags(written *Node, other bool) blockFlags {
 	flags := markerClass(written)
-	if carryBrowserDrops(written) {
+	if m.carryBrowserDrops(written) {
 		flags |= blockBrowserDrops
 	}
 	if other {
 		flags |= blockOtherListMarker
 	}
-	if holdsUnheldSpread(written) {
+	if m.holdsUnheldSpread(written) {
 		flags |= blockUnheldSpread
 	}
 	return flags
@@ -175,7 +173,7 @@ func renderedFlags(written *Node, other bool) blockFlags {
 
 // holdsUnheldSpread reports whether node, written as written, holds a list or list item that
 // holds no spread, in the nodes a block's stored spreads read (storedSpreads).
-func holdsUnheldSpread(node *Node) bool {
+func (m *compiledManifest) holdsUnheldSpread(node *Node) bool {
 	if derivedAttribute(node.Type) == "spread" {
 		if _, held := listSpread(node).Get(); !held {
 			return true
@@ -184,8 +182,8 @@ func holdsUnheldSpread(node *Node) bool {
 	if isTextblock(node.Type) {
 		return false
 	}
-	for _, child := range writtenChildren(node) {
-		if holdsUnheldSpread(child) {
+	for _, child := range m.writtenChildren(node) {
+		if m.holdsUnheldSpread(child) {
 			return true
 		}
 	}
@@ -224,7 +222,7 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 		}
 	}
 	wholeFront := len(written.Children) > 0 && opensFrontMatterItLeavesOpen(written.Children[0], r.b.Bytes())
-	l.recordStructure(written, r.b.Bytes(), r.footnoteLabels, wholeFront)
+	l.recordStructure(r.manifest, written, r.b.Bytes(), r.footnoteLabels, wholeFront)
 	l.incremental = l.incremental && !wholeFront && !l.folded
 	switch {
 	case l.incremental:
@@ -343,51 +341,65 @@ func markerClass(block *Node) blockFlags {
 	return 0
 }
 
-func creditedBlock(typeName string) bool {
-	return typeName == "decision" || typeName == readingType || TypeWaitsOnPerson(typeName)
+func (m *compiledManifest) creditedBlock(typeName string) bool {
+	return typeName == "decision" || typeName == readingType || m.waitingTypes[typeName]
 }
 
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
 
+// WalkCreditedBlocks is SchemaContext.WalkCreditedBlocks under the installed schema.
 func WalkCreditedBlocks(node *Node, visit func(id string)) {
-	if node == nil {
-		return
-	}
-	if creditedBlock(node.Type) {
-		visit(node.ID())
-	}
-	for _, child := range node.Children {
-		if holdsBlocks(child) {
-			WalkCreditedBlocks(child, visit)
-		}
-	}
+	CurrentSchemaContext().WalkCreditedBlocks(node, visit)
 }
 
+// WalkAskBlocks is SchemaContext.WalkAskBlocks under the installed schema.
 func WalkAskBlocks(node *Node, visit func(id string)) {
+	CurrentSchemaContext().WalkAskBlocks(node, visit)
+}
+
+// WalkCreditedBlocks visits the id of node and of each block under it that is an ask, a
+// decision or a reading, with ask types as this captured context declares them.
+func (c SchemaContext) WalkCreditedBlocks(node *Node, visit func(id string)) {
+	walkBlocks(node, func(block *Node) bool { return c.manifest.creditedBlock(block.Type) }, visit)
+}
+
+// WalkAskBlocks visits the id of node and of each block under it whose type waits on a person
+// under this captured context.
+func (c SchemaContext) WalkAskBlocks(node *Node, visit func(id string)) {
+	walkBlocks(node, func(block *Node) bool { return c.manifest.waitingTypes[block.Type] }, visit)
+}
+
+func walkBlocks(node *Node, wanted func(*Node) bool, visit func(id string)) {
 	if node == nil {
 		return
 	}
-	if TypeWaitsOnPerson(node.Type) {
+	if wanted(node) {
 		visit(node.ID())
 	}
 	for _, child := range node.Children {
 		if holdsBlocks(child) {
-			WalkAskBlocks(child, visit)
+			walkBlocks(child, wanted, visit)
 		}
 	}
 }
 
 func HoldsAskBlock(node *Node) bool {
+	return CurrentSchemaContext().HoldsAskBlock(node)
+}
+
+// HoldsAskBlock reports whether node is, or holds, a block of a type that waits on a person under
+// this captured context.
+func (c SchemaContext) HoldsAskBlock(node *Node) bool {
 	if node == nil {
 		return false
 	}
-	if TypeWaitsOnPerson(node.Type) {
+	if c.manifest.waitingTypes[node.Type] {
 		return true
 	}
 	for _, child := range node.Children {
-		if holdsBlocks(child) && HoldsAskBlock(child) {
+		if holdsBlocks(child) && c.HoldsAskBlock(child) {
 			return true
 		}
 	}

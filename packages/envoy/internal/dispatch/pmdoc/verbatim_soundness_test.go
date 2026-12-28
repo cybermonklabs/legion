@@ -85,7 +85,7 @@ func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int,
 			if !stands[index] {
 				continue
 			}
-			if difference := readDifference(document(groups[index]...), document(reads[index]...), skip{}); difference != "" {
+			if difference := active.Load().readDifference(document(groups[index]...), document(reads[index]...), skip{}); difference != "" {
 				t.Errorf("%s: block %d read at its place differs from the whole parse (%s) in\n%s", name, index, difference, r.markdown)
 			}
 		}
@@ -93,7 +93,7 @@ func (s *narrowedSoundness) sound(t *testing.T, name string, tree *Node) ([]int,
 			if s.cause(block, index == 0) == "" || !stands[index] {
 				continue
 			}
-			if difference := readDifference(document(block), document(reads[index]...), skip{}); difference != "" {
+			if difference := active.Load().readDifference(document(block), document(reads[index]...), skip{}); difference != "" {
 				t.Errorf("%s: the narrowed rule admits block %d, which does not read back at its place (%s) in\n%s", name, index, difference, r.markdown)
 			}
 		}
@@ -164,7 +164,7 @@ func (s *narrowedSoundness) splice(t *testing.T, name string, r editCostRenderin
 // (FootnoteLabelKey). It reads the whole rendering, never a layout's own record of its labels.
 func wholeLabelsFold(markdown string) bool {
 	spellings := map[string]string{}
-	for _, label := range sourceLabelsAt(markdown, true) {
+	for _, label := range active.Load().sourceLabelsAt(markdown, true) {
 		key := FootnoteLabelKey(label)
 		if spelling, seen := spellings[key]; seen && spelling != label {
 			return true

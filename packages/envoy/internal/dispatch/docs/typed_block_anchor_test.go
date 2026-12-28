@@ -162,7 +162,7 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 				t.Fatalf("%s left the ask holding %q, want %q", test.name, shape, want)
 			}
 			pmdoc.EnsureBlockIDs(next)
-			if err := validateEditedAskBlocks(pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next)); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
+			if err := validateEditedAskBlocks(pmdoc.CurrentSchemaContext(), pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next)); err == nil || !strings.Contains(err.Error(), "holds a paragraph after its options") {
 				t.Fatalf("the ask check answered %v for %s, want its refusal of the paragraph after the options", err, test.name)
 			}
 		}

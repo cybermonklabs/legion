@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 // TestAStrippedVersionStoresTheTokenOfItsOwnText holds the version an agent edit writes, whose
@@ -189,6 +191,65 @@ func TestAnEmptyTrailingChildKeepsTheFollowingTypedBlocksInTheirHolders(t *testi
 	}
 	if stored.markdown != want {
 		t.Fatalf("the ask-strip consumer stored %q, want the whole stripped rendering %q", stored.markdown, want)
+	}
+}
+
+// TestTheVersionStripStripsEveryWaitingType holds the strip of a version rendered under a schema
+// in which a second type waits on a person beside ask: the answer of a block of that type leaves
+// the version as an ask's does, over a whole tree and over a sparse one.
+func TestTheVersionStripStripsEveryWaitingType(t *testing.T) {
+	t.Parallel()
+	schema, err := pmdoc.CompileSchemaContext(pmdoctest.BothWaitingSchema("poll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := schema.ParseRendering("Intro paragraph.\n\n:::poll{#vote urgency=\"low\" multiple=\"false\" answer=\"Discard these words.\"}\nWhich?\n:::\n\nTail paragraph.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, layout, err := schema.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(markdown, "Discard these words.") {
+		t.Fatalf("the poll's rendering holds no answer to strip: %q", markdown)
+	}
+	for name, sparse := range map[string]*pmdoc.SparseDocument{
+		"whole tree":  pmdoc.WholeDocument(tree),
+		"sparse tree": sparseHolding(t, tree, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rendered := renderedTree{tree: sparse, markdown: markdown, offsets: offsets, layout: layout, schema: schema}
+			stripped, err := (&Service{}).strippedAskBlocks(t.Context(), nil, "", nil, rendered, renderedAskBlocks(schema, offsets))
+			if err != nil || len(stripped) != 1 || stripped[1] == nil {
+				t.Fatalf("the strip changed holders %v (%v), want the poll's holder at index 1 alone", stripped, err)
+			}
+			stored, err := spliceStrippedBlocks(nil, rendered, stripped, func(tops map[int]struct{}) (map[int]*pmdoc.Node, error) {
+				read := make(map[int]*pmdoc.Node, len(tops))
+				for top := range tops {
+					read[top] = tree.Children[top]
+				}
+				return read, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(stored.markdown, "Discard these words.") {
+				t.Fatalf("the version kept the poll's answer: %q", stored.markdown)
+			}
+			expected, err := pmdoc.WholeDocument(tree).Replacing(stripped).Whole()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, _, err := documentMarkdownForSchema(schema, expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.markdown != want {
+				t.Fatalf("the strip stored %q, want the whole stripped rendering %q", stored.markdown, want)
+			}
+		})
 	}
 }
 

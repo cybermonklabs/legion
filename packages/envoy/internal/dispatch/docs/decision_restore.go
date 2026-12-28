@@ -209,6 +209,7 @@ type issueRestore struct {
 	shapedAdded       map[string]map[string][]string
 	readingsWritten   map[string]map[string]bool
 	result            *DecisionIssue
+	schema            pmdoc.SchemaContext
 }
 
 // kept for one release: decisions-step
@@ -233,10 +234,11 @@ var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block
 // kept for one release: decisions-step
 func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool) (DecisionIssue, error) {
 	result := DecisionIssue{Issue: issue}
-	ctx = withSchemaContext(withOwnerVerified(ctx), readerSchema(ctx))
+	schema := operationSchema(ctx)
+	ctx = withSchemaContext(withOwnerVerified(ctx), schema)
 	r := &issueRestore{
 		service: s, tx: tx, issue: issue, convert: convert, result: &result, present: map[string]*presentEdits{},
-		shapedAdded: map[string]map[string][]string{}, readingsWritten: map[string]map[string]bool{},
+		shapedAdded: map[string]map[string][]string{}, readingsWritten: map[string]map[string]bool{}, schema: schema,
 	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&r.at); err != nil {
 		return result, fmt.Errorf("read the time of the restore of %s: %w", issue, err)
@@ -494,7 +496,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	var held map[string]struct{}
 	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Transaction, current pmdoc.ValidDocument) error {
-		held = renderedAskBlockIDs(pmdoc.WholeDocument(current.Node()), nil)
+		held = renderedAskBlockIDs(r.schema, pmdoc.WholeDocument(current.Node()), nil)
 		return nil
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
@@ -504,7 +506,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := holdRoomRemovals(ctx, r.tx, r.decisions.id, held, authors); err != nil {
+	if err := holdRoomRemovals(ctx, r.tx, r.decisions.id, r.schema, held, authors); err != nil {
 		return err
 	}
 	r.roomRemovals = map[string]string{}
@@ -542,9 +544,9 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	var written VersionResult
 	var err error
 	if settles {
-		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, true, decisionStepCases{}, r.schema)
 	} else {
-		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id), r.schema)
 	}
 	if err != nil {
 		return graphstore.NoEvent, err

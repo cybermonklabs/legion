@@ -634,7 +634,7 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				}
 				again, refused := applyOperations(tree, ops)
 				if refused == nil {
-					refused = validateEditedAskBlocks(pmdoc.WholeDocument(tree), again.tree)
+					refused = validateEditedAskBlocks(pmdoc.CurrentSchemaContext(), pmdoc.WholeDocument(tree), again.tree)
 				}
 				if refused != nil {
 					t.Errorf("the refusal names %s: %q, and the edit sent again on it is refused: %v", anchor[1], "block:"+anchor[2], refused)

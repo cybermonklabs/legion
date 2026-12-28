@@ -134,7 +134,7 @@ func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, me
 		}
 		defer op.abandon()
 		meanwhile()
-		valid, err := service.readForkTree(ctx, op.write)
+		valid, err := service.readForkTree(ctx, op.write, op.write.schema)
 		if err != nil {
 			return err
 		}

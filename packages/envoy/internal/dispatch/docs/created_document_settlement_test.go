@@ -136,7 +136,7 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the plain document's latest version is %d holding %q by %v, want version 1 holding the seeded %q by alice",
 			number, markdown, authors, plainWritten.Markdown)
 	}
-	if stored, err := service.storedTree(ctx, plain.ID); err != nil {
+	if stored, err := service.storedTree(ctx, plain.ID, pmdoc.CurrentSchemaContext()); err != nil {
 		t.Errorf("read the plain document's stored tree: %v", err)
 	} else if repairs := pmdoc.BlockIDRepairCount(stored); repairs != 0 || pmdoc.HoldsAskBlock(stored) {
 		t.Errorf("the plain document's stored tree lacks %d block ids or holds an ask block (%t), so a settlement owed it something",

@@ -131,7 +131,7 @@ func (s *Service) writeDocumentAskStates(
 			if err != nil || writes.empty() {
 				return current, err
 			}
-			left, err := rewriteInTransaction(joinedLiveWrite(ctx, artifactID), txn, writes.apply)
+			left, err := rewriteInTransaction(joinedLiveWrite(ctx, artifactID), txn, writes.schema, writes.apply)
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
@@ -274,8 +274,9 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 	if !joined {
 		return errUnjoined
 	}
+	schema := operationSchema(ctx)
 	for _, version := range versions {
-		if err := s.followVersion(ctx, tx, version); err != nil {
+		if err := s.followVersion(withSchemaContext(ctx, schema), tx, version, schema); err != nil {
 			return fmt.Errorf("follow the latest version of document %s: %w", version.artifactID, err)
 		}
 	}
@@ -300,8 +301,8 @@ const dropSettledClosedEditSources = `
 	where a.id = kept.artifact_id and a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
-func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text, declared: latest.stored.SchemaVersion}, nil, latest.mover, nil, true, s.origins); err != nil {
+func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion, schema pmdoc.SchemaContext) error {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text, declared: latest.stored.SchemaVersion, schema: schema}, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -311,11 +312,11 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	tree, err := latest.stored.Tree()
+	tree, err := storedTreeForSchema(schema, latest.stored)
 	if err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: pmdoc.WholeDocument(tree), markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: pmdoc.WholeDocument(tree), markdown: latest.stored.Text, schema: schema}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 type issueAskStateWrites struct {
@@ -584,7 +585,7 @@ func (w *issueAskStateWrites) empty() bool {
 }
 
 func (w *issueAskStateWrites) apply(live *pmdoc.Node) bool {
-	repaired := w.writes.repairLive(live)
+	repaired := w.writes.repairLive(w.schema, live)
 	// kept for one release: roll-window-attributes
 	repeated := markRepeatedAskBlocks(w.schema, live, w.artifactID, w.repeats)
 	// kept for one release: roll-window-attributes

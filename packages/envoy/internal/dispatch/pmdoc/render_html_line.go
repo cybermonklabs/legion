@@ -37,13 +37,13 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool) {
 	r.writeSyntax(first)
 	r.indentHTMLLine()
 	head := r.htmlProbeHead()
-	kinds := blockKinds(head)
+	kinds := r.manifest.blockKinds(head)
 	indented := prefix + pastAnyBlock
 	var probe []byte
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
-		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
-		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
+		root, err := blockReader.parseWithManifest(r.manifest, probe, false, readBackBudget(), fromStart)
+		if err != nil || r.manifest.refuseBlocks(root, probe, fromStart.line) != nil {
 			return false
 		}
 		count := 0
@@ -159,7 +159,7 @@ func (r *renderer) indentHTMLLine() {
 	}
 	const before = "x\\\n"
 	probe := make([]byte, 0, len(before)+len(line))
-	if !refusesBlockHTML(append(append(probe, before...), line...)) {
+	if !r.manifest.refusesBlockHTML(append(append(probe, before...), line...)) {
 		return
 	}
 	r.b.WriteString(pastAnyBlock)
@@ -170,10 +170,10 @@ func (r *renderer) indentHTMLLine() {
 	r.htmlLine = markdownLineStart(written, at)
 }
 
-func refusesBlockHTML(source []byte) bool {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+func (m *compiledManifest) refusesBlockHTML(source []byte) bool {
+	root, err := blockReader.parseWithManifest(m, source, false, readBackBudget(), fromStart)
 	if err == nil {
-		err = refuseBlocks(root, source, fromStart.line)
+		err = m.refuseBlocks(root, source, fromStart.line)
 	}
 	return errors.Is(err, ErrBlockHTML)
 }

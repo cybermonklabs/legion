@@ -47,10 +47,6 @@ func (m *compiledManifest) storedSpreads(node *Node, written bool, dst []storedS
 	return dst
 }
 
-func recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
-	return active.Load().recordStored(block, nodes, record)
-}
-
 func (m *compiledManifest) recordStored(block *Node, nodes []*Node, record *blockRecord) blockStored {
 	record.id, record.typ = block.ID(), block.Type
 	record.hw = m.fingerprint(block, true)

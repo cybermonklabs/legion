@@ -2451,7 +2451,7 @@ func sendAskBlockEdit(service *Service, artifactID, blockID string, edit AskBloc
 
 func unreadableAsks(tree *pmdoc.Node) map[string]error {
 	found := map[string]error{}
-	askReadability(tree, func(id string, reason error) bool {
+	askReadability(pmdoc.CurrentSchemaContext(), tree, func(id string, reason error) bool {
 		if reason != nil {
 			found[id] = reason
 		}
@@ -3827,7 +3827,7 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = refuseChangedAsks(current, target, pmdoc.AskContentError, newAskMarkdown())
+	err = refuseChangedAsks(pmdoc.CurrentSchemaContext(), current, target, pmdoc.AskContentError, newAskMarkdown())
 	if err != nil {
 		t.Errorf("the upload of the document's own markdown was refused: %v", err)
 	}
@@ -5858,13 +5858,13 @@ func replacementPrecondition(ctx context.Context, service *Service, artifactID s
 
 func documentTokenForReplacement(ctx context.Context, service *Service, artifactID string) (string, error) {
 	if _, joined := txFromContext(ctx); !joined && service.srv.GetDoc(artifactID) == nil {
-		tree, err := service.storedTree(ctx, artifactID)
+		tree, err := service.storedTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			return "", err
 		}
 		return nodeToken(tree)
 	}
-	return service.currentToken(ctx, artifactID)
+	return service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
 }
 
 func liveDocumentToken(t *testing.T, service *Service, artifactID string) *model.EditPrecondition {
@@ -6579,4 +6579,73 @@ func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) 
 	}
 	settleCurrentGeneration(t, service, artifactID)
 	waitForDocumentVersion(t, service.store, artifactID, 2)
+}
+
+func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
+	return askNodesForSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func renderSame(a, b *pmdoc.Node) (bool, error) {
+	return renderSameForSchema(pmdoc.CurrentSchemaContext(), a, b, nil)
+}
+
+func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
+	return restoredAskBlocksForSchema(pmdoc.CurrentSchemaContext(), approved, version, written, shaped)
+}
+
+func nodeToken(node *pmdoc.Node) (string, error) {
+	return nodeTokenSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func encodedTokens(tree *pmdoc.Node) (document string, blocks map[string]string, err error) {
+	return encodedTokensSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func newBatchTree(node *pmdoc.Node) *batchTree {
+	return batchTreeForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
+	return s.treePointSchema(room, live, pmdoc.CurrentSchemaContext())
+}
+
+func stateTree(state []byte) (*pmdoc.Node, *versionState, error) {
+	return stateTreeSchema(state, pmdoc.CurrentSchemaContext())
+}
+
+func parseInput(markdown string) (*pmdoc.Node, error) {
+	return parseReplacing(nil, markdown)
+}
+
+func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
+	tree, _, err := parseWrittenReplacingSchema(pmdoc.CurrentSchemaContext(), live, markdown, nil)
+	return tree, err
+}
+
+func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
+	return layoutRenderingForSchema(pmdoc.CurrentSchemaContext(), tree)
+}
+
+func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
+	return s.liveTreeForSchema(live, pmdoc.CurrentSchemaContext())
+}
+
+func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
+	return pmdoc.WithoutCarryAskAttributes(tree)
+}
+
+func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
+	return parseAskBlockForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
+	return parseAskBlockLenientlyForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func readAskBlockStrictly(node *pmdoc.Node) error {
+	return readAskBlockStrictlyForSchema(pmdoc.CurrentSchemaContext(), node)
+}
+
+func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
+	return checkEditPreconditionSchema(pmdoc.CurrentSchemaContext(), tree, precondition)
 }

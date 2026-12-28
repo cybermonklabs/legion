@@ -28,7 +28,7 @@ type askRepairPlan struct {
 	holder   bool
 }
 
-func planAskRepair(tree, ask *pmdoc.Node) askRepairPlan {
+func planAskRepair(schema pmdoc.SchemaContext, tree, ask *pmdoc.Node) askRepairPlan {
 	drop, changed := askRepairDrops(ask)
 	if len(drop) == 0 {
 		return askRepairPlan{}
@@ -40,14 +40,14 @@ func planAskRepair(tree, ask *pmdoc.Node) askRepairPlan {
 	repaired := asksByBlockID(withoutNodes(tree, dropped))
 	for _, id := range askHolderIDs(tree, ask) {
 		if node, found := repaired[id]; found {
-			if reason := readAskBlockStrictly(node); reason != nil {
+			if reason := readAskBlockStrictlyForSchema(schema, node); reason != nil {
 				return askRepairPlan{holder: true}
 			}
 		}
 	}
 	for _, id := range changed {
 		if node, found := repaired[id]; found {
-			if reason := readAskBlockStrictly(node); reason != nil {
+			if reason := readAskBlockStrictlyForSchema(schema, node); reason != nil {
 				return askRepairPlan{blocked: reason}
 			}
 		}

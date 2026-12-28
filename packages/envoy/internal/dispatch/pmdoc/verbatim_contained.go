@@ -54,7 +54,7 @@ import (
 // (blockVerbatimText) and the labels it records folded (Layout.folded), so the diagnostic and an
 // agent edit's splice read one rule.
 func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
-	_, _, layout, err := RenderWithLayout(tree)
+	_, _, layout, err := active.Load().renderWithLayout(tree, true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -84,18 +84,19 @@ func NarrowedVerbatimBlocks(tree *Node) (blocks []int, folded bool, err error) {
 // it: a parse that conversion then refuses still answers its labels, and the rendering of M's
 // parsed tree writes each label from its decoded node and so could not show two spellings.
 func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err error) {
+	m := active.Load()
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := m.parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		labels = sourceFootnoteLabels(root)
 	})
 	if err != nil {
-		return nil, foldedLabels(sourceLabelsAt(markdown, true)), err
+		return nil, foldedLabels(m.sourceLabelsAt(markdown, true)), err
 	}
 	ensureBlockIDs(tree, mintBlockID)
 	folded = foldedLabels(labels)
-	rendering, _, layout, err := RenderWithLayout(tree)
+	rendering, _, layout, err := m.renderWithLayout(tree, true)
 	if err != nil {
 		return nil, folded, err
 	}
@@ -134,16 +135,16 @@ func (l *Layout) followerOf(index int) int {
 // front-matter node always (its `---` parses as a rule there), and any other block
 // where pairDeclines says so of its rendering, read from markdown, l's rendering, with its
 // follower (followerOf) and keys, the keys of the labels the document's blocks' parses define.
-func (l *Layout) declinesAt(block *Node, markdown []byte, index int, keys FootnoteLabelKeys) bool {
+func (l *Layout) declinesAt(m *compiledManifest, block *Node, markdown []byte, index int, keys FootnoteLabelKeys) bool {
 	if block.Type == "frontmatter" {
 		return true
 	}
 	start := l.start(index)
 	follower := l.followerOf(index)
 	if follower < 0 {
-		return pairDeclines(block, string(markdown[start:l.ends[index]]), 0, index == 0, keys)
+		return m.pairDeclines(block, string(markdown[start:l.ends[index]]), 0, index == 0, keys)
 	}
-	return pairDeclines(block, string(markdown[start:l.ends[follower]]), l.start(follower)-start, index == 0, keys)
+	return m.pairDeclines(block, string(markdown[start:l.ends[follower]]), l.start(follower)-start, index == 0, keys)
 }
 
 // pairDeclines is the narrowed rule's compare of one marked block: pair is the bytes the render
@@ -154,8 +155,8 @@ func (l *Layout) declinesAt(block *Node, markdown []byte, index int, keys Footno
 // where that parse is refused, where the block's own nodes do not read back as block as written
 // (readDifference, nothing skipped but what the renderer never writes), or where the follower's
 // nodes differ from the nodes it makes read by itself at its place.
-func pairDeclines(block *Node, pair string, followerStart int, first bool, keys FootnoteLabelKeys) bool {
-	nodes, starts, _, err := readBlockAtItsPlace(pair, first, blockStandIns(pair, keys))
+func (m *compiledManifest) pairDeclines(block *Node, pair string, followerStart int, first bool, keys FootnoteLabelKeys) bool {
+	nodes, starts, _, err := m.readBlockAtItsPlace(pair, first, blockStandIns(pair, keys))
 	if err != nil {
 		return true
 	}
@@ -164,13 +165,13 @@ func pairDeclines(block *Node, pair string, followerStart int, first bool, keys 
 		// The follower's nodes begin at its own bytes, counted in the source the parse read, which
 		// writes U+0000 as U+FFFD.
 		mine := nodesBefore(nodes, starts, len(nulAsReplacement(pair[:followerStart])))
-		alone, _, _, err := readBlockAtItsPlace(follower, false, blockStandIns(follower, keys))
-		if err != nil || readDifference(blocksAlone(alone), blocksAlone(nodes[len(mine):]), skip{}) != "" {
+		alone, _, _, err := m.readBlockAtItsPlace(follower, false, blockStandIns(follower, keys))
+		if err != nil || m.readDifference(blocksAlone(alone), blocksAlone(nodes[len(mine):]), skip{}) != "" {
 			return true
 		}
 		nodes = mine
 	}
-	return readDifference(blockAlone(block), blocksAlone(nodes), skip{}) != ""
+	return m.readDifference(blockAlone(block), blocksAlone(nodes), skip{}) != ""
 }
 
 // flagFromTheWholeParse flags the blocks of written, a document whose first block opens front
@@ -181,16 +182,16 @@ func pairDeclines(block *Node, pair string, followerStart int, first bool, keys 
 // that parse groups under it (renderingGroups) do not read back as it was written. It answers the
 // labels the whole parse defines, as their source bytes spell them, or, where it is refused, the
 // labels goldmark's reading of the source finds.
-func (l *Layout) flagFromTheWholeParse(written *Node, markdown string) []string {
-	groups, labels, err := renderingGroups(markdown, l)
+func (l *Layout) flagFromTheWholeParse(m *compiledManifest, written *Node, markdown string) []string {
+	groups, labels, err := m.renderingGroups(markdown, l)
 	if err != nil {
-		labels = sourceLabelsAt(markdown, true)
+		labels = m.sourceLabelsAt(markdown, true)
 	}
 	for index, block := range written.Children {
 		if VerbatimTextCause(block, index == 0) == "" {
 			continue
 		}
-		if block.Type == "frontmatter" || err != nil || readDifference(blockAlone(block), blocksAlone(groups[index]), skip{}) != "" {
+		if block.Type == "frontmatter" || err != nil || m.readDifference(blockAlone(block), blocksAlone(groups[index]), skip{}) != "" {
 			l.flags[index] |= blockVerbatimText
 		}
 	}
@@ -234,7 +235,7 @@ func blocksAlone(blocks []*Node) *Node {
 // after them and the nodes it makes are left out of the answer, as the layout's own reading
 // leaves them out (blockNodes); the labels answered are the bytes' own, and are none where
 // standIns writes definitions of its own.
-func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node, []int, []string, error) {
+func (m *compiledManifest) readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node, []int, []string, error) {
 	if markdown == "" {
 		// A block the render wrote nothing for - an empty paragraph, which it writes as
 		// nothing - reads as no node, as it reads in the whole document's parse.
@@ -247,7 +248,7 @@ func readBlockAtItsPlace(markdown string, first bool, standIns string) ([]*Node,
 	}
 	var starts []int
 	var labels []string
-	doc, err := parseMarkdown(blockReader, source+standIns, fromStart, leading, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	doc, err := m.parseMarkdown(blockReader, source+standIns, fromStart, leading, first, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		if standIns == "" {
 			labels = sourceFootnoteLabels(root)

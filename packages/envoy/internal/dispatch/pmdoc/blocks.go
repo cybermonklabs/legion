@@ -694,7 +694,7 @@ func (d ValidDocument) moveBlock(blockID string, target Range, after bool) (*Nod
 	} else if relocated {
 		return out, tops, nil
 	}
-	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
+	if node := nodeAtPath(doc, path); !m.isBlockNodeType(node.Type) {
 		if parent := nodeAtPath(doc, path[:len(path)-1]); m.admitted[parent.Type][node.Type] {
 			noun := BlockNoun(parent.Type)
 			return nil, none, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)

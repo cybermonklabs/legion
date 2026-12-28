@@ -442,7 +442,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	case r.spansCutShort:
 		return s.decline(causeSpansPastTheBudget)
 	}
-	flags := renderedFlags(written, other)
+	flags := s.r.manifest.renderedFlags(written, other)
 	marked := VerbatimTextCause(written, index == 0) != ""
 	if marked && written.Type == "frontmatter" {
 		// A front-matter node after another block writes `---`, which reads there as a rule.
@@ -470,7 +470,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	s.recordTaskIDs(index, own)
 	// The block's own parse defines the labels it defined, or others the splice records under it,
 	// which leaves the new layout's source records its own (G4).
-	sources := sourceLabelsAt(own, index == 0)
+	sources := s.r.manifest.sourceLabelsAt(own, index == 0)
 	if !slices.Equal(sources, s.l.sourcesOf(old)) {
 		s.sourcesChanged = true
 	}

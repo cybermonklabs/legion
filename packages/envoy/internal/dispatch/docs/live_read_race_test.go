@@ -66,7 +66,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return err
 		}},
 		{"admission held tree", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, _, err := service.heldTree(ctx, artifactID)
+			_, _, err := service.heldTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 			return err
 		}},
 		{"quote's block", func(ctx context.Context, service *Service, artifactID, _ string) error {
@@ -82,7 +82,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return allowing(err, ErrAnchorMissing)
 		}},
 		{"edit token", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			_, err := service.currentToken(ctx, artifactID)
+			_, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext())
 			return err
 		}},
 		{"table edit prevalidation", func(ctx context.Context, service *Service, artifactID, headingID string) error {
@@ -95,7 +95,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer ledger.Discard()
 			_, err = service.prevalidateLiveOperations(joined, tx, artifactID, []model.EditOp{
 				{Op: "delete_row", Block: headingID, Index: json.RawMessage("1")},
-			}, nil, model.Actor{})
+			}, nil, model.Actor{}, pmdoc.CurrentSchemaContext())
 			if err == nil {
 				return errors.New("deleting a heading's row was not refused")
 			}

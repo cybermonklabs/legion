@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -50,7 +51,7 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 		t.Fatalf("the save of the retired document wrote version %d of it, holding %d versions, want the %d it held before the typing",
 			latestVersionNumber(t, service, artifactID), after, before)
 	}
-	stored, err := service.storedTree(ctx, artifactID)
+	stored, err := service.storedTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -91,7 +92,7 @@ func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T)
 	if after := latestVersionNumber(t, service, artifactID); after != before {
 		t.Fatalf("the refused write into the retired document wrote version %d of it, past its version %d", after, before)
 	}
-	stored, err := service.storedTree(ctx, artifactID)
+	stored, err := service.storedTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

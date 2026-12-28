@@ -1055,7 +1055,7 @@ func TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ParseRendering(%q) = %v", markdown, err)
 				}
-				if difference := readDifference(asWritten(plain), back, skip{}); difference != "" {
+				if difference := active.Load().readDifference(asWritten(plain), back, skip{}); difference != "" {
 					t.Fatalf("%q reads back otherwise than the plain item: %s", markdown, difference)
 				}
 			})

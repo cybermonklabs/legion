@@ -14,7 +14,7 @@ type QuestionBlock struct {
 }
 
 func QuestionBlocks(markdown string) []QuestionBlock {
-	return scanBlocks(markdown, false).blocks
+	return active.Load().scanBlocks(markdown, false).blocks
 }
 
 // AnswerSpan is one byte range of a document's markdown, half-open [Start, End): the value of an
@@ -42,7 +42,7 @@ type AnswerSpan struct {
 // in one. An id the document declares twice writes a range for each of its openers, where
 // QuestionBlocks keeps the first alone: a mention in either opener is the answer's all the same.
 func AnswerAttributeSpans(markdown string) []AnswerSpan {
-	return scanBlocks(markdown, true).answers
+	return active.Load().scanBlocks(markdown, true).answers
 }
 
 // scanBlocks reads markdown's blocks line by line, as QuestionBlocks describes, and answers the
@@ -50,7 +50,7 @@ func AnswerAttributeSpans(markdown string) []AnswerSpan {
 // of every ask opener where answers (AnswerAttributeSpans), which costs the scan the byte offset
 // of each line and a map per opener and is paid by that reader alone. The offsets count the byte
 // order mark the scan reads past.
-func scanBlocks(markdown string, answers bool) *blockScan {
+func (m *compiledManifest) scanBlocks(markdown string, answers bool) *blockScan {
 	unmarked, mark := text.WithoutLeadingMark(markdown)
 	lines := strings.Split(unmarked, "\n")
 	var starts []int
@@ -67,6 +67,7 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 	}
 	start, unclosed := frontMatterEnd(lines)
 	scan := &blockScan{
+		manifest:            m,
 		lines:               lines[start:],
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
@@ -91,8 +92,8 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 // until a line closes it, or none: its character and how many of them it opened with, which is
 // what a closing line must hold at least as many of. A fence opened inside a container ends where
 // the next top-level block's line leaves that container, so it is none.
-func questionFenceLeftOpen(markdown string) blockFence {
-	for _, block := range scanBlocks(markdown, false).opened {
+func (m *compiledManifest) questionFenceLeftOpen(markdown string) blockFence {
+	for _, block := range m.scanBlocks(markdown, false).opened {
 		if block.kind == scanFence && block.parent != nil && block.parent.kind == scanDocument {
 			return blockFence{char: block.char, width: int32(block.run)}
 		}
@@ -117,6 +118,7 @@ func frontMatterFence(line string) bool {
 }
 
 type blockScan struct {
+	manifest *compiledManifest
 	// lines is the markdown's lines past its front matter, and index the one being read. starts
 	// is the byte offset of each of them in the markdown, which only a scan that records the
 	// answer attributes' ranges holds (scanBlocks).
@@ -468,7 +470,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	if scan.frontMatterHolds(parent) {
 		return nil, false
 	}
-	if TypeWaitsOnPerson(name) {
+	if scan.manifest.waitingTypes[name] {
 		scan.record(attrs)
 		scan.recordAnswerSpans(line, len(line.text)-len(text), spans)
 	}

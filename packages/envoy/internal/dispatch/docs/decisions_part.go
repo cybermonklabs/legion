@@ -184,11 +184,6 @@ func decidedAskBlocks(shown versionAsks) map[string]bool {
 }
 
 // kept for one release: decisions-step
-func restoredAskBlocks(approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
-	return restoredAskBlocksForSchema(pmdoc.CurrentSchemaContext(), approved, version, written, shaped)
-}
-
-// kept for one release: decisions-step
 func restoredAskBlocksForSchema(schema pmdoc.SchemaContext, approved, version *pmdoc.Node, written map[string]bool, shaped map[string]restoredShape) map[string]bool {
 	start, end := decisionsPart(version)
 	if start < 0 {

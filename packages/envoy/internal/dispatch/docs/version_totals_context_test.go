@@ -551,3 +551,26 @@ func TestPersistedTotalsRoomLoadStoresContextOnce(t *testing.T) {
 		closeDocumentRoom(t, service, artifactID)
 	}
 }
+
+// The agent-edit benchmarks' render arm calls ColdLoadRenderingForTest; it renders a small stored
+// document as the cold write's load renders it.
+func TestTheColdLoadRenderingHookRendersTheStoredDocument(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	const markdown = "Alpha paragraph.\n\nBravo paragraph.\n"
+	seedServiceText(t, service, artifactID, markdown)
+	fork, err := service.ColdLoadForTest(t.Context(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rendered string
+	if err := joinedWrite(service, func(ctx context.Context) (err error) {
+		rendered, err = service.ColdLoadRenderingForTest(ctx, artifactID, fork)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rendered != markdown {
+		t.Fatalf("the cold load rendered %q, want %q", rendered, markdown)
+	}
+}

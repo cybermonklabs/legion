@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// A carry handed no schema refuses to judge rather than judging under the schema installed when
+// it runs.
+func TestACarryHandedNoSchemaRefusesToJudge(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("Approved text.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict, carried, err := carryVerdictOver(carryInput{approved: tree, approvedText: "Approved text.\n", version: tree}, carryCases[:])
+	if !errors.Is(err, errSchemaUnpinned) || carried || verdict != "" {
+		t.Fatalf("the carry with no schema = (%q, %t, %v), want it refused with %v", verdict, carried, err, errSchemaUnpinned)
+	}
+}
 
 // compareTheBlockCarryToWhole also runs each original attribute, answer and reading table row
 // against the block implementation, without changing those tables' expected verdicts or reasons.

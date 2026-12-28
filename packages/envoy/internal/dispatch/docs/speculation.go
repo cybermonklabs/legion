@@ -756,16 +756,12 @@ func (w *liveWrite) priors() [][]byte {
 // points into it (pmdoc.ReadInTransaction copies what it reads). It takes that document by the
 // rule the write's operations take it by (operationDocument), so a read joined to the write's
 // transaction answers the write's state wherever an operation of it would run.
-func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.ValidDocument, error) {
+func (s *Service) readWriteState(ctx context.Context, write *liveWrite, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	doc, err := s.operationDocument(ctx, write)
 	if err != nil {
 		return pmdoc.ValidDocument{}, err
 	}
 	var valid pmdoc.ValidDocument
-	schema := write.schema
-	if pinned, err := schemaContextOf(ctx); err == nil {
-		schema = pinned
-	}
 	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
 		var readErr error
 		valid, readErr = treeInTransactionSchema(txn, schema)
@@ -776,16 +772,12 @@ func (s *Service) readWriteState(ctx context.Context, write *liveWrite) (pmdoc.V
 	return valid, nil
 }
 
-// treeInTransaction is the document's whole tree as the transaction has left it, validated once
+// treeInTransactionSchema is the document's whole tree as the transaction has left it, validated once
 // (pmdoc.ValidDocument) so the renders and reads that follow do not validate it again. It is read
 // by ReadUnshared's rules (pmdoc.ReadUnsharedInTransaction), lock-free under the transaction's
 // lock, which keeps the document reader's own treatment of embeds and its refusals rather than the
 // updater's stricter text-delta reader, and takes each element's attributes from the transaction's
 // walk of them, which builds no map for an element holding only its block id.
-func treeInTransaction(txn *crdt.Transaction) (pmdoc.ValidDocument, error) {
-	return treeInTransactionSchema(txn, pmdoc.CurrentSchemaContext())
-}
-
 func treeInTransactionSchema(txn *crdt.Transaction, schema pmdoc.SchemaContext) (pmdoc.ValidDocument, error) {
 	fragment := txn.GetXmlFragment(fragmentName)
 	if fragment == nil {

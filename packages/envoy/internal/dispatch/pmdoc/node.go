@@ -118,7 +118,7 @@ func isMarkKeyDigestByte(b byte) bool {
 }
 
 func (n *Node) Validate() error {
-	return validateNode(n, 0)
+	return active.Load().validateNode(n, 0)
 }
 
 func (m *compiledManifest) validateWithin(doc *Node, parent string) error {
@@ -138,10 +138,6 @@ func (m *compiledManifest) validateWithin(doc *Node, parent string) error {
 		return fmt.Errorf("%w: %s cannot hold %s", ErrSchema, blockName(parent), blockName(child.Type))
 	}
 	return nil
-}
-
-func validateNode(n *Node, depth int) error {
-	return active.Load().validateNode(n, depth)
 }
 
 func (m *compiledManifest) validateNode(n *Node, depth int) error {
@@ -285,10 +281,6 @@ func undeclaredAttributes(typeName string, attrs BlockValues, declared BlockAttr
 	return unknownElement(fmt.Errorf("%w: typed block %q does not declare attributes %s", ErrSchema, typeName, strings.Join(quoted, ", ")), names...)
 }
 
-func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
-	return active.Load().validateTypedBlock(n, typ)
-}
-
 func (m *compiledManifest) validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	if m.keepsAnyOrder(n.Type) {
 		held := len(n.Children) > 0
@@ -317,10 +309,6 @@ func (m *compiledManifest) validateTypedBlock(n *Node, typ BlockTypeSchema) erro
 		}
 	}
 	return nil
-}
-
-func keepsAnyOrder(name string) bool {
-	return active.Load().keepsAnyOrder(name)
 }
 
 func (m *compiledManifest) keepsAnyOrder(name string) bool {
@@ -635,10 +623,6 @@ var blockNodeTypes = func() map[string]struct{} {
 	return set
 }()
 
-func isBlockNodeType(typeName string) bool {
-	return active.Load().isBlockNodeType(typeName)
-}
-
 func (m *compiledManifest) isBlockNodeType(typeName string) bool {
 	if _, ok := blockNodeTypes[typeName]; ok {
 		return true
@@ -649,11 +633,7 @@ func (m *compiledManifest) isBlockNodeType(typeName string) bool {
 }
 
 func TypedContent(node *Node) (content, admitted []*Node) {
-	return splitAdmitted(node.Type, node.Children)
-}
-
-func splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
-	return active.Load().splitAdmitted(typeName, children)
+	return active.Load().splitAdmitted(node.Type, node.Children)
 }
 
 func (m *compiledManifest) splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
@@ -704,11 +684,12 @@ func (n *Node) EqualWithBlockIDs(o *Node) bool {
 }
 
 func (n *Node) EqualOutsideServerState(o *Node) bool {
-	return equalNode(n, o, attrsEqualOutsideServerState)
+	m := active.Load()
+	return equalNode(n, o, m.attrsEqualOutsideServerState)
 }
 
-func attrsEqualOutsideServerState(a, b *Node) bool {
-	typ, typed := typedBlock(a.Type)
+func (m *compiledManifest) attrsEqualOutsideServerState(a, b *Node) bool {
+	typ, typed := m.typedBlock(a.Type)
 	if !typed {
 		return attrsEqual(a.Attrs, b.Attrs)
 	}

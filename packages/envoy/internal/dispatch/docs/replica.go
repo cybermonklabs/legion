@@ -1463,10 +1463,6 @@ func (s *Service) renderingOf(live *crdt.Doc) *roomRendering {
 	return nil
 }
 
-func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
-	return s.liveTreeForSchema(live, pmdoc.CurrentSchemaContext())
-}
-
 func (s *Service) liveTreeForSchema(live *crdt.Doc, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	var snapshot *pmdoc.Node
 	var readErr error

@@ -1333,7 +1333,7 @@ func TestRefuseBrokenAsksJudgesEachAskByItsID(t *testing.T) {
 			want:   `duplicate ask block id "a1"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := refuseBrokenAsks(test.before, test.after)
+			err := refuseBrokenAsks(pmdoc.CurrentSchemaContext(), test.before, test.after)
 			if test.want == "" {
 				if err != nil {
 					t.Fatalf("refuseBrokenAsks = %v, want nil", err)

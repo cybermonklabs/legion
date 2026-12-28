@@ -251,7 +251,7 @@ func (editCostPrimitives) ReadTouchedBlock(markdown string, layout *Layout, inde
 // block's own measured record holds a read that refused nothing (blockReadsBack).
 func readTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, bool, error) {
 	own := markdown[layout.start(index):layout.ends[index]]
-	nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, layout.footnoteKeys()))
+	nodes, measure := layout.manifest.readRenderingBlock(own, index == 0, blockStandIns(own, layout.footnoteKeys()))
 	stands := layout.measuredBlocks && !layout.folded && layout.BlocksMeasured() &&
 		layout.recorded().blocks[index].flags&blockReadsBack != 0
 	return nodes, stands, measure.read

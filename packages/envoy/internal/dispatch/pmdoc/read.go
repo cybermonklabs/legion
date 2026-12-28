@@ -10,25 +10,25 @@ import (
 )
 
 func Read(frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocument(frag, readLiveText, true)
+	return active.Load().readDocument(frag, readLiveText, true)
 }
 
 func ReadForRendering(frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocument(frag, readLiveText, false)
+	return active.Load().readDocument(frag, readLiveText, false)
 }
 
 func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false)
+	return active.Load().readElement(e, readLiveText, 1, false)
 }
 
 func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
 	if element == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
 	}
-	return readElement(element, viewTextReader(view), 1, false)
+	return active.Load().readElement(element, viewTextReader(view), 1, false)
 }
 
 // ReadBlockForRenderingInView reads original block attributes under this context.
@@ -40,11 +40,11 @@ func (c SchemaContext) ReadBlockForRenderingInView(view *crdt.ApplyView, element
 }
 
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocument(frag, viewTextReader(view), false)
+	return active.Load().readDocument(frag, viewTextReader(view), false)
 }
 
 func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocumentTree(frag, viewTextReader(view), true)
+	return active.Load().readDocumentTree(frag, viewTextReader(view), true)
 }
 
 func viewTextReader(view *crdt.ApplyView) textReader {
@@ -54,14 +54,14 @@ func viewTextReader(view *crdt.ApplyView) textReader {
 }
 
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	return readValidatedDocument(frag, readUnsharedText, true)
+	return active.Load().readValidatedDocument(frag, readUnsharedText, true)
 }
 
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
 	if txn == nil {
 		return nil, fmt.Errorf("%w: ReadInTransaction requires transaction", ErrSchema)
 	}
-	return readDocument(frag, readTextInTransaction, true)
+	return active.Load().readDocument(frag, readTextInTransaction, true)
 }
 
 type textReader func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
@@ -78,21 +78,21 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
-func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	doc, err := readValidatedDocument(frag, readText, copyAttrs)
+func (m *compiledManifest) readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+	doc, err := m.readValidatedDocument(frag, readText, copyAttrs)
 	return doc.Node(), err
 }
 
-func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
-	doc, err := readDocumentTree(frag, readText, copyAttrs)
+func (m *compiledManifest) readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (ValidDocument, error) {
+	doc, err := m.readDocumentTree(frag, readText, copyAttrs)
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	return ValidateReadDocument(doc)
+	return SchemaContext{manifest: m}.ValidateReadDocument(doc)
 }
 
-func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs)
+func (m *compiledManifest) readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+	children, err := m.readChildren(frag, readText, 1, copyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -101,10 +101,6 @@ func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bo
 
 func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	return CurrentSchemaContext().ValidateReadDocument(doc)
-}
-
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
-	return active.Load().readChildren(frag, readText, depth, copyAttrs)
 }
 
 func (m *compiledManifest) readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool) ([]*Node, error) {
@@ -128,10 +124,6 @@ func (m *compiledManifest) readChildren(frag *crdt.YXmlFragment, readText textRe
 		}
 	}
 	return out, nil
-}
-
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {
-	return active.Load().readElement(e, readText, depth, copyAttrs)
 }
 
 func (m *compiledManifest) readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool) (*Node, error) {

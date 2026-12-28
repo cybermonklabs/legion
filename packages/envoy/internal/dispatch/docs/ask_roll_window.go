@@ -266,12 +266,12 @@ func holdsAnswerWords(node *pmdoc.Node) bool {
 }
 
 // kept for one release: roll-window-attributes
-func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
-	was, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
+func grownBy(schema pmdoc.SchemaContext, document rendering, from, to *pmdoc.Node) (rendering, error) {
+	was, _, err := renderTreeForSchema(schema, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{from}})
 	if err != nil {
 		return rendering{}, err
 	}
-	is, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
+	is, _, err := renderTreeForSchema(schema, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{to}})
 	if err != nil {
 		return rendering{}, err
 	}
@@ -279,15 +279,15 @@ func grownBy(document rendering, from, to *pmdoc.Node) (rendering, error) {
 }
 
 // kept for one release: roll-window-attributes
-func answerHasRoom(tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
-	markdown, err := renderTree(tree)
+func answerHasRoom(schema pmdoc.SchemaContext, tree, block *pmdoc.Node, attrs pmdoc.Attrs) (bool, error) {
+	markdown, _, err := renderTreeForSchema(schema, tree)
 	if err != nil {
 		return false, err
 	}
 	document := renderingOf(markdown)
 	answered := *block
 	answered.Attrs = attrs
-	grown, err := grownBy(document, block, &answered)
+	grown, err := grownBy(schema, document, block, &answered)
 	if err != nil {
 		return false, err
 	}

@@ -117,15 +117,15 @@ func lineEnd(source []byte, segment gmtext.Segment) int {
 	return segment.Stop
 }
 
-func closingColons(n *Node, column int) int {
+func (m *compiledManifest) closingColons(n *Node, column int) int {
 	longest := 0
 	var visit func(node *Node, at int)
 	visit = func(node *Node, at int) {
 		if at-column > 3 {
 			return
 		}
-		if _, typed := typedBlock(node.Type); typed {
-			longest = max(longest, typedFence(node, at))
+		if _, typed := m.typedBlock(node.Type); typed {
+			longest = max(longest, m.typedFence(node, at))
 			return
 		}
 		switch node.Type {

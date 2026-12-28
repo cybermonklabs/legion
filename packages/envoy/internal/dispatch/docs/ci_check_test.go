@@ -171,7 +171,7 @@ func TestACICheckRepairLandsOnlyOnTheCheckItJudged(t *testing.T) {
 			if test.retyped {
 				live.Children[0].Type = "requirement"
 			}
-			if changed := reconciled.repairLive(live); changed != test.changed {
+			if changed := reconciled.repairLive(pmdoc.CurrentSchemaContext(), live); changed != test.changed {
 				t.Fatalf("repairLive changed the document: %v, want %v", changed, test.changed)
 			}
 			if _, carries := live.Children[0].Attrs.Block["ci_check"]; carries == test.changed {

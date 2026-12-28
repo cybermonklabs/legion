@@ -122,7 +122,7 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 		return DisplaySnippetJSON(cut.Markdown, start, stop, mode), nil, nil
 	}
 	read := htmlSourceRead{}
-	tree := displayModeSteps(readForDisplay(cut.Markdown, mode, &read), mode)
+	tree := readDisplayed(cut.Markdown, mode, &read)
 	placed, err := htmlNodeSpans(tree, read.comments)
 	if err != nil {
 		return nil, nil, err
@@ -282,7 +282,7 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 				text = origins.source.Pieces[index]
 			}
 			read := htmlSourceRead{qualify: true}
-			tree := displayModeSteps(readForDisplay(text, DisplayLatest, &read), DisplayLatest)
+			tree := readDisplayed(text, DisplayLatest, &read)
 			placed, err := htmlNodeSpans(tree, read.comments)
 			if err != nil {
 				return false, err

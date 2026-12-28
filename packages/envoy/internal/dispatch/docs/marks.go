@@ -176,8 +176,9 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	wait, stop := s.markTimer(s.markWait)
 	defer stop()
 	final := false
+	schema := operationSchema(ctx)
 	for {
-		tree, err := s.anchorTree(ctx, artifactID, fromStore)
+		tree, err := s.anchorTree(ctx, artifactID, fromStore, schema)
 		if err != nil {
 			return Anchored{}, err
 		}
@@ -220,15 +221,15 @@ func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bo
 	}
 }
 
-func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool) (*pmdoc.Node, error) {
+func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore bool, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	if fromStore {
-		return s.storedTree(ctx, artifactID)
+		return s.storedTree(ctx, artifactID, schema)
 	}
-	return s.docTree(ctx, artifactID)
+	return s.docTree(ctx, artifactID, schema)
 }
 
 func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
-	tree, err := s.docTree(ctx, artifactID)
+	tree, err := s.docTree(ctx, artifactID, operationSchema(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -240,7 +241,7 @@ func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (
 }
 
 func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
-	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
+	tree, err := s.docTree(commentMarkOperation(ctx), artifactID, operationSchema(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -359,16 +360,16 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 	return kind, nil
 }
 
-func refuseBrokenAsks(before, after *pmdoc.Node) error {
+func refuseBrokenAsks(schema pmdoc.SchemaContext, before, after *pmdoc.Node) error {
 	unreadable, held := map[string]bool{}, map[string]int{}
-	askReadability(before, func(id string, reason error) bool {
+	askReadability(schema, before, func(id string, reason error) bool {
 		unreadable[id] = unreadable[id] || reason != nil
 		held[id]++
 		return true
 	})
 	var refusal error
 	written := map[string]int{}
-	askReadability(after, func(id string, reason error) bool {
+	askReadability(schema, after, func(id string, reason error) bool {
 		written[id]++
 		if reason != nil && (!unreadable[id] || written[id] > held[id]) {
 			refusal = reason
@@ -599,12 +600,13 @@ func forgetMarkAuthorDeparture(state *roomState, actor model.Actor) {
 
 func (s *Service) unmarkExpired(room string, expired []pmdoc.MarkRef) error {
 	var sweepErr error
+	schema := pmdoc.CurrentSchemaContext()
 	err := s.srv.Apply(context.Background(), room, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		transact, release := s.serviceTransact(transact)
 		defer release()
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(txn *crdt.Transaction) {
-			fresh, readErr := treeOfTransaction(txn, fragment)
+			fresh, readErr := treeOfTransaction(txn, fragment, schema)
 			if readErr != nil {
 				sweepErr = readErr
 				return

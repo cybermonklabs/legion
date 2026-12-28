@@ -274,7 +274,7 @@ func typedFenceReach(typed, prefix string) bool {
 	return ok && len(rest) < 4 && strings.Trim(rest, " ") == ""
 }
 
-func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
+func (m *compiledManifest) lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
 		if before != "" {
@@ -287,7 +287,7 @@ func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool 
 	quote, indentation := splitPrefix(prefix)
 	written := dedent(unquote(before+line, quote), indentation)
 	rewritten := dedent(unquote(before+rewrittenLine, quote), indentation)
-	return slices.Equal(blockKinds(written), blockKinds(rewritten))
+	return slices.Equal(m.blockKinds(written), m.blockKinds(rewritten))
 }
 
 const definitionIndent = "    "
@@ -330,19 +330,19 @@ func quotedBy(line, quote string) bool {
 	return true
 }
 
-func blockKinds(markdown string) []ast.NodeKind {
+func (m *compiledManifest) blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
 	if !loneCRsAsLineFeeds(source) {
-		return sourceBlockKinds(source)
+		return m.sourceBlockKinds(source)
 	}
-	if kinds := sourceBlockKinds(source); kinds != nil {
+	if kinds := m.sourceBlockKinds(source); kinds != nil {
 		return kinds
 	}
-	return sourceBlockKinds([]byte(markdown))
+	return m.sourceBlockKinds([]byte(markdown))
 }
 
-func sourceBlockKinds(source []byte) []ast.NodeKind {
-	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+func (m *compiledManifest) sourceBlockKinds(source []byte) []ast.NodeKind {
+	root, err := blockReader.parseWithManifest(m, source, false, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
 	}
@@ -664,12 +664,12 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 	return start < offset && blockStart(value, lineStart, start)
 }
 
-func imageAlt(alt string, context inlineContext) string {
+func (m *compiledManifest) imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return strings.ReplaceAll(alt, "\r", "&#13;")
 	}
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
-	writtenDepth := altReadsBack(written, alt, context)
+	writtenDepth := m.altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
 	}
@@ -687,7 +687,7 @@ func imageAlt(alt string, context inlineContext) string {
 		}
 	}
 	fallback := escapeTablePipes(out.String(), context.tableCell)
-	if altReadsBack(fallback, alt, context) > writtenDepth {
+	if m.altReadsBack(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
 	return written
@@ -702,7 +702,7 @@ func plainAlt(alt string) bool {
 	return true
 }
 
-func altReadsBack(written, alt string, context inlineContext) int {
+func (m *compiledManifest) altReadsBack(written, alt string, context inlineContext) int {
 	image := "![" + written + "](u)"
 	var markdown string
 	switch {
@@ -713,7 +713,8 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	default:
 		markdown = image + "\n"
 	}
-	doc, err := Parse(markdown)
+	observeParse()
+	doc, err := m.parseStampedAt(markdown, fromStart, dropLeadingMark, NewWriteBudget(), mintBlockID)
 	if err != nil || len(doc.Children) != 1 {
 		return 0
 	}
@@ -727,7 +728,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	if !isAlt(block.Children, alt) {
 		return 0
 	}
-	if nodes, err := readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
+	if nodes, err := m.readInline(image, storedMarkdown.run, parser.NewContext(), nil); err == nil && isAlt(nodes, alt) {
 		return 2
 	}
 	return 1

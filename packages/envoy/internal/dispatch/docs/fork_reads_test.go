@@ -213,7 +213,7 @@ func writeStateTreeForCheck(service *Service, write *liveWrite) (*pmdoc.Node, er
 	var tree *pmdoc.Node
 	if _, _, err := service.speculateOperation(write, doc, func(txn *crdt.Transaction) error {
 		var readErr error
-		tree, readErr = treeOfTransaction(txn, txn.GetXmlFragment(fragmentName))
+		tree, readErr = treeOfTransaction(txn, txn.GetXmlFragment(fragmentName), write.schema)
 		return readErr
 	}); err != nil {
 		if errors.Is(err, errMovedPastReadPoint) {

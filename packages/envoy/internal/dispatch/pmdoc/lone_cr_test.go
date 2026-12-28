@@ -175,7 +175,7 @@ func loneCRReaders() []loneCRReader {
 			return loneCRReading{outline: &outline}
 		}},
 		{name: "blockKinds", read: func(markdown string) loneCRReading {
-			kinds := blockKinds(markdown)
+			kinds := active.Load().blockKinds(markdown)
 			return loneCRReading{kinds: kinds, noKinds: kinds == nil}
 		}},
 		{name: "FindDecisionCard", read: func(markdown string) loneCRReading {

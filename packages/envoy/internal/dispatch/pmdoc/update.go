@@ -18,27 +18,29 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
 	}
-	if err := want.Validate(); err != nil {
+	m := active.Load()
+	if err := m.validateNode(want, 0); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag))
+	return writeDocument(txn, frag, want, heldInFragment(frag), m)
 }
 
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
 	}
-	if err := want.Validate(); err != nil {
+	m := active.Load()
+	if err := m.validateNode(want, 0); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held })
+	return writeDocument(txn, frag, want, func() *Node { return held }, m)
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held })
+	return writeDocument(txn, frag, want.doc, func() *Node { return held }, want.schema.manifest)
 }
 
 // UpdateDocumentBlocks is UpdateDocument of want, a tree its holder has already validated, that
@@ -83,7 +85,7 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 		return err
 	}
 	elements := changedElements(frag, runs)
-	var buffers writeBuffers
+	buffers := writeBuffers{manifest: want.valid.schema.manifest}
 	at, next, old := 0, 0, 0
 	for _, run := range runs {
 		switch run.Edit {
@@ -211,7 +213,7 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, manifest *compiledManifest) error {
 	// A whole-document write writes every block, and a sparse document holds blocks whose content
 	// no edit read: writing one would empty them. A write of the blocks an edit changed is
 	// UpdateDocumentBlocks'.
@@ -221,19 +223,20 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	var buffers writeBuffers
+	buffers := writeBuffers{manifest: manifest}
 	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	return sync.OnceValue(func() *Node {
-		held, _ := readDocument(frag, readTextInTransaction, false)
+		held, _ := active.Load().readDocument(frag, readTextInTransaction, false)
 		return held
 	})
 }
 
 type writeBuffers struct {
-	attrs []attrEntry
+	attrs    []attrEntry
+	manifest *compiledManifest
 }
 
 func (b *writeBuffers) attributes(node *Node) []attrEntry {
@@ -281,10 +284,10 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		limit = len(pchildren)
 	}
 
-	for left < limit && equalYChildPChild(ychildren[left], pchildren[left]) {
+	for left < limit && buffers.manifest.equalYChildPChild(ychildren[left], pchildren[left]) {
 		left++
 	}
-	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
+	for right+left < limit && buffers.manifest.equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1]) {
 		right++
 	}
 
@@ -308,8 +311,8 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightMatches = rightMatches && sameKind(rightY, rightP)
 
 		if leftMatches && rightMatches {
-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element)
-			rightFactor := computeChildEqualityFactor(rightElement, rightP.element)
+			leftFactor := buffers.manifest.computeChildEqualityFactor(leftElement, leftP.element)
+			rightFactor := buffers.manifest.computeChildEqualityFactor(rightElement, rightP.element)
 			if leftFactor < rightFactor {
 				leftMatches = false
 			} else {
@@ -482,19 +485,19 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 	return element, nil
 }
 
-func equalYChildPChild(ychild any, pchild normalizedChild) bool {
+func (m *compiledManifest) equalYChildPChild(ychild any, pchild normalizedChild) bool {
 	switch y := ychild.(type) {
 	case *crdt.YXmlText:
 		return pchild.isText() && equalYTextPText(y, pchild.text)
 	case *crdt.YXmlElement:
-		return !pchild.isText() && equalYElementPNode(y, pchild.element)
+		return !pchild.isText() && m.equalYElementPNode(y, pchild.element)
 	default:
 		return false
 	}
 }
 
-func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
+func (m *compiledManifest) equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
+	if element.NodeName != node.Type || !m.equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
 	ychildren := element.Children()
@@ -506,7 +509,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		}
 		if node.Children[index].Type != "text" {
 			inner, ok := ychildren[child].(*crdt.YXmlElement)
-			if !ok || !equalYElementPNode(inner, node.Children[index]) {
+			if !ok || !m.equalYElementPNode(inner, node.Children[index]) {
 				return false
 			}
 			index++
@@ -525,7 +528,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 	return child == len(ychildren)
 }
 
-func equalYElementAttrs(raw map[string]any, node *Node) bool {
+func (m *compiledManifest) equalYElementAttrs(raw map[string]any, node *Node) bool {
 	a := node.Attrs
 	wantID, wantIDHeld := a.BlockID.Get()
 	rawIDValue := raw[BlockIDAttr]
@@ -534,7 +537,7 @@ func equalYElementAttrs(raw map[string]any, node *Node) bool {
 		return false
 	}
 	skipID := idHeld || rawIDValue == nil
-	if typ, typed := typedBlock(node.Type); typed {
+	if typ, typed := m.typedBlock(node.Type); typed {
 		if skipID {
 			rawIDValue = nil
 		}
@@ -669,7 +672,7 @@ func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
 	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }
 
-func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
+func (m *compiledManifest) computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	children := element.Children()
 	updateWork.Add(uint64(len(children)))
 	var childBuffer [8]normalizedChild
@@ -679,10 +682,10 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 		limit = len(normalized)
 	}
 	left, right := 0, 0
-	for left < limit && equalYChildPChild(children[left], normalized[left]) {
+	for left < limit && m.equalYChildPChild(children[left], normalized[left]) {
 		left++
 	}
-	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1]) {
+	for left+right < limit && m.equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1]) {
 		right++
 	}
 	return left + right

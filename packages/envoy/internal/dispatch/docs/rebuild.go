@@ -23,7 +23,7 @@ type RebuildReport struct {
 }
 
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
-	schema := pmdoc.CurrentSchemaContext()
+	schema := operationSchema(ctx)
 	ctx = withSchemaContext(ctx, schema)
 	if markdown != nil {
 		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
@@ -104,10 +104,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if markdown == nil {
 		content = validateStoredAskBlocks
 	}
-	if err := content(tree); err != nil {
+	if err := content(schema, tree); err != nil {
 		return RebuildReport{}, VersionResult{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	if err := s.refuseDroppedAskBlocks(ctx, artifactID, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
+	if err := s.refuseDroppedAskBlocks(ctx, artifactID, schema, tree, dropper{person: true, remover: personOf(actor), actor: actor}); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	var closedStates *issueAskStateWrites
@@ -152,13 +152,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := refuseCheckBranches(checks, held); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, written, held, offsets); err != nil {
+		if err := refuseBlockPointers(ctx, tx, artifactID, written, held, offsets, schema); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written, held); err != nil {
+		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written, held, schema); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // An upload over a document whose live state the items of its earlier versions took to the decode
@@ -55,7 +56,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err := joinedProjectMark(service, artifactID, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: "Anchored comment"}, alice); err != nil {
 		t.Fatalf("write the comment's margin record: %v", err)
 	}
-	before, err := service.storedTree(ctx, artifactID)
+	before, err := service.storedTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

@@ -53,7 +53,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err := joinedProjectMark(service, artifactID, commentID, MarkRecord{Kind: "comment", By: "user:alice", Text: comment}, alice); err != nil {
 		t.Fatalf("write the comment's margin record: %v", err)
 	}
-	before, err := service.storedTree(ctx, artifactID)
+	before, err := service.storedTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

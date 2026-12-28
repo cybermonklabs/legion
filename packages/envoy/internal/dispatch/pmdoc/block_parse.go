@@ -64,10 +64,6 @@ func blockReadingBudget() *WriteBudget {
 // paragraph holding only a line feed, which it writes as one - read as no node, as they read in
 // the whole document's parse: the empty paragraph a parse gives a source with no block
 // (parseMarkdown) is the whole document's, read from no block's bytes.
-func readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
-	return active.Load().readRenderingBlock(markdown, first, standIns)
-}
-
 func (m *compiledManifest) readRenderingBlock(markdown string, first bool, standIns string) ([]*Node, blockMeasure) {
 	if markdown == "" {
 		return nil, blockMeasure{counted: true}
@@ -128,14 +124,14 @@ func blockStandIns(markdown string, keys FootnoteLabelKeys) string {
 // which stops at no element count: a definition after the growth guard's stop is found too, and
 // so is one in bytes conversion would refuse. A definition opens `[^label]:`, so bytes holding no
 // `[^` or no `]:` define none and are not read.
-func sourceLabelsAt(markdown string, first bool) []string {
+func (m *compiledManifest) sourceLabelsAt(markdown string, first bool) []string {
 	if !strings.Contains(markdown, "[^") || !strings.Contains(markdown, "]:") {
 		return nil
 	}
-	return readSourceLabels(markdown, first)
+	return m.readSourceLabels(markdown, first)
 }
 
-func readSourceLabels(markdown string, first bool) (labels []string) {
+func (m *compiledManifest) readSourceLabels(markdown string, first bool) (labels []string) {
 	var err error
 	defer recoverPanic(&labels, &err, "reading a block's footnote labels")
 	if first {
@@ -148,7 +144,7 @@ func readSourceLabels(markdown string, first bool) (labels []string) {
 		_, rest, unclosed = parseFrontmatterBlock(source)
 		source = source[rest:]
 	}
-	root, err := blockReader.parse(source, unclosed, readBackBudget(), fromStart)
+	root, err := blockReader.parseWithManifest(m, source, unclosed, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
 	}
@@ -189,7 +185,7 @@ func nodesBefore(nodes []*Node, starts []int, boundary int) []*Node {
 // the labels the layout keeps (blockStandIns), which gives each of them the reading the whole
 // document gives it.
 func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
-	nodes, measure := readRenderingBlock(markdown, frontMatter, "")
+	nodes, measure := active.Load().readRenderingBlock(markdown, frontMatter, "")
 	if measure.read != nil {
 		return nil, measure.read
 	}
@@ -205,10 +201,10 @@ func ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
 // ParseRendering reads it, its top-level nodes grouped by the block whose bytes each one starts
 // in, and the labels its footnote definitions define as their source bytes spell them. A node
 // that starts at no byte is the first block's. The error is ParseRendering's refusal of markdown.
-func renderingGroups(markdown string, l *Layout) ([][]*Node, []string, error) {
+func (m *compiledManifest) renderingGroups(markdown string, l *Layout) ([][]*Node, []string, error) {
 	var starts []int
 	var labels []string
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := m.parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 		labels = sourceFootnoteLabels(root)
 	})

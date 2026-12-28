@@ -58,7 +58,7 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 			t.Fatalf("original and normalized whole renders differ: %q, %+v, %+v; want %q, %+v, %+v",
 				got.markdown, got.offsets, got.layout, want.markdown, want.offsets, want.layout)
 		}
-		if difference := readDifference(asWritten(normalized), asWritten(original), skip{}); difference != "" {
+		if difference := active.Load().readDifference(asWritten(normalized), asWritten(original), skip{}); difference != "" {
 			t.Fatalf("independently normalized blocks differ from the written input: %s", difference)
 		}
 		whole, wholeErr := ParseRendering(got.markdown)
@@ -105,25 +105,25 @@ func TestMultilineCodeLanguageEqualsItsNormalizedBlock(t *testing.T) {
 				t.Fatal("the original multiline language lost its writer-candidate status")
 			}
 			if wholeErr == nil {
-				if difference := readDifference(blockAlone(asWritten(normalized).Children[writer]), blocksAlone(groups[writer]), skip{}); difference != "" {
+				if difference := active.Load().readDifference(blockAlone(asWritten(normalized).Children[writer]), blocksAlone(groups[writer]), skip{}); difference != "" {
 					t.Fatalf("normalized writer block does not read back: %s", difference)
 				}
 			}
 			if next := got.layout.followerOf(writer); next >= 0 {
 				value := got.markdown[got.layout.start(next):got.layout.ends[next]]
 				standIns := blockStandIns(value, got.layout.footnoteKeys())
-				alone, measure := readRenderingBlock(value, false, standIns)
+				alone, measure := active.Load().readRenderingBlock(value, false, standIns)
 				err := measure.read
-				expected, _, _, expectedErr := readBlockAtItsPlace(value, false, standIns)
+				expected, _, _, expectedErr := active.Load().readBlockAtItsPlace(value, false, standIns)
 				assertRefusal(t, "server and independent original follower", err, expectedErr)
 				if expectedErr == nil {
 					assertNodes(t, "server and independent original follower", alone, expected)
 				}
 				normalValue := want.markdown[want.layout.start(next):want.layout.ends[next]]
 				normalStandIns := blockStandIns(normalValue, want.layout.footnoteKeys())
-				normalAlone, normalMeasure := readRenderingBlock(normalValue, false, normalStandIns)
+				normalAlone, normalMeasure := active.Load().readRenderingBlock(normalValue, false, normalStandIns)
 				normalErr := normalMeasure.read
-				normalExpected, _, _, normalExpectedErr := readBlockAtItsPlace(normalValue, false, normalStandIns)
+				normalExpected, _, _, normalExpectedErr := active.Load().readBlockAtItsPlace(normalValue, false, normalStandIns)
 				assertRefusal(t, "server and independent normalized follower", normalErr, normalExpectedErr)
 				if normalExpectedErr == nil {
 					assertNodes(t, "server and independent normalized follower", normalAlone, normalExpected)

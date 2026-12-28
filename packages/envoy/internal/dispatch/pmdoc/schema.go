@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -32,12 +31,12 @@ func SchemaJSON() []byte {
 }
 
 func IsTypedBlock(name string) bool {
-	_, ok := typedBlock(name)
+	_, ok := active.Load().typedBlock(name)
 	return ok
 }
 
 func BlockTypeAttributes(name string) (BlockAttributes, bool) {
-	typ, ok := typedBlock(name)
+	typ, ok := active.Load().typedBlock(name)
 	return typ.Attributes, ok
 }
 
@@ -45,17 +44,9 @@ func ServerAttributes(name string) []string {
 	return active.Load().serverAttributes[name]
 }
 
-func typedBlock(name string) (BlockTypeSchema, bool) {
-	return active.Load().typedBlock(name)
-}
-
 func (m *compiledManifest) typedBlock(name string) (BlockTypeSchema, bool) {
 	typ, ok := m.types[name]
 	return typ, ok
-}
-
-func typedBlockNames() []string {
-	return active.Load().typedBlockNames()
 }
 
 func (m *compiledManifest) typedBlockNames() []string {
@@ -449,10 +440,6 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-func defaultAttributes(typ BlockTypeSchema) BlockValues {
-	return active.Load().defaultAttributes(typ)
-}
-
 func (m *compiledManifest) defaultAttributes(typ BlockTypeSchema) BlockValues {
 	attrs := make(BlockValues, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
@@ -474,16 +461,8 @@ func (m *compiledManifest) hasWrittenDefault(typ BlockTypeSchema, attr BlockAttr
 	return attr.Default != nil && !attr.Server && m.creatableElement(Element{Kind: AttributeElement, Block: typ.Name, Name: attr.Name})
 }
 
-func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
-	return active.Load().nullReadsAbsent(typ, attr, value)
-}
-
 func (m *compiledManifest) nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !m.hasWrittenDefault(typ, attr)
-}
-
-func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
-	return active.Load().withWrittenDefaults(typ, attrs)
 }
 
 func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
@@ -501,24 +480,8 @@ func (m *compiledManifest) withWrittenDefaults(typ BlockTypeSchema, attrs BlockV
 	return attrs
 }
 
-func TypedBlockAttributes(node *Node) []blockwire.BlockAttributeValue {
-	typ, ok := typedBlock(node.Type)
-	if !ok {
-		return nil
-	}
-	values, err := typedAttributeValues(node, typ)
-	if err != nil {
-		return nil
-	}
-	return values
-}
-
 func (a BlockAttributeSchema) InMarkdown() bool {
 	return a.Markdown == nil || *a.Markdown
-}
-
-func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
-	return active.Load().typedAttributeValues(n, typ)
 }
 
 func (m *compiledManifest) typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
@@ -582,29 +545,6 @@ func (m *compiledManifest) renderTypedAttributes(n *Node, typ BlockTypeSchema) (
 		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
-}
-
-func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
-	parts := make([]string, 0, len(attrs))
-	if id, _ := attrs[BlockIDAttr].(string); id != "" {
-		parts = append(parts, TypedBlockIDAttribute(id))
-	}
-	typ, _ := typedBlock(blockType)
-	for _, attribute := range typ.Attributes {
-		if value, ok := attrs[attribute.Name].(string); ok {
-			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
-		}
-	}
-	if len(parts) != len(attrs) {
-		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !typ.Attributes.Has(name) {
-				if value, ok := attrs[name].(string); ok {
-					parts = append(parts, formatDirectiveAttribute(name, value))
-				}
-			}
-		}
-	}
-	return strings.Join(parts, " ")
 }
 
 func formatDirectiveAttribute(name, value string) string {

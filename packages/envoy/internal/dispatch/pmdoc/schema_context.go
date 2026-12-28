@@ -79,10 +79,10 @@ func effectiveSchema(value BlockSchema) ([]byte, error) {
 }
 
 func (l *Layout) schemaContext() SchemaContext {
-	if l != nil && l.tasks != nil && l.tasks.manifest != nil {
-		return SchemaContext{manifest: l.tasks.manifest}
+	if l == nil {
+		return SchemaContext{}
 	}
-	return CurrentSchemaContext()
+	return SchemaContext{manifest: l.manifest}
 }
 
 // SchemaContext identifies the parser that established this layout's facts.
@@ -157,6 +157,14 @@ func (c SchemaContext) Read(fragment *crdt.YXmlFragment) (*Node, error) {
 	return valid.Node(), err
 }
 
+// ReadForRendering is ReadForRendering under this captured context.
+func (c SchemaContext) ReadForRendering(fragment *crdt.YXmlFragment) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.readDocument(fragment, readLiveText, false)
+}
+
 // ParseRendering reads stored rendering bytes under this captured context.
 func (c SchemaContext) ParseRendering(markdown string) (*Node, error) {
 	if c.manifest == nil {
@@ -171,10 +179,66 @@ func (c SchemaContext) ParseRendering(markdown string) (*Node, error) {
 	return doc, nil
 }
 
+// ParseRenderingWithBlockIDs is ParseRenderingWithBlockIDs under this captured context.
+func (c SchemaContext) ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+}
+
+// Parse is Parse under this captured context.
+func (c SchemaContext) Parse(markdown string) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	observeParse()
+	return c.manifest.parseStampedAt(markdown, fromStart, dropLeadingMark, NewWriteBudget(), mintBlockID)
+}
+
 // RetypeBlock retypes a whole document under this captured context.
 func (c SchemaContext) RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any) (*Node, error) {
 	if c.manifest == nil {
 		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
 	}
 	return c.manifest.retypeBlock(doc, blockID, typeName, attributes, c.manifest.validateWholeTransform)
+}
+
+// SetBlockAttributes is SetBlockAttributes under this captured context.
+func (c SchemaContext) SetBlockAttributes(doc *Node, blockID string, attributes map[string]any) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.setBlockAttributes(doc, blockID, attributes, c.manifest.validateWholeTransform)
+}
+
+// SetBlockBody is SetBlockBody under this captured context.
+func (c SchemaContext) SetBlockBody(doc *Node, blockID string, children []*Node, attributes map[string]any) (*Node, error) {
+	if c.manifest == nil {
+		return nil, fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	return c.manifest.setBlockBody(doc, blockID, children, attributes, c.manifest.validateWholeTransform)
+}
+
+// Update is Update with want validated and written under this captured context.
+func (c SchemaContext) Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
+	return c.updateHolding(txn, frag, want, heldInFragment(frag))
+}
+
+// UpdateHolding is UpdateHolding with want validated and written under this captured context.
+func (c SchemaContext) UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
+	return c.updateHolding(txn, frag, want, func() *Node { return held })
+}
+
+func (c SchemaContext) updateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
+	if c.manifest == nil {
+		return fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	if err := updateShape(txn, frag, want); err != nil {
+		return err
+	}
+	if err := c.manifest.validateNode(want, 0); err != nil {
+		return err
+	}
+	return writeDocument(txn, frag, want, held, c.manifest)
 }

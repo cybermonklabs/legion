@@ -22,10 +22,6 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
-func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
-	return active.Load().storedMisread(doc, markdown)
-}
-
 func (m *compiledManifest) storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
 	read, err := m.readStored(doc, markdown)
 	if err != nil {

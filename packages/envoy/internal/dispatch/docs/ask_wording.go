@@ -9,15 +9,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func validateWrittenAskBlocks(tree *pmdoc.Node) error {
-	return validateAskBlocks(tree, pmdoc.AskWrittenContentError)
+func validateWrittenAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node) error {
+	return validateAskBlocks(schema, tree, pmdoc.AskWrittenContentError)
 }
 
-func validateStoredAskBlocks(tree *pmdoc.Node) error {
-	return validateAskBlocks(tree, pmdoc.AskContentError)
+func validateStoredAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node) error {
+	return validateAskBlocks(schema, tree, pmdoc.AskContentError)
 }
 
-func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error {
+func validateAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.Node, content func(*pmdoc.Node) error) error {
 	if err := content(tree); err != nil {
 		return err
 	}
@@ -26,10 +26,10 @@ func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error 
 		if refusal != nil {
 			return false
 		}
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		block, err := parseAskBlockLeniently(node)
+		block, err := parseAskBlockLenientlyForSchema(schema, node)
 		if err != nil {
 			return true
 		}

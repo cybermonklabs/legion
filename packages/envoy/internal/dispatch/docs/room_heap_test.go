@@ -21,6 +21,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -196,7 +197,7 @@ func measureHeapFixture(t *testing.T, treeCommit string, fixture heapFixture) {
 func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdown string) (preparedHeapFixture, string, weak.Pointer[crdt.Doc]) {
 	t.Helper()
 	ctx := context.Background()
-	rendered, _, _, err := seedRendering(markdown)
+	rendered, _, _, err := seedRenderingSchema(pmdoc.CurrentSchemaContext(), markdown)
 	if err != nil {
 		t.Fatalf("render fixture template: %v", err)
 	}

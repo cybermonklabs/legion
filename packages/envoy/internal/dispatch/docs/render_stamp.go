@@ -22,14 +22,14 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.SparseDocument, token string) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.SparseDocument, token string, schema pmdoc.SchemaContext) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
 	if token == "" {
 		whole, err := tree.Whole()
 		if err == nil {
-			token, err = nodeToken(whole)
+			token, err = nodeTokenSchema(schema, whole)
 		}
 		if err != nil {
 			logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
@@ -46,7 +46,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree, rendered.token)
+	return renderStampOf(l.logger(), artifactID, rendered.tree, rendered.token, rendered.schema)
 }
 
 var storedVersionSQL = `

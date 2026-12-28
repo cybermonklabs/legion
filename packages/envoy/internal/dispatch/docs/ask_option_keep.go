@@ -8,11 +8,12 @@ import (
 )
 
 func LostOptionWords(markdown, blockID string, options []model.AskOption) error {
-	tree, err := pmdoc.Parse(markdown)
+	schema := pmdoc.CurrentSchemaContext()
+	tree, err := schema.Parse(markdown)
 	if err != nil {
 		return fmt.Errorf("parse the document: %w", err)
 	}
-	block, _, err := askBlockToEdit(tree, blockID)
+	block, _, err := askBlockToEdit(schema, tree, blockID)
 	if err != nil {
 		return err
 	}

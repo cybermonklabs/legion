@@ -61,12 +61,14 @@ func (s *Service) SetAskBlockText(
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
 	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
-		valid, err := startTree(joinedLiveWrite(ctx, artifactID), current, txn)
+		write := joinedLiveWrite(ctx, artifactID)
+		schema := write.schema
+		valid, err := startTree(write, current, txn)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
 		tree := valid.Node()
-		block, emptyQuestion, err := askBlockToEdit(tree, blockID)
+		block, emptyQuestion, err := askBlockToEdit(schema, tree, blockID)
 		if err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
@@ -74,7 +76,7 @@ func (s *Service) SetAskBlockText(
 			if err := refuseEmptyQuestionEdit(block, edit); err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
-		} else if err := refuseAskContentEdit(tree, block); err != nil {
+		} else if err := refuseAskContentEdit(schema, tree, block); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
 		want := AskBlockText{
@@ -117,31 +119,31 @@ func (s *Service) SetAskBlockText(
 					return pmdoc.ValidDocument{}, err
 				}
 			}
-			next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes)
+			next, err = schema.SetBlockBody(tree, blockID, children, attributes)
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
 			if edit.QuestionMarkdown && edit.Question != nil {
-				written, err := askBlockOf(next, blockID)
+				written, err := askBlockOf(schema, next, blockID)
 				if err != nil {
 					return pmdoc.ValidDocument{}, err
 				}
 				want.Question = written.question
 			}
 		} else {
-			next, err = pmdoc.SetBlockAttributes(tree, blockID, attributes)
+			next, err = schema.SetBlockAttributes(tree, blockID, attributes)
 			if err != nil {
 				return pmdoc.ValidDocument{}, err
 			}
 		}
-		if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
+		if err := verifyAskBlockRoundTrip(schema, next, blockID, want, wroteBody); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
 		stored = &want
 		if next.EqualWithBlockIDs(tree) {
 			return valid, nil
 		}
-		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next); err != nil {
+		if err := schema.Update(txn, txn.GetXmlFragment(fragmentName), next); err != nil {
 			return pmdoc.ValidDocument{}, err
 		}
 		return writtenDocumentSchema(valid.SchemaContext(), next)
@@ -179,7 +181,7 @@ func asksQuestion(current askBlock, edit AskBlockEdit) bool {
 	if !edit.QuestionMarkdown {
 		return current.asksPlainQuestion(question, edit.lines())
 	}
-	markdown, err := questionMarkdownOf(current.node)
+	markdown, err := questionMarkdownOf(current.schema, current.node)
 	return err == nil && question == markdown
 }
 
@@ -306,24 +308,25 @@ func AskBlockQuestionMarkdown(markdown, blockID string) (string, error) {
 }
 
 func AskBlockWording(markdown, blockID string) (string, []model.AskOption, error) {
-	tree, err := pmdoc.Parse(markdown)
+	schema := pmdoc.CurrentSchemaContext()
+	tree, err := schema.Parse(markdown)
 	if err != nil {
 		return "", nil, fmt.Errorf("parse the document: %w", err)
 	}
-	block, _, err := askBlockToEdit(tree, blockID)
+	block, _, err := askBlockToEdit(schema, tree, blockID)
 	if err != nil {
 		return "", nil, err
 	}
-	question, err := questionMarkdownOf(block.node)
+	question, err := questionMarkdownOf(block.schema, block.node)
 	if err != nil {
 		return "", nil, err
 	}
 	return question, block.options, nil
 }
 
-func questionMarkdownOf(block *pmdoc.Node) (string, error) {
-	content, _ := pmdoc.TypedContent(block)
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: askBlockParagraphs(content)})
+func questionMarkdownOf(schema pmdoc.SchemaContext, block *pmdoc.Node) (string, error) {
+	content, _ := schema.TypedContent(block)
+	markdown, _, err := renderTreeForSchema(schema, &pmdoc.Node{Type: "doc", Children: askBlockParagraphs(content)})
 	if err != nil {
 		return "", err
 	}
@@ -390,8 +393,8 @@ func parsedBlockBody(nodes []*pmdoc.Node, budget *pmdoc.WriteBudget) (parsed []*
 	return doc.Children, "", nil
 }
 
-func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText, wroteBody bool) error {
-	block, err := askBlockOf(next, blockID)
+func verifyAskBlockRoundTrip(schema pmdoc.SchemaContext, next *pmdoc.Node, blockID string, want AskBlockText, wroteBody bool) error {
+	block, err := askBlockOf(schema, next, blockID)
 	if err != nil {
 		return err
 	}
@@ -401,14 +404,14 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 	if !wroteBody {
 		return nil
 	}
-	markdown, err := renderTree(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
+	markdown, _, err := renderTreeForSchema(schema, &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block.node}})
 	if err != nil && !errors.Is(err, ErrDocSchema) {
 		return err
 	}
 	if err != nil {
 		return &ErrAskBlockUnrepresentable{Field: "block", Reason: "the text cannot be written as document markdown"}
 	}
-	rendered, err := pmdoc.ParseRendering(markdown)
+	rendered, err := schema.ParseRendering(markdown)
 	if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}
@@ -418,22 +421,22 @@ func verifyAskBlockRoundTrip(next *pmdoc.Node, blockID string, want AskBlockText
 			Reason: "the text would leave the document's markdown unreadable",
 		}
 	}
-	reparsed, err := askBlockOf(rendered, blockID)
+	reparsed, err := askBlockOf(schema, rendered, blockID)
 	if err != nil {
 		return &ErrAskBlockUnrepresentable{Field: "block", Reason: "the text does not survive the document's markdown"}
 	}
 	return compareAskBlockText(reparsed, want)
 }
 
-func decidedWording(ask model.Ask) func(*pmdoc.Node) bool {
+func decidedWording(schema pmdoc.SchemaContext, ask model.Ask) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
-		changed, err := writeDecidedWording(node, ask)
+		changed, err := writeDecidedWording(schema, node, ask)
 		return err == nil && changed
 	}
 }
 
-func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
-	current, err := parseAskBlock(node)
+func writeDecidedWording(schema pmdoc.SchemaContext, node *pmdoc.Node, ask model.Ask) (bool, error) {
+	current, err := parseAskBlockForSchema(schema, node)
 	if err != nil {
 		return false, err
 	}
@@ -450,7 +453,7 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	view := pmdoc.AskOf(written)
 	view.SetMultiple(decided.Multiple)
 	view.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
-	reads, err := parseAskBlock(written)
+	reads, err := parseAskBlockForSchema(schema, written)
 	if err != nil {
 		return false, err
 	}
@@ -461,8 +464,8 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	return true, nil
 }
 
-func askBlockOf(tree *pmdoc.Node, blockID string) (askBlock, error) {
-	block, unreadable, err := collectedAskBlock(tree, blockID)
+func askBlockOf(schema pmdoc.SchemaContext, tree *pmdoc.Node, blockID string) (askBlock, error) {
+	block, unreadable, err := collectedAskBlock(schema, tree, blockID)
 	switch {
 	case err != nil:
 		return askBlock{}, err
@@ -472,20 +475,20 @@ func askBlockOf(tree *pmdoc.Node, blockID string) (askBlock, error) {
 	return block, nil
 }
 
-func askBlockToEdit(tree *pmdoc.Node, blockID string) (block askBlock, emptyQuestion bool, err error) {
-	block, unreadable, err := collectedAskBlock(tree, blockID)
+func askBlockToEdit(schema pmdoc.SchemaContext, tree *pmdoc.Node, blockID string) (block askBlock, emptyQuestion bool, err error) {
+	block, unreadable, err := collectedAskBlock(schema, tree, blockID)
 	if err != nil || unreadable == nil {
 		return block, false, err
 	}
-	lenient, lenientErr := parseAskBlockLeniently(unreadable.node)
+	lenient, lenientErr := parseAskBlockLenientlyForSchema(schema, unreadable.node)
 	if lenientErr != nil || lenient.question != "" {
 		return askBlock{}, false, &ErrAskBlockUnrepresentable{Field: "block", Reason: unreadable.reason.Error()}
 	}
 	return lenient, true, nil
 }
 
-func collectedAskBlock(tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
-	blocks, invalid, err := collectAskBlocksForSettlement(pmdoc.CurrentSchemaContext(), tree)
+func collectedAskBlock(schema pmdoc.SchemaContext, tree *pmdoc.Node, blockID string) (askBlock, *invalidAskBlock, error) {
+	blocks, invalid, err := collectAskBlocksForSettlement(schema, tree)
 	if err != nil {
 		return askBlock{}, nil, err
 	}
@@ -651,7 +654,7 @@ func renderBlock(block *pmdoc.Node) (string, error) {
 	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{block}})
 }
 
-func refuseAskContentEdit(tree *pmdoc.Node, block askBlock) error {
+func refuseAskContentEdit(schema pmdoc.SchemaContext, tree *pmdoc.Node, block askBlock) error {
 	broken := pmdoc.AskContentError(block.node)
 	if broken == nil {
 		return nil
@@ -673,7 +676,7 @@ func refuseAskContentEdit(tree *pmdoc.Node, block askBlock) error {
 	quoted := "; its blocks are: " + strings.Join(parts, "; ")
 	var plan askRepairPlan
 	if settled {
-		plan = planAskRepair(tree, block.node)
+		plan = planAskRepair(schema, tree, block.node)
 	}
 	switch {
 	case !settled:

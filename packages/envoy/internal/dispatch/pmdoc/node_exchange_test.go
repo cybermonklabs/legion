@@ -234,7 +234,7 @@ func exchangeAttributeVariants(t *testing.T, typ BlockTypeSchema) []exchangeVari
 	nulls, defaults := BlockValues{}, BlockValues{}
 	held := 0
 	for _, attribute := range typ.Attributes {
-		if nullReadsAbsent(typ, attribute, nil) {
+		if active.Load().nullReadsAbsent(typ, attribute, nil) {
 			nulls[attribute.Name] = nil
 		}
 		if attribute.Default != nil {
@@ -424,17 +424,17 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 	t.Run("each element of the schema is written as its kind", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range names.builtIn {
-			if kind, ok := exchangeKind(name); !ok || kind != NodeElement {
+			if kind, ok := active.Load().exchangeKind(name); !ok || kind != NodeElement {
 				t.Errorf("an exchange writes %q as kind %q, want %q", name, kind, NodeElement)
 			}
 		}
 		for _, name := range names.typed {
-			if kind, ok := exchangeKind(name); !ok || kind != TypedBlockElement {
+			if kind, ok := active.Load().exchangeKind(name); !ok || kind != TypedBlockElement {
 				t.Errorf("an exchange writes %q as kind %q, want %q", name, kind, TypedBlockElement)
 			}
 		}
 		for _, name := range append([]string{"doc"}, names.inline...) {
-			if kind, ok := exchangeKind(name); ok {
+			if kind, ok := active.Load().exchangeKind(name); ok {
 				t.Errorf("an exchange writes %q as a block of kind %q, which no block is", name, kind)
 			}
 		}
@@ -512,7 +512,7 @@ func TestExchangeInventoryCoversEverySchemaBlockAndAttribute(t *testing.T) {
 					}
 				}
 				holds("left out", func(_ any, present bool) bool { return !present })
-				if nullReadsAbsent(typ, attribute, nil) {
+				if active.Load().nullReadsAbsent(typ, attribute, nil) {
 					holds("as null", func(value any, present bool) bool { return present && value == nil })
 				}
 				if attribute.Default != nil {
@@ -1463,7 +1463,7 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 			t.Fatalf("%s: the changed header is no JSON: %v", row.name, err)
 		}
 		refusedStored(row.name, row.id, func(node *Node) {
-			node.Attrs = decodeNodeAttrs(node.Type, header.Attributes, false, false)
+			node.Attrs = active.Load().decodeNodeAttrs(node.Type, header.Attributes, false, false)
 			node.SetID(row.id)
 		}, "")
 	}
@@ -1496,7 +1496,7 @@ func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 		{"three faults", map[string]any{"href": "x", "id": "a", "level": 0.0, "zoom": 1.0}, "href"},
 		{"a fault of shape before one of name", map[string]any{"id": 1.0, "level": 2.0, "slug": "x"}, "id"},
 	} {
-		attrs := decodeNodeAttrs("heading", row.attrs, false, false)
+		attrs := active.Load().decodeNodeAttrs("heading", row.attrs, false, false)
 		for range 64 {
 			fault := exchangeAttributeFault("heading", attrs)
 			for name := range row.attrs {

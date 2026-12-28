@@ -1428,7 +1428,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			}
 			write := joinedLiveWrite(ctx, artifactID)
 			cold = write.cold
-			valid, err := service.readWriteState(ctx, write)
+			valid, err := service.readWriteState(ctx, write, write.schema)
 			if err != nil {
 				return err
 			}

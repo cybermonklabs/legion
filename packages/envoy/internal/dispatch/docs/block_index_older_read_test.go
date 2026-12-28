@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -745,7 +746,7 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 				`, d.id).Scan(&stored); err != nil {
 					t.Fatalf("read %s's latest version: %v", d.name, err)
 				}
-				markdown, blocks, hasState, err := reader.textWithBlocksAndState(ctx, d.id)
+				markdown, blocks, hasState, err := reader.textWithBlocksAndState(ctx, d.id, pmdoc.CurrentSchemaContext())
 				if !outcome.is(markdown, blocks, hasState, err, stored) {
 					t.Fatalf("a read of %s answers %q with %d blocks and stored state %t (%v), want %s: this case proves nothing of that read",
 						d.name, markdown, len(blocks), hasState, err, outcome.name)

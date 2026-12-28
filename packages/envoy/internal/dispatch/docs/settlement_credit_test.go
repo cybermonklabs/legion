@@ -443,7 +443,7 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, browser)
 	var changeErr error
 	if _, err := browser.Send(func(txn *crdt.Transaction) {
-		current, err := treeOfTransaction(txn, fragment)
+		current, err := treeOfTransaction(txn, fragment, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			changeErr = fmt.Errorf("read the browser's copy of the document: %w", err)
 			return

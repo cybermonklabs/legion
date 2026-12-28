@@ -41,7 +41,7 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	source := []byte(nulAsReplacement(LineFeeds(unmarked)))
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, count, _, err := displayReader.read(body, unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, _, err := displayReader.readWithManifest(active.Load(), body, unclosedFrontmatter, NewWriteBudget(), 0)
 	switch {
 	case err != nil:
 		return TaskFormReading{Unread: true}
@@ -113,7 +113,7 @@ func DisplayJSONWithout(markdown string, mode DisplayMode, hidden []int) json.Ra
 		return nil
 	}
 	read := hidingRead{hidden: hidden}
-	tree, err := json.Marshal(displayModeSteps(readForDisplay(markdown, mode, &read), mode).toDisplayJSON())
+	tree, err := json.Marshal(readDisplayed(markdown, mode, &read).toDisplayJSON())
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil

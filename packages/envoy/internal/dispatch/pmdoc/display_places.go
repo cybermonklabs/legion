@@ -21,7 +21,7 @@ func ReadBodyReferences(markdown string, origins text.Origins) []text.Located {
 func drawnBodyReferenceImages(markdown string) map[int]struct{} {
 	back, mark := offsetsBack(markdown)
 	read := referenceImageRead{back: back, mark: mark}
-	readForDisplay(markdown, DisplayBody, &read)
+	active.Load().readForDisplay(markdown, DisplayBody, &read)
 	return read.starts
 }
 
@@ -102,7 +102,7 @@ func (places displayPlaces) drawsCode() bool {
 // the byte of markdown it stands for (offsetsBack).
 func readDisplayPlaces(markdown string, mode DisplayMode, start, stop string) displayPlaces {
 	var read placesRead
-	_, marks := highlightSnippet(displayModeSteps(readForDisplay(markdown, mode, &read), mode), start, stop, false)
+	_, marks := highlightSnippet(readDisplayed(markdown, mode, &read), start, stop, false)
 	if read.noTree {
 		_, begin := text.WithoutLeadingMark(markdown)
 		return displayPlaces{blocks: []textRange{{begin, len(markdown)}}, marks: marks}

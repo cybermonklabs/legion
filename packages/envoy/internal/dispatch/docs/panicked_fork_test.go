@@ -85,7 +85,7 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				}
 
 				base := readForkReads(service)
-				tree, err := service.docTree(ctx, artifactID)
+				tree, err := service.docTree(ctx, artifactID, pmdoc.CurrentSchemaContext())
 				if err != nil {
 					return fmt.Errorf("docTree: %w", err)
 				}

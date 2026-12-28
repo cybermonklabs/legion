@@ -9,10 +9,6 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
-func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
-	return active.Load().refuseBlocks(root, source, firstLine)
-}
-
 func (m *compiledManifest) refuseBlocks(root ast.Node, source []byte, firstLine int) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -28,10 +24,6 @@ func (m *compiledManifest) refuseBlocks(root ast.Node, source []byte, firstLine 
 		}
 		return ast.WalkContinue, nil
 	})
-}
-
-func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType) error {
-	return active.Load().blockRefusal(node, source, firstLine, htmlFlow)
 }
 
 func (m *compiledManifest) blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]ast.HTMLBlockType) error {

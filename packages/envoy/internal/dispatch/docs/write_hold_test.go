@@ -42,7 +42,7 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "gained in the room"))
 
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil, pmdoc.CurrentSchemaContext())
 	markdown := captured.markdown
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
@@ -325,7 +325,7 @@ func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testi
 	}
 	editLiveTree(t, service, artifactID, boldBlock(t, "plain paragraph"))
 
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil, pmdoc.CurrentSchemaContext())
 	markdown := captured.markdown
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)

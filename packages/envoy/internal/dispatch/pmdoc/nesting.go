@@ -218,22 +218,22 @@ var blockBound = fmt.Sprintf("a document nests at most %d blocks (quotes, lists 
 
 var typedBlockBound = fmt.Sprintf("a document nests at most %d typed blocks", maxTypedNesting)
 
-func renderedNesting(doc *Node, err error) error {
+func (m *compiledManifest) renderedNesting(doc *Node, err error) error {
 	nesting := nestingError{}
 	switch {
 	case !errors.As(err, &nesting) || nesting.inline:
 		return err
 	case nesting.typed:
-		return fmt.Errorf("%w: the result nests %d typed blocks inside one another; %s", ErrSchema, blockNesting(doc, true), typedBlockBound)
+		return fmt.Errorf("%w: the result nests %d typed blocks inside one another; %s", ErrSchema, m.blockNesting(doc, true), typedBlockBound)
 	default:
-		return fmt.Errorf("%w: the result nests %d blocks inside one another; %s", ErrSchema, blockNesting(doc, false), blockBound)
+		return fmt.Errorf("%w: the result nests %d blocks inside one another; %s", ErrSchema, m.blockNesting(doc, false), blockBound)
 	}
 }
 
-func blockNesting(node *Node, typedOnly bool) int {
+func (m *compiledManifest) blockNesting(node *Node, typedOnly bool) int {
 	deepest := 0
 	for _, child := range node.Children {
-		deepest = max(deepest, blockNesting(child, typedOnly))
+		deepest = max(deepest, m.blockNesting(child, typedOnly))
 	}
 	switch node.Type {
 	case "blockquote", "bullet_list", "ordered_list", "list_item", "footnote_definition":
@@ -241,7 +241,7 @@ func blockNesting(node *Node, typedOnly bool) int {
 			deepest++
 		}
 	default:
-		if IsTypedBlock(node.Type) {
+		if _, typed := m.typedBlock(node.Type); typed {
 			deepest++
 		}
 	}

@@ -35,7 +35,10 @@ func (p BlockPointer) ChecksIssueTree(issue string) bool {
 }
 
 func BlockPointers(tree *Node) []BlockPointer {
-	manifest := active.Load()
+	return active.Load().blockPointers(tree)
+}
+
+func (manifest *compiledManifest) blockPointers(tree *Node) []BlockPointer {
 	if len(manifest.linkKinds) == 0 {
 		return nil
 	}
@@ -129,13 +132,16 @@ type BlockWriting struct {
 // CheckBlockPointers refuses a block pointer of tree's read blocks that prior's read blocks do not
 // hold and resolve does not find where the pointer may point; a block no edit read writes no
 // pointer.
-func CheckBlockPointers(tree, prior *SparseDocument, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
-	pointers := BlockPointers(tree.node())
+func (c SchemaContext) CheckBlockPointers(tree, prior *SparseDocument, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
+	if c.manifest == nil {
+		return fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	pointers := c.manifest.blockPointers(tree.node())
 	if len(pointers) == 0 {
 		return nil
 	}
 	held := make(map[[4]string]struct{})
-	for _, pointer := range BlockPointers(prior.node()) {
+	for _, pointer := range c.manifest.blockPointers(prior.node()) {
 		held[[4]string{pointer.Block, pointer.BlockType, pointer.Attribute, pointer.Ref}] = struct{}{}
 	}
 	var introduced []BlockPointer
@@ -198,13 +204,16 @@ func CheckBlockPointers(tree, prior *SparseDocument, resolve func([]BlockPointer
 
 // CheckIssueTies refuses an issue tie of tree's read blocks that prior's read blocks do not hold
 // and issue does not allow.
-func CheckIssueTies(tree, prior *SparseDocument, issue func() (string, error)) error {
-	ties := issueTies(tree.node())
+func (c SchemaContext) CheckIssueTies(tree, prior *SparseDocument, issue func() (string, error)) error {
+	if c.manifest == nil {
+		return fmt.Errorf("%w: schema context is missing", ErrSchema)
+	}
+	ties := c.manifest.issueTies(tree.node())
 	if len(ties) == 0 {
 		return nil
 	}
 	held := make(map[issueTie]struct{})
-	for _, tie := range issueTies(prior.node()) {
+	for _, tie := range c.manifest.issueTies(prior.node()) {
 		held[tie] = struct{}{}
 	}
 	writing := ""
@@ -254,8 +263,7 @@ type issueTie struct {
 	ask                                bool
 }
 
-func issueTies(tree *Node) []issueTie {
-	manifest := active.Load()
+func (manifest *compiledManifest) issueTies(tree *Node) []issueTie {
 	var ties []issueTie
 	held := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {

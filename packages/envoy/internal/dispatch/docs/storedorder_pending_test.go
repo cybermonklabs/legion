@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type storedOrderReplayTx struct {
@@ -56,12 +58,13 @@ func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredO
 	t.Helper()
 	tx := &storedOrderReplayTx{updates: updates}
 	doc := newDocumentCopy()
-	before := renderStoredFold(doc)
+	schema := pmdoc.CurrentSchemaContext()
+	before := renderStoredFold(doc, schema)
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
 			t.Fatal(err)
 		}
-		after := renderStoredFold(doc)
+		after := renderStoredFold(doc, schema)
 		tx.classes = append(tx.classes, !before.renders || !after.renders || before.markdown != after.markdown)
 		before = after
 	}

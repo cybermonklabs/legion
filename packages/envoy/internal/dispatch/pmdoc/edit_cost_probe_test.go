@@ -331,7 +331,7 @@ func wholeReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, ind
 	}
 	var refused error
 	doc.Transact(func(*crdt.Transaction) {
-		_, refused = readElement(element, readTextInTransaction, 1, true)
+		_, refused = active.Load().readElement(element, readTextInTransaction, 1, true)
 	})
 	return whole.Node().Children[index], refused != nil, nil
 }
@@ -579,9 +579,10 @@ func serverWholePath(stored func(*Layout, *Node) string, agentSplice func(string
 // block, is read from no block's bytes and stands in no group.
 func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	var starts []int
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := active.Load().parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
+
 	if err != nil {
 		return nil, err
 	}
@@ -604,11 +605,11 @@ func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 }
 
 func wholeAgreeWithReadBack(before *Node, _ *Layout, doc *Node, first, last int, halves bool) *Node {
-	return AgreeWithReadBack(before, doc, first, last, halves)
+	return CurrentSchemaContext().AgreeWithReadBack(before, doc, first, last, halves)
 }
 
 func wholeStaleSpreads(before *Node, _ *Layout) (map[string]bool, bool) {
-	return staleSpreads(before)
+	return active.Load().staleSpreads(before, nil)
 }
 
 // ownCopy is doc's tree deep-copied: the document each whole operation below runs on, so that the
@@ -680,12 +681,12 @@ func blockReadBackPadding(block *Node) (spanless, written int) {
 // spans, counted on a read-back's budget (readBackBudget) whether or not the parse passes its limit,
 // or -1 where doc does not render.
 func renderingPadding(doc *Node, spanCells int) int {
-	r, err := render(doc, spanCells)
+	r, err := active.Load().render(doc, spanCells)
 	if err != nil {
 		return -1
 	}
 	budget := readBackBudget()
-	_, _ = parseUnstamped(r.b.String(), budget)
+	_, _ = active.Load().parseMarkdown(blockReader, r.b.String(), fromStart, dropLeadingMark, true, "", budget, nil)
 	return budget.cells
 }
 
@@ -707,7 +708,7 @@ func wholeParseMeasure(markdown string) parseMeasure {
 	budget := NewWriteBudget()
 	source := []byte(markdown)
 	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosed, budget, 0)
+	root, count, pc, err := blockReader.readWithManifest(active.Load(), source[rest:], unclosed, budget, 0)
 	measure := parseMeasure{nodes: budget.elements.nodes, padding: budget.cells}
 	if err != nil || count == nil || count.passed() {
 		return measure

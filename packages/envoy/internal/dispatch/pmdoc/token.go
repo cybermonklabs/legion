@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -32,7 +33,7 @@ func (c SchemaContext) EncodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, er
 
 func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	if d.doc == nil {
-		return EncodeTokenJSON(nil, blocks)
+		return nil, fmt.Errorf("%w: nil node", ErrSchema)
 	}
 	return d.SchemaContext().manifest.encodeTokenJSON(d.doc, blocks)
 }
@@ -367,10 +368,6 @@ func tokenAttrKept(server BlockAttributes, name string, held bool) bool {
 type tokenMark struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs,omitempty"`
-}
-
-func tokenAttrs(nodeType string, attrs Attrs) map[string]any {
-	return active.Load().tokenAttrs(nodeType, attrs)
 }
 
 func (m *compiledManifest) tokenAttrs(nodeType string, attrs Attrs) map[string]any {

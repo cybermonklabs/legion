@@ -235,6 +235,16 @@ func TestSchemaContextZeroValueRefusesWithoutFallback(t *testing.T) {
 	if _, err := CurrentSchemaContext().StoredTaskIDsFromText("Body.\n").IDsForContext(zero); !errors.Is(err, ErrSchema) {
 		t.Fatalf("zero IDsForContext = %v", err)
 	}
+	doc, err := CurrentSchemaContext().ParseRendering("Body.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (*Layout)(nil).ValidateSparseDocument(WholeDocument(doc), "a sparse document with no layout"); !errors.Is(err, ErrSchema) {
+		t.Fatalf("a nil layout validated under the installed manifest: %v", err)
+	}
+	if (ValidDocument{}).SchemaContext().EqualEffective(CurrentSchemaContext()) {
+		t.Fatal("a zero valid document answered the installed manifest")
+	}
 }
 
 //nolint:paralleltest // It publishes a different manifest after capturing a renderer context.
@@ -269,6 +279,30 @@ func TestSchemaContextRendererKeepsCapturedDefaults(t *testing.T) {
 	}
 	if _, _, _, err := (SchemaContext{}).RenderWithLayout(doc); !errors.Is(err, ErrSchema) {
 		t.Fatalf("a missing renderer context returned %v", err)
+	}
+}
+
+//nolint:paralleltest // It publishes a manifest that lacks a typed block the captured renderer nests.
+func TestSchemaContextRendererSizesTypedFencesByItsManifest(t *testing.T) {
+	previous := active.Load()
+	t.Cleanup(previous.install)
+	wideSchema := schemaContextFixture(t)
+	wideSchema.Types = append(wideSchema.Types, BlockTypeSchema{Name: "aside", Content: BlockContentParagraphs, Render: "host"})
+	wide := compileContextFixture(t, wideSchema)
+	const markdown = "::::callout{#c1 kind=\"note\" title=\"\"}\n:::aside{#a1}\nInner.\n:::\n::::\n"
+	doc, err := wide.ParseRendering(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(schemaContextFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	rendered, _, _, err := wide.RenderWithLayout(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !SameRendering(rendered, markdown) {
+		t.Fatalf("a captured render sized its fences by the installed manifest:\n%s", rendered)
 	}
 }
 
@@ -364,6 +398,47 @@ func TestSchemaContextValidatedTransformsKeepContext(t *testing.T) {
 	}
 	if _, err := valid.SetBlockAttributes("absent", nil); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("missing target returned %v", err)
+	}
+}
+
+//nolint:paralleltest // It publishes a manifest where callout's kind is creatable after capturing one where it is not.
+func TestSchemaContextRetypeTakesCapturedDefaults(t *testing.T) {
+	previous := active.Load()
+	t.Cleanup(previous.install)
+	staged := schemaContextFixture(t)
+	for index := range staged.Types {
+		if staged.Types[index].Name != "callout" {
+			continue
+		}
+		for attribute := range staged.Types[index].Attributes {
+			if staged.Types[index].Attributes[attribute].Name == "kind" {
+				staged.Types[index].Attributes[attribute].CreatableSince = staged.Version + 1
+			}
+		}
+	}
+	captured := compileContextFixture(t, staged)
+	doc, _, err := captured.ParseWritten("Para.\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := captured.ValidateReadDocument(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(schemaContextFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	for name, retype := range map[string]func() (*Node, error){
+		"over a validated document": func() (*Node, error) { return valid.RetypeBlock(doc.Children[0].ID(), "callout", nil) },
+		"over a whole tree":         func() (*Node, error) { return captured.RetypeBlock(doc, doc.Children[0].ID(), "callout", nil) },
+	} {
+		retyped, err := retype()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if kind, written := retyped.Children[0].Attrs.Block["kind"]; written {
+			t.Fatalf("%s: a captured retype wrote the installed manifest's default kind %v", name, kind)
+		}
 	}
 }
 

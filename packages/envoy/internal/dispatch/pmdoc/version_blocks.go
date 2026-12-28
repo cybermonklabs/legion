@@ -356,7 +356,7 @@ func (s *totalsSince) removed(ordinal int) string {
 	s.firstRule = s.firstRule || (first && written.Type == "hr")
 	s.before.next(markerClass(written))
 	s.labels[0] = append(s.labels[0], FootnoteDefinitionLabels(written)...)
-	s.sources[0] = append(s.sources[0], sourceLabelsAt(own, first)...)
+	s.sources[0] = append(s.sources[0], s.l.schemaContext().manifest.sourceLabelsAt(own, first)...)
 	block := s.l.schemaContext().manifest.measureOneBlock(ordinal, written, own, s.keys)
 	if s.version.unheldSpread(ordinal) && len(block.stored.spreads) == 0 {
 		s.totals.Spreading--
@@ -386,7 +386,7 @@ func (s *totalsSince) added(index int) string {
 		return causeBlockRefused
 	}
 	s.labels[1] = append(s.labels[1], FootnoteDefinitionLabels(written)...)
-	s.sources[1] = append(s.sources[1], sourceLabelsAt(own, index == 0)...)
+	s.sources[1] = append(s.sources[1], s.l.schemaContext().manifest.sourceLabelsAt(own, index == 0)...)
 	s.totals.add(s.l.schemaContext().manifest.measureOneBlock(index, written, own, s.keys), s.l.writtenAt(index), 1)
 	return ""
 }
@@ -428,8 +428,8 @@ func (s *totalsSince) kept(ordinal, index int) string {
 		if (index == 0 && strings.HasPrefix(own, leadingMarkReference)) || (ordinal == 0 && strings.HasPrefix(own, text.ByteOrderMark)) {
 			return causeLeadingMarkMoved
 		}
-		s.sources[0] = append(s.sources[0], sourceLabelsAt(before, ordinal == 0)...)
-		s.sources[1] = append(s.sources[1], sourceLabelsAt(own, index == 0)...)
+		s.sources[0] = append(s.sources[0], s.l.schemaContext().manifest.sourceLabelsAt(before, ordinal == 0)...)
+		s.sources[1] = append(s.sources[1], s.l.schemaContext().manifest.sourceLabelsAt(own, index == 0)...)
 	}
 	empty := class == blockEmptyParagraph
 	s.totals.add(s.l.schemaContext().manifest.measureOneBlock(ordinal, written, before, s.keys), s.version.Blocks() == 1 || !empty, -1)

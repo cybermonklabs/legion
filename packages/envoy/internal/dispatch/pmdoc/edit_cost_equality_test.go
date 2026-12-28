@@ -636,9 +636,10 @@ func equalityNeedsLayout(method string) bool {
 
 func equalityWholeTouchedBlock(markdown string, layout *Layout, index int) ([]*Node, error) {
 	var starts []int
-	tree, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	tree, err := active.Load().parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
+
 	if err != nil {
 		return nil, err
 	}
@@ -1021,8 +1022,8 @@ func equalityProducerRead(t testing.TB, input equalityInput, cache *equalityRepl
 
 func equalityReadNormalForm(node *Node) *Node {
 	out := cloneNode(node)
-	if typ, typed := typedBlock(out.Type); typed {
-		out.Attrs.Block = withWrittenDefaults(typ, out.Attrs.Block)
+	if typ, typed := active.Load().typedBlock(out.Type); typed {
+		out.Attrs.Block = active.Load().withWrittenDefaults(typ, out.Attrs.Block)
 	}
 	switch core := out.Attrs.Core.(type) {
 	case CodeBlockAttrs:

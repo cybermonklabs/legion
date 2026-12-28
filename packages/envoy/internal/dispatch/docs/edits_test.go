@@ -205,7 +205,7 @@ func TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation(t *testing
 	tree := liveTree(t, service, artifactID)
 	tableID := tree.Children[0].ID()
 	ops := []model.EditOp{{Op: "delete_row", Block: tableID, Index: []byte("1")}}
-	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops)
+	snapshots, err := service.prevalidateOperations(context.Background(), artifactID, tree, ops, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("prevalidate resolved comment: %v", err)
 	}
@@ -4557,10 +4557,10 @@ func TestSchemaContextPreviewsKeepContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	precondition := model.EditPrecondition{Document: documentToken}
-	if _, err := service.prevalidateOperations(ctx, artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}); err != nil {
+	if _, err := service.prevalidateOperations(ctx, artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}, wide); err != nil {
 		t.Fatalf("pinned prevalidation followed tightened manifest: %v", err)
 	}
-	if _, err := service.prevalidateOperations(t.Context(), artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}); !errors.Is(err, pmdoc.ErrSchema) {
+	if _, err := service.prevalidateOperations(t.Context(), artifactID, doc, []model.EditOp{{Op: "replace", Find: "item", With: "changed"}}, pmdoc.CurrentSchemaContext()); !errors.Is(err, pmdoc.ErrSchema) {
 		t.Fatalf("tight prevalidation control returned %v", err)
 	}
 	for _, target := range []struct {

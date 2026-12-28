@@ -69,7 +69,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	service := newTestServiceOnTo(t, database, nil)
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
-	prior, err := service.storedTree(ctx, document)
+	prior, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 	saved := savedVersionsOf(t, service, document)
 	unchanged := func(t *testing.T, what string) {
 		t.Helper()
-		after, err := service.storedTree(ctx, document)
+		after, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 		if err != nil || !after.Equal(prior) {
 			t.Fatalf("%s changed the stored document: %v", what, err)
 		}

@@ -129,7 +129,7 @@ func frontmatterOf(text string) *Node {
 }
 
 func codeBlockOf(language any, text string) *Node {
-	block := &Node{Type: "code_block", Attrs: decodeNodeAttrs("code_block", map[string]any{"language": language}, false, false)}
+	block := &Node{Type: "code_block", Attrs: active.Load().decodeNodeAttrs("code_block", map[string]any{"language": language}, false, false)}
 	if text != "" {
 		block.Children = []*Node{textOf(text)}
 	}
@@ -1175,12 +1175,12 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	spreads := func(t *testing.T, name string, before *Node, r editCostRendering, doc *Node, first, last int) {
 		t.Helper()
 		for _, halves := range []bool{false, true} {
-			want := AgreeWithReadBack(before, doc, first, last, halves)
+			want := CurrentSchemaContext().AgreeWithReadBack(before, doc, first, last, halves)
 			if got := agree(before, r.layout, doc, first, last, halves); !sameTree(got, want) {
 				t.Errorf("%s: AgreeWithReadBack over blocks %d to %d (halves %v) gives\n%s\nthe whole one\n%s", name, first, last, halves, readerDump(got), readerDump(want))
 			}
 		}
-		wantStale, wantKnown := staleSpreads(before)
+		wantStale, wantKnown := active.Load().staleSpreads(before, nil)
 		if gotStale, gotKnown := stale(before, r.layout); gotKnown != wantKnown || !reflect.DeepEqual(gotStale, wantStale) {
 			t.Errorf("%s: staleSpreads gives %v (known %v); the whole one %v (known %v)", name, gotStale, gotKnown, wantStale, wantKnown)
 		}
@@ -1249,7 +1249,7 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	}
 	t.Run("the unterminated <!-- carries its HTML block into the next block", func(t *testing.T) {
 		r := renderingOf(t, document(paragraphOf(textOf("Intro.")), frontmatterOf("<!--"), paragraphOf(textOf("After."))))
-		root, err := blockReader.parse([]byte(r.markdown), false, readBackBudget(), fromStart)
+		root, err := blockReader.parseWithManifest(active.Load(), []byte(r.markdown), false, readBackBudget(), fromStart)
 		if err != nil {
 			t.Fatalf("the parser's own tree of %q: %v", r.markdown, err)
 		}
@@ -2864,7 +2864,7 @@ func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 		}
 		first, last := touched[0], touched[len(touched)-1]
 		for _, halves := range []bool{false, true} {
-			whole := AgreeWithReadBack(before, change.next, first, last, halves)
+			whole := CurrentSchemaContext().AgreeWithReadBack(before, change.next, first, last, halves)
 			if got := agree(before, r.layout, change.next, first, last, halves); !sameTree(got, whole) {
 				t.Errorf("%s: AgreeWithReadBack over blocks %d to %d (halves %v) gives\n%s\nthe whole one\n%s", name, first, last, halves, readerDump(got), readerDump(whole))
 			}
@@ -3307,7 +3307,7 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 		var got []BlockPointer
 		held := map[string]bool{}
 		Walk(tree, func(node *Node) bool {
-			if _, typed := typedBlock(node.Type); !typed {
+			if _, typed := active.Load().typedBlock(node.Type); !typed {
 				return true
 			}
 			id := node.ID()
@@ -3339,7 +3339,7 @@ func TestTheBlocksPointersEqualTheWholePointers(t *testing.T) {
 	)
 	manifest := active.Load()
 	blocks, attributes := []*Node{paragraphOf(textOf("Intro."))}, 0
-	for _, blockType := range typedBlockNames() {
+	for _, blockType := range active.Load().typedBlockNames() {
 		names := manifest.pointerAttributes[blockType]
 		if len(names) == 0 {
 			continue
@@ -4200,8 +4200,8 @@ func verbatimHolder(owner string) (node, block *Node, ok bool) {
 		}
 		return table.Children[1].Children[0], table, true
 	}
-	if typ, typed := typedBlock(owner); typed {
-		attrs := Attrs{BlockID: Some("probe-block"), Block: BlockValues(defaultAttributes(typ))}
+	if typ, typed := active.Load().typedBlock(owner); typed {
+		attrs := Attrs{BlockID: Some("probe-block"), Block: BlockValues(active.Load().defaultAttributes(typ))}
 		node = &Node{Type: owner, Attrs: attrs, Children: []*Node{paragraph("probe")}}
 		return node, node, true
 	}
@@ -4235,7 +4235,7 @@ func verbatimBlock(field verbatimField, value string) (block *Node, ok bool) {
 			raw = make(map[string]any)
 		}
 		raw[field.attribute] = value
-		node.Attrs = decodeNodeAttrs(node.Type, raw, false, false)
+		node.Attrs = active.Load().decodeNodeAttrs(node.Type, raw, false, false)
 	case node.Type == "text":
 		node.Text = value
 	case node.Type == "code_block" || node.Type == "frontmatter":

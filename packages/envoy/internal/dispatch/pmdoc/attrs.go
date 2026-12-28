@@ -930,21 +930,17 @@ func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 	return carried
 }
 
-func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
+func (m *compiledManifest) decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
 	id, present := raw[BlockIDAttr]
 	if live {
 		delete(raw, BlockIDAttr)
 	}
-	return decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
+	return m.decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
 }
 
 // decodeNodeAttrsBesideID is decodeNodeAttrs of an element whose block id a read took apart from
 // raw, the rest of its attributes: id, where present says the element holds one. A live raw holds
 // no BlockIDAttr, and is nil for an element holding no other attribute.
-func decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
-	return active.Load().decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
-}
-
 func (m *compiledManifest) decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
 	var out Attrs
 	typ, typed := m.typedBlock(nodeType)

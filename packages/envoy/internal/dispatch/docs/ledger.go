@@ -406,9 +406,9 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	schema := pmdoc.CurrentSchemaContext()
-	ctx = withStoredTaskSchema(withLedger(ctx, l), schema)
-	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, schema.StoredTaskIDsFromText(markdown), authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	schema := operationSchema(ctx)
+	ctx = withLedger(ctx, l)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, schema.StoredTaskIDsFromText(markdown), authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion, schema)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -426,8 +426,8 @@ func (l *Ledger) queueWrittenVersion(ctx context.Context, artifactID, markdown s
 	if !held || written.markdown != markdown {
 		return model.Version{}, fmt.Errorf("%w: the queued text is not the transaction's final whole-text rendering", ErrDocSchema)
 	}
-	ctx = withStoredTaskSchema(withLedger(ctx, l), written.schema)
-	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, written.tasks, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	ctx = withLedger(ctx, l)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, written.tasks, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion, written.schema)
 	if err != nil {
 		return model.Version{}, err
 	}

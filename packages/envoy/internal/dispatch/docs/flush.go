@@ -65,10 +65,6 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 	return encoded, point, read, nil
 }
 
-func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
-	return s.treePointSchema(room, live, pmdoc.CurrentSchemaContext())
-}
-
 func (s *Service) treePointSchema(room string, live *crdt.Doc, schema pmdoc.SchemaContext) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
 	if live == nil {
 		return nil, nil, roomPoint{}, false, errDocUnloaded
@@ -89,10 +85,6 @@ func (s *Service) treePointSchema(room string, live *crdt.Doc, schema pmdoc.Sche
 		return nil, nil, point, settles, validErr
 	}
 	return valid.Node(), state, point, settles, nil
-}
-
-func stateTree(state []byte) (*pmdoc.Node, *versionState, error) {
-	return stateTreeSchema(state, pmdoc.CurrentSchemaContext())
 }
 
 func stateTreeSchema(state []byte, schema pmdoc.SchemaContext) (*pmdoc.Node, *versionState, error) {

@@ -136,7 +136,7 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 				}
 			}
 			if TypeWaitsOnPerson(node.Type) {
-				input.Ask = carryAskFacts(node)
+				input.Ask = active.Load().carryAskFacts(node)
 				input.Ask.Attrs = input.Attrs
 			}
 			inputs = append(inputs, input)
@@ -225,7 +225,7 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 						t.Fatalf("%s mask=%d subset=%d version=%v took=%v want=%v\nstream: %q\nwhole:  %q", row.name, mask, subset, version, got.Took, took, got.String(), want)
 					}
 					ids := map[string]struct{}{}
-					for _, id := range carryTypedIDs(neutral) {
+					for _, id := range active.Load().carryTypedIDs(neutral) {
 						ids[id] = struct{}{}
 					}
 					if typed := got.TypedIDs(); !maps.Equal(ids, typed) {
@@ -443,7 +443,7 @@ func TestCarryStreamZeroRendersAndBoundedMemoryAcrossUnseenKeys(t *testing.T) {
 					trial, mask, got.Took, wantTook, got.String(), wantText)
 			}
 			wantIDs := map[string]struct{}{}
-			for _, id := range carryTypedIDs(wantTree) {
+			for _, id := range active.Load().carryTypedIDs(wantTree) {
 				wantIDs[id] = struct{}{}
 			}
 			if !maps.Equal(got.TypedIDs(), wantIDs) {

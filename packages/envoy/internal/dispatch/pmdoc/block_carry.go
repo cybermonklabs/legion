@@ -175,10 +175,6 @@ const (
 	causeBlocksNotMeasured = "the layout's blocks are not measured"
 )
 
-func carryTypedIDs(node *Node) []string {
-	return active.Load().carryTypedIDs(node)
-}
-
 func (m *compiledManifest) carryTypedIDs(node *Node) []string {
 	var ids []string
 	Walk(node, func(n *Node) bool {
@@ -190,12 +186,13 @@ func (m *compiledManifest) carryTypedIDs(node *Node) []string {
 	return ids
 }
 
-func carryBrowserDrops(node *Node) bool {
+func (m *compiledManifest) carryBrowserDrops(node *Node) bool {
 	switch node.Type {
 	case "bullet_list", "ordered_list", "blockquote", "footnote_definition":
 		return true
 	}
-	return IsTypedBlock(node.Type)
+	_, typed := m.typedBlock(node.Type)
+	return typed
 }
 
 func (r *renderer) beginCarryBlock() {
@@ -214,8 +211,7 @@ func (r *renderer) beginCarryBlock() {
 // carryAskFacts is an ask's agreement facts as a compact wording tree: paragraph text and each
 // option's first child, under node's own attributes. It is not a retained subtree, and is never
 // used for rendering.
-func carryAskFacts(node *Node) *Node {
-	m := active.Load()
+func (m *compiledManifest) carryAskFacts(node *Node) *Node {
 	_, readings := m.splitAdmitted(node.Type, node.Children)
 	return askFactsTree(node.Type, node.Attrs, m.carryAskParts(node), len(readings) > 0)
 }

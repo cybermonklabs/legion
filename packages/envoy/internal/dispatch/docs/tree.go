@@ -188,10 +188,6 @@ func wrapUnlessTooLarge(err error, context string) error {
 	return fmt.Errorf("%s: %w", context, err)
 }
 
-func parseInput(markdown string) (*pmdoc.Node, error) {
-	return parseReplacing(nil, markdown)
-}
-
 func opensDocument(tree *pmdoc.SparseDocument, position int) bool {
 	if position == 0 {
 		return true
@@ -201,15 +197,6 @@ func opensDocument(tree *pmdoc.SparseDocument, position int) bool {
 	}
 	at, ok := tree.ContainingTextblock(position)
 	return ok && len(at.Ancestors) == 1
-}
-
-func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
-	tree, _, err := parseWrittenReplacing(live, markdown)
-	return tree, err
-}
-
-func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
-	return parseWrittenReplacingSchema(pmdoc.CurrentSchemaContext(), live, markdown, nil)
 }
 
 func parseWrittenReplacingSchema(schema pmdoc.SchemaContext, live *pmdoc.Node, markdown string, count pmdoc.WholeRenderCount) (*pmdoc.Node, pmdoc.WrittenReadBack, error) {
@@ -311,35 +298,35 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
-func treeOfUnshared(doc *crdt.Doc) (valid pmdoc.ValidDocument, err error) {
+func treeOfUnshared(doc *crdt.Doc, schema pmdoc.SchemaContext) (valid pmdoc.ValidDocument, err error) {
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	doc.Transact(func(txn *crdt.Transaction) { valid, err = treeInTransaction(txn) })
+	doc.Transact(func(txn *crdt.Transaction) { valid, err = treeInTransactionSchema(txn, schema) })
 	return valid, err
 }
 
-func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
+func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
-	tree, err := pmdoc.ReadInTransaction(txn, fragment)
+	tree, err := schema.ReadInTransaction(txn, fragment)
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
 	return tree, nil
 }
 
-func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
-	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+func rewriteLive(doc *crdt.Doc, origin any, schema pmdoc.SchemaContext, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, schema, edit, schema.Update)
 }
 
-func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
+func rewriteLiveWith(doc *crdt.Doc, origin any, schema pmdoc.SchemaContext, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
 		var readErr error
-		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
+		if live, readErr = treeOfTransaction(transaction, fragment, schema); readErr != nil {
 			return readErr
 		}
 		if !edit(live) {
@@ -353,25 +340,25 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 	return live, nil
 }
 
-func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
-	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
+func writeJudged(schema pmdoc.SchemaContext, transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+	return schema.UpdateHolding(transaction, fragment, tree, tree)
 }
 
 // rewriteInTransaction rewrites the document's tree inside the speculation's transaction, as
 // rewriteLive rewrites a room's in one of its own: edit is handed the tree as the transaction
 // holds it, read there, and reports whether it changed it; only a changed tree is written. It
 // answers the tree the transaction leaves.
-func rewriteInTransaction(write *liveWrite, txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+func rewriteInTransaction(write *liveWrite, txn *crdt.Transaction, schema pmdoc.SchemaContext, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
 	fragment := txn.GetXmlFragment(fragmentName)
 	write.countWholeRead("ReadInTransaction")
-	live, err := treeOfTransaction(txn, fragment)
+	live, err := treeOfTransaction(txn, fragment, schema)
 	if err != nil {
 		return nil, err
 	}
 	if !edit(live) {
 		return live, nil
 	}
-	if err := pmdoc.Update(txn, fragment, live); err != nil {
+	if err := schema.Update(txn, fragment, live); err != nil {
 		return nil, documentSchemaError(err)
 	}
 	return live, nil
@@ -409,10 +396,6 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, documentSchemaError(err)
 }
 
-func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
-	return layoutRenderingForSchema(pmdoc.CurrentSchemaContext(), tree)
-}
-
 func documentRenderingValidWithLayout(tree pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := tree.RenderWithLayout()
 	countDocumentRender(markdown)
@@ -438,23 +421,24 @@ func renderDocument(doc *crdt.Doc) (string, error) {
 	return documentMarkdown(tree)
 }
 
-func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
+func readFragmentForRendering(fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext) (*pmdoc.Node, error) {
 	if fragment == nil {
 		return nil, errDocUnloaded
 	}
-	tree, err := pmdoc.ReadForRendering(fragment)
+	tree, err := schema.ReadForRendering(fragment)
 	if err != nil {
 		return nil, documentSchemaError(err)
 	}
 	return tree, nil
 }
 
-func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
-	tree, err := readFragmentForRendering(fragment)
+func renderFragmentMarkdown(fragment *crdt.YXmlFragment, schema pmdoc.SchemaContext) (string, error) {
+	tree, err := readFragmentForRendering(fragment, schema)
 	if err != nil {
 		return "", err
 	}
-	return documentMarkdown(tree)
+	markdown, _, err := documentMarkdownForSchema(schema, tree)
+	return markdown, err
 }
 
 func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {

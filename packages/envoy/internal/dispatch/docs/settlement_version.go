@@ -87,7 +87,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			keptEditor = &st.credit.actor
 		}
 		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
-			if err := holdRoomRemovals(ctx, tx, room, renderedAskBlockIDs(pmdoc.WholeDocument(st.versioned), nil), st.credit.authors); err != nil {
+			if err := holdRoomRemovals(ctx, tx, room, st.schema, renderedAskBlockIDs(st.schema, pmdoc.WholeDocument(st.versioned), nil), st.credit.authors); err != nil {
 				return settleDone, st.abandon(err)
 			}
 		}
@@ -139,7 +139,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
+	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets, st.schema); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	caused, err := st.reconciliation.causedByEvent(st.reconciliation.events)
@@ -261,7 +261,7 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, versioned), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, offsets, tree, blockPointers(offsets, versioned), typedSources(ctx, tx, room, tree, &st.reconciliation.sources, st.schema))
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

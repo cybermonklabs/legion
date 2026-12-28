@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -251,7 +252,7 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 		t.Fatal(err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	tree, err := service.storedTree(context.Background(), artifactID)
+	tree, err := service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}

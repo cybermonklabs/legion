@@ -117,7 +117,7 @@ func TestALayoutMeasuresItsBlocksOnTheFirstReadThatNeedsThem(t *testing.T) {
 	// verdict that takes a block's share from the records takes the whole path.
 	whole, wholeErr := ParseRendering(markdown)
 	read, stands, readErr := readTouchedBlock(markdown, layout, 2)
-	if wholeErr != nil || readErr != nil || stands || readDifference(document(whole.Children[2]), document(read...), skip{}) != "" {
+	if wholeErr != nil || readErr != nil || stands || active.Load().readDifference(document(whole.Children[2]), document(read...), skip{}) != "" {
 		t.Errorf("the server's read of block 2 of an unmeasured layout answers %v (%v), its records saying it reads at its place: %v; want the whole parse's block %v (%v), and no record", read, readErr, stands, whole.Children[2], wholeErr)
 	}
 	if _, cause := layout.StoredVerdictFromBlocks(layout, WholeDocument(doc), WholeDocument(doc)); cause != "unmeasured blocks" {

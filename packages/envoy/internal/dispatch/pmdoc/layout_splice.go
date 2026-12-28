@@ -389,7 +389,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	case !footnotes.made:
 		footnotes = footnotesOf(l.FootnoteLabels(), l.footnoteKeys())
 	}
-	next := newLayout(blocks)
+	next := newLayout(l.manifest, blocks)
 	next.spanCells = l.spanCells
 	next.footnotes = footnotes
 	next.emptyRootAttrs = l.emptyRootAttrs
@@ -544,7 +544,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 			}
 			node = asWritten(block)
 		}
-		if next.declinesAt(node, written, int(marked.block), footnotes.keys) {
+		if next.declinesAt(l.manifest, node, written, int(marked.block), footnotes.keys) {
 			next.flags[marked.block] |= blockVerbatimText
 		} else {
 			next.flags[marked.block] &^= blockVerbatimText
@@ -771,7 +771,7 @@ func (l *Layout) movedFlags(markdown string, read func(index int) (*Node, error)
 	if index == 0 && written.Type == "frontmatter" && !closedFrontMatter(written) {
 		return movedFirstBlock{}, verbatimTextCause
 	}
-	if !slices.Equal(sourceLabelsAt(markdown[l.start(old):l.ends[old]], index == 0), l.sourcesOf(old)) {
+	if !slices.Equal(l.manifest.sourceLabelsAt(markdown[l.start(old):l.ends[old]], index == 0), l.sourcesOf(old)) {
 		return movedFirstBlock{}, causeLabelChanged
 	}
 	flags := l.flags[old]

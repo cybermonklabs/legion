@@ -32,7 +32,7 @@ func ReadBlockInTransaction(txn *crdt.Transaction, element *crdt.YXmlElement) (*
 		return nil, false, fmt.Errorf("%w: ReadBlockInTransaction requires an element", ErrSchema)
 	}
 	refused := TransactionReaderRefuses(element)
-	block, err := readElementInTransaction(txn, element, 1)
+	block, err := active.Load().readElementInTransaction(txn, element, 1)
 	if err != nil {
 		return nil, refused, err
 	}
@@ -57,11 +57,12 @@ func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (
 	if txn == nil {
 		return ValidDocument{}, fmt.Errorf("%w: ReadUnsharedInTransaction requires transaction", ErrSchema)
 	}
-	children, err := readChildrenInTransaction(txn, frag, 1)
+	m := active.Load()
+	children, err := m.readChildrenInTransaction(txn, frag, 1)
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	return ValidateReadDocument(&Node{Type: "doc", Children: children})
+	return SchemaContext{manifest: m}.ValidateReadDocument(&Node{Type: "doc", Children: children})
 }
 
 // readElementInTransaction is readElement inside a transaction: the same node, read with the
@@ -69,10 +70,6 @@ func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (
 // attribute, and with ReadUnshared's text walk, which takes no lock. The walk takes the block id
 // apart, so an element holding nothing else, as most of a document's do, builds no map at all. Its
 // values are the caller's own (ownedValue), as Read's and ReadUnshared's are.
-func readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
-	return active.Load().readElementInTransaction(txn, e, depth)
-}
-
 func (m *compiledManifest) readElementInTransaction(txn *crdt.Transaction, e *crdt.YXmlElement, depth int) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
@@ -104,10 +101,6 @@ func (m *compiledManifest) readElementInTransaction(txn *crdt.Transaction, e *cr
 	}
 	n.Children = children
 	return n, nil
-}
-
-func readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {
-	return active.Load().readChildrenInTransaction(txn, frag, depth)
 }
 
 func (m *compiledManifest) readChildrenInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment, depth int) ([]*Node, error) {

@@ -188,7 +188,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 						if err != nil {
 							t.Fatalf("the identical batch on the offered anchor was refused: %v", err)
 						}
-						afterTree, err := service.storedTree(context.Background(), artifactID)
+						afterTree, err := service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
 						if err != nil {
 							t.Fatalf("read the admitted batch from the store: %v", err)
 						}
@@ -221,14 +221,14 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							if _, err := service.joinLiveWrite(joined, ledger, artifactID); err != nil {
 								t.Fatal(err)
 							}
-							if _, err := service.docTree(joined, artifactID); err != nil {
+							if _, err := service.docTree(joined, artifactID, pmdoc.CurrentSchemaContext()); err != nil {
 								t.Fatal(err)
 							}
 							if err := tx.Rollback(ctx); err != nil {
 								t.Fatal(err)
 							}
 							if path.table {
-								_, err = service.prevalidateLiveOperations(joined, tx, artifactID, ops, precondition, actor)
+								_, err = service.prevalidateLiveOperations(joined, tx, artifactID, ops, precondition, actor, pmdoc.CurrentSchemaContext())
 							} else {
 								_, err = service.ApplyOps(joined, artifactID, ops, actor, nil)
 							}
@@ -273,7 +273,7 @@ func TestAnInsertRetryBeforeAskReadingsRespectsAnswerState(t *testing.T) {
 							if _, err := joinedApplyOps(service, artifactID, retry, actor, precondition); err != nil {
 								t.Fatalf("the identical move batch on the offered anchor was refused: %v", err)
 							}
-							stored, err := service.storedTree(context.Background(), artifactID)
+							stored, err := service.storedTree(context.Background(), artifactID, pmdoc.CurrentSchemaContext())
 							if err != nil {
 								t.Fatalf("read the admitted move batch from the store: %v", err)
 							}
@@ -398,7 +398,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									seedServiceText(t, service, document, markdown)
 									settleCurrentGeneration(t, service, document)
 									prior := liveTree(t, service, document)
-									stored, err := service.storedTree(ctx, document)
+									stored, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 									if err != nil {
 										t.Fatal(err)
 									}
@@ -408,7 +408,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									}
 									unchanged := func(t *testing.T) {
 										t.Helper()
-										after, err := service.storedTree(ctx, document)
+										after, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 										if err != nil || !after.Equal(stored) || !liveTree(t, service, document).Equal(prior) {
 											t.Fatalf("a refused batch changed the live or stored document: %v", err)
 										}
@@ -488,7 +488,7 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									if err != nil {
 										t.Fatalf("the identical full batch at its offered anchor was refused: %v", err)
 									}
-									after, err := service.storedTree(ctx, document)
+									after, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 									if err != nil {
 										t.Fatal(err)
 									}
@@ -618,7 +618,7 @@ func TestPlacementAdviceRespectsBlockGuardCoverage(t *testing.T) {
 	if _, err := joinedApplyOps(service, document, ops, actor, guard); err != nil {
 		t.Fatalf("the offered covered retry was refused: %v", err)
 	}
-	stored, err := service.storedTree(context.Background(), document)
+	stored, err := service.storedTree(context.Background(), document, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +672,7 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 
 			service := newTestServiceOnTo(t, database, nil)
 			service.settle = time.Hour
-			prior, err := service.storedTree(ctx, document)
+			prior, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -694,7 +694,7 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 			if !errors.Is(err, pmdoc.ErrSchema) || errors.As(err, &placement) || namedAnchor.MatchString(err.Error()) {
 				t.Fatalf("the refused insert = %T %v, want the writer's schema refusal and no anchor", err, err)
 			}
-			after, err := service.storedTree(ctx, document)
+			after, err := service.storedTree(ctx, document, pmdoc.CurrentSchemaContext())
 			if err != nil || !after.Equal(prior) {
 				t.Fatalf("the refused insert changed the stored document: %v", err)
 			}
@@ -751,7 +751,7 @@ func TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the person's offered retry was refused: %v", err)
 				}
-				stored, err := service.storedTree(context.Background(), document)
+				stored, err := service.storedTree(context.Background(), document, pmdoc.CurrentSchemaContext())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -987,7 +987,7 @@ func TestPlacementAdviceOnABlockAnEarlierOperationWrote(t *testing.T) {
 			if _, err := joinedApplyOps(service, document, retry, actor, nil); err != nil {
 				t.Fatalf("the identical batch at after r9 was refused: %v", err)
 			}
-			stored, err := service.storedTree(context.Background(), document)
+			stored, err := service.storedTree(context.Background(), document, pmdoc.CurrentSchemaContext())
 			if err != nil {
 				t.Fatal(err)
 			}

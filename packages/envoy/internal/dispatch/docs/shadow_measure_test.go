@@ -812,7 +812,7 @@ func TestARebuildWithNoConnectionHeldReadsOnTheRoomsPool(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("rebuild the write's state at version %d with every shared connection held: %v", prefix, got.err)
 	}
-	if markdown := shadow.markdown(got.doc, true); markdown == nil || *markdown != "First.\n\nSecond.\n" {
+	if markdown := shadow.markdown(got.doc, true, pmdoc.CurrentSchemaContext()); markdown == nil || *markdown != "First.\n\nSecond.\n" {
 		t.Errorf("the rebuild at version %d renders %v, want the document as it stood there: %q", prefix, markdown, "First.\n\nSecond.\n")
 	}
 }

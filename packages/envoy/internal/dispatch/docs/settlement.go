@@ -295,7 +295,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		positioned := false
 		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
 			var stampErr error
-			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, func() {
+			st.reconciled, _, st.renamed, stampErr = stampBlockIDs(doc, origin, st.schema, func() {
 				if rendering != nil {
 					read.point.seq, positioned = rendering.seq, true
 				}
@@ -394,7 +394,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 		return settleDone, st.abandon(err)
 	}
 	// kept for one release: roll-window-attributes
-	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown)
+	reconciliation.withholdAnswersWithoutRoom(st.schema, s.logger, st.room, st.reconciled, st.markdown)
 	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, s.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}
@@ -424,7 +424,9 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if len(st.reconciliation.repairs) > 0 {
-		slot, update, err := s.applySuppressed(ctx, room, st.doc, st.reconciliation.writeLive)
+		slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+			return st.reconciliation.writeLive(doc, origin, st.schema)
+		})
 		st.keep(slot, update)
 		if err != nil {
 			return settleDone, st.abandon(fmt.Errorf("write reconciled typed blocks: %w", err))
@@ -446,7 +448,7 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
 			return settleDone, st.abandon(fmt.Errorf("broadcast document closure update: %w", err))
 		}
-		if versionRead, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
+		if versionRead, err = s.readSettlementTreeSchema(st.state, st.doc, room, s.afterSettleAuthorsTake, true, st.schema); err != nil {
 			return settleDone, st.abandon(err)
 		}
 		if err := ledger.flushThrough(ctx, tx, room, versionRead.point); err != nil {

@@ -57,7 +57,7 @@ func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testin
 	}
 	editLiveTree(t, service, artifactID, dropBlock(t, "doomed paragraph"))
 
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil, pmdoc.CurrentSchemaContext())
 	markdown := captured.markdown
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
@@ -160,7 +160,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatal("the second edit recorded no rendering")
 	}
 
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil, pmdoc.CurrentSchemaContext())
 	tree, markdown := captured.tree, captured.markdown
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
@@ -249,14 +249,14 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	}
 
 	base := readForkReads(service)
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
+	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("capture: %v", err)
 	}
 	if got := readForkReads(service).minus(base); got != (forkReads{renderingReused: 1}) {
 		t.Fatalf("the capture made %+v, want one rendering reused: it read the write's state again, so nothing here is tested", got)
 	}
-	valid, err := service.readWriteState(joinedCtx, write)
+	valid, err := service.readWriteState(joinedCtx, write, write.schema)
 	if err != nil {
 		t.Fatalf("read the write's state: %v", err)
 	}

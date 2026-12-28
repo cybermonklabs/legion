@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, report *StoredOrderReport) error {
@@ -18,6 +20,7 @@ func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, si
 	}
 	defer rows.Close()
 	doc := newDocumentCopy()
+	schema := pmdoc.CurrentSchemaContext()
 	defer doc.Destroy()
 	var previous storedRender
 	rendered := false
@@ -34,7 +37,7 @@ func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, si
 		}
 		checked := !base && !createdAt.Before(since)
 		if checked && !rendered {
-			previous = renderStoredFold(doc)
+			previous = renderStoredFold(doc, schema)
 		}
 		if err := decodeStoredState(doc, update); err != nil {
 			report.Refused = fmt.Sprintf("update %d does not apply to the fold before it: %v", version, err)
@@ -55,7 +58,7 @@ func fullPrefixStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, si
 		rendered = checked || len(recorded) > 0
 		var current storedRender
 		if rendered {
-			current = renderStoredFold(doc)
+			current = renderStoredFold(doc, schema)
 		}
 		switch {
 		case base:

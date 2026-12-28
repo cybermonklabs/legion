@@ -197,12 +197,13 @@ type storedRender struct {
 	renders  bool
 }
 
-func renderStoredFold(doc *crdt.Doc) storedRender {
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+func renderStoredFold(doc *crdt.Doc, schema pmdoc.SchemaContext) storedRender {
+	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName), schema)
 	return storedRender{markdown: markdown, renders: err == nil}
 }
 
 func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, cuts *guardedCuts, report *StoredOrderReport) error {
+	schema := operationSchema(ctx)
 	rows, err := tx.Query(ctx, `
 		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
 	`, artifactID)
@@ -236,7 +237,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		}
 		checked := !base && !createdAt.Before(since)
 		if checked && !rendered {
-			previous = renderStoredFold(doc)
+			previous = renderStoredFold(doc, schema)
 		}
 		update, guarded, err := cuts.split(version, update)
 		if err != nil {
@@ -278,7 +279,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 		rendered = checked || len(recorded) > 0
 		var current storedRender
 		if rendered {
-			current = renderStoredFold(doc)
+			current = renderStoredFold(doc, schema)
 		}
 		switch {
 		case base:

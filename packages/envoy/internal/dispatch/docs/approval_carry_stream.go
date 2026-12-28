@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func captureCarryRendering(ctx context.Context, rendered renderedTree) (renderedTree, pmdoc.SchemaContext) {
+func captureCarryRendering(ctx context.Context, rendered renderedTree) (renderedTree, pmdoc.SchemaContext, error) {
 	if rendered.schema.Identity() != (pmdoc.StoredTaskContext{}) {
-		return rendered, rendered.schema
+		return rendered, rendered.schema, nil
 	}
-	return rendered, readerSchema(ctx)
+	schema, err := schemaContextOf(ctx)
+	return rendered, schema, err
 }
 
 func storedTreeForSchema(schema pmdoc.SchemaContext, stored versions.Stored) (*pmdoc.Node, error) {

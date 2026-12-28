@@ -53,7 +53,7 @@ func (m *compiledManifest) retypeBlock(doc *Node, blockID, typeName string, attr
 		body.Attrs = body.Attrs.withoutID()
 		children = []*Node{body}
 	}
-	attrs := defaultAttributes(typ)
+	attrs := m.defaultAttributes(typ)
 	for name, value := range attributes {
 		if name == BlockIDAttr || typ.Attributes.Get(name).Server {
 			continue

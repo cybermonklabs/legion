@@ -1247,20 +1247,22 @@ func ArtifactVersionEventPayload(
 	return payload
 }
 
-func stampBlockIDs(doc *crdt.Doc, origin any, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
+func stampBlockIDs(doc *crdt.Doc, origin any, schema pmdoc.SchemaContext, at func()) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLiveWith(doc, origin, schema, func(live *pmdoc.Node) bool {
 		if at != nil {
 			at()
 		}
-		before := askBlockOrder(pmdoc.WholeDocument(live))
+		before := askBlockOrder(schema, pmdoc.WholeDocument(live))
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
-			stamped = stampedAskBlocks(before, askBlockOrder(pmdoc.WholeDocument(live)))
+			stamped = stampedAskBlocks(before, askBlockOrder(schema, pmdoc.WholeDocument(live)))
 		}
 		return minted > 0
-	}, writeJudged)
+	}, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
+		return writeJudged(schema, transaction, fragment, tree)
+	})
 	return tree, minted, stamped, err
 }
 
@@ -1285,10 +1287,6 @@ type settlementRead struct {
 	state   *versionState
 	point   roomPoint
 	through uint64
-}
-
-func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool) (settlementRead, error) {
-	return s.readSettlementTreeSchema(state, doc, room, afterTake, followUp, pmdoc.CurrentSchemaContext())
 }
 
 func (s *Service) readSettlementTreeSchema(state *roomState, doc *crdt.Doc, room string, afterTake func(room string), followUp bool, schema pmdoc.SchemaContext) (settlementRead, error) {
@@ -1688,11 +1686,12 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	}
 
 	backfillCtx := withOwnerVerified(ctx)
+	schema := operationSchema(ctx)
 	var renamed []stampedAsk
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(doc)
+		read, err := s.liveTreeForSchema(doc, schema)
 		if err != nil {
 			return err
 		}
@@ -1702,7 +1701,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		if s.afterBackfillRead != nil {
 			s.afterBackfillRead(artifactID)
 		}
-		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, nil)
+		_, minted, stampRenamed, err := stampBlockIDs(doc, origin, schema, nil)
 		report.Stamped = minted
 		renamed = stampRenamed
 		return err

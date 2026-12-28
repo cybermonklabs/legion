@@ -513,7 +513,7 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 	default:
 		// Typed block: opening fence always ends with "\n" + prefix.
 		childHeads := []carryHead{{line: prefix}}
-		context.enterTyped(node, prefix, typedFence(node, len(prefix)))
+		context.enterTyped(node, prefix, context.manifest.typedFence(node, len(prefix)))
 		defer context.leave()
 		otherMarkers := otherListMarkers(node.Children)
 		seenDroppable := false
@@ -721,7 +721,7 @@ func (c *carryComposer) itemBlocks(n *carrySelection, from int, spread bool, pre
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			// The quote line renderer.itemBlocks writes before a quote opening with a list that
 			// cannot interrupt the paragraph before it.
-			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {
+			if blanks == 0 && afterParagraph && c.context.manifest.opensWithListThatCannotInterrupt(child) {
 				c.syntax(">\n" + indent)
 			}
 		}

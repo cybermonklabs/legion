@@ -18,7 +18,7 @@ func TestClosedVersionBlocksCountsOnlyTheFirstHolderOfAnID(t *testing.T) {
 	t.Parallel()
 	for name, pasted := range map[string]string{"paste": "Foo.", "edited paste": "Bar."} {
 		t.Run(name, func(t *testing.T) {
-			live, liveBlocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
+			live, liveBlocks, err := documentBlocks(pmdoc.CurrentSchemaContext(), &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
 				paragraphNode("p1", "Foo."), paragraphNode("p1", pasted), paragraphNode("p2", "Foo."),
 			}})
 			if err != nil {
@@ -252,7 +252,7 @@ func TestClosedVersionBlocksMatchesRepeatedTextWithNoRowOnlyWhenItsCountsAgree(t
 		texts: []string{"Same.", "Same.", "Other.", "Same."},
 	}} {
 		t.Run(test.name, func(t *testing.T) {
-			live, liveBlocks, err := documentBlocks(&pmdoc.Node{Type: "doc", Children: test.live})
+			live, liveBlocks, err := documentBlocks(pmdoc.CurrentSchemaContext(), &pmdoc.Node{Type: "doc", Children: test.live})
 			if err != nil {
 				t.Fatalf("render the live document: %v", err)
 			}

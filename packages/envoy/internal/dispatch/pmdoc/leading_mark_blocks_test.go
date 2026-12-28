@@ -37,15 +37,15 @@ func TestBlockReadsRespectTheLeadingMarkPosition(t *testing.T) {
 				if !first {
 					want = want[1:]
 				}
-				nodes, measure := readRenderingBlock(markdown, first, "")
+				nodes, measure := active.Load().readRenderingBlock(markdown, first, "")
 				if measure.read != nil || !blocksAlone(nodes).Equal(blocksAlone(want)) {
 					t.Fatalf("block read = %+v, %v; want the whole text's blocks %+v", nodes, measure.read, want)
 				}
-				atPlace, _, labels, err := readBlockAtItsPlace(markdown, first, "")
+				atPlace, _, labels, err := active.Load().readBlockAtItsPlace(markdown, first, "")
 				if err != nil || !blocksAlone(atPlace).Equal(blocksAlone(want)) {
 					t.Fatalf("narrowed read differs from the whole read: %v", err)
 				}
-				if got := sourceLabelsAt(markdown, first); !slices.Equal(got, labels) {
+				if got := active.Load().sourceLabelsAt(markdown, first); !slices.Equal(got, labels) {
 					t.Fatalf("source labels = %q, want %q", got, labels)
 				}
 				fragment, err := ParseRenderingFragment(markdown, first)
@@ -58,7 +58,7 @@ func TestBlockReadsRespectTheLeadingMarkPosition(t *testing.T) {
 	const markedCall = "\ufeffCall[^n]."
 	for _, first := range []bool{true, false} {
 		standIns := standInDefinitions([]string{"n"})
-		nodes, measure := readRenderingBlock(markedCall, first, standIns)
+		nodes, measure := active.Load().readRenderingBlock(markedCall, first, standIns)
 		if measure.read != nil || len(nodes) != 1 || len(collect(nodes[0], func(n *Node) bool { return n.Type == "footnote_reference" })) != 1 {
 			t.Fatalf("first=%v: stand-in read = %+v, %v", first, nodes, measure.read)
 		}
@@ -103,7 +103,7 @@ func TestBlockRecordsKeepLeadingContentMarks(t *testing.T) {
 	}
 	for index := range after.Children {
 		nodes, stands, err := readTouchedBlock(markdown, now, index)
-		if err != nil || !stands || len(nodes) != 1 || !nodes[0].Equal(back.Children[index]) || !fingerprint(nodes[0], false).equal(fingerprint(after.Children[index], true), false) {
+		if err != nil || !stands || len(nodes) != 1 || !nodes[0].Equal(back.Children[index]) || !active.Load().fingerprint(nodes[0], false).equal(active.Load().fingerprint(after.Children[index], true), false) {
 			t.Fatalf("block %d differs from its whole read (its records say it reads at its place: %v): %v", index, stands, err)
 		}
 	}
@@ -245,9 +245,9 @@ func TestBlockScansRespectTheLeadingMarkPosition(t *testing.T) {
 			}
 			end += len(own)
 			ends = append(ends, uint32(end))
-			carry = records.recordCarry(index, carry, own)
+			carry = records.recordCarry(active.Load(), index, carry, own)
 		}
-		layout := &Layout{ends: ends, records: heldRecords(records)}
+		layout := &Layout{manifest: active.Load(), ends: ends, records: heldRecords(records)}
 		got, err := layout.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		want, wholeErr := mentions.Mentions(markdown, text.Origins{}, questionResolver(markdown))
 		if err != nil || wholeErr != nil || !slices.Equal(got, want) {

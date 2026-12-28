@@ -46,7 +46,7 @@ func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := misreads(doc, back, skip{})
+	found := active.Load().misreads(doc, back, skip{})
 	if len(found) != 1 {
 		t.Fatalf("the paragraph has %d misreads, want one", len(found))
 	}
@@ -308,7 +308,7 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		{"a list written with the other marker whose items differ", "* a\n* b\n\n* c", "* a\n\n* b\n\n* d", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := readsAsRendering(test.stored, test.rendering); got != test.reads {
+			if got := active.Load().readsAsRendering(test.stored, test.rendering); got != test.reads {
 				t.Fatalf("readsAsRendering(%q, %q) = %t, want %t", test.stored, test.rendering, got, test.reads)
 			}
 			if got := FragmentReadsAs(test.stored, test.rendering); got != test.fragmentReads {

@@ -44,7 +44,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 	updates := countUpdates()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	unjoined := context.Background()
-	token, err := service.currentToken(unjoined, artifactID)
+	token, err := service.currentToken(unjoined, artifactID, pmdoc.CurrentSchemaContext())
 	if err != nil {
 		t.Fatalf("read the document's token: %v", err)
 	}
@@ -927,7 +927,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(txn *crdt.Transaction, _ pmdoc.ValidDocument) error {
-				_, err := rewriteInTransaction(joinedLiveWrite(ctx, artifactID), txn, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteInTransaction(joinedLiveWrite(ctx, artifactID), txn, pmdoc.CurrentSchemaContext(), func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},

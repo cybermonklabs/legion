@@ -72,7 +72,7 @@ func acceptedSuggestionTree(write *liveWrite, valid pmdoc.ValidDocument, match p
 	if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 	}
-	if err := refuseBrokenAsks(tree, next); err != nil {
+	if err := refuseBrokenAsks(valid.SchemaContext(), tree, next); err != nil {
 		return nil, err
 	}
 	if err := refuseMisreadAccept(valid, next, with, write.wholeRenders()); err != nil {

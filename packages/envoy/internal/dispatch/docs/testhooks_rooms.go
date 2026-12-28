@@ -181,14 +181,15 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	if s.hooks == nil {
 		return nil, ErrTestHooksOff
 	}
-	tree, _, err := s.loadTree(ctx, artifactID)
+	schema := operationSchema(ctx)
+	tree, _, err := s.loadTree(ctx, artifactID, schema)
 	if err != nil {
 		return nil, err
 	}
 	blocks := map[string]map[string]any{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		id := node.ID()
-		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {
+		if _, repeated := blocks[id]; !schema.TypeWaitsOnPerson(node.Type) || repeated {
 			return true
 		}
 		attributes := maps.Clone(node.Attrs.Block)

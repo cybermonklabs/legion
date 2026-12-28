@@ -173,7 +173,7 @@ func writtenRealSizeDoc(t *testing.T, size int) *Node {
 	if doc, ok := writtenRealSize.docs[size]; ok {
 		return doc
 	}
-	doc, err := parseRenderingWithBlockIDs(writtenCorpus(t, size), counterBlockIDs())
+	doc, err := active.Load().parseStampedAt(writtenCorpus(t, size), fromStart, dropLeadingMark, readBackBudget(), counterBlockIDs())
 	if err != nil {
 		t.Fatalf("parse the corpus repeated to %d bytes: %v", size, err)
 	}

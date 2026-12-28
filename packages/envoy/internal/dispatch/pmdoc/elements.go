@@ -211,7 +211,7 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
-	_, _, _, size := measureMarkdown(markdown)
+	_, _, _, size := active.Load().measureMarkdown(markdown)
 	return size
 }
 
@@ -222,13 +222,13 @@ func MeasureDocument(markdown string) DocumentSize {
 // nothing: the size is then uncounted, and the counts are what it made before it stopped. It is
 // the whole measure a layout's own stands in for (Layout.Measure), and the one a document no
 // block of which reads alone still takes.
-func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
+func (m *compiledManifest) measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
 	size = DocumentSize{Bytes: len(markdown)}
 	budget := NewWriteBudget()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
+	root, count, pc, err := blockReader.readWithManifest(m, source[rest:], unclosedFrontmatter, budget, 0)
 	nodes, padding = budget.elements.nodes, budget.cells
 	if err != nil || count.passed() {
 		return 0, nodes, padding, size

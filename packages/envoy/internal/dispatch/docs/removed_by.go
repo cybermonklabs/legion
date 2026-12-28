@@ -44,24 +44,24 @@ type heldRemoval struct {
 	at     time.Time
 }
 
-func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, schema pmdoc.SchemaContext, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
 	if by.person && !holdsRemovals(ctx, by) {
 		return nil
 	}
-	answered, err := readAnsweredAskRows(ctx, q, artifactID)
+	answered, err := readAnsweredAskRows(ctx, q, artifactID, schema)
 	if err != nil {
 		return err
 	}
-	return answerDroppedAsks(ctx, artifactID, answered, after, lost, by, standing)
+	return answerDroppedAsks(ctx, artifactID, schema, answered, after, lost, by, standing)
 }
 
 func holdsRemovals(ctx context.Context, by dropper) bool {
 	return by.remover != "" && graphstore.AddressFits(by.remover) && ledgerFrom(ctx) != nil
 }
 
-func answerDroppedAsks(ctx context.Context, artifactID string, answered []answeredAskRow, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAsks(ctx context.Context, artifactID string, schema pmdoc.SchemaContext, answered []answeredAskRow, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {
-		return refuseDroppedAsks(answered, after, lost, standing)
+		return refuseDroppedAsks(schema, answered, after, lost, standing)
 	}
 	if !holdsRemovals(ctx, by) {
 		return nil
@@ -90,7 +90,7 @@ func answerDroppedAsks(ctx context.Context, artifactID string, answered []answer
 // and the version does not, by the person who wrote the room's updates since the last version.
 // held is the ask blocks of the read point (roomAskBlocks), and nil where it is not known, which
 // holds no removal.
-func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, held map[string]struct{}, authors []model.Actor) error {
+func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, schema pmdoc.SchemaContext, held map[string]struct{}, authors []model.Actor) error {
 	if held == nil {
 		return nil
 	}
@@ -98,7 +98,7 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, h
 	if person == "" {
 		return nil
 	}
-	return answerDroppedAnsweredAsks(ctx, q, artifactID, nil, func(blockID string) bool {
+	return answerDroppedAnsweredAsks(ctx, q, artifactID, schema, nil, func(blockID string) bool {
 		_, kept := held[blockID]
 		return !kept
 	}, dropper{person: true, remover: person, actor: author}, true)
@@ -110,7 +110,7 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, h
 func roomAskBlocks(ctx context.Context, artifactID string, versioned renderedTree) map[string]struct{} {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil || len(write.updates) == 0 {
-		return renderedAskBlockIDs(versioned.tree, versioned.offsets)
+		return renderedAskBlockIDs(versioned.schema, versioned.tree, versioned.offsets)
 	}
 	return write.readAskBlocks
 }
@@ -118,16 +118,16 @@ func roomAskBlocks(ctx context.Context, artifactID string, versioned renderedTre
 // renderedAskBlockIDs is the id of each ask block of a rendering: its tree's where the tree holds
 // every block, and otherwise the ones its offsets name, which carry each block's type without
 // reading it. A rendering holding neither answers nil.
-func renderedAskBlockIDs(tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset) map[string]struct{} {
+func renderedAskBlockIDs(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, offsets []pmdoc.BlockOffset) map[string]struct{} {
 	if whole, err := tree.Whole(); err == nil && whole != nil {
-		return openAskBlockIDs(whole)
+		return openAskBlockIDs(schema, whole)
 	}
 	if offsets == nil {
 		return nil
 	}
 	ids := map[string]struct{}{}
 	for _, offset := range offsets {
-		if offset.ID != "" && pmdoc.TypeWaitsOnPerson(offset.Type) {
+		if offset.ID != "" && schema.TypeWaitsOnPerson(offset.Type) {
 			ids[offset.ID] = struct{}{}
 		}
 	}

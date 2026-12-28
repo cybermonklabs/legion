@@ -17,28 +17,28 @@ type DecisionCard struct {
 }
 
 func FindDecisionCard(markdown string) (DecisionCard, bool) {
-	card, err := findDecisionCard(markdown)
+	card, err := active.Load().findDecisionCard(markdown)
 	if err != nil {
 		return DecisionCard{}, false
 	}
 	return card, card.Position > 0
 }
 
-func findDecisionCard(markdown string) (card DecisionCard, err error) {
+func (m *compiledManifest) findDecisionCard(markdown string) (card DecisionCard, err error) {
 	defer recoverPanic(&card, &err, "finding a decision card")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(nulAsReplacement(unmarked))
 	loneCRsAsLineFeeds(source)
-	if card := cardInSource(source); card.Position > 0 {
+	if card := m.cardInSource(source); card.Position > 0 {
 		return card, nil
 	}
-	if opened, rewritten := askOpenersRespelled(source); rewritten {
-		return cardInSource(opened), nil
+	if opened, rewritten := m.askOpenersRespelled(source); rewritten {
+		return m.cardInSource(opened), nil
 	}
 	return DecisionCard{}, nil
 }
 
-func cardInSource(source []byte) DecisionCard {
+func (m *compiledManifest) cardInSource(source []byte) DecisionCard {
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	source = source[rest:]
 	position := 0
@@ -46,12 +46,12 @@ func cardInSource(source []byte) DecisionCard {
 		position = 1
 	}
 	for {
-		pc, count := blockReader.readContext(unclosedFrontmatter, NewWriteBudget(), 0)
+		pc, count := blockReader.readContextWithManifest(m, unclosedFrontmatter, NewWriteBudget(), 0)
 		root := readSource(blockReader.md.Parser(), source, pc)
 		blocks := 0
 		for block := root.FirstChild(); block != nil; block = block.NextSibling() {
 			blocks++
-			if holdsAnAsk(block) {
+			if m.holdsAnAsk(block) {
 				return DecisionCard{Position: position + blocks, Type: blockType(block)}
 			}
 		}
@@ -68,19 +68,19 @@ func cardInSource(source []byte) DecisionCard {
 	}
 }
 
-func holdsAnAsk(block ast.Node) bool {
-	if directive, ok := block.(*typedDirective); ok && TypeWaitsOnPerson(directive.Name) {
+func (m *compiledManifest) holdsAnAsk(block ast.Node) bool {
+	if directive, ok := block.(*typedDirective); ok && m.waitingTypes[directive.Name] {
 		return true
 	}
 	for child := block.FirstChild(); child != nil; child = child.NextSibling() {
-		if child.Type() == ast.TypeBlock && holdsAnAsk(child) {
+		if child.Type() == ast.TypeBlock && m.holdsAnAsk(child) {
 			return true
 		}
 	}
 	return false
 }
 
-func askOpenersRespelled(source []byte) ([]byte, bool) {
+func (m *compiledManifest) askOpenersRespelled(source []byte) ([]byte, bool) {
 	var respelled []byte
 	kept := 0
 	for offset := 0; offset < len(source); {
@@ -91,7 +91,7 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 			end += offset
 		}
 		line := source[offset:end]
-		if opener, ok := askOpener(line); ok && !bytes.Equal(opener, line) {
+		if opener, ok := m.askOpener(line); ok && !bytes.Equal(opener, line) {
 			respelled = append(respelled, source[kept:offset]...)
 			respelled = append(respelled, opener...)
 			kept = end
@@ -104,7 +104,7 @@ func askOpenersRespelled(source []byte) ([]byte, bool) {
 	return append(respelled, source[kept:]...), true
 }
 
-func askOpener(line []byte) ([]byte, bool) {
+func (m *compiledManifest) askOpener(line []byte) ([]byte, bool) {
 	line = bytes.TrimRight(line, "\r")
 	prefix := containerPrefixWidth(line)
 	colons := colonRun(line[prefix:])
@@ -117,7 +117,7 @@ func askOpener(line []byte) ([]byte, bool) {
 		nameEnd++
 	}
 	name := tail[:nameEnd]
-	if !TypeWaitsOnPerson(string(name)) {
+	if !m.waitingTypes[string(name)] {
 		return nil, false
 	}
 	tail = tail[nameEnd:]

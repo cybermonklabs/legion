@@ -16,7 +16,7 @@ import (
 
 func frozenImageAlt(alt string, context inlineContext) string {
 	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
-	writtenDepth := altReadsBack(written, alt, context)
+	writtenDepth := active.Load().altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
 	}
@@ -34,7 +34,7 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		}
 	}
 	fallback := escapeTablePipes(out.String(), context.tableCell)
-	if altReadsBack(fallback, alt, context) > writtenDepth {
+	if active.Load().altReadsBack(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
 	return written
@@ -138,7 +138,7 @@ func BenchmarkImageAlt(b *testing.B) {
 			b.Run("live", func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					if written := imageAlt(test.alt, context); written == "" {
+					if written := active.Load().imageAlt(test.alt, context); written == "" {
 						b.Fatal("the alt was written as nothing")
 					}
 				}
@@ -269,7 +269,7 @@ func FuzzImageAltMatchesFrozen(f *testing.F) {
 			return
 		}
 		for _, context := range []inlineContext{{startsLine: true}, {heading: true}, {tableCell: true}} {
-			if got, want := imageAlt(alt, context), frozenImageAlt(alt, context); got != want {
+			if got, want := active.Load().imageAlt(alt, context), frozenImageAlt(alt, context); got != want {
 				t.Fatalf("imageAlt(%q, %+v) = %q, frozen %q", alt, context, got, want)
 			}
 		}

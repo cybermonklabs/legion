@@ -40,12 +40,17 @@ func (c SchemaContext) ReadBack(doc *Node) (*Node, error) {
 }
 
 func RenderingOf(stored string) (rendering string, read bool, err error) {
-	tree, err := ParseRendering(stored)
+	m := active.Load()
+	observeParse()
+	tree, err := m.parseStampedAt(stored, fromStart, dropLeadingMark, readBackBudget(), mintBlockID)
 	if err != nil {
 		return "", false, err
 	}
-	rendering, err = Render(tree)
-	return rendering, true, err
+	r, err := m.render(tree, maxSpanCells)
+	if err != nil {
+		return "", true, err
+	}
+	return r.b.String(), true, nil
 }
 
 func SameRendering(a, b string) bool {
@@ -60,24 +65,25 @@ func withoutFinalLineFeeds(rendering string) string {
 	return strings.TrimRight(rendering, "\n")
 }
 
-func readsAsRendering(stored, rendering string) bool {
-	again, _, err := fragmentRenderingOf(stored)
+func (m *compiledManifest) readsAsRendering(stored, rendering string) bool {
+	again, _, err := m.fragmentRenderingOf(stored)
 	if err != nil {
 		return false
 	}
 	if SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := fragmentRenderingOf(rendering)
+	renderingAgain, _, err := m.fragmentRenderingOf(rendering)
 	return err == nil && SameRendering(again, renderingAgain)
 }
 
-func fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
-	tree, err := ParseRendering(stored)
+func (m *compiledManifest) fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
+	observeParse()
+	tree, err := m.parseStampedAt(stored, fromStart, dropLeadingMark, readBackBudget(), mintBlockID)
 	if err != nil {
 		return "", false, err
 	}
-	r, err := renderBlockAlone(tree, maxSpanCells)
+	r, err := m.renderTree(tree, maxSpanCells, true, false)
 	if err != nil {
 		return "", true, err
 	}
@@ -85,7 +91,7 @@ func fragmentRenderingOf(stored string) (rendering string, read bool, err error)
 }
 
 func FragmentReadsAs(stored, rendering string) bool {
-	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && readsAsRendering(stored, rendering)
+	return !strings.Contains(stored, "[^") && !strings.Contains(rendering, "[^") && active.Load().readsAsRendering(stored, rendering)
 }
 
 func OtherRenderer(stamp *int) bool {
@@ -106,7 +112,7 @@ func (m *compiledManifest) readBackWrittenCounting(doc *Node, spanCells int, cou
 
 func (m *compiledManifest) readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	back, err := (SchemaContext{manifest: m}).ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
+	return WrittenReadBack{Markdown: markdown, Tree: back}, m.renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
@@ -167,10 +173,6 @@ func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
 }
 
-func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
-	return active.Load().documentMisread(doc, nil)
-}
-
 func (m *compiledManifest) documentMisread(doc *Node, count WholeRenderCount) (read WrittenReadBack, found misread, refused error, err error) {
 	r, err := m.renderDocumentCounting(count, doc, maxSpanCells, true, false)
 	if err != nil {
@@ -186,7 +188,7 @@ func (m *compiledManifest) documentMisread(doc *Node, count WholeRenderCount) (r
 type sameMisread struct{ id, differs string }
 
 func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
+	_, misread, refused, err := active.Load().documentMisread(doc, nil)
 	return refuseMisread(misread, refused, err)
 }
 
@@ -230,10 +232,6 @@ func refuseMisread(found misread, refused, err error) error {
 type misread struct {
 	id, differs, kind, reason string
 	spreadAlone               bool
-}
-
-func misreads(want, got *Node, ignore skip) []misread {
-	return active.Load().misreads(want, got, ignore)
 }
 
 func (m *compiledManifest) misreads(want, got *Node, ignore skip) []misread {
@@ -324,10 +322,6 @@ func differingSpan(wanted, read string) string {
 		suffix++
 	}
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
-}
-
-func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
-	return active.Load().agreeWithReadBack(before, doc, first, last, halves, nil)
 }
 
 func (c SchemaContext) AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
@@ -426,20 +420,12 @@ func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
 	}
 }
 
-func staleSpreads(before *Node) (map[string]bool, bool) {
-	return active.Load().staleSpreads(before, nil)
-}
-
 func (m *compiledManifest) staleSpreads(before *Node, count WholeRenderCount) (map[string]bool, bool) {
 	written, err := m.readBackWrittenCounting(before, maxSpanCells, count)
 	if err != nil {
 		return nil, false
 	}
 	return m.spreadIDs(before, written.Tree), true
-}
-
-func spreadIDs(doc, back *Node) map[string]bool {
-	return active.Load().spreadIDs(doc, back)
 }
 
 func (m *compiledManifest) spreadIDs(doc, back *Node) map[string]bool {
@@ -486,10 +472,6 @@ func (m *compiledManifest) blockSpreadDifferences(node, back *Node, visit func(n
 	})
 }
 
-func writtenChildren(node *Node) []*Node {
-	return active.Load().writtenChildren(node)
-}
-
 func (m *compiledManifest) writtenChildren(node *Node) []*Node {
 	only := len(node.Children) == 1
 	fills := node.Type == "list_item" || m.opensWithAParagraph(node.Type)
@@ -524,10 +506,6 @@ func (m *compiledManifest) alignBlocks(doc, back *Node, ignore skip) ([][2]int, 
 		misread[indexes[index]] = reason
 	}
 	return pairs, misread
-}
-
-func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
-	return active.Load().alignChildren(parent, written, back, ignore)
 }
 
 func (m *compiledManifest) alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
@@ -614,10 +592,6 @@ func (m *compiledManifest) collectDrift(node, back *Node, drift map[string]bool)
 	}
 }
 
-func readDifference(want, got *Node, ignore skip) string {
-	return active.Load().readDifference(want, got, ignore)
-}
-
 func (m *compiledManifest) readDifference(want, got *Node, ignore skip) string {
 	own := m.selfDifference(want, got, ignore)
 	if own.kind != "" {
@@ -697,10 +671,6 @@ func (m *compiledManifest) differsBeside(want, got *Node, ignore skip, name stri
 	return differs
 }
 
-func writtenAttrs(node *Node) map[string]any {
-	return active.Load().writtenAttrs(node)
-}
-
 func (m *compiledManifest) writtenAttrs(node *Node) map[string]any {
 	attrs := m.tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
@@ -711,10 +681,6 @@ func (m *compiledManifest) writtenAttrs(node *Node) map[string]any {
 		}
 	}
 	return attrs
-}
-
-func inlineEqual(want, got []*Node) bool {
-	return active.Load().inlineEqual(want, got)
 }
 
 func (m *compiledManifest) inlineEqual(want, got []*Node) bool {

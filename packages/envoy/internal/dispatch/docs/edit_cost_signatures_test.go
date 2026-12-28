@@ -11,7 +11,7 @@ import (
 )
 
 func refuseTreeBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	return refuseBlockPointers(ctx, tx, artifactID, pmdoc.WholeDocument(tree), pmdoc.WholeDocument(prior), offsets)
+	return refuseBlockPointers(ctx, tx, artifactID, pmdoc.WholeDocument(tree), pmdoc.WholeDocument(prior), offsets, pmdoc.CurrentSchemaContext())
 }
 
 func currentStorableVersionTree(tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {

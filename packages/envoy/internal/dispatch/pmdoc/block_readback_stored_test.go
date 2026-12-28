@@ -18,7 +18,7 @@ func TestReadDifferenceEmptyIffFingerprintsEqual(t *testing.T) {
 	var written, read []namedNode
 	for _, shape := range editCostCorpus(t) {
 		doc := asWritten(shape.tree)
-		for index, node := range writtenChildren(doc) {
+		for index, node := range active.Load().writtenChildren(doc) {
 			written = append(written, namedNode{fmt.Sprintf("%s/%d", shape.name, index), node})
 		}
 		markdown, err := Render(shape.tree)
@@ -74,10 +74,10 @@ func TestReadDifferenceEmptyIffFingerprintsEqual(t *testing.T) {
 	wh := make([]storedFingerprint, len(written))
 	rh := make([]storedFingerprint, len(read))
 	for index, node := range written {
-		wh[index] = fingerprint(node.node, true)
+		wh[index] = active.Load().fingerprint(node.node, true)
 	}
 	for index, node := range read {
-		rh[index] = fingerprint(node.node, false)
+		rh[index] = active.Load().fingerprint(node.node, false)
 	}
 	for i, want := range written {
 		for j, got := range read {
@@ -86,7 +86,7 @@ func TestReadDifferenceEmptyIffFingerprintsEqual(t *testing.T) {
 				if aside {
 					ignore = spreadAside
 				}
-				if same := readDifference(want.node, got.node, ignore) == ""; same != wh[i].equal(rh[j], aside) {
+				if same := active.Load().readDifference(want.node, got.node, ignore) == ""; same != wh[i].equal(rh[j], aside) {
 					t.Fatalf("%s vs %s, aside=%v: readDifference empty=%v, fingerprints equal=%v", want.name, got.name, aside, same, wh[i].equal(rh[j], aside))
 				}
 			}
@@ -107,7 +107,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 	zero, many, cross := 0, 0, 0
 	for trial := range 600 {
 		var written, back []*Node
-		layout := newLayout(32)
+		layout := newLayout(active.Load(), 32)
 		layout.measuredBlocks, layout.emptyRootAttrs = true, true
 		records := &blockRecords{}
 		for index := range rng.IntN(24) + 1 {
@@ -123,7 +123,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 			}
 			back = append(back, nodes...)
 			record := blockRecord{flags: blockReadsBack}
-			stored := recordStored(want, nodes, &record)
+			stored := active.Load().recordStored(want, nodes, &record)
 			records.blocks = append(records.blocks, record)
 			layout.ends = append(layout.ends, uint32(index+1))
 			layout.flags = append(layout.flags, 0)
@@ -136,7 +136,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 			if aside {
 				ignore = spreadAside
 			}
-			wantPairs, wantBad := alignChildren("doc", written, back, ignore)
+			wantPairs, wantBad := active.Load().alignChildren("doc", written, back, ignore)
 			gotPairs, gotBad := fingerprintAlignment(wh, rh, aside)
 			var indexes []int
 			for index := range wantBad {
@@ -155,7 +155,7 @@ func TestFingerprintAlignmentEqualsAlignChildren(t *testing.T) {
 		// Unequal top-level counts use spread-aside aligned pairs for stale spreads.
 		// Equal counts pair positionally, so use the direct inventory in that regime.
 		if len(written) != len(back) {
-			want := spreadIDs(document(written...), document(back...))
+			want := active.Load().spreadIDs(document(written...), document(back...))
 			got := layout.storedSpreadIDs()
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("trial %d: stale spread ids %v, want %v", trial, got, want)
@@ -356,7 +356,7 @@ func TestStoredReadbackZeroNodeInventory(t *testing.T) {
 				verbatim++
 				continue
 			}
-			nodes, measure := readRenderingBlock(own, index == 0, blockStandIns(own, layout.footnoteKeys()))
+			nodes, measure := active.Load().readRenderingBlock(own, index == 0, blockStandIns(own, layout.footnoteKeys()))
 			if measure.read != nil {
 				refused++
 				continue

@@ -626,10 +626,6 @@ func (m *compiledManifest) creatableElement(element Element) bool {
 // and sets, changes and gives a document a first value with none of the creating build's checks
 // (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
 // one `m` (encodeTypedAttribute), the one form that build reads.
-func bridgesMinutes(element Element) bool {
-	return active.Load().bridgesMinutes(element)
-}
-
 func (m *compiledManifest) bridgesMinutes(element Element) bool {
 	return m.minutesAttribute(element) && !m.creatableElement(element) && !createStaged.Load()
 }

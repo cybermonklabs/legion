@@ -31,7 +31,7 @@ func TestSetIDRepairsATypedBlocksMalformedID(t *testing.T) {
 	if err := block.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("Validate = %v; want ErrSchema with %q", err, refusal)
 	}
-	if !equalYElementAttrs(element.GetAttributeValues(), block) {
+	if !active.Load().equalYElementAttrs(element.GetAttributeValues(), block) {
 		t.Error("the decoded attributes do not match the stored attributes")
 	}
 

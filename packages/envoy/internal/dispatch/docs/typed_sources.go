@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func typedSources(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, settled *askBlockSources) refs.TypedSources {
+func typedSources(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, settled *askBlockSources, schema pmdoc.SchemaContext) refs.TypedSources {
 	return refs.TypedSources{
 		Authors: func(ids []string) (map[string]model.Actor, error) {
 			return blockAuthors(ctx, tx, artifactID, ids, settled)
 		},
 		Shown: func(ids []string) (map[string]refs.ShownAsk, error) {
-			return readingShownAsks(ctx, tx, artifactID, tree, ids)
+			return readingShownAsks(ctx, tx, artifactID, tree, ids, schema)
 		},
 	}
 }

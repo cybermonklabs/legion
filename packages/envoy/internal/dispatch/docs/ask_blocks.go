@@ -29,6 +29,7 @@ type askBlock struct {
 	options  []model.AskOption
 	multiple bool
 	urgency  string
+	schema   pmdoc.SchemaContext
 }
 
 type settlementReconciliation struct {
@@ -59,7 +60,7 @@ type answerInStep struct {
 	repair, event   int
 }
 
-func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node, offsets []pmdoc.BlockOffset, schema pmdoc.SchemaContext) error {
 	if len(r.opened) == 0 {
 		return nil
 	}
@@ -68,7 +69,7 @@ func (r *settlementReconciliation) writeOpenedAskTies(ctx context.Context, tx pg
 		return err
 	}
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, offsets, tree, blockPointers(offsets, pmdoc.WholeDocument(tree)),
-		typedSources(ctx, tx, artifactID, tree, &r.sources))
+		typedSources(ctx, tx, artifactID, tree, &r.sources, schema))
 	if err != nil {
 		return err
 	}
@@ -350,11 +351,11 @@ func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
 }
 
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
+func (r *settlementReconciliation) withholdAnswersWithoutRoom(schema pmdoc.SchemaContext, logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
 	if len(r.inStep) == 0 {
 		return
 	}
-	after, err := renderTree(tree)
+	after, _, err := renderTreeForSchema(schema, tree)
 	rendered := err == nil
 	if rendered {
 		if err = weighRendering(before, after); err == nil {
@@ -368,7 +369,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	returned := make([]bool, len(r.inStep))
 	if rendered {
-		r.returnAnswersWithRoom(tree, before, returned)
+		r.returnAnswersWithRoom(schema, tree, before, returned)
 	}
 	withheld := 0
 	droppedRepairs, droppedEvents := map[int]bool{}, map[int]bool{}
@@ -394,8 +395,8 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 }
 
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, before string, returned []bool) {
-	left, err := renderTree(tree)
+func (r *settlementReconciliation) returnAnswersWithRoom(schema pmdoc.SchemaContext, tree *pmdoc.Node, before string, returned []bool) {
+	left, _, err := renderTreeForSchema(schema, tree)
 	if err != nil {
 		return
 	}
@@ -404,7 +405,7 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 		withheld := *answer.node
 		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
 		answer.write(answer.node)
-		grown, err := grownBy(document, &withheld, answer.node)
+		grown, err := grownBy(schema, document, &withheld, answer.node)
 		if err == nil {
 			err = weigh(was, grown)
 		}
@@ -443,7 +444,7 @@ func (r *settlementReconciliation) repairedBlocks(tree *pmdoc.Node) []int {
 	return ordinals
 }
 
-func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
+func (r *settlementReconciliation) repairLive(schema pmdoc.SchemaContext, live *pmdoc.Node) bool {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
 		holders[repair.blockID] = nil
@@ -465,7 +466,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 		matches := holder.Type == repair.blockType
 		if repair.waiting {
-			matches = pmdoc.TypeWaitsOnPerson(holder.Type)
+			matches = schema.TypeWaitsOnPerson(holder.Type)
 		}
 		if matches && repair.set(holder) {
 			changed = true
@@ -474,8 +475,8 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	return changed
 }
 
-func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any) error {
-	_, err := rewriteLive(doc, origin, r.repairLive)
+func (r *settlementReconciliation) writeLive(doc *crdt.Doc, origin any, schema pmdoc.SchemaContext) error {
+	_, err := rewriteLive(doc, origin, schema, func(live *pmdoc.Node) bool { return r.repairLive(schema, live) })
 	return err
 }
 
@@ -748,13 +749,13 @@ func (s *Service) reconcileAskBlocks(
 		reworded := false
 		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
 		if previous := model.NewAskEditPrevious(ask); !block.asks(previous) && decided {
-			changed, err := writeDecidedWording(block.node, ask)
+			changed, err := writeDecidedWording(schema, block.node, ask)
 			switch {
 			case err != nil:
 				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
 			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
+				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(schema, ask)))
 				reworded = true
 				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
@@ -855,24 +856,28 @@ type invalidAskBlock struct {
 	reason error
 }
 
-func validateEditedAskBlocks(before, after *pmdoc.SparseDocument) error {
-	return refuseChangedAskBlocks(before.WalkRead, after.WalkRead, readAskBlockStrictly, nodeToken)
+func validateEditedAskBlocks(schema pmdoc.SchemaContext, before, after *pmdoc.SparseDocument) error {
+	return refuseChangedAskBlocks(schema, before.WalkRead, after.WalkRead, func(node *pmdoc.Node) error {
+		return readAskBlockStrictlyForSchema(schema, node)
+	}, func(node *pmdoc.Node) (string, error) {
+		return nodeTokenSchema(schema, node)
+	})
 }
 
-func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
-	return refuseChangedAskBlocks(pmdoc.WholeDocument(before).WalkRead, pmdoc.WholeDocument(after).WalkRead, check, fingerprint)
+func refuseChangedAsks(schema pmdoc.SchemaContext, before, after *pmdoc.Node, check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
+	return refuseChangedAskBlocks(schema, pmdoc.WholeDocument(before).WalkRead, pmdoc.WholeDocument(after).WalkRead, check, fingerprint)
 }
 
 // refuseChangedAskBlocks is refuseChangedAsks over the blocks each walk visits: a whole tree's, or
 // the blocks an agent edit read of its sparse documents, which hold every ask block it changed.
-func refuseChangedAskBlocks(before, after func(visit func(*pmdoc.Node) bool), check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
+func refuseChangedAskBlocks(schema pmdoc.SchemaContext, before, after func(visit func(*pmdoc.Node) bool), check func(*pmdoc.Node) error, fingerprint func(*pmdoc.Node) (string, error)) error {
 	var held map[string]string
 	var refusal, walkErr error
 	after(func(node *pmdoc.Node) bool {
 		if refusal != nil || walkErr != nil {
 			return false
 		}
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		reason := check(node)
@@ -880,7 +885,7 @@ func refuseChangedAskBlocks(before, after func(visit func(*pmdoc.Node) bool), ch
 			return true
 		}
 		if held == nil {
-			if held, walkErr = askFingerprints(before, fingerprint); walkErr != nil {
+			if held, walkErr = askFingerprints(schema, before, fingerprint); walkErr != nil {
 				return false
 			}
 		}
@@ -901,14 +906,14 @@ func refuseChangedAskBlocks(before, after func(visit func(*pmdoc.Node) bool), ch
 	return refusal
 }
 
-func askFingerprints(walk func(visit func(*pmdoc.Node) bool), fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
+func askFingerprints(schema pmdoc.SchemaContext, walk func(visit func(*pmdoc.Node) bool), fingerprint func(*pmdoc.Node) (string, error)) (map[string]string, error) {
 	held := make(map[string]string)
 	var err error
 	walk(func(node *pmdoc.Node) bool {
 		if err != nil {
 			return false
 		}
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		held[node.ID()], err = fingerprint(node)
@@ -917,8 +922,8 @@ func askFingerprints(walk func(visit func(*pmdoc.Node) bool), fingerprint func(*
 	return held, err
 }
 
-func addedAskBlockIDs(before, after *pmdoc.SparseDocument) map[string]struct{} {
-	held := readableAskBlockIDs(before)
+func addedAskBlockIDs(schema pmdoc.SchemaContext, before, after *pmdoc.SparseDocument) map[string]struct{} {
+	held := readableAskBlockIDs(schema, before)
 	typed := map[string]string{}
 	before.WalkRead(func(node *pmdoc.Node) bool {
 		if node.Type == "decision" || node.Type == "reading" {
@@ -930,8 +935,8 @@ func addedAskBlockIDs(before, after *pmdoc.SparseDocument) map[string]struct{} {
 	after.WalkRead(func(node *pmdoc.Node) bool {
 		id := node.ID()
 		switch {
-		case pmdoc.TypeWaitsOnPerson(node.Type):
-			if _, err := parseAskBlock(node); err == nil {
+		case schema.TypeWaitsOnPerson(node.Type):
+			if _, err := parseAskBlockForSchema(schema, node); err == nil {
 				if _, kept := held[id]; !kept {
 					added[id] = struct{}{}
 				}
@@ -946,11 +951,11 @@ func addedAskBlockIDs(before, after *pmdoc.SparseDocument) map[string]struct{} {
 	return added
 }
 
-func readableAskBlockIDs(tree *pmdoc.SparseDocument) map[string]struct{} {
+func readableAskBlockIDs(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument) map[string]struct{} {
 	ids := map[string]struct{}{}
 	tree.WalkRead(func(node *pmdoc.Node) bool {
-		if pmdoc.TypeWaitsOnPerson(node.Type) {
-			if _, err := parseAskBlock(node); err == nil {
+		if schema.TypeWaitsOnPerson(node.Type) {
+			if _, err := parseAskBlockForSchema(schema, node); err == nil {
 				ids[node.ID()] = struct{}{}
 			}
 		}
@@ -959,14 +964,14 @@ func readableAskBlockIDs(tree *pmdoc.SparseDocument) map[string]struct{} {
 	return ids
 }
 
-func addedAskBlocks(before, after *pmdoc.SparseDocument) []AddedAskBlock {
-	held := readableAskBlockIDs(before)
+func addedAskBlocks(schema pmdoc.SchemaContext, before, after *pmdoc.SparseDocument) []AddedAskBlock {
+	held := readableAskBlockIDs(schema, before)
 	added := []AddedAskBlock{}
 	after.WalkRead(func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		block, err := parseAskBlock(node)
+		block, err := parseAskBlockForSchema(schema, node)
 		if err != nil {
 			return true
 		}
@@ -1015,10 +1020,10 @@ func collectAskBlocksForSettlement(schema pmdoc.SchemaContext, tree *pmdoc.Node)
 	return blocks, invalidBlocks, nil
 }
 
-func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) {
+func askReadability(schema pmdoc.SchemaContext, tree *pmdoc.Node, visit func(id string, reason error) bool) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
+		if !schema.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
@@ -1026,15 +1031,11 @@ func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) 
 		if _, duplicate := seen[id]; duplicate {
 			reason = fmt.Errorf("duplicate ask block id %q", id)
 		} else {
-			reason = readAskBlockStrictly(node)
+			reason = readAskBlockStrictlyForSchema(schema, node)
 		}
 		seen[id] = struct{}{}
 		return visit(id, reason)
 	})
-}
-
-func readAskBlockStrictly(node *pmdoc.Node) error {
-	return readAskBlockStrictlyForSchema(pmdoc.CurrentSchemaContext(), node)
 }
 
 func readAskBlockStrictlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) error {
@@ -1048,19 +1049,17 @@ func readAskBlockStrictlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node)
 	return askWordingTooLong(block)
 }
 
-func readWrittenAskBlockStrictly(node *pmdoc.Node) error {
-	if err := pmdoc.AskWrittenContentError(node); err != nil {
-		return err
+func writtenAskBlockReader(schema pmdoc.SchemaContext) func(*pmdoc.Node) error {
+	return func(node *pmdoc.Node) error {
+		if err := pmdoc.AskWrittenContentError(node); err != nil {
+			return err
+		}
+		block, err := parseAskBlockForSchema(schema, node)
+		if err != nil {
+			return err
+		}
+		return askWordingTooLong(block)
 	}
-	block, err := parseAskBlock(node)
-	if err != nil {
-		return err
-	}
-	return askWordingTooLong(block)
-}
-
-func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
-	return parseAskBlockForSchema(pmdoc.CurrentSchemaContext(), node)
 }
 
 func parseAskBlockForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (askBlock, error) {
@@ -1072,10 +1071,6 @@ func parseAskBlockForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (askBl
 		return askBlock{}, fmt.Errorf("ask block %q has an empty question", block.id)
 	}
 	return block, nil
-}
-
-func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
-	return parseAskBlockLenientlyForSchema(pmdoc.CurrentSchemaContext(), node)
 }
 
 func parseAskBlockLenientlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Node) (askBlock, error) {
@@ -1109,7 +1104,7 @@ func parseAskBlockLenientlyForSchema(schema pmdoc.SchemaContext, node *pmdoc.Nod
 		}
 	}
 	question := strings.TrimSpace(strings.Join(questionParts, "\n\n"))
-	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
+	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency), schema: schema}, nil
 }
 
 func loadAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]model.Ask, error) {

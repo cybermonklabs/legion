@@ -307,6 +307,7 @@ func (sh *roomShadow) measureBatch(read prefixRead, room string, classes []*queu
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	changed := make([]bool, len(classes))
+	schema := pmdoc.CurrentSchemaContext()
 	for _, class := range classes {
 		if !sh.released {
 			sh.keepMeasuredLocked(class)
@@ -366,10 +367,10 @@ func (sh *roomShadow) measureBatch(read prefixRead, room string, classes []*queu
 		}
 		was := prevNow
 		if advanced || prevNow == nil {
-			was = sh.markdown(doc, applied)
+			was = sh.markdown(doc, applied, schema)
 		}
 		applied = applied && applyToShadow(sh.logger, room, doc, class.update)
-		now := sh.markdown(doc, applied)
+		now := sh.markdown(doc, applied, schema)
 		prevNow = now
 		if measuredAt < len(sh.measured) && sh.measured[measuredAt].seq == class.seq {
 			measuredAt++
@@ -650,18 +651,18 @@ func applyToShadow(logger *slog.Logger, room string, doc *crdt.Doc, update []byt
 
 // markdown is the rendering of a measure's document, and nil where the applies before it failed
 // or the document does not render.
-func (sh *roomShadow) markdown(doc *crdt.Doc, applied bool) *string {
+func (sh *roomShadow) markdown(doc *crdt.Doc, applied bool, schema pmdoc.SchemaContext) *string {
 	if !applied {
 		return nil
 	}
-	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName))
+	tree, err := readFragmentForRendering(doc.GetXmlFragment(fragmentName), schema)
 	if err != nil {
 		return nil
 	}
 	if sh.renders != nil {
 		sh.renders()
 	}
-	markdown, err := documentMarkdown(tree)
+	markdown, _, err := documentMarkdownForSchema(schema, tree)
 	if err != nil {
 		return nil
 	}

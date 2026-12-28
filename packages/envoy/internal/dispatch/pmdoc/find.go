@@ -825,7 +825,7 @@ func markdownQuoteMatches(text *documentText, quote string) []quoteMatch {
 }
 
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStamped(quote, keepLeadingMark, quoteBudget())
+	parsed, err := active.Load().parseStampedAt(quote, fromStart, keepLeadingMark, quoteBudget(), mintBlockID)
 	if err != nil {
 		return flattenedText{}, false
 	}

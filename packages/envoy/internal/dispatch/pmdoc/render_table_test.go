@@ -328,7 +328,7 @@ func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *te
 			if wantBack == nil {
 				wantBack = test.cell
 			}
-			if !inlineEqual(wantBack, cell.Children) {
+			if !active.Load().inlineEqual(wantBack, cell.Children) {
 				got, _ := cell.JSON()
 				t.Fatalf("Parse(%q) reads the cell as %s", markdown, got)
 			}

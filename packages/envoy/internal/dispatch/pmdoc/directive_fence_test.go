@@ -38,7 +38,7 @@ func TestTypedFencesReadTheSameInTheEngineAndHere(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse(%q): %v", test.Markdown, err)
 			}
-			if reason := readDifference(doc, back, shapeOnly); reason != "" || codeText(back) != codeText(doc) {
+			if reason := active.Load().readDifference(doc, back, shapeOnly); reason != "" || codeText(back) != codeText(doc) {
 				t.Fatalf("Parse(%q): %s, code %q, want the tree's blocks holding %q", test.Markdown, reason, codeText(back), codeText(doc))
 			}
 		})

@@ -481,7 +481,7 @@ func (g *generatedReplay) openAsks(t *testing.T, artifactID string) map[string]b
 func (g *generatedReplay) indexSeed(t *testing.T, artifactID string, seed *pmdoc.Node) {
 	t.Helper()
 	ctx := context.Background()
-	markdown, blocks, err := documentBlocks(seed)
+	markdown, blocks, err := documentBlocks(pmdoc.CurrentSchemaContext(), seed)
 	if err != nil {
 		t.Fatalf("read the blocks of the seed of %s: %v", artifactID, err)
 	}

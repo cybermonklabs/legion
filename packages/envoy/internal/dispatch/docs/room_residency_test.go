@@ -147,7 +147,7 @@ func TestAHealthyRoomUnderWritesIsNeverRefused(t *testing.T) {
 				if _, _, err := service.TextWithToken(context.Background(), artifactID); err != nil {
 					refuse("read %d: %v", round, err)
 				}
-				if _, err := service.currentToken(context.Background(), artifactID); err != nil {
+				if _, err := service.currentToken(context.Background(), artifactID, pmdoc.CurrentSchemaContext()); err != nil {
 					refuse("unjoined read %d: %v", round, err)
 				}
 				if err := version(); err != nil {
@@ -252,7 +252,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 		defer state.mu.Unlock()
 		return len(state.connected), len(state.connected) == 0
 	})
-	if _, err := service.currentToken(context.Background(), artifactID); err != nil {
+	if _, err := service.currentToken(context.Background(), artifactID, pmdoc.CurrentSchemaContext()); err != nil {
 		t.Fatalf("read the room while the write waits: %v", err)
 	}
 	close(proceed)
@@ -309,7 +309,7 @@ func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 		t.Fatal("the agent's edit of a document no room held loaded its room")
 	}
 
-	if _, err := service.currentToken(ctx, artifactID); err != nil {
+	if _, err := service.currentToken(ctx, artifactID, pmdoc.CurrentSchemaContext()); err != nil {
 		t.Fatalf("read outside any transaction: %v", err)
 	}
 	leaves("read outside any transaction")

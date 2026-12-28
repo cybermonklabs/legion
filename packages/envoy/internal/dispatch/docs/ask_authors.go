@@ -24,9 +24,9 @@ func askBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	return ids
 }
 
-func openAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
+func openAskBlockIDs(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
-	pmdoc.WalkAskBlocks(tree, func(id string) {
+	schema.WalkAskBlocks(tree, func(id string) {
 		if id != "" {
 			ids[id] = struct{}{}
 		}
@@ -35,21 +35,21 @@ func openAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 }
 
 // askBlockOrder is the credited blocks of the blocks of tree the edit read, in document order.
-func askBlockOrder(tree *pmdoc.SparseDocument) []string {
+func askBlockOrder(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument) []string {
 	var ids []string
 	for index := range tree.Blocks() {
 		if block, read := tree.Block(index); read {
-			pmdoc.WalkCreditedBlocks(block, func(id string) { ids = append(ids, id) })
+			schema.WalkCreditedBlocks(block, func(id string) { ids = append(ids, id) })
 		}
 	}
 	return ids
 }
 
-// walkReadAskBlocks is pmdoc.WalkAskBlocks over the blocks of tree the edit read.
-func walkReadAskBlocks(tree *pmdoc.SparseDocument, visit func(id string)) {
+// walkReadAskBlocks is SchemaContext.WalkAskBlocks over the blocks of tree the edit read.
+func walkReadAskBlocks(schema pmdoc.SchemaContext, tree *pmdoc.SparseDocument, visit func(id string)) {
 	for index := range tree.Blocks() {
 		if block, read := tree.Block(index); read {
-			pmdoc.WalkAskBlocks(block, visit)
+			schema.WalkAskBlocks(block, visit)
 		}
 	}
 }

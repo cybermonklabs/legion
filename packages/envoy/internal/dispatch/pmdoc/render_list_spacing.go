@@ -178,10 +178,6 @@ func blockEndsInParagraph(block renderNode) bool {
 
 func endsInEmptyItem(list renderNode) bool { return holdsOnlyAnEmptyParagraph(renderLast(list)) }
 
-func opensAfterParagraphAlone(block renderNode) bool {
-	return active.Load().opensAfterParagraphAlone(block)
-}
-
 func (m *compiledManifest) opensAfterParagraphAlone(block renderNode) bool {
 	if _, typed := m.typedBlock(block.renderType()); typed {
 		return true
@@ -226,11 +222,11 @@ func continuesTable(block renderNode) bool {
 	return false
 }
 
-func opensWithListThatCannotInterrupt(block renderNode) bool {
+func (m *compiledManifest) opensWithListThatCannotInterrupt(block renderNode) bool {
 	for block.renderType() == "blockquote" && block.renderLen() > 0 {
 		block = block.renderChild(0)
 		if isList(block) {
-			return !opensAfterParagraphAlone(block)
+			return !m.opensAfterParagraphAlone(block)
 		}
 	}
 	return false

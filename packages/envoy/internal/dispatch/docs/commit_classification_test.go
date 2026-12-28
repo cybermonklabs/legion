@@ -914,7 +914,7 @@ func renameBlock(old, renamed string) blockEdit {
 
 func markQuote(quote string, mark pmdoc.Mark) blockEdit {
 	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
-		tree, err := treeOfTransaction(txn, fragment)
+		tree, err := treeOfTransaction(txn, fragment, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			return err
 		}
@@ -2364,7 +2364,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	armed.Store(&land)
 	state := service.room(artifactID)
 	generation := roomGenerationOf(state)
-	read, err := service.readSettlementTree(state, live, artifactID, nil, false)
+	read, err := service.readSettlementTreeSchema(state, live, artifactID, nil, false, pmdoc.CurrentSchemaContext())
 	switch {
 	case commits["B"] == nil:
 		t.Fatal("the tree read never called beforeReadPointDrain for the room")
@@ -2587,7 +2587,7 @@ func appendParsed(markdown string) blockEdit {
 		if err != nil {
 			return err
 		}
-		tree, err := treeOfTransaction(txn, fragment)
+		tree, err := treeOfTransaction(txn, fragment, pmdoc.CurrentSchemaContext())
 		if err != nil {
 			return err
 		}
