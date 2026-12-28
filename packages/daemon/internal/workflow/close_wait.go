@@ -104,7 +104,7 @@ func (e *Engine) independentPassesOwed(ctx context.Context, tx pgx.Tx, issue rec
 	if issue.Phase != phase.Verifying {
 		return nil, nil
 	}
-	return IndependentPassesOwedAtDelivery(ctx, tx, e.store, issue, e.cfg.RepositoryRenames)
+	return record.IndependentPassesOwedAtDelivery(ctx, tx, e.store, issue, e.cfg.RepositoryRenames)
 }
 
 func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatch.IssueChild, members []record.Issue) ([]string, error) {
