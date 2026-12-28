@@ -406,6 +406,35 @@ func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 	}
 }
 
+// An answered claim the outbox releases behind its range's cursor is read in that pass: the release
+// moves the cursor back to the released receipt and gives the range the first turn, as the release
+// of a lapsed claim does. acme's 15 objects are one range, and a pass may read 5. The first pass
+// reads and publishes the first objects, so the range's cursor is past them with receipts still
+// owed. The broker then loses the published answers, and 31 minutes later the next pass's looks
+// find none of them: it releases their claims and reads the first object again. The control: a
+// release that leaves the cursor where it was reads later objects in that pass, and the first only
+// once the range comes round.
+func TestAnAnsweredClaimReleasedBehindTheCursorIsReadInThatPass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig, acme := newLeaseRig(t, 15)
+	rig.step.ReadsPerPass = 5
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	published := rig.outboxRows("state = 'published'")
+	if reads := rig.github.reads()["70000"]; reads != 1 || published == 0 || rig.owed(acme.name, 0) == 0 {
+		t.Fatalf("the first pass read the first object %d times, published %d answers and left %d receipts owed, want the"+
+			" first object read and published and some owed, so the cursor is past it", reads, published, rig.owed(acme.name, 0))
+	}
+	rig.purgeAnswers(acme.name)
+	rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '31 minutes',
+		retry_at = retry_at - interval '31 minutes'`)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 2 {
+		t.Errorf("the pass that released the first object's answered claim read it %d times in all, want twice: its"+
+			" released receipt is behind the range's cursor", reads)
+	}
+}
+
 // outboxRows counts the rows of ci_repair_outbox that hold where, or every row where where is "".
 func (rig *budgetRig) outboxRows(where string) int {
 	rig.t.Helper()
