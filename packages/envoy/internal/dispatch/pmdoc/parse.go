@@ -1070,10 +1070,6 @@ func (m *compiledManifest) parseTypedDirective(directive *typedDirective, source
 	}, nil
 }
 
-func opensWithAParagraph(name string) bool {
-	return active.Load().opensWithAParagraph(name)
-}
-
 func (m *compiledManifest) opensWithAParagraph(name string) bool {
 	typ, ok := m.typedBlock(name)
 	if !ok {

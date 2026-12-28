@@ -48,10 +48,6 @@ func minutesDigits(value any) string {
 	return strconv.FormatUint(uint64(n), 10)
 }
 
-func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
-	return active.Load().refuseSetMinutes(nodes, held, document)
-}
-
 func (m *compiledManifest) refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
@@ -127,10 +123,6 @@ func uncreatedMinutes(text string) (float64, bool) {
 
 type typedBlockKey struct{ id, typ string }
 
-func typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
-	return active.Load().typedBlocksByKey(roots...)
-}
-
 func (m *compiledManifest) typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
 	blocks := map[typedBlockKey][]*Node{}
 	for _, root := range roots {
@@ -144,10 +136,6 @@ func (m *compiledManifest) typedBlocksByKey(roots ...*Node) map[typedBlockKey][]
 		})
 	}
 	return blocks
-}
-
-func heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {
-	return active.Load().heldTypedBlocks(held)
 }
 
 func (m *compiledManifest) heldTypedBlocks(held func() *Node) map[typedBlockKey][]*Node {

@@ -463,19 +463,11 @@ func (m *compiledManifest) defaultAttributes(typ BlockTypeSchema) BlockValues {
 	return attrs
 }
 
-func writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
-	return active.Load().writtenDefault(typ, attr)
-}
-
 func (m *compiledManifest) writtenDefault(typ BlockTypeSchema, attr BlockAttribute) (any, bool) {
 	if !m.hasWrittenDefault(typ, attr) {
 		return nil, false
 	}
 	return cloneSchemaValue(attr.Default), true
-}
-
-func hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
-	return active.Load().hasWrittenDefault(typ, attr)
 }
 
 func (m *compiledManifest) hasWrittenDefault(typ BlockTypeSchema, attr BlockAttribute) bool {
@@ -565,10 +557,6 @@ func (m *compiledManifest) typedAttributeValues(n *Node, typ BlockTypeSchema) ([
 	return values, nil
 }
 
-func writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
-	return active.Load().writesTypedAttribute(n, typ, attribute)
-}
-
 func (m *compiledManifest) writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
 	if !attribute.InMarkdown() {
 		return false
@@ -577,10 +565,6 @@ func (m *compiledManifest) writesTypedAttribute(n *Node, typ BlockTypeSchema, at
 		return !m.nullReadsAbsent(typ, attribute, value)
 	}
 	return m.hasWrittenDefault(typ, attribute)
-}
-
-func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {
-	return active.Load().renderTypedAttributes(n, typ)
 }
 
 func (m *compiledManifest) renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {

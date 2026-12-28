@@ -334,10 +334,6 @@ func renderSameForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node, count pmd
 	return err == nil && aText == bText, err
 }
 
-func blockIDsStand(approved, version *pmdoc.Node) bool {
-	return blockIDsStandForSchema(pmdoc.CurrentSchemaContext(), approved, version)
-}
-
 func blockIDsStandForSchema(schema pmdoc.SchemaContext, approved, version *pmdoc.Node) bool {
 	standing := typedBlockIDsForSchema(schema, version)
 	stands := true
@@ -351,10 +347,6 @@ func blockIDsStandForSchema(schema pmdoc.SchemaContext, approved, version *pmdoc
 		return stands
 	})
 	return stands
-}
-
-func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
-	return typedBlockIDsForSchema(pmdoc.CurrentSchemaContext(), tree)
 }
 
 func typedBlockIDsForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) map[string]struct{} {

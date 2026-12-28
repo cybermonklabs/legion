@@ -2,10 +2,6 @@ package pmdoc
 
 import "slices"
 
-func carryBlockIDs(next, live *Node) {
-	active.Load().carryBlockIDs(next, live)
-}
-
 func (m *compiledManifest) carryBlockIDs(next, live *Node) {
 	if next == nil || live == nil {
 		return
@@ -128,17 +124,9 @@ func (c blockIDCarrier) carryID(next, live *Node) {
 	next.Attrs = next.Attrs.withID(id)
 }
 
-func childEqualityFactor(next, live *Node) int {
-	return active.Load().childEqualityFactor(next, live)
-}
-
 func (m *compiledManifest) childEqualityFactor(next, live *Node) int {
 	left, right := m.unchangedEnds(appendPNodeContent(nil, next.Children), appendPNodeContent(nil, live.Children))
 	return left + right
-}
-
-func unchangedEnds(next, live []normalizedChild) (left, right int) {
-	return active.Load().unchangedEnds(next, live)
 }
 
 func (m *compiledManifest) unchangedEnds(next, live []normalizedChild) (left, right int) {
@@ -159,10 +147,6 @@ func sameChildKind(next, live normalizedChild) bool {
 	return next.element.Type == live.element.Type
 }
 
-func unchangedChild(next, live normalizedChild) bool {
-	return active.Load().unchangedChild(next, live)
-}
-
 func (m *compiledManifest) unchangedChild(next, live normalizedChild) bool {
 	if next.isText() != live.isText() {
 		return false
@@ -173,16 +157,8 @@ func (m *compiledManifest) unchangedChild(next, live normalizedChild) bool {
 	return slices.EqualFunc(next.text, live.text, m.unchangedNode)
 }
 
-func unchangedNode(next, live *Node) bool {
-	return active.Load().unchangedNode(next, live)
-}
-
 func (m *compiledManifest) unchangedNode(next, live *Node) bool {
 	return equalNode(next, live, m.unchangedAttrs)
-}
-
-func unchangedAttrs(next, live *Node) bool {
-	return active.Load().unchangedAttrs(next, live)
 }
 
 func (m *compiledManifest) unchangedAttrs(next, live *Node) bool {

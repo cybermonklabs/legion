@@ -156,6 +156,8 @@ func sameTree(got, want *Node) bool {
 // of the corpus with every block untouched, every block touched, and each block alone touched (as
 // read and edited), and each block precondition's token to spanTokens': the span of the last holder
 // of the id in pre-order.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheStreamedTokenEqualsTokenJSON(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -324,6 +326,8 @@ type blockReadAnswer struct {
 // refuse it, over the corpus and the string-embed fixtures of read_unshared_test.go (textScriptCases'
 // "string embeds", "empty string embed", "map embed", and "crafted contents a text ignores"), each
 // alone and beside a plain paragraph.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestBlockReadsEqualTheWholeRead(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -503,6 +507,8 @@ func textblockQuotes(doc *Node, limit int) (quotes []string, positions []int) {
 // whole tree answers them; and the top-level blocks every located range spans, each quote's and,
 // for every shape, a range ending exactly where the first block ends and one starting there, the
 // position two blocks hold. These boundary cases exercise the streaming pass's position rules.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -775,6 +781,8 @@ func substitutedChanges(t *testing.T, doc *Node, mint func() string) []blockChan
 // document read whole - the bounds of every top-level block, the block index of every id for an
 // operation and a precondition, the blocks each located range spans, a quote with each occurrence
 // and near, a list item's selector and a heading anchor.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -899,6 +907,8 @@ func TestTheSubstitutedLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 // writes the same mark over the same range, block ids included; with MarkRange's own refusals,
 // over a code block, over front matter, over a range of no width, over one past the document's
 // text and with a mark the schema does not hold; and it leaves the tree it was given as it was.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestMarkTreeRangeEqualsTheReadBackAfterMarkRange(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -1111,6 +1121,8 @@ func withListSpread(list *Node, spread bool) *Node {
 // whole ones for every list block of the corpus, loose and tight; and the layout's summed weight,
 // node count and padding give the whole parse's, and MeasureDocument's DocumentSize, before and
 // after each change, including front-matter, verbatim-text, padding and weight cases.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -1567,6 +1579,8 @@ func lastBodyRowTable(t testing.TB) (*Node, string) {
 // one taken before the call, held after every operation because unchanged blocks are shared.
 // The whole operation runs on a copy taken before the call (ownCopy), so a mutation of the input
 // cannot change both the result and its expected answer.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestPathCopyOperationsEqualTheWholeOperations(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -1868,6 +1882,8 @@ func markedDocument(t testing.TB, tree *Node) (*crdt.Doc, *crdt.YXmlFragment) {
 // all (an orphan is absent), equal FindMarks over the whole tree; with rows for an anchor across two
 // paragraphs, across a list item and its neighbour, holding U+0000, across a hard break and across
 // an image.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheStreamedAnchorQuotesEqualFindMarks(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -1952,6 +1968,8 @@ func idChanges(doc *Node) []blockChange {
 // range and attributes) equal RenderWithBlockOffsets' offsets, in order, for every shape of the
 // corpus after its whole render, and after each single-block change, insert, delete and id-attribute
 // change spliced, by the room's Layout.Splice and by the agent edit's (AgentSplice).
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheIndexedIdsAreTheRenderedOffsets(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -2274,6 +2292,8 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 // shape of the corpus and each single-block change, insert and delete, and for every row of
 // TestTheSpliceDecidesAsPlanned; and it leaves the layout and offsets it was given as they were.
 // It asserts no decision.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestSpliceEqualsTheWholeRender(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -2521,6 +2541,8 @@ func shortRowTable(width, rows int) *Node {
 // document's two renderings; over the corpus and over tables with colspans, rowspans, short rows
 // and rows wider than their header, each at the top level and inside a list item, a quote and a
 // typed block.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestLayoutReadBackPaddingIsTheParsersCount(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -2758,6 +2780,8 @@ func misreadVerdictRows(t testing.TB) []misreadRow {
 // TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict holds the touched-block verdict and its
 // refusal text to RefuseMisreadWrite over whole documents, for every corpus shape and every
 // row of misreadVerdictRows.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTouchedBlockReadBackVerdictEqualsTheWholeVerdict(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -2816,6 +2840,8 @@ func hardBreakDocument(blocks, breaks int) *Node {
 // summed padding passes the read-back's budget with no block passing it alone, a document whose
 // node count passes the growth guard, and a list replacement beside two tables whose written spans
 // pass the budget together.
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheBlocksDecideReadBackAsTheWholeDocument(t *testing.T) {
 	if replayEquality(t) {
 		return
@@ -3012,6 +3038,8 @@ func mentionCarryRows(t testing.TB) []mentionCarryRow {
 // over rows whose reference sits in inline code, in a fenced code block, across a hard break and
 // beside a paragraph break on either side, a question block after front matter, and the writes
 // that carry a fence from one block into the next or stop carrying it (mentionCarryRows).
+//
+//nolint:paralleltest // equalityParallel calls t.Parallel() unless PMDOC_EQUALITY_FREEZE_OUT freezes the fixtures serially.
 func TestTheBlocksMentionsEqualTheWholeScan(t *testing.T) {
 	if replayEquality(t) {
 		return

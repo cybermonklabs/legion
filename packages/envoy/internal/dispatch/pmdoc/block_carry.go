@@ -221,10 +221,6 @@ func carryAskFacts(node *Node) *Node {
 }
 
 // carryAskParts is the content of ask node as its agreement facts hold it (carryAskPart).
-func carryAskParts(node *Node) []carryAskPart {
-	return active.Load().carryAskParts(node)
-}
-
 func (m *compiledManifest) carryAskParts(node *Node) []carryAskPart {
 	content, _ := m.splitAdmitted(node.Type, node.Children)
 	if len(content) == 0 {
@@ -288,10 +284,6 @@ func askFactParts(parts []carryAskPart) []*Node {
 
 // askWordingOf reads the source node, before rendering rewrites soft breaks or characters.
 // When that node is written unchanged, parts already holds its extracted text and is reused.
-func askWordingOf(node *Node, parts []carryAskPart) *AskWording {
-	return active.Load().askWordingOf(node, parts)
-}
-
 func (m *compiledManifest) askWordingOf(node *Node, parts []carryAskPart) *AskWording {
 	view := AskOf(node)
 	urgency, _ := view.Urgency()

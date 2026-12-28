@@ -192,10 +192,6 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 	return parseReplacing(nil, markdown)
 }
 
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
-}
-
 func opensDocument(tree *pmdoc.SparseDocument, position int) bool {
 	if position == 0 {
 		return true
@@ -393,15 +389,6 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 		return "", nil, renderTreeError(err)
 	}
 	return markdown, offsets, nil
-}
-
-func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
-	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
-	countDocumentRender(markdown)
-	if err != nil {
-		return "", nil, nil, renderTreeError(err)
-	}
-	return markdown, offsets, layout, nil
 }
 
 func renderTreeError(err error) error {

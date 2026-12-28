@@ -7,14 +7,10 @@ import "slices"
 // without rendering a whole document where the block records decide it.
 
 // blockPaddingCounts is the cells the parser pads reading block's own rendering, written with no
-// cell for its tables' spans (renderSpanless) and written with them, each counted on a
+// cell for its tables' spans and written with them, each counted on a
 // read-back's own budget whether or not that parse refuses, and -1 where the block does not
 // render alone. A block holding no table whose rows a read-back pads (tablePads) pads nothing in
 // either, so it is neither rendered nor parsed for them.
-func blockPaddingCounts(block *Node) (spanless, written int) {
-	return active.Load().blockPaddingCounts(block)
-}
-
 func (m *compiledManifest) blockPaddingCounts(block *Node) (spanless, written int) {
 	if !tablePads(block) {
 		return 0, 0
@@ -26,10 +22,6 @@ func (m *compiledManifest) blockPaddingCounts(block *Node) (spanless, written in
 // renderedPadding is the cells the parser pads reading doc's rendering, written with spanCells
 // for its tables' spans, counted on a read-back's budget (readBackBudget) whether or not that
 // parse refuses, or -1 where doc does not render.
-func renderedPadding(doc *Node, spanCells int) int {
-	return active.Load().renderedPadding(doc, spanCells)
-}
-
 func (m *compiledManifest) renderedPadding(doc *Node, spanCells int) int {
 	r, err := m.renderTree(doc, spanCells, true, false)
 	if err != nil {

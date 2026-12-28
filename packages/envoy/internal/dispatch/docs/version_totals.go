@@ -33,10 +33,6 @@ import (
 // counted as owed-index whole work. A committed initialization is reused by the next load.
 // Genuinely unindexed content keeps its existing edit-time owed-index path.
 
-// wholeCauseNoTaskCounts marks the count of a version's task items read off its markdown, where
-// the layout of its rendering holds neither its blocks' records nor totals (writeVersionTx).
-const wholeCauseNoTaskCounts = "no task counts"
-
 // heldTotals is the stored totals of one rendering, markdown, of the document a write holds.
 type heldTotals struct {
 	markdown string

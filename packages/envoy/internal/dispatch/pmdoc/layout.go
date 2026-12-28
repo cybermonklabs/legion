@@ -136,10 +136,6 @@ func newLayout(blocks int) *Layout {
 	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
-func onlyAnEmptyParagraphLayout() *Layout {
-	return active.Load().onlyAnEmptyParagraphLayout()
-}
-
 func (manifest *compiledManifest) onlyAnEmptyParagraphLayout() *Layout {
 	return &Layout{
 		ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, measuredBlocks: true, emptyRootAttrs: true,

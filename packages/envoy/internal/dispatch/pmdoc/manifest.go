@@ -616,22 +616,12 @@ func SchemaCreatable() int {
 	return active.Load().creatable
 }
 
-func creatable(element Element) bool {
-	return active.Load().creatableElement(element)
-}
-
 func (m *compiledManifest) creatableElement(element Element) bool {
 	return !m.uncreatable[element]
 }
 
-// createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest).
-func createsElement(element Element) bool {
-	return creatable(element) || createStaged.Load()
-}
-
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
-// it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
+// it reads but cannot create yet, as the version-16 build that stored the `m`
 // form writes it: a write reads its value in that build's grammar (parseUncreatedMinutesAttribute)
 // and sets, changes and gives a document a first value with none of the creating build's checks
 // (refuseSetMinutes, refuseUncreatableIn), and the writer writes the value as its count followed by
@@ -641,7 +631,7 @@ func bridgesMinutes(element Element) bool {
 }
 
 func (m *compiledManifest) bridgesMinutes(element Element) bool {
-	return m.minutesAttribute(element) && !(m.creatableElement(element) || createStaged.Load())
+	return m.minutesAttribute(element) && !m.creatableElement(element) && !createStaged.Load()
 }
 
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
@@ -729,7 +719,7 @@ func (m *compiledManifest) unknownBeside(doc *Node, err error) error {
 
 // refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
 // holding an element this build reads but may not create yet (creatable_since above
-// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableIn
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
 // SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
@@ -748,26 +738,10 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, func() []*Node { return nodes }, nil)
 }
 
-// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
-// document beside the blocks it keeps: markdown parsed to be written into a document
-// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
-// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
-func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, nil, nil)
-}
-
-// refuseUncreatableInLayout is refuseUncreatableFragment that also reads the elements of held's
-// unfilled top-level stand-ins from their rendering's layout. Filled and changed blocks are read
-// from the current tree, so an element removed by an earlier operation is not kept alive by the
-// old layout.
-func refuseUncreatableInLayout(nodes []*Node, held func() *Node, layout *Layout) error {
-	return refuseUncreatableIn(nodes, held, nil, layout)
-}
-
 // refuseUncreatableIn is refuseUncreatable of nodes, blocks of the whole document a write stores
-// where document answers that document's top-level blocks, and refuseUncreatableFragment where
-// document is nil (refuseSetMinutes). A non-nil layout reads the elements of held's unfilled
-// stand-ins from that layout (refuseUncreatableInLayout).
+// where document answers that document's top-level blocks, and of a fragment a write puts into
+// held's document where document is nil (refuseSetMinutes). A non-nil layout reads the elements of
+// held's unfilled stand-ins from that layout.
 func refuseUncreatableIn(nodes []*Node, held func() *Node, document func() []*Node, layout *Layout) error {
 	return active.Load().refuseUncreatableIn(nodes, held, document, layout)
 }

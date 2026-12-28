@@ -84,10 +84,6 @@ func withoutCheckMarks(view CheckView, marks CheckMarks) {
 // ask attributes its ask blocks carry and the ids of the check blocks it holds that carry a
 // mark. It walks the block once, as recordUncreatable walks it, and records nothing for a block
 // holding neither, which is almost every block of almost every document.
-func (records *blockRecords) recordApproval(index int, block *Node) {
-	active.Load().recordApproval(records, index, block)
-}
-
 func (m *compiledManifest) recordApproval(records *blockRecords, index int, block *Node) {
 	ask, declared := m.typedBlock(askBlockType)
 	var held uint32
@@ -162,10 +158,6 @@ func (l *Layout) AskAttributeBlocks(names []string) (blocks []int, ok bool) {
 // askAttributeMask is the bit of each attribute of names the manifest declares for an ask block,
 // and false where it declares more of them than a record holds (askAttributeBits). A manifest
 // declaring no ask block declares no such attribute, so the mask is empty and no block holds one.
-func askAttributeMask(names []string) (uint32, bool) {
-	return active.Load().askAttributeMask(names)
-}
-
 func (m *compiledManifest) askAttributeMask(names []string) (uint32, bool) {
 	ask, declared := m.typedBlock(askBlockType)
 	if declared && len(ask.Attributes) > askAttributeBits {

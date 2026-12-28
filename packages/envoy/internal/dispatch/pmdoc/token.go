@@ -37,10 +37,6 @@ func (d ValidDocument) TokenJSON(blocks *[]TokenSpan) ([]byte, error) {
 	return d.SchemaContext().manifest.encodeTokenJSON(d.doc, blocks)
 }
 
-func encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
-	return active.Load().encodeTokenJSON(n, blocks)
-}
-
 func (m *compiledManifest) encodeTokenJSON(n *Node, blocks *[]TokenSpan) ([]byte, error) {
 	if err := wholeDocumentStandIn(n, "a document token"); err != nil {
 		return nil, err
@@ -357,10 +353,6 @@ func appendTokenFloat(dst []byte, f float64) []byte {
 		}
 	}
 	return dst
-}
-
-func typedAttributesOf(nodeType string) BlockAttributes {
-	return active.Load().typedAttributesOf(nodeType)
 }
 
 func (m *compiledManifest) typedAttributesOf(nodeType string) BlockAttributes {

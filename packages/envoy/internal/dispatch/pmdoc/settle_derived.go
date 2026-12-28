@@ -209,10 +209,6 @@ func derivedByID(tree *Node) map[string]*Node {
 	return derived
 }
 
-func blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
-	active.Load().blockDerivedDifferences(node, back, visit)
-}
-
 func (m *compiledManifest) blockDerivedDifferences(node, back *Node, visit func(node, read *Node, name string)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return

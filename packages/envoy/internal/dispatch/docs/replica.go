@@ -1371,17 +1371,6 @@ func (s *Service) renderingOf(live *crdt.Doc) *roomRendering {
 	return nil
 }
 
-func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, error) {
-	if readErr != nil {
-		return pmdoc.ValidDocument{}, documentSchemaError(readErr)
-	}
-	valid, err := pmdoc.ValidateReadDocument(snapshot)
-	if err != nil {
-		return pmdoc.ValidDocument{}, documentSchemaError(err)
-	}
-	return valid, nil
-}
-
 func (s *Service) liveTree(live *crdt.Doc) (*pmdoc.Node, error) {
 	return s.liveTreeForSchema(live, pmdoc.CurrentSchemaContext())
 }

@@ -283,10 +283,6 @@ func CopiedCarryActors(ctx context.Context) []model.Actor {
 	return actors
 }
 
-func copiedCarryActors(shown versionAsks, approvedAsks func() map[string]*pmdoc.Node) []model.Actor {
-	return copiedCarryActorsForSchema(pmdoc.CurrentSchemaContext(), shown, approvedAsks)
-}
-
 func copiedCarryActorsForSchema(schema pmdoc.SchemaContext, shown versionAsks, approvedAsks func() map[string]*pmdoc.Node) []model.Actor {
 	if len(shown.sources) == 0 {
 		return nil
@@ -307,10 +303,6 @@ func copiedCarryActorsForSchema(schema pmdoc.SchemaContext, shown versionAsks, a
 		}
 	}
 	return actors
-}
-
-func copiedStateChanged(old, current *pmdoc.Node) bool {
-	return copiedStateChangedForSchema(pmdoc.CurrentSchemaContext(), old, current)
 }
 
 func copiedStateChangedForSchema(schema pmdoc.SchemaContext, old, current *pmdoc.Node) bool {

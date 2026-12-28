@@ -65,14 +65,6 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-func renderSpanless(doc *Node) (string, error) {
-	r, err := renderBlockAlone(doc, 0)
-	if err != nil {
-		return "", err
-	}
-	return r.b.String(), nil
-}
-
 type SpanBudget struct{ cells int }
 
 func NewSpanBudget() *SpanBudget {
@@ -201,18 +193,10 @@ func (m *compiledManifest) renderBlocks(doc *Node, labels footnoteLabelSet, brea
 	return r
 }
 
-func holdsBrowserOnlyShape(markdown []byte) bool {
-	return active.Load().holdsBrowserOnlyShape(markdown)
-}
-
 func (m *compiledManifest) holdsBrowserOnlyShape(markdown []byte) bool {
 	_, rest, unclosed := parseFrontmatterBlock(markdown)
 	root, err := blockReader.parseWithManifest(m, markdown[rest:], unclosed, readBackBudget(), fromStart)
 	return err == nil && browserOnlyShape(root) != ""
-}
-
-func holdsAContainerTheBrowserDrops(doc *Node) bool {
-	return active.Load().holdsAContainerTheBrowserDrops(doc)
 }
 
 func (m *compiledManifest) holdsAContainerTheBrowserDrops(doc *Node) bool {

@@ -380,10 +380,6 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 
 // measureOneBlock is what MeasureBlocks measures of top-level block index, written as the render
 // wrote it, own the bytes it wrote for it: the measuredBlock the totals count of it.
-func measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
-	return active.Load().measureOneBlock(index, written, own, keys)
-}
-
 func (m *compiledManifest) measureOneBlock(index int, written *Node, own string, keys FootnoteLabelKeys) measuredBlock {
 	records := &blockRecords{}
 	stored, _ := m.appendMeasured(records, index, written, own, keys, blockCarry{})

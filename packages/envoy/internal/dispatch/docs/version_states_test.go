@@ -664,7 +664,7 @@ func TestAnEarlierVersionsStateLeavesTheLaterVersionsRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the earlier version's state write: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := storeVersionState(ctx, tx, artifactID, first, markdown, layout, versionStateOf(doc)); err != nil {
 		t.Fatalf("store version %d's state after version %d's: %v", first, second, err)
 	}

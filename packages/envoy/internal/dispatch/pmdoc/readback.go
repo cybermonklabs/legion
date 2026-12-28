@@ -92,15 +92,6 @@ func OtherRenderer(stamp *int) bool {
 	return stamp == nil || *stamp != RendererVersion
 }
 
-func readBack(doc *Node, spanCells int) (*Node, error) {
-	written, err := readBackWritten(doc, spanCells)
-	return written.Tree, err
-}
-
-func readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
-	return active.Load().readBackWritten(doc, spanCells)
-}
-
 func (m *compiledManifest) readBackWritten(doc *Node, spanCells int) (WrittenReadBack, error) {
 	return m.readBackWrittenCounting(doc, spanCells, nil)
 }
@@ -111,10 +102,6 @@ func (m *compiledManifest) readBackWrittenCounting(doc *Node, spanCells int, cou
 		return WrittenReadBack{}, err
 	}
 	return m.readStored(doc, r.b.String())
-}
-
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	return active.Load().readStored(doc, markdown)
 }
 
 func (m *compiledManifest) readStored(doc *Node, markdown string) (WrittenReadBack, error) {
@@ -255,10 +242,6 @@ func (m *compiledManifest) misreads(want, got *Node, ignore skip) []misread {
 	return found
 }
 
-func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
-	active.Load().collectMisreads(want, got, ignore, found)
-}
-
 func (m *compiledManifest) collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	add := func(id, differs, kind, reason string) {
 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
@@ -299,10 +282,6 @@ func (m *compiledManifest) collectMisreads(want, got *Node, ignore skip, found *
 		kind := child.Type + " unpaired"
 		add(child.ID(), kind, kind, unpaired[index])
 	}
-}
-
-func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
-	return active.Load().pairChildren(parent, written, back, ignore)
 }
 
 func (m *compiledManifest) pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int, map[int]string) {
@@ -471,10 +450,6 @@ func (m *compiledManifest) spreadIDs(doc, back *Node) map[string]bool {
 	return ids
 }
 
-func spreadDifferences(doc, back *Node, first, last int, visit func(node, read *Node)) {
-	active.Load().spreadDifferences(doc, back, first, last, visit)
-}
-
 func (m *compiledManifest) spreadDifferences(doc, back *Node, first, last int, visit func(node, read *Node)) {
 	pairs, _ := m.pairChildren("doc", m.writtenChildren(StripAnchorMarks(doc)), back.Children, spreadAside)
 	writtenIndex := m.writtenIndexes(doc)
@@ -486,10 +461,6 @@ func (m *compiledManifest) spreadDifferences(doc, back *Node, first, last int, v
 }
 
 var spreadAside = skip{names: map[string]bool{"spread": true}}
-
-func dropUnwrittenHalves(node *Node) {
-	active.Load().dropUnwrittenHalves(node)
-}
 
 func (m *compiledManifest) dropUnwrittenHalves(node *Node) {
 	if isTextblock(node.Type) {
@@ -505,10 +476,6 @@ func (m *compiledManifest) dropUnwrittenHalves(node *Node) {
 		kept = append(kept, child)
 	}
 	node.Children = kept
-}
-
-func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
-	active.Load().blockSpreadDifferences(node, back, visit)
 }
 
 func (m *compiledManifest) blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
@@ -534,10 +501,6 @@ func (m *compiledManifest) writtenChildren(node *Node) []*Node {
 		}
 	}
 	return written
-}
-
-func writtenIndexes(doc *Node) []int {
-	return active.Load().writtenIndexes(doc)
 }
 
 func (m *compiledManifest) writtenIndexes(doc *Node) []int {
@@ -702,10 +665,6 @@ func orNone(value any) any {
 		return "none"
 	}
 	return value
-}
-
-func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
-	return active.Load().attributeDifference(want, got, ignore)
 }
 
 func (m *compiledManifest) attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {

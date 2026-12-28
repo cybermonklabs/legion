@@ -149,7 +149,7 @@ import (
 //     parses one block's bytes as ParseRendering reads them, front matter recognised only
 //     where frontMatter says. WholeWork(run func()) (int, int): runs run and answers how many times
 //     it entered RefuseMisreadWrite's whole check and how many renders of a whole document it made
-//     (renderDocument of a document, not ReadBackBlock's or renderSpanless' one-block wrappers).
+//     (renderDocument of a document, not ReadBackBlock's one-block wrapper).
 //     BlockMentionsIn(markdown string, layout *Layout, first, last int, origins text.Origins, resolver mentions.Resolver) ([]text.Located, int, error)
 //     and BlockQuestionBlocksIn(markdown string, layout *Layout, first, last int) ([]QuestionBlock, int):
 //     the version's index reading the blocks a write derived:

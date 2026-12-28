@@ -330,10 +330,6 @@ type tokenStream struct {
 	nodeAttrs crdt.Attributes
 }
 
-func newTokenStream() *tokenStream {
-	return active.Load().newTokenStream()
-}
-
 func (m *compiledManifest) newTokenStream() *tokenStream {
 	stream := &tokenStream{
 		digest: sha256.New(),

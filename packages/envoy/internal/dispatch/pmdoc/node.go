@@ -338,14 +338,6 @@ func (m *compiledManifest) keepsAnyOrder(name string) bool {
 	return m.waitingTypes[name] || len(m.admitted[name]) > 0
 }
 
-func admitsBlocksAfterContent(name string) bool {
-	return len(active.Load().admitted[name]) > 0
-}
-
-func typedContentError(n *Node, typ BlockTypeSchema) error {
-	return active.Load().typedContentError(n, typ)
-}
-
 func (m *compiledManifest) typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
@@ -366,10 +358,6 @@ func (m *compiledManifest) typedContentError(n *Node, typ BlockTypeSchema) error
 		return err
 	}
 	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
-}
-
-func writtenContentError(doc *Node) error {
-	return active.Load().writtenContentError(doc)
 }
 
 func (m *compiledManifest) writtenContentError(doc *Node) error {
@@ -560,10 +548,6 @@ func (b RuleBreak) Clause() string {
 	return fmt.Sprintf("whose content rule, %s, cannot hold %s there", b.Rule, b.Broken)
 }
 
-func contentBreak(rule BlockContentRule, children []*Node) string {
-	return active.Load().contentBreak(rule, children)
-}
-
 func (m *compiledManifest) contentBreak(rule BlockContentRule, children []*Node) string {
 	if rule == BlockContentParagraphsOptionalBulletList {
 		return askContentBreak(children)
@@ -694,10 +678,6 @@ func (m *compiledManifest) splitAdmitted(typeName string, children []*Node) (con
 
 func AdmitsAfterContent(parent, child string) bool {
 	return active.Load().admitted[parent][child]
-}
-
-func misplacedBlock(children []*Node) error {
-	return active.Load().misplacedBlock(children)
 }
 
 func (m *compiledManifest) misplacedBlock(children []*Node) error {

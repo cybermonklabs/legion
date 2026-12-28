@@ -154,10 +154,6 @@ var carryEmptySelection = carrySelection{record: &carryEmptyRecord}
 
 // selectCarryRecord applies the recorded action vector in NeutralCarry order:
 // CutCarryBlocks (filling emptied containers) followed by WithoutCarryReadings.
-func selectCarryRecord(record *carryRecord, actions string) *carrySelection {
-	return active.Load().selectCarryRecord(record, actions)
-}
-
 func (m *compiledManifest) selectCarryRecord(record *carryRecord, actions string) *carrySelection {
 	selected := &carrySelection{record: record}
 	if record.fact >= 0 {
@@ -257,10 +253,6 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 
 // neutralTypedAttrs renders node's typed attributes as a carry case leaves them: an ask's without
 // its server-owned attributes, or a check's without marks, the ones it gained.
-func neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
-	return active.Load().neutralTypedAttrs(node, typ, marks)
-}
-
 func (m *compiledManifest) neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
 	switch {
 	case m.waitingTypes[node.Type]:

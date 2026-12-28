@@ -28,7 +28,7 @@ func TestABrowserCommitWhileAConditionalEditWaitsForTheDocumentLockFailsItsPreco
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the document's lock: %v", err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, artifactID); err != nil {
 		t.Fatalf("take the document's lock: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestABrowserCommitWhileAConditionalEditWaitsForTheDocumentLockFailsItsPreco
 	if err != nil {
 		t.Fatalf("begin the edit's transaction: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	backend := tx.Conn().PgConn().PID()
 	answered := make(chan error, 1)
 	go func() {

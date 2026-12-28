@@ -161,7 +161,7 @@ func TestPersistedTotalsLooseningAndEqualReinstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() { _ = tx.Rollback(t.Context()) }()
 	markdown, _ := totalsContextReference(t, pmdoc.CurrentSchemaContext(), tree)
 	if _, err := recordVersionTotals(withSchemaContext(t.Context(), pmdoc.CurrentSchemaContext()), tx, artifactID, latestVersionNumber(t, service, artifactID), markdown, pmdoc.WholeDocument(tree), nil); err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestPersistedTotalsQueuedWriteKeepsMeasuredProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
+	defer func() { _ = tx.Rollback(t.Context()) }()
 	joined, ledger := service.Join(t.Context(), tx)
 	defer ledger.Discard()
 	if err := ledger.Queue(func(batch *store.WriteBatch) error {

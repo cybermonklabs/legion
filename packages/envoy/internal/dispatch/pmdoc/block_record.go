@@ -397,10 +397,6 @@ func (l *Layout) measureRecords(written []*Node, markdown string) *blockRecords 
 // past the block. MeasureBlocks and a splice install each measured fact of a block here alone,
 // but for its carry unit, which each reads off the one writing of the block it makes
 // (readsItsBytes, splicer.measure).
-func (records *blockRecords) appendMeasured(index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
-	return active.Load().appendMeasured(records, index, block, own, keys, carry)
-}
-
 func (m *compiledManifest) appendMeasured(records *blockRecords, index int, block *Node, own string, keys FootnoteLabelKeys, carry blockCarry) (blockStored, blockCarry) {
 	record, stored := m.measureBlock(block, own, index == 0, keys)
 	records.blocks = append(records.blocks, record)
@@ -425,10 +421,6 @@ func (l *Layout) holdsFlaggedBlock() bool {
 // reading its own rendering, and what one parse of markdown, the bytes the render wrote for it,
 // counts of them. first says the block opens the document, where front matter is recognised,
 // and labels are the keys of the document's footnote labels.
-func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
-	return active.Load().measureBlock(block, markdown, first, labels)
-}
-
 func (m *compiledManifest) measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	progress := CountTasks(block)
 	spanless, written := m.blockPaddingCounts(block)
@@ -451,10 +443,6 @@ func saturatedCount(count int) int32 {
 // measured is record with what one parse of markdown, one block's bytes standing where first
 // says, counts of them: the counts a block's place in its document gives it, which the rest of
 // the record does not depend on.
-func measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
-	return active.Load().measured(record, block, markdown, first, labels)
-}
-
 func (m *compiledManifest) measured(record blockRecord, block *Node, markdown string, first bool, labels FootnoteLabelKeys) (blockRecord, blockStored) {
 	nodes, measure := m.readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
 	record.weight, record.nodes, record.padding = saturatedCount(measure.weight), saturatedCount(measure.nodes), saturatedCount(measure.padding)
@@ -477,10 +465,6 @@ func (m *compiledManifest) measured(record blockRecord, block *Node, markdown st
 // recordUncreatable records the elements block holds that this build reads but cannot create, if
 // any: almost every document holds none, and a build whose manifest stages nothing reads no block
 // at all.
-func (records *blockRecords) recordUncreatable(index int, block *Node) {
-	active.Load().recordUncreatable(records, index, block)
-}
-
 func (m *compiledManifest) recordUncreatable(records *blockRecords, index int, block *Node) {
 	manifest := m
 	if len(manifest.uncreatable) == 0 {

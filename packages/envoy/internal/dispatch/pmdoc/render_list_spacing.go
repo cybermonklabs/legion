@@ -200,10 +200,6 @@ func (m *compiledManifest) opensAfterParagraphAlone(block renderNode) bool {
 	return false
 }
 
-func opensAfterBlock(previous, child renderNode) bool {
-	return active.Load().opensAfterBlock(previous, child)
-}
-
 func (m *compiledManifest) opensAfterBlock(previous, child renderNode) bool {
 	if child.renderType() == "table" {
 		return previous.renderType() == "paragraph"

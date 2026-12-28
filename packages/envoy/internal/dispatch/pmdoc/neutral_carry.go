@@ -56,10 +56,6 @@ func changeCarryBlocks(tree *Node, change func(*Node) (*Node, bool)) (*Node, boo
 
 // holdsServerAttributes reports whether ask node holds one of the server-owned attributes its
 // schema declares (ServerAttributes).
-func holdsServerAttributes(node *Node) bool {
-	return active.Load().holdsServerAttributes(node)
-}
-
 func (m *compiledManifest) holdsServerAttributes(node *Node) bool {
 	for _, name := range m.serverAttributes[node.Type] {
 		if _, held := node.Attrs.Block[name]; held {
@@ -71,10 +67,6 @@ func (m *compiledManifest) holdsServerAttributes(node *Node) bool {
 
 // withoutServerAttributes is ask node without the server-owned attributes it holds, a copy, and
 // whether it held any; node itself where it held none.
-func withoutServerAttributes(node *Node) (*Node, bool) {
-	return active.Load().withoutServerAttributes(node)
-}
-
 func (m *compiledManifest) withoutServerAttributes(node *Node) (*Node, bool) {
 	if !m.holdsServerAttributes(node) {
 		return node, false

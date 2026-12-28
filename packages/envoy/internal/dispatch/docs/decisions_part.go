@@ -84,11 +84,6 @@ func withoutDecisionsPartBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, s
 }
 
 // kept for one release: decisions-step
-func withoutAddedShapedPointers(tree *pmdoc.Node, added map[string][]string, decided map[string]bool) (*pmdoc.Node, bool) {
-	return withoutAddedShapedPointersForSchema(pmdoc.CurrentSchemaContext(), tree, added, decided)
-}
-
-// kept for one release: decisions-step
 func withoutAddedShapedPointersForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node, added map[string][]string, decided map[string]bool) (*pmdoc.Node, bool) {
 	if len(added) == 0 {
 		return tree, false
@@ -215,11 +210,6 @@ func restoredAskBlocksForSchema(schema pmdoc.SchemaContext, approved, version *p
 }
 
 // kept for one release: decisions-step
-func sameAskBytes(a, b *pmdoc.Node) bool {
-	return sameAskBytesForSchema(pmdoc.CurrentSchemaContext(), a, b)
-}
-
-// kept for one release: decisions-step
 func sameAskBytesForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node) bool {
 	first, err := askBytesForSchema(schema, a)
 	if err != nil {
@@ -227,11 +217,6 @@ func sameAskBytesForSchema(schema pmdoc.SchemaContext, a, b *pmdoc.Node) bool {
 	}
 	second, err := askBytesForSchema(schema, b)
 	return err == nil && first == second
-}
-
-// kept for one release: decisions-step
-func askBytes(node *pmdoc.Node) (string, error) {
-	return askBytesForSchema(pmdoc.CurrentSchemaContext(), node)
 }
 
 // kept for one release: decisions-step

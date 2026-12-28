@@ -119,7 +119,7 @@ func TestStoredTaskIDsQueuedVersionsAndRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(context.Background())
+		defer func() { _ = tx.Rollback(context.Background()) }()
 		ctx, ledger := service.Join(t.Context(), tx)
 		defer ledger.Discard()
 		before, legacy, err := versions.ReadTaskRunStarts(ctx, tx, artifactID, initial)
@@ -365,8 +365,8 @@ func TestStoredTaskIDsFinalStripShippedRefusalControls(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // swaps process-wide pmdoc schema and reads pmdoc.ScanWork.
 func TestStoredTaskIDsFinalStripCustomServerEnumNULChangesOutcome(t *testing.T) {
+	// Not parallel: swaps process-wide pmdoc schema and reads pmdoc.ScanWork.
 	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
 	original := installedSchema(t)
 	testcleanup.Add(t, func() {
@@ -564,7 +564,7 @@ func TestStoredTaskIDsWrittenQueueRequiresMatchedInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	ctx, ledger := service.Join(t.Context(), tx)
 	defer ledger.Discard()
 	if _, err := ledger.queueWrittenVersion(ctx, artifactID, source, nil, nil, pmdoc.SchemaVersion()); !errors.Is(err, ErrDocSchema) {
@@ -582,8 +582,8 @@ func TestStoredTaskIDsWrittenQueueRequiresMatchedInventory(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // Swaps process-wide schema and reads pmdoc.ScanWork.
 func TestStoredTaskIDsFinalStripRepairedRefusalRevealsUnaffectedHolder(t *testing.T) {
+	// Not parallel: swaps process-wide schema and reads pmdoc.ScanWork.
 	t.Setenv("PMDOC_TEST_SWAPS_THE_BLOCK_SCHEMA", "1")
 	original := installedSchema(t)
 	testcleanup.Add(t, func() {
