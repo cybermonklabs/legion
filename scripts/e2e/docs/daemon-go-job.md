@@ -273,10 +273,11 @@ The Job then waits until `go test` and every process that holds its output have 
 To read a pod's events back from the log store, unpack the batches in the JSON that `gcloud logging read --format=json` prints:
 
 ```sh
-jq -c '.[] | select(.resource.labels.container_name == "test") | .textPayload // .jsonPayload | fromjson? // . | (objects | .daemon_go_batch | arrays | .[] | fromjson? // .) // .'
+jq -c '.[] | select(.resource.labels.container_name == "test") | (.jsonPayload.daemon_go_batch | arrays | .[] | fromjson? // .) // (.textPayload // .jsonPayload | fromjson? // .)'
 ```
 
 It prints one line for each line that `go test` printed, the same whether the store keeps that line in a batch or in an entry of its own, and one line for each other entry of the container, as before batching.
+It unpacks only a `jsonPayload` whose field `daemon_go_batch` is a list, so a `textPayload` that looks like a batch stays one line.
 
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
