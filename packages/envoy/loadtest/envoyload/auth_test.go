@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -336,7 +335,7 @@ func TestAReloadRevokesAUserAndRefusesAGrant(t *testing.T) {
 	if err := WriteAuthDir(authDir, spec); err != nil {
 		t.Fatal(err)
 	}
-	ports := authFreePorts(t, 4)
+	ports := workloadTestPorts(t)
 	options := ServerConfigOptions{
 		ServerName:  "nats-0",
 		ClusterName: "envoyload",
@@ -432,26 +431,6 @@ func TestAReloadRevokesAUserAndRefusesAGrant(t *testing.T) {
 	}
 
 	authCheckAccounts(t, srv, url, admin, "after the reload")
-}
-
-func authFreePorts(t *testing.T, n int) []int {
-	t.Helper()
-	listeners := make([]net.Listener, 0, n)
-	defer func() {
-		for _, l := range listeners {
-			_ = l.Close()
-		}
-	}()
-	ports := make([]int, 0, n)
-	for range n {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		listeners = append(listeners, l)
-		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
-	}
-	return ports
 }
 
 func authStartServer(t *testing.T, confPath string) (*natsserver.Server, *authServerLog) {

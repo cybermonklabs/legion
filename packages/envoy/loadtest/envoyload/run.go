@@ -29,6 +29,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/consumernames"
 )
 
 // The values of a run file that the driver gives a meaning (README "The run file").
@@ -730,15 +731,28 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	return specs
 }
 
+var runFileSettings = map[string][]string{
+	programListener: {
+		consumernames.ModeEnvVar, "ENVOY_OBSERVATION_CLOCK", oidcAudienceSetting, oidcIssuerSetting,
+		"ENVOY_SESSION_GONE_HORIZON", "ENVOY_SESSION_REAP_INTERVAL",
+	},
+	programProbe: probeTimingSettings,
+}
+
 func (c *runCheck) buildSettings(i int, b RunBuild) map[string]string {
-	owned := driverOwnedSettings()
+	listed, owned := runFileSettings[b.Program], driverOwnedSettings()
+	if b.Program == programProbe {
+		owned = probeResourceSettings
+	}
 	kept := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(b.Settings)) {
 		switch value := b.Settings[name]; {
 		case !envNamePattern.MatchString(name):
 			c.add("builds[%d] (%s): setting %q is not an environment name", i, b.Program, name)
-		case b.Program != programProbe && slices.Contains(owned, name):
+		case !slices.Contains(listed, name) && slices.Contains(owned, name):
 			c.add("builds[%d] (%s): setting %s names a resource of the run, which the driver sets", i, b.Program, name)
+		case !slices.Contains(listed, name):
+			c.add("builds[%d] (%s): setting %s is not one that a run file may set for this program (%s)", i, b.Program, name, cmp.Or(strings.Join(listed, ", "), "none"))
 		case carriesCredential(name, value):
 			c.add("builds[%d] (%s): setting %s carries a credential, which the Job's text and the stored record would hold", i, b.Program, name)
 		default:
@@ -746,6 +760,28 @@ func (c *runCheck) buildSettings(i int, b RunBuild) map[string]string {
 		}
 	}
 	return kept
+}
+
+func (c *runCheck) settingsReach(builds []RunBuild, programs []RunProgram, phases []EffectivePhase) {
+	identified := schedules(phases, mentionDrive)
+	for i, b := range builds {
+		for _, name := range slices.Sorted(maps.Keys(b.Settings)) {
+			if identified && b.Program == programListener && slices.Contains(identitySettings, name) {
+				c.add("builds[%d] (%s): setting %s names the identity that the driver makes for %s", i, b.Program, name, mentionDrive)
+			}
+			if b.Drive == "" && !slices.ContainsFunc(programs, func(p RunProgram) bool {
+				return p.Program == b.Program && !(p.Edge && edgeRefuses(name))
+			}) {
+				c.add("builds[%d] (%s): setting %s reaches no generation of the build", i, b.Program, name)
+			}
+		}
+	}
+}
+
+func schedules(phases []EffectivePhase, event string) bool {
+	return slices.ContainsFunc(phases, func(p EffectivePhase) bool {
+		return slices.ContainsFunc(p.Events, func(e ScheduledEvent) bool { return e.Name == event })
+	})
 }
 
 func (c *runCheck) buildFlags(i int, b RunBuild) {
@@ -756,28 +792,33 @@ func (c *runCheck) buildFlags(i int, b RunBuild) {
 	}
 }
 
-var credentialNamePattern = regexp.MustCompile(`(?i)(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|KEY|SEED|PEM|CREDENTIALS?|COOKIE|JWT)(?:_B64)?$`)
+var credentialNamePattern = regexp.MustCompile(`^` + credentialEntry + `$`)
+
+func namesCredential(name string) bool {
+	return credentialNamePattern.MatchString(strings.ToUpper(strings.ReplaceAll(name, "-", "_")))
+}
 
 func carriesCredential(name, value string) bool {
 	if value == "" {
 		return false
 	}
 	_, credentials := removeCredentials([]byte(name + "=" + value))
-	return credentials > 0 || credentialNamePattern.MatchString(name)
+	return credentials > 0 || namesCredential(name)
+}
+
+func argumentCarriesCredential(before, argument string) bool {
+	if argument == "" {
+		return false
+	}
+	_, credentials := removeCredentials([]byte(argument))
+	flag := strings.TrimLeft(before, "-")
+	return credentials > 0 || flag != before && namesCredential(flag)
 }
 
 func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
-	only := strings.Join(probeTimingSettings, " and ")
 	for _, name := range slices.Sorted(maps.Keys(settings)) {
-		switch value := settings[name]; {
-		case slices.Contains(probeResourceSettings, name):
-			c.add("builds[%d] (probe): setting %s names a resource of the run, which the driver sets; a probe build sets only %s", i, name, only)
-		case !slices.Contains(probeTimingSettings, name):
-			c.add("builds[%d] (probe): setting %s is no timing setting of the probe; a probe build sets only %s", i, name, only)
-		default:
-			if d, err := time.ParseDuration(strings.TrimSpace(value)); err != nil || d <= 0 {
-				c.add("builds[%d] (probe): setting %s=%q is no positive duration", i, name, value)
-			}
+		if d, err := time.ParseDuration(strings.TrimSpace(settings[name])); err != nil || d <= 0 {
+			c.add("builds[%d] (probe): setting %s=%q is no positive duration", i, name, settings[name])
 		}
 	}
 }
@@ -857,8 +898,12 @@ func countKnob(v any) error {
 }
 
 func (c *runCheck) extras(rf *RunFile) {
-	if rf.Corpus != nil && (!folderPattern.MatchString(rf.Corpus.Name) || !sha256Pattern.MatchString(rf.Corpus.ManifestSHA256)) {
+	switch {
+	case rf.Corpus == nil:
+	case !folderPattern.MatchString(rf.Corpus.Name) || !sha256Pattern.MatchString(rf.Corpus.ManifestSHA256):
 		c.add("corpus needs a plain name and the manifest's SHA-256 (got %q, %q)", rf.Corpus.Name, rf.Corpus.ManifestSHA256)
+	default:
+		c.join(checkCommittedCorpus(rf.Corpus.ManifestSHA256))
 	}
 	if rf.Audit != nil && rf.Audit.PendingLimits != nil && (rf.Audit.PendingLimits.Msgs <= 0 || rf.Audit.PendingLimits.Bytes <= 0) {
 		c.add("audit.pending_limits needs msgs and bytes above 0")
@@ -906,6 +951,7 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 			c.add("builds[%d]: a build for drive %s needs executor load, whose phases name the drive", i, b.Drive)
 		}
 	}
+	c.settingsReach(rf.Builds, nil, nil)
 	et := rf.ExternalTest
 	if et == nil {
 		c.add("external_test is required for an executor other than load")
@@ -923,6 +969,13 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 		case carriesCredential(name, et.Env[name]):
 			c.add("external_test.env %s carries a credential, which the Job's text and the stored record would hold", name)
 		}
+	}
+	before := ""
+	for i, argument := range et.Argv {
+		if argumentCarriesCredential(before, argument) {
+			c.add("external_test.argv[%d] carries a credential, which the Job's text and the stored record would hold", i)
+		}
+		before = argument
 	}
 	commit := et.SourceCommit
 	if commit == "head" {
@@ -976,16 +1029,19 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 		case b.Drive == "":
 		case !slices.Contains(driveStarts[b.Drive], b.Program):
 			c.add("builds[%d]: drive %s starts no %s of its own", i, b.Drive, b.Program)
-		case !slices.ContainsFunc(eff.Phases, func(p EffectivePhase) bool {
-			return slices.ContainsFunc(p.Events, func(e ScheduledEvent) bool { return e.Name == b.Drive })
-		}):
+		case !schedules(eff.Phases, b.Drive):
 			c.add("builds[%d]: no phase names drive %s, which alone starts this build", i, b.Drive)
 		}
 	}
+	c.settingsReach(rf.Builds, rf.Programs, eff.Phases)
 	for _, build := range rf.Builds {
 		if slices.Contains(build.Tags, dropBuildTag) && (build.Program != programListener || len(eff.Phases) != 1 ||
 			eff.Phases[0].Fault == nil || eff.Phases[0].Fault.Name != "drop_after_storage") {
 			c.add("%s is reserved for the dedicated drop_after_storage listener run", dropBuildTag)
+		}
+		if slices.Contains(build.Tags, faultBuildTag) && (build.Program != programListener ||
+			!slices.ContainsFunc(eff.Phases, func(p EffectivePhase) bool { return p.Fault != nil && p.Fault.Name == "count_at_send" })) {
+			c.add("%s is reserved for the listener of a count_at_send run", faultBuildTag)
 		}
 	}
 	eff.Duration = DefaultLoadBuildAllowance + startAllowance(eff.Phases, listenerStarts{})
@@ -1270,6 +1326,9 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		if p.Fault != nil {
 			ep.Fault = c.fault(rf, kinds, p.Name, where+" fault ("+p.Fault.Fault+")", p.Fault)
 		}
+		if inside := eventsInsideFault(ep.Fault, ep.Ramp, ep.Events); len(inside) > 0 {
+			c.add("%s: %s would begin while the fault %s holds its session, which it gives back %s after the ramp", where, strings.Join(inside, " and "), ep.Fault.Name, faultExpiryWait)
+		}
 		out = append(out, ep)
 	}
 	return out
@@ -1419,10 +1478,14 @@ type R3Answers struct {
 	Webhook    AnswerSummary `json:"webhook"`
 }
 
-// R3ReconnectAll is a reconnect_all event's time until each session was current again.
+// R3ReconnectAll is a reconnect_all event's time until each session was current again: until it had
+// the message that waited for it. MessagesWaiting counts the sessions that one waited for, stored
+// after AllClosedAt and before ReconnectAt.
 type R3ReconnectAll struct {
 	Sessions           int               `json:"sessions"`
+	AllClosedAt        *time.Time        `json:"all_closed_at"`
 	ReconnectAt        *time.Time        `json:"reconnect_at"`
+	MessagesWaiting    int               `json:"messages_waiting"`
 	MostInFlight       int               `json:"most_registrations_in_flight"`
 	RegisteredAgain    LatencySummary    `json:"registered_again"`
 	CurrentAgain       LatencySummary    `json:"current_again"`
@@ -1431,12 +1494,15 @@ type R3ReconnectAll struct {
 }
 
 // R3ReplicaKill is a kill_delivering_replica event's time from the kill to each moved session's
-// next delivery.
+// next delivery, the message stored for it right after the kill. MessagesWaiting counts the sessions
+// that one waited for, and StoredAfterKill is the time from the kill to the storage of each.
 type R3ReplicaKill struct {
 	MachineID               string            `json:"machine_id"`
 	InstanceID              string            `json:"instance_id"`
 	KilledAt                *time.Time        `json:"killed_at"`
 	MovedSessions           int               `json:"moved_sessions"`
+	MessagesWaiting         int               `json:"messages_waiting"`
+	StoredAfterKill         LatencySummary    `json:"stored_after_kill"`
 	MostInFlight            int               `json:"most_registrations_in_flight"`
 	MessagesAfterMove       int               `json:"messages_after_move"`
 	NextDelivery            LatencySummary    `json:"next_delivery"`
@@ -1446,9 +1512,15 @@ type R3ReplicaKill struct {
 }
 
 // R3ServerKill is a kill_nats_server event's times from the kill until the stream accepted a publish
-// and until the killed server served again.
+// and until the killed server served again, and the servers that led the notification stream before
+// the event moved its leadership, at the kill and after it. LedMetaGroup says whether the killed
+// server led the cluster's meta group too.
 type R3ServerKill struct {
 	Server               string     `json:"server"`
+	StreamLeaderBefore   *string    `json:"stream_leader_before"`
+	StreamLeaderAtKill   *string    `json:"stream_leader_at_kill"`
+	StreamLeaderAfter    *string    `json:"stream_leader_after"`
+	LedMetaGroup         *bool      `json:"led_meta_group"`
 	KilledAt             *time.Time `json:"killed_at"`
 	RestartedAt          *time.Time `json:"restarted_at"`
 	StreamAcceptsAgainMS *float64   `json:"stream_accepts_again_ms"`
@@ -1462,14 +1534,16 @@ type R3RevokeCredential struct {
 	SessionsLeftOut int                `json:"sessions_left_out"`
 }
 
-// R3RevokedSession is one revoked session's last message on each path after its revocation.
+// R3RevokedSession is one revoked session's last message on each path after its revocation, and when
+// the stream stored the first message on each path that the session never had.
 type R3RevokedSession struct {
 	SessionID         string         `json:"session_id"`
 	RevokedAt         time.Time      `json:"revoked_at"`
 	LastMessageByPath R3LastMessages `json:"last_message_by_path"`
+	FirstMissedByPath R3LastMessages `json:"first_missed_by_path"`
 }
 
-// R3LastMessages is a revoked session's last message on its direct, role and topic paths.
+// R3LastMessages is one time for each of a session's direct, role and topic paths.
 type R3LastMessages struct {
 	Direct *time.Time `json:"direct"`
 	Role   *time.Time `json:"role"`

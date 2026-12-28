@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/harnessdrop"
 )
 
 // ObservationParts names event parts containing individual observations. Count includes null
@@ -21,23 +23,25 @@ type ObservationParts struct {
 }
 
 type workloadAnswer struct {
-	RequestID   uint64     `json:"request_id"`
-	ScheduledAt *time.Time `json:"scheduled_at,omitempty"`
-	StartedAt   time.Time  `json:"started_at"`
-	At          time.Time  `json:"answered_at"`
-	Kind        string     `json:"request_kind"`
-	Status      string     `json:"status"`
-	MS          float64    `json:"answer_ms"`
-	Phase       *string    `json:"phase"`
-	Step        *int       `json:"step"`
-	Window      string     `json:"window"`
-	SessionID   *string    `json:"session_id"`
-	Topic       *string    `json:"topic"`
-	Route       *string    `json:"route"`
-	DeliveryID  *string    `json:"delivery_id"`
-	Transport   string     `json:"transport,omitempty"`
-	Subject     *string    `json:"subject,omitempty"`
-	StreamSeq   *uint64    `json:"stream_seq,omitempty"`
+	RequestID   uint64          `json:"request_id"`
+	ScheduledAt *time.Time      `json:"scheduled_at,omitempty"`
+	StartedAt   time.Time       `json:"started_at"`
+	At          time.Time       `json:"answered_at"`
+	Kind        string          `json:"request_kind"`
+	Status      string          `json:"status"`
+	MS          float64         `json:"answer_ms"`
+	Phase       *string         `json:"phase"`
+	Step        *int            `json:"step"`
+	Window      string          `json:"window"`
+	SessionID   *string         `json:"session_id"`
+	Topic       *string         `json:"topic"`
+	Route       *string         `json:"route"`
+	DeliveryID  *string         `json:"delivery_id"`
+	Transport   string          `json:"transport,omitempty"`
+	Subject     *string         `json:"subject,omitempty"`
+	StreamSeq   *uint64         `json:"stream_seq,omitempty"`
+	Connection  *CallConnection `json:"connection,omitempty"`
+	Control     bool            `json:"control,omitempty"`
 }
 
 const (
@@ -101,6 +105,7 @@ func (w *loadWorkload) nativeAnswer(ctx context.Context, transport, subject stri
 
 func (w *loadWorkload) publishStored(ctx context.Context, subject string, data []byte) error {
 	answer := w.nativeAnswer(ctx, answerJetStream, subject)
+	answer.Control = harnessdrop.Control(data)
 	start := time.Now()
 	ack, err := w.js.Publish(ctx, subject, data)
 	end := time.Now()
@@ -110,7 +115,7 @@ func (w *loadWorkload) publishStored(ctx context.Context, subject string, data [
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
-	return err
+	return namedRequest("publish "+subject, err)
 }
 
 type timedSample struct {
@@ -148,7 +153,7 @@ func (w *loadWorkload) publishOffered(ctx context.Context, subject string, envel
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
-	return err
+	return namedRequest("publish "+subject, err)
 }
 
 type corePublisher interface {
@@ -158,6 +163,7 @@ type corePublisher interface {
 
 func (w *loadWorkload) publishFlushed(ctx context.Context, conn corePublisher, subject string, data []byte) error {
 	answer := w.nativeAnswer(ctx, answerCore, subject)
+	answer.Control = harnessdrop.Control(data)
 	start := time.Now()
 	err := conn.Publish(subject, data)
 	if err == nil {
@@ -170,7 +176,7 @@ func (w *loadWorkload) publishFlushed(ctx context.Context, conn corePublisher, s
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)
-	return err
+	return namedRequest("publish "+subject, err)
 }
 
 type answerScope struct {
@@ -343,7 +349,7 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 		answer.Window = window.label(answer)
 		if window.contains(answer) {
 			count++
-			if answer.Window == "steady" {
+			if answer.Window == "steady" && !answer.Control {
 				summary := summaries[answer.Kind]
 				summary.ByStatus[answer.Status]++
 				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
@@ -371,7 +377,6 @@ func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
 		if id := req.Header.Get("X-GitHub-Delivery"); id != "" {
 			answer.DeliveryID = new(id)
 		}
-		return
 	}
 	if req.GetBody == nil {
 		return
@@ -381,11 +386,16 @@ func requestAnswerIdentity(req *http.Request, answer *workloadAnswer) {
 		return
 	}
 	defer body.Close()
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return
+	}
+	answer.Control = harnessdrop.Control(data)
 	var target struct {
 		Session string `json:"target_session"`
 		Topic   string `json:"topic"`
 	}
-	if json.NewDecoder(body).Decode(&target) != nil {
+	if answer.Kind == "webhook" || json.Unmarshal(data, &target) != nil {
 		return
 	}
 	if target.Session != "" {
@@ -427,5 +437,5 @@ func (w *loadWorkload) writeEventRecord(ctx context.Context, record *EventRecord
 		}
 		record.Observations = nil
 	}
-	return w.emit(ctx, "event", record)
+	return w.emitCited(ctx, eventRow, record)
 }

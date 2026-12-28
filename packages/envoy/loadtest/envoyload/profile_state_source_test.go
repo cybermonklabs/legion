@@ -248,6 +248,7 @@ type profileAdmissionRows struct {
 }
 
 func TestProfileStateAdmissionReadsOneWitnessOnTheBaselineAndHeadSchemas(t *testing.T) {
+	t.Parallel()
 	for _, schema := range []struct{ name, ddl string }{
 		{name: "9c715778", ddl: legionSchemaAt9c715778},
 		{name: "head"},

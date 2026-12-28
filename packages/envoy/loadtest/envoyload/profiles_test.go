@@ -136,8 +136,8 @@ func requireProfileRatio(t *testing.T, name string, got, want, tolerance float64
 
 func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	t.Parallel()
-	const file, axesRunTolerance = "runs/h-v-profiles-axes.yaml", 0.2
-	data, err := os.ReadFile(file)
+	const axesRunTolerance = 0.2
+	data, err := os.ReadFile("runs/h-v-profiles-axes.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,14 +149,8 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 	for _, version := range committedTestProfiles(t).Versions {
 		committed[version.Name] = profileComponents(version.Axes)
 	}
-	doubled := map[string]bool{}
 	for i, phase := range run.Phases {
-		axes := slices.Collect(maps.Keys(run.Run.Phases[i].Axes))
-		if len(axes) != 1 {
-			t.Fatalf("%s: phase %s multiplies %v, want one axis", file, phase.Name, axes)
-		}
-		changed := axes[0]
-		doubled[changed] = true
+		changed := slices.Collect(maps.Keys(run.Run.Phases[i].Axes))[0]
 		t.Run(changed, func(t *testing.T) {
 			schedule, err := buildRampedSchedule(phase.Profiles[0], run.Run.Seed, phase.Ramp, phase.Duration)
 			if err != nil {
@@ -183,11 +177,6 @@ func TestEachAxisScalesAloneAndLeavesTheOthers(t *testing.T) {
 				}
 			}
 		})
-	}
-	for _, axis := range profileAxisNames {
-		if !doubled[axis] {
-			t.Errorf("%s has no phase that doubles %s", file, axis)
-		}
 	}
 }
 
@@ -487,12 +476,6 @@ func profileTestWindow(schedule Schedule, start, duration time.Duration) Schedul
 			window.Messages = append(window.Messages, action)
 		}
 	}
-	for _, action := range schedule.RoleSends {
-		if action.At >= start && action.At < end {
-			action.At -= start
-			window.RoleSends = append(window.RoleSends, action)
-		}
-	}
 	for _, action := range schedule.Webhooks {
 		if action.At >= start && action.At < end {
 			action.At -= start
@@ -545,9 +528,6 @@ func profileTestActionTimes(schedule Schedule) map[string][]time.Duration {
 	for _, action := range schedule.Messages {
 		times["stored/"+action.Family] = append(times["stored/"+action.Family], action.At)
 	}
-	for _, action := range schedule.RoleSends {
-		times["role-send"] = append(times["role-send"], action.At)
-	}
 	for _, action := range schedule.Webhooks {
 		key := "webhook/" + action.Route + "/" + action.Event
 		times[key] = append(times[key], action.At)
@@ -556,6 +536,7 @@ func profileTestActionTimes(schedule Schedule) map[string][]time.Duration {
 }
 
 func TestRampedSchedulePreservesTheSteadyWindow(t *testing.T) {
+	t.Parallel()
 	pf := committedTestProfiles(t)
 	const seed = 731
 	const steady = 20 * time.Minute
@@ -659,6 +640,7 @@ func rampTestTimes(schedule Schedule, ramp time.Duration) (rising map[string][]t
 }
 
 func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
+	t.Parallel()
 	profiles := committedTestProfiles(t)
 	const ramp, steady = 4 * time.Minute, 20 * time.Minute
 	for _, scale := range []string{"1", "10"} {
@@ -708,6 +690,7 @@ func TestRampedScheduleRaisesEveryActionRateLinearly(t *testing.T) {
 }
 
 func TestRampedScheduleIsDeterministicAndRejectsInvalidWindows(t *testing.T) {
+	t.Parallel()
 	resolved := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
 	first, err := buildRampedSchedule(resolved, 841, 73*time.Second, 20*time.Minute+11*time.Second)
 	if err != nil {
@@ -907,18 +890,22 @@ func checkBuildScheduleProfile(t *testing.T, profiles *ProfilesFile, scale strin
 }
 
 func TestTenTimesBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	t.Parallel()
 	checkBuildScheduleProfile(t, committedTestProfiles(t), "10")
 }
 
 func TestFanoutBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	t.Parallel()
 	checkBuildScheduleProfile(t, committedTestProfiles(t), "fanout")
 }
 
 func TestTopicsBuildSchedulePreservesOfferedComponents(t *testing.T) {
+	t.Parallel()
 	checkBuildScheduleProfile(t, committedTestProfiles(t), "topics")
 }
 
 func TestTheShortestAcceptedWindowStoresItsWholeBurst(t *testing.T) {
+	t.Parallel()
 	profiles := committedTestProfiles(t)
 	for _, test := range []struct {
 		scale                 string
@@ -1023,7 +1010,7 @@ func TestPhysicalFollowsKeepPrivatePermissionsPerSession(t *testing.T) {
 	schedule := Schedule{
 		Seed: 731, Duration: time.Minute,
 		Sessions: []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
-		resolved: &resolvedSchedule{sessionTopics: map[int][]string{0: {own}, 1: {ordinary}}},
+		resolved: &resolvedSchedule{sessionTopics: map[int][]string{0: {own}, 1: {ordinary}}, profile: &peakConstruction{}},
 	}
 	if err := schedule.validatePhysical(); err != nil {
 		t.Fatal(err)

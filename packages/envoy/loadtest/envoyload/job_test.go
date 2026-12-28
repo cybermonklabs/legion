@@ -566,6 +566,18 @@ func TestTheRenderRefusesACredentialAndNeverPrintsIt(t *testing.T) {
 				"    ldflags: [\"-X main.example="+github+"\"]\n    commit: 0123456789abcdef0123456789abcdef01234567\n", 1))
 		}},
 		{"a comment", "line 1", func(o *JobRenderOptions) { o.RunFileData = []byte("# " + github + "\n" + jobTestLoadRun) }},
+		{"an external test's flag before its value", "external_test.argv[5]", run(jobTestExternalRun, func(rf *RunFile) {
+			rf.ExternalTest.Argv = append(rf.ExternalTest.Argv, "--password", secret)
+		})},
+		{"an external test's key flag before a value of two words", "external_test.argv[5]", run(jobTestExternalRun, func(rf *RunFile) {
+			rf.ExternalTest.Argv = append(rf.ExternalTest.Argv, "-api-key", secret+" and more")
+		})},
+		{"an external test's flag with its value", "external_test.argv[4]", run(jobTestExternalRun, func(rf *RunFile) {
+			rf.ExternalTest.Argv = append(rf.ExternalTest.Argv, "--db-password="+secret)
+		})},
+		{"an external test's script that sets a password", "external_test.argv[2]", run(jobTestExternalRun, func(rf *RunFile) {
+			rf.ExternalTest.Argv = []string{"bash", "-c", "PGPASSWORD=" + secret + " psql"}
+		})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -580,11 +592,18 @@ func TestTheRenderRefusesACredentialAndNeverPrintsIt(t *testing.T) {
 			}
 		})
 	}
-	for name, value := range map[string]string{"EXAMPLE_TOKEN_FILE": "/work/token", "EXAMPLE_KEY": "", "EXAMPLE_TOKENS_PER_MINUTE": "600", "EXAMPLE_URL": "https://service.example/"} {
+	for name, value := range map[string]string{"ENVOY_OBSERVATION_CLOCK": "native", "ENVOY_SESSION_GONE_HORIZON": "14m30s"} {
 		opts := jobTestOptions(jobTestLoadRun)
 		setting(0, name, value)(&opts)
 		if _, err := RenderJobManifest(opts); err != nil {
-			t.Errorf("a setting %s=%q that carries no credential: %v", name, value, err)
+			t.Errorf("an allowed setting %s=%q: %v", name, value, err)
+		}
+	}
+	for name, value := range map[string]string{"EXAMPLE_TOKEN_FILE": "/work/token", "EXAMPLE_KEY": "", "EXAMPLE_TOKENS_PER_MINUTE": "600", "EXAMPLE_URL": "https://service.example/"} {
+		opts := jobTestOptions(jobTestExternalRun)
+		run(jobTestExternalRun, func(rf *RunFile) { rf.ExternalTest.Env[name] = value })(&opts)
+		if _, err := RenderJobManifest(opts); err != nil {
+			t.Errorf("an external test's variable %s=%q that carries no credential: %v", name, value, err)
 		}
 	}
 }
@@ -749,6 +768,36 @@ func TestAPodThatFailsBeforeItsDriverLeavesItsFailureInStorage(t *testing.T) {
 			}
 			if state.Newest.PodUID != "pod-2" || state.Newest.State != "killed" || !state.Retried || state.Earlier[0].State != StatusComplete {
 				t.Errorf("the run's attempts read %+v, want the later pod as the newest, with no end of its own", state)
+			}
+		})
+	}
+}
+
+func TestAnExternalTestsNATSContainersOutlastItsReserve(t *testing.T) {
+	t.Parallel()
+	job := renderJobForTest(t, jobTestOptions(jobTestExternalRun))
+	containers := yamlAt(t, job, "spec", "template", "spec", "containers").([]any)
+	for _, container := range containers[1:] {
+		c := container.(map[string]any)
+		t.Run(c["name"].(string), func(t *testing.T) {
+			dir := t.TempDir()
+			work := filepath.Join(dir, "work")
+			if err := os.MkdirAll(filepath.Join(work, "control"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := testexec.WriteFile(filepath.Join(bin, "sleep"), []byte("#!/bin/bash\ntouch \"$STOP\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script := c["args"].([]any)[0].(string)
+			elapsed := strconv.Itoa(int((40*time.Minute + DeadlineReserve).Seconds()))
+			cmd := exec.Command("bash", "-c", "SECONDS="+elapsed+"\n"+strings.ReplaceAll(script, "/work/", work+"/"))
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+dir, "TMPDIR="+dir, "STOP="+filepath.Join(work, "control", "stop"))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("NATS container ends before the driver's stop file: %v\n%s", err, out)
 			}
 		})
 	}

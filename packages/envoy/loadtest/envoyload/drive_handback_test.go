@@ -73,8 +73,8 @@ func handbackTestParent(m jobj) {
 	again := jobj{"event_id": "e1", "receiver": "standby", "consumer": "_INBOX.B", "stream_seq": 100, "count": 2, "at": jt(68 * time.Second)}
 	setHandbackTestRead(m, "deliveries", append(slices.Clone(deliveries), again))
 	setHandbackTestRead(m, "naks", []any{
-		jobj{"event_id": "e1", "receiver": "holder", "stream_seq": 100, "count": 1, "at": jt(67 * time.Second)},
-		jobj{"event_id": "e2", "receiver": "holder", "stream_seq": 101, "count": 1, "at": jt(67 * time.Second)},
+		jobj{"event_id": "e1", "stream_seq": 100, "count": 1, "at": jt(67 * time.Second)},
+		jobj{"event_id": "e2", "stream_seq": 101, "count": 1, "at": jt(67 * time.Second)},
 	})
 	setHandbackTestRead(m, "severed_lines", []any{})
 	sockets := slices.Clone(handbackTestDrive(m)["client_send_queue"].([]any))
@@ -101,7 +101,7 @@ func TestTheHandbackClauseReadsWhatBecameOfEachMessage(t *testing.T) {
 		{"no delivery at all", fails("drives.handback"), set("deliveries", []any{})},
 		{"a build without the fix", fails("drives.handback"), handbackTestParent},
 		{"a nak after the standby created the durable", fails("drives.handback"), set("naks", []any{
-			jobj{"event_id": "e1", "receiver": "holder", "stream_seq": 100, "count": 1, "at": jt(65 * time.Second)}})},
+			jobj{"event_id": "e1", "stream_seq": 100, "count": 1, "at": jt(65 * time.Second)}})},
 		{"a message the standby was delivered twice", fails("drives.handback"), func(m jobj) {
 			deliveries := handbackTestDrive(m)["deliveries"].([]any)
 			setHandbackTestRead(m, "deliveries", append(slices.Clone(deliveries), deliveries[2]))
@@ -218,6 +218,72 @@ func TestTheHandbackDriveAsksAgainForADurableThatDidNotAnswer(t *testing.T) {
 		return info != nil, err
 	}); err != nil || info.Name != bus.DispatchJobDurable {
 		t.Fatalf("the durable reads %+v (%v) after one read with no answer, want it", info, err)
+	}
+}
+
+// Each incarnation counts its deliveries from 1, so a delivery names its incarnation itself. One that
+// reaches the harness once the next incarnation exists is still the first one's.
+func TestADeliveryNamesTheIncarnationThatMadeIt(t *testing.T) {
+	t.Parallel()
+	const run = "load-drive-handback-1"
+	created := time.Now().Add(-time.Minute)
+	intakes := &handbackIntakes{run: run, consumers: []HandbackConsumer{
+		{Consumer: "_INBOX.A", Receiver: "holder", CreatedAt: created},
+		{Consumer: "_INBOX.B", Receiver: "standby", CreatedAt: created.Add(time.Second)},
+	}}
+	for _, sent := range []struct {
+		event            string
+		stream, consumer int
+	}{{run + "-first-1", 100, 1}, {run + "-waiting-1", 101, 2}, {"another-message", 99, 1}, {run + "-waiting-1", 101, 2}} {
+		intakes.tap.delivered(run, &nats.Msg{
+			Reply: fmt.Sprintf("$JS.ACK.%s.%s.1.%d.%d.%d.0", bus.Stream, bus.DispatchJobDurable, sent.stream, sent.consumer, created.UnixNano()),
+			Data:  fmt.Appendf(nil, `{"event_id":%q}`, sent.event), Sub: &nats.Subscription{},
+		})
+	}
+	var got []string
+	for _, delivery := range intakes.deliveries() {
+		got = append(got, delivery.Consumer+" "+delivery.Receiver)
+	}
+	if want := []string{"_INBOX.A holder", "_INBOX.A holder", "_INBOX.B standby"}; !slices.Equal(got, want) {
+		t.Errorf("the deliveries are of %q, want %q", got, want)
+	}
+}
+
+// The standby has the durable once its own log says that it took the hold. A new incarnation that
+// the holder made is no take-over by the standby.
+func TestTheStandbyHasTheDurableOnlyOnceItLoggedThatItTookTheHold(t *testing.T) {
+	t.Parallel()
+	const took = "dispatch delivery: took the intake's hold"
+	store, subject := newMemoryStore(), nats.NewInbox()
+	rig := newProfileServicesRig(t).work
+	if _, err := rig.legacy.AddConsumer(bus.Stream, &nats.ConsumerConfig{Durable: bus.DispatchJobDurable, DeliverSubject: subject, AckPolicy: nats.AckExplicitPolicy}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := storetest.Open(t).Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(t.Context(), "insert into duty_holds (name, holder, token, expires_at) values ($1, gen_random_uuid(), $2, now() + interval '1 hour')", handbackHoldName, subject); err != nil {
+		t.Fatal(err)
+	}
+	logged := func(id, msg string) *ProcessSpool {
+		child := startSpool(t, store, id, fmt.Sprintf("cat <<'EOF'\n{\"level\":\"INFO\",\"msg\":%q,\"name\":%q}\nEOF\n", msg, bus.DispatchJobDurable))
+		awaitSpool(t, child)
+		return child
+	}
+	intakes := &handbackIntakes{
+		w:     &loadWorkload{legacy: rig.legacy, oc: &ObserverContext{Recorder: startedRecorder(t, store, "handback", "pod-1", time.Now().UTC(), ExecutorLoad)}},
+		watch: conn.Conn(), processes: []*ProcessSpool{logged("holder", took), logged("standby", handbackStandingBy)},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := intakes.bound(ctx, "standby"); err == nil {
+		t.Fatalf("the durable is recorded as %+v, and the standby logged no hold", intakes.consumers)
+	}
+	intakes.processes[1] = logged("standby-took", took)
+	if err := intakes.bound(t.Context(), "standby"); err != nil || len(intakes.consumers) != 1 || intakes.consumers[0].Consumer != subject || intakes.consumers[0].Receiver != "standby" {
+		t.Fatalf("the durable is recorded as %+v (%v), want %s taken by the standby", intakes.consumers, err, subject)
 	}
 }
 

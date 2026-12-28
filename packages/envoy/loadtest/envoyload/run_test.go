@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -27,6 +27,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -657,7 +658,7 @@ func TestTheRendererRefusesAControlOrFlagOnAnImageDigest(t *testing.T) {
 		field  string
 		mutate func(*RunBuild)
 	}{
-		{"tags", func(b *RunBuild) { b.Tags = []string{faultBuildTag} }},
+		{"tags", func(b *RunBuild) { b.Tags = []string{observationBuildTag} }},
 		{"ldflags", func(b *RunBuild) { b.LDFlags = []string{"-s"} }},
 		{"flags", func(b *RunBuild) { b.Flags = map[string]string{"maxWindowBuild": "5s"} }},
 		{"controls", func(b *RunBuild) { b.Controls = []string{"controls/h-v-memory-gcsys.patch"} }},
@@ -936,7 +937,7 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 		{"a setting of the probe's own that is no duration", `setting ENVOY_PROBE_INTERVAL="fast" is no positive duration`, func(rf *RunFile) {
 			probeBuild(rf).Settings["ENVOY_PROBE_INTERVAL"] = "fast"
 		}},
-		{"a setting that is not the probe's", "setting ENVOY_EXAMPLE is no timing setting of the probe", func(rf *RunFile) {
+		{"a setting that is not the probe's", "setting ENVOY_EXAMPLE is not one that a run file may set", func(rf *RunFile) {
 			probeBuild(rf).Settings["ENVOY_EXAMPLE"] = "on"
 		}},
 		{"a probe with only an edge listener", "program probe needs a listener that is not the edge's", func(rf *RunFile) {
@@ -996,7 +997,7 @@ func TestAListenerBuildThatNamesTheObservationAddressIsRefused(t *testing.T) {
 	}{
 		{"the address", map[string]string{listenerObservationAddrSetting: "127.0.0.1:0"}, true},
 		{"an empty address", map[string]string{listenerObservationAddrSetting: ""}, true},
-		{"another setting", map[string]string{"ENVOY_EXAMPLE": "on"}, false},
+		{"another setting", map[string]string{"ENVOY_OBSERVATION_CLOCK": "native"}, false},
 	} {
 		for _, tags := range [][]string{nil, {observationBuildTag}} {
 			rf := runTestFile(t, runTestLoadRun)
@@ -1234,6 +1235,12 @@ func TestR3SummaryNamesMissingAndNullValues(t *testing.T) {
 		{RoleHandBack{}, []string{"$defs", "session_stop", "properties", "role_hand_backs", "items"}, true},
 		{StopAnswer{}, []string{"$defs", "session_stop", "properties", "delete"}, true},
 		{OfferedLabel{}, []string{"$defs", "offered_label"}, true},
+		{StoredMessage{}, []string{"$defs", "stored_message"}, true},
+		{RoleFrameForward{}, []string{"$defs", "role_frame_forward"}, true},
+		{RecipientChanges{}, []string{"$defs", "recipient_changes"}, true},
+		{FollowChange{}, []string{"$defs", "recipient_changes", "properties", "follows", "items"}, true},
+		{RoleClaim{}, []string{"$defs", "recipient_changes", "properties", "role_claims", "items"}, true},
+		{SessionAbsence{}, []string{"$defs", "recipient_changes", "properties", "absences", "items"}, true},
 		{ConnectionGap{}, []string{"$defs", "connection_gap"}, true},
 		{SubscriptionDrop{}, []string{"$defs", "subscription_drop"}, true},
 	} {
@@ -1403,12 +1410,6 @@ func readCatalogue(t *testing.T, file string) []catalogueRow {
 func TestEveryEventOfTheCatalogueHasAMakerAndARecord(t *testing.T) {
 	t.Parallel()
 	rows := readCatalogue(t, "README.md")
-	switch _, err := os.Stat("COUNTERS.md"); {
-	case err == nil:
-		rows = append(rows, readCatalogue(t, "COUNTERS.md")...)
-	case !errors.Is(err, fs.ErrNotExist):
-		t.Fatal(err)
-	}
 	schema := loadResultsSchema(t)
 	makers := RegisteredEventMakers()
 	sections := map[string]string{"event": "events", "fault": "faults", "drive": "drives"}
@@ -2047,15 +2048,13 @@ func TestTheRenderRefusesEachSettingTheDriverOwns(t *testing.T) {
 		for _, name := range []string{
 			"DATABASE_URL", "NATS_URLS", "ENVOY_NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY",
 			"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET", "ENVOY_MACHINE_ID", "DISPATCH_IDENTITY",
-			"ENVOY_AGENT_SECRETS_URL", "ENVOY_URL", "HOME", DefaultRelayLogSetting,
+			"ENVOY_AGENT_SECRETS_URL", "DISPATCH_AGENT_SECRETS_URL", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "ENVOY_URL", "HOME", DefaultRelayLogSetting,
 		} {
 			rf := runTestFile(t, jobTestLoadRun)
-			rf.Builds[build].Settings = map[string]string{name: "1", "ENVOY_EXAMPLE": "on"}
+			rf.Builds[build].Settings = map[string]string{name: "1"}
 			want := fmt.Sprintf("builds[%d] (%s): setting %s names a resource of the run, which the driver sets", build, program, name)
 			if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("the render of %s's setting %s: %v, want %q", program, name, err, want)
-			} else if strings.Contains(err.Error(), "ENVOY_EXAMPLE") {
-				t.Errorf("the render of %s's setting %s refuses a setting the driver leaves to the run file: %v", program, name, err)
 			}
 		}
 	}
@@ -2072,6 +2071,7 @@ func TestTheRenderRefusesEachSettingTheDriverOwns(t *testing.T) {
 // The pod's deadline counts from the pod's start, which the driver cannot read, so an attempt's
 // deadline leaves PodStartMargin for the time its container took to start.
 func TestAnAttemptsDeadlineLeavesTheTimeItsContainerTookToStart(t *testing.T) {
+	// Not parallel: t.Setenv gives the process the pod's deadline.
 	const pod = 2 * time.Hour
 	t.Setenv("POD_DEADLINE_SECONDS", strconv.Itoa(int(pod.Seconds())))
 	started, err := containerStartedAt()
@@ -2122,4 +2122,101 @@ func TestAnAttemptsFirstAndFailedUploadsHaveADeadline(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestARunFileSetsOnlyTheListedSettings(t *testing.T) {
+	t.Parallel()
+	listed := map[string]map[string]string{
+		programListener: {
+			"ENVOY_OBSERVATION_CLOCK": "native", "ENVOY_OIDC_AUDIENCE": "envoyload", "ENVOY_OIDC_ISSUER": "http://127.0.0.1:9",
+			"ENVOY_SESSION_GONE_HORIZON": "14m30s", "ENVOY_SESSION_REAP_INTERVAL": "10s", "ENVOY_CONSUMER_NAMES": string(consumernames.ModeFixed),
+		},
+		programProbe: {"ENVOY_PROBE_INTERVAL": "15s", "ENVOY_PROBE_RECEIPT_BOUND": "60s"},
+	}
+	settings := map[string]string{
+		"PGPASSWORD": "", "APIKEY": "", "AUTHTOKEN": "", "DBPASS": "", "NATS_NKEY_SEED": "", "ENVOY_EXAMPLE": "on",
+		"PATH": "/work", "LD_PRELOAD": "/work/example.so", "GODEBUG": "madvdontneed=1",
+	}
+	for _, own := range listed {
+		maps.Copy(settings, own)
+	}
+	for _, row := range []struct {
+		text, program string
+		build         int
+	}{
+		{jobTestLoadRun, programListener, 0},
+		{jobTestLoadRun, programDispatch, 1},
+		{runTestProbeRun, programProbe, 1},
+	} {
+		for _, name := range slices.Sorted(maps.Keys(settings)) {
+			rf := runTestFile(t, row.text)
+			rf.Builds[row.build].Settings = map[string]string{name: settings[name]}
+			_, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf)))
+			if _, ok := listed[row.program][name]; ok {
+				if err != nil {
+					t.Errorf("the %s's listed setting %s: %v", row.program, name, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "setting "+name+" ") {
+				t.Errorf("the %s's setting %s: %v, want a refusal naming it", row.program, name, err)
+			}
+		}
+	}
+}
+
+func TestASettingThatReachesNoGenerationIsRefused(t *testing.T) {
+	t.Parallel()
+	onEdge := func(rf *RunFile) { rf.Programs[0].Edge = true }
+	for _, row := range []struct {
+		name, text, setting string
+		mutate              func(*RunFile)
+		refused             bool
+	}{
+		{"an identity setting of a build that only an edge listener runs", jobTestLoadRun, "ENVOY_OIDC_ISSUER", onEdge, true},
+		{"another setting of that build", jobTestLoadRun, "ENVOY_SESSION_REAP_INTERVAL", onEdge, false},
+		{"an identity setting of a build that another listener runs too", runTestLoadRun, "ENVOY_OIDC_ISSUER", onEdge, false},
+		{"a setting of an external test's build", jobTestExternalRun, "ENVOY_OBSERVATION_CLOCK", func(rf *RunFile) {
+			rf.Builds = []RunBuild{{Program: programListener, Commit: testHarnessCommit}}
+		}, true},
+	} {
+		rf := runTestFile(t, row.text)
+		row.mutate(rf)
+		rf.Builds[0].Settings = map[string]string{row.setting: "10s"}
+		_, err := ValidateRunFile(rf, nil)
+		if refused := err != nil && strings.Contains(err.Error(), "setting "+row.setting+" reaches no generation"); refused != row.refused {
+			t.Errorf("%s: %v, want it refused as one that reaches no generation: %t", row.name, err, row.refused)
+		}
+	}
+}
+
+func TestARunNamesOnlyACommittedCorpus(t *testing.T) {
+	t.Parallel()
+	for name, manifest := range committedCorpora {
+		rf := runTestFile(t, jobTestLoadRun)
+		rf.Corpus = &RunCorpus{Name: name, ManifestSHA256: manifest}
+		if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err != nil {
+			t.Errorf("the committed corpus %s: %v", name, err)
+		}
+		rf.Corpus.ManifestSHA256 = strings.Repeat("a", 64)
+		if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), "the manifest of no corpus this repository commits") {
+			t.Errorf("%s with another manifest: %v, want a refusal", name, err)
+		}
+	}
+}
+
+func TestTheCountAtSendBuildRunsOnlyUnderItsFault(t *testing.T) {
+	t.Parallel()
+	const file = "runs/h-v-events-count-at-send.yaml"
+	for name, mutate := range map[string]func(*RunFile){
+		"with no fault": func(rf *RunFile) { rf.Phases[0].Fault = nil },
+		"for Dispatch": func(rf *RunFile) {
+			i := slices.IndexFunc(rf.Builds, func(b RunBuild) bool { return b.Program == programDispatch })
+			rf.Builds[i].Tags = append(rf.Builds[i].Tags, faultBuildTag)
+		},
+	} {
+		rf := readCommittedRun(t, file)
+		mutate(rf)
+		if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), faultBuildTag+" is reserved") {
+			t.Errorf("the count-at-send build %s: %v, want the reserved-tag refusal", name, err)
+		}
+	}
 }

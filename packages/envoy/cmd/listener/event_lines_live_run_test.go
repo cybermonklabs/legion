@@ -140,15 +140,15 @@ func (l *linesLedger) heldChanged(sent time.Time, change int) {
 }
 
 type linesRun struct {
-	uri         string
-	listener    *listenertest.Listener
-	publisher   *bus.Client
-	broker      *ciphertokentest.StubBroker
-	caller      *ciphertokentest.Caller
-	dispatch    string
-	ledger      *linesLedger
-	started     time.Time
-	durableInfo *durableInfoAnswers
+	uri       string
+	listener  *listenertest.Listener
+	publisher *bus.Client
+	broker    *ciphertokentest.StubBroker
+	caller    *ciphertokentest.Caller
+	dispatch  string
+	ledger    *linesLedger
+	started   time.Time
+	apiErrors *apiErrorAnswers
 
 	readsMu   sync.Mutex
 	reads     []linesRead
@@ -170,7 +170,7 @@ func newLinesRun(t *testing.T) *linesRun {
 	r.started = time.Now().UTC()
 	_, r.uri = testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
 	r.publisher = connectPublisher(t, r.uri)
-	r.durableInfo = watchDurableInfo(t, r.uri, bus.ListenerDurable(linesMachine))
+	r.apiErrors = watchAPIErrors(t, r.uri)
 	r.broker = ciphertokentest.NewStubBroker(t)
 	r.caller = ciphertokentest.NewCaller(t)
 	account := filepath.Join(t.TempDir(), "account-token")
@@ -207,25 +207,70 @@ func newLinesRun(t *testing.T) *linesRun {
 	return r
 }
 
-type durableInfoAnswers struct {
-	mu      sync.Mutex
-	clients []string
+// apiErrorKind is the family and code an envoy.jetstream_api_error line names, the family read from
+// the request's $JS.API subject.
+type apiErrorKind struct {
+	family string
+	code   int
 }
 
-func watchDurableInfo(t *testing.T, uri, durable string) *durableInfoAnswers {
+type apiErrorAnswer struct {
+	apiErrorKind
+	subject, client string
+	at              time.Time
+}
+
+// apiErrorAnswers holds each error answer of the JetStream API that the server's audit advisories
+// report, so the run can match each of the listener's API-error lines to an answer the server sent.
+type apiErrorAnswers struct {
+	conn    *natsgo.Conn
+	mu      sync.Mutex
+	answers []apiErrorAnswer
+	marks   int
+}
+
+const apiAuditClient = "lines-api-audit"
+
+// apiAnswerWindow is how long before its line a line's error answer may be audited. In 22 runs of
+// this test in a shared pod on 2026-12-27 the largest lag of a matched line was 0.66 ms to 41.7 ms a
+// run, so 1 s is 24 times the largest lag measured. nats.go's bind of a KV bucket sends STREAM.INFO
+// on its KV_ stream and keeps the answer, so those answers have no line; match leaves them out of
+// the STREAM.INFO pool. An extra line of a family and code that the server also answers without a
+// line within the window can claim such an answer, and is not seen. Two things show there was none
+// to claim: with the KV_ answers out, the run at 7def8395 that logged every answer and line held no
+// answer without a line, in any family and code; and a control that doubles the lines of
+// CONSUMER.INFO 10014, STREAM.INFO 10059 or STREAM.MSG.GET 10037 leaves over as many as it adds,
+// which shows it for that kind inside those lines' windows. Each run logs apiErrorMatch.unclaimed.
+const apiAnswerWindow = time.Second
+
+// apiAuditAfterLine is how long after its line a line's error answer may be audited. nats-server
+// v2.15.4's sendAPIErrResponse sends the answer and only then stamps its audit with time.Now()
+// (server/jetstream_api.go:1208-1213, :6038-6043), so a stall of that goroutine between the two lets
+// the listener receive the answer and write its line first. In the run at 7def8395 on 2026-12-27
+// that logged every answer and line, the 110 lines trailed their audits by 0.206 ms at least and
+// 0.355 ms at the median, so a stall of a millisecond reaches past the line; 50 ms covers a stall on
+// a loaded runner.
+const apiAuditAfterLine = 50 * time.Millisecond
+
+func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
-	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable
-	w := &durableInfoAnswers{}
-	if _, err := conn.Subscribe("$JS.EVENT.ADVISORY.API", func(m *natsgo.Msg) {
+	w := &apiErrorAnswers{conn: testnats.Connect(t, uri, natsgo.Name(apiAuditClient))}
+	if _, err := w.conn.Subscribe("$JS.EVENT.ADVISORY.API", func(m *natsgo.Msg) {
 		var audit struct {
-			Subject  string `json:"subject"`
-			Response string `json:"response"`
+			Time     time.Time `json:"timestamp"`
+			Subject  string    `json:"subject"`
+			Response string    `json:"response"`
 			Client   struct {
 				Name string `json:"name"`
 			} `json:"client"`
 		}
-		if json.Unmarshal(m.Data, &audit) != nil || audit.Subject != subject {
+		if json.Unmarshal(m.Data, &audit) != nil {
+			return
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if audit.Client.Name == apiAuditClient {
+			w.marks++
 			return
 		}
 		var answer struct {
@@ -233,30 +278,187 @@ func watchDurableInfo(t *testing.T, uri, durable string) *durableInfoAnswers {
 				Code int `json:"err_code"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil && answer.Error.Code == 10014 {
-			w.mu.Lock()
-			defer w.mu.Unlock()
-			w.clients = append(w.clients, audit.Client.Name)
+		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
 		t.Fatalf("hear the server's API audit advisories: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := w.conn.Flush(); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return w
 }
 
-func (w *durableInfoAnswers) listener() (int, []string) {
+// apiFamilies names each request family of the JetStream API, by its subject's tokens after $JS.API.,
+// as the call sites name it; the longest match names a subject's family.
+var apiFamilies = map[string]string{
+	"INFO":                    "INFO",
+	"STREAM.CREATE":           "STREAM.CREATE",
+	"STREAM.UPDATE":           "STREAM.UPDATE",
+	"STREAM.NAMES":            "STREAM.NAMES",
+	"STREAM.LIST":             "STREAM.LIST",
+	"STREAM.INFO":             "STREAM.INFO",
+	"STREAM.DELETE":           "STREAM.DELETE",
+	"STREAM.PURGE":            "STREAM.PURGE",
+	"STREAM.MSG.GET":          "STREAM.MSG.GET",
+	"STREAM.MSG.DELETE":       "STREAM.MSG.DELETE",
+	"CONSUMER.CREATE":         "CONSUMER.CREATE",
+	"CONSUMER.DURABLE.CREATE": "CONSUMER.CREATE",
+	"CONSUMER.NAMES":          "CONSUMER.NAMES",
+	"CONSUMER.LIST":           "CONSUMER.LIST",
+	"CONSUMER.INFO":           "CONSUMER.INFO",
+	"CONSUMER.DELETE":         "CONSUMER.DELETE",
+}
+
+func apiFamily(subject string) string {
+	tokens := strings.Split(strings.TrimPrefix(subject, "$JS.API."), ".")
+	for n := min(len(tokens), 3); n > 0; n-- {
+		if family, ok := apiFamilies[strings.Join(tokens[:n], ".")]; ok {
+			return family
+		}
+	}
+	return subject
+}
+
+// settle waits for the audit advisories of the answers made before it is called. The server's API
+// workers run in parallel and each queues an answer's audit right after the answer, so the audit of
+// the watcher's own $JS.API.INFO, which the server takes only once its queue of other requests is
+// empty, comes after them unless a worker paused between an answer and its audit for longer than
+// the time from that answer to this call.
+func (w *apiErrorAnswers) settle(t *testing.T) {
+	t.Helper()
+	w.mu.Lock()
+	want := w.marks + 1
+	w.mu.Unlock()
+	if _, err := w.conn.RequestWithContext(testwait.Context(t), "$JS.API.INFO", nil); err != nil {
+		t.Fatalf("UNKNOWN: ask the server for the account's info to settle its audit advisories: %v", err)
+	}
+	testwait.Until(t, "the audit advisory of the watcher's own request", func() (int, bool) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.marks, w.marks >= want
+	})
+}
+
+// isListenerClient reports whether client is the name of one of the listener's connections: its edge
+// connection names its instance (edge_nats.go), and its bus connections name their roles.
+func isListenerClient(client string) bool {
+	return strings.HasPrefix(client, "envoy-listener ") ||
+		slices.Contains([]string{"envoy-session-consumers", "envoy-role-lane", "envoy-relay-sockets"}, client)
+}
+
+// durableInfo counts the answers of no such consumer to the listener's reads of its own durable, and
+// names the clients every such answer went to.
+func (w *apiErrorAnswers) durableInfo(durable string) (int, []string) {
+	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := 0
-	for _, client := range w.clients {
-		if strings.HasPrefix(client, "envoy-listener") {
+	var clients []string
+	for _, answer := range w.answers {
+		if answer.subject != subject || answer.code != 10014 {
+			continue
+		}
+		clients = append(clients, answer.client)
+		if isListenerClient(answer.client) {
 			n++
 		}
 	}
-	return n, slices.Clone(w.clients)
+	return n, clients
+}
+
+// unansweredLine is an API-error line that no recorded answer is left for, with the streams of the
+// left-out STREAM.INFO answers on KV_ streams that lay within its window.
+type unansweredLine struct {
+	line     map[string]any
+	kvNearby []string
+}
+
+// apiErrorMatch is how the listener's API-error lines pair with the error answers it was sent.
+type apiErrorMatch struct {
+	// left holds the lines no answer is left for.
+	left []unansweredLine
+	// lag is the longest a matched line was written after its answer's audit, and lead the longest
+	// before it. Where no line is left over, a lead over 0 is a line that needed apiAuditAfterLine;
+	// an extra line can also lead, by taking a later line's answer.
+	lag, lead time.Duration
+	// unclaimed counts the answers of each family and code that no line claimed, KV_ stream answers
+	// left out. It is no fault: nats.go handles some answers inside itself, and they reach no call
+	// site. An answer sent after the listener's output was read counts too.
+	unclaimed map[apiErrorKind]int
+}
+
+// match pairs each API-error line with a distinct error answer of its family and code that the
+// server's audit shows it sent a listener connection within the line's window, from apiAnswerWindow
+// before the line to apiAuditAfterLine after it, taking the earliest such answer still free. Lines
+// taken in time order and each given the earliest answer still in its window find a pairing whenever
+// one exists. A STREAM.INFO answer on a KV_ stream is left out (apiAnswerWindow), so a line of one
+// is left over, naming the stream.
+func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMatch {
+	t.Helper()
+	type kvAnswer struct {
+		at     time.Time
+		stream string
+	}
+	m := apiErrorMatch{unclaimed: map[apiErrorKind]int{}}
+	w.mu.Lock()
+	answered := map[apiErrorKind][]time.Time{}
+	kvOut := map[apiErrorKind][]kvAnswer{}
+	for _, answer := range w.answers {
+		if !isListenerClient(answer.client) {
+			continue
+		}
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") {
+			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
+			continue
+		}
+		answered[answer.apiErrorKind] = append(answered[answer.apiErrorKind], answer.at)
+		m.unclaimed[answer.apiErrorKind]++
+	}
+	w.mu.Unlock()
+	type written struct {
+		at   time.Time
+		line map[string]any
+	}
+	byKind := map[apiErrorKind][]written{}
+	for _, line := range lines {
+		family, _ := line["family"].(string)
+		stamp, _ := line["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil {
+			t.Fatalf("the API-error line %v has no time: %v", line, err)
+		}
+		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		byKind[kind] = append(byKind[kind], written{at: at, line: line})
+	}
+	for kind, ws := range byKind {
+		answers := answered[kind]
+		slices.SortFunc(answers, time.Time.Compare)
+		slices.SortFunc(ws, func(a, b written) int { return a.at.Compare(b.at) })
+		next := 0
+		for _, w := range ws {
+			for next < len(answers) && w.at.Sub(answers[next]) > apiAnswerWindow {
+				next++
+			}
+			if next == len(answers) || answers[next].After(w.at.Add(apiAuditAfterLine)) {
+				missing := unansweredLine{line: w.line}
+				for _, out := range kvOut[kind] {
+					if !out.at.After(w.at.Add(apiAuditAfterLine)) && w.at.Sub(out.at) <= apiAnswerWindow {
+						missing.kvNearby = append(missing.kvNearby, out.stream)
+					}
+				}
+				m.left = append(m.left, missing)
+				continue
+			}
+			m.lag = max(m.lag, w.at.Sub(answers[next]))
+			m.lead = max(m.lead, answers[next].Sub(w.at))
+			m.unclaimed[kind]--
+			next++
+		}
+	}
+	return m
 }
 
 func (r *linesRun) readConsumers(t *testing.T) {

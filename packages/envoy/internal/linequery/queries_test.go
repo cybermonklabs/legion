@@ -10,13 +10,23 @@ import (
 // The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries over hand-made
 // entries and reads, one case for each of its counting and window rules. Each case's controls run a
 // copy of the file with one rule taken out or changed, and each copy must answer other than the case
-// wants. The files are split between five tests so that each Bazel part of them stays short.
-func TestTheQueryFilesOfDelivery(t *testing.T) {
+// wants. The files are split between tests so that each Bazel part of them stays short.
+func TestTheQueryFilesOfRecipients(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"stored_messages.sql", storedMessagesCases},
 		{"recipients.sql", recipientsCases},
+	})
+}
+
+func TestTheQueryFilesOfDeliveries(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"fanout_bytes.sql", fanoutBytesCases},
 		{"deliveries.sql", deliveriesCases},
+	})
+}
+
+func TestTheQueryFilesOfDurableAcksAndWebhooks(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"durable_acks.sql", durableAcksCases},
 		{"webhooks.sql", webhooksCases},
 	})
@@ -27,6 +37,11 @@ func TestTheQueryFilesOfSessions(t *testing.T) {
 		{"registrations_accepted.sql", registrationsAcceptedCases},
 		{"topics_per_session.sql", topicsPerSessionCases},
 		{"live_sessions.sql", liveSessionsCases},
+	})
+}
+
+func TestTheQueryFilesOfSessionEnds(t *testing.T) {
+	runQueryFiles(t, []queryFile{
 		{"empty_instance.sql", emptyInstanceCases},
 		{"deregistrations.sql", deregistrationsCases},
 		{"session_starts_ends.sql", sessionStartsEndsCases},

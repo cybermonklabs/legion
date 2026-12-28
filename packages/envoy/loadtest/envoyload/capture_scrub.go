@@ -12,8 +12,8 @@
 //     dot, so a label key `<domain>/omp-session` becomes `domain-<n>/omp-session`;
 //   - every credential the rules of credentialRules find becomes <removed>: a header's value, a
 //     field or an environment entry named as a credential, in JSON, in JSON inside a JSON string
-//     and in YAML, a setting or a flag's value, a URL's user info, a bearer token and the known
-//     token shapes;
+//     and in YAML, a setting or a flag's value, the argument after a flag in a list, a URL's user
+//     info, a bearer token and the known token shapes;
 //   - every other byte is as it was: times, ids, generations and counts, so relative timing and
 //     the joins on ids nobody declared private hold.
 //
@@ -27,14 +27,15 @@
 // The scrub writes nothing and names every finding when any output would still name a declared
 // value (inside a longer word), hold a credential, name a gs:// URL, a host below .internal, a
 // ts.net host, a label or annotation key under a domain outside publicLabelDomains, or an account,
-// a session or a queue that is no identity placeholder, when a JSON file would no longer parse, and
-// for a symbolic link or another file that is not regular. It looks for each of these in the text,
-// in the text with its JSON escapes decoded, and in the content of a field whose name ends in _b64
-// or _base64. It rewrites no escape, no encoded field and no YAML block, so it refuses a private
-// value in the first two and a credential in the third, and an encoded field that it cannot decode
-// to text. A finding names its file and line, never the text, and a file whose path names a private
-// value by its index alone. The output's scrub-manifest.json names each file with its mode, size,
-// SHA-256, replacements by placeholder and credentials removed, and never a declared value.
+// a session, a queue, a compute class or a storage class that is no identity placeholder, when a
+// JSON file would no longer parse, and for a symbolic link or another file that is not regular. It
+// looks for each of these in the text, in the text with its JSON escapes decoded, and in the
+// content of a field whose name ends in _b64 or _base64. It rewrites no escape, no encoded field
+// and no YAML block, so it refuses a private value in the first two and a credential in the third,
+// and an encoded field that it cannot decode to text. A finding names its file and line, never the
+// text, and a file whose path names a private value by its index alone. The output's
+// scrub-manifest.json names each file with its mode, size, SHA-256, replacements by placeholder and
+// credentials removed, and never a declared value.
 package envoyload
 
 import (
@@ -291,16 +292,20 @@ type credentialRule struct {
 }
 
 const (
-	upperSettingName         = `[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*`
 	doubleQuotedSettingValue = `"(?:(?:[^"\\\r\n,:\]}]|\\.)(?:[^"\\\r\n]|\\.)*)?"`
-	settingValueInJSONString = `\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|'[^'\r\n]*'|[^\s,;}\])"'\\]+`
+	quotedInJSONString       = `\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|'[^'\r\n]*'`
+	settingValueInJSONString = quotedInJSONString + `|[^\s,;}\])"'\\]+`
 	settingValue             = doubleQuotedSettingValue + `|` + settingValueInJSONString
+	flagValue                = doubleQuotedSettingValue + `|` + quotedInJSONString + `|[^\s"'\\]+`
+	quotedYAMLValue          = `"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'`
+	plainYAMLLine            = `[^\s"'#|>{\[][^\r\n]*`
 
 	credentialField = `(?:(?i:pass|pwd|jwt|sig|authorization|proxy-authorization|cookie|set-cookie` +
-		`|[a-z0-9_./-]*(?:password|passwd|secret)|[a-z0-9_./-]*[_-]token` +
-		`|[a-z0-9_./-]*(?:private|api|access|secret|signing|encryption)[_-]?key)` +
-		`|[A-Za-z0-9_./-]*[a-z0-9]Token|[A-Z0-9_]*_KEY)`
-	credentialEntry = `(?:` + credentialField + `|(?i:token)|KEY)`
+		`|[a-z0-9_./-]*(?:password|passwd|passphrase|secret|[_-](?:token|pass|pwd)|auth[_-]?token|nkey[_-]?seed` +
+		`|(?:private|api|access|secret|signing|encryption)[_-]?key)(?:_(?:b64|base64))?)` +
+		`|[A-Za-z0-9_./-]*[a-z0-9](?:Token|Pass|Pwd)` +
+		`|[A-Z0-9_]+(?:TOKEN|KEY|PASS|PWD|_(?:SEED|PEM|CREDENTIALS?|COOKIE|JWT))(?:_B64)?)`
+	credentialEntry = `(?:` + credentialField + `|(?i:token)|(?:TOKEN|KEY|PASS|PWD|SEED|PEM|CREDENTIALS?|COOKIE|JWT)(?:_B64)?)`
 	encodedName     = `(?i:[a-z0-9_]*_(?:b64|base64))`
 	yamlBlockHeader = `[|>](?:[1-9][-+]?|[-+][1-9]?)?`
 
@@ -335,15 +340,26 @@ func entryPatterns(name string) []string {
 	}
 	named := `name:[ \t]*["']?` + name + `["']?[ \t]*`
 	for _, form := range []struct{ start, plain, next, end string }{
-		{`^[ \t]*(?:-[ \t]+)?`, `[^\s"'#|>{\[][^\r\n]*`, `\r?\n[ \t]*`, `\r?$`},
+		{`^[ \t]*(?:-[ \t]+)?`, plainYAMLLine, `\r?\n[ \t]*`, `\r?$`},
 		{`\{[ \t]*`, `[^\s"',{}\[\]][^,{}\[\]\r\n]*`, `,[ \t]*`, `[,}]`},
 	} {
-		valued := `value:[ \t]*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|` + form.plain + `)`
+		valued := `value:[ \t]*(` + quotedYAMLValue + `|` + form.plain + `)`
 		patterns = append(patterns,
 			`(?m:`+form.start+named+form.next+valued+`)`,
 			`(?m:`+form.start+valued+`[ \t]*`+form.next+named+form.end+`)`)
 	}
 	return patterns
+}
+
+func argumentPatterns(name string) []string {
+	var patterns []string
+	for depth := range jsonStringDepths {
+		quote, value := jsonString(depth)
+		patterns = append(patterns, quote+`--?`+name+quote+jsonSpace+`,`+jsonSpace+value)
+	}
+	return append(patterns,
+		`(?m:^[ \t]*-[ \t]+["']?--?`+name+`["']?[ \t]*\r?\n[ \t]*-[ \t]+(`+quotedYAMLValue+`|`+plainYAMLLine+`))`,
+		`[\[,][ \t]*'?--?`+name+`'?[ \t]*,[ \t]*(`+quotedYAMLValue+`|[^\s"',\[\]{}][^,\[\]{}\r\n]*)`)
 }
 
 func anyPattern(patterns ...string) *regexp.Regexp {
@@ -363,38 +379,37 @@ func holdsAny(lower []byte, words []string) bool {
 	return slices.ContainsFunc(words, func(word string) bool { return bytes.Contains(lower, []byte(word)) })
 }
 
-var (
-	credentialWords   = []string{"pass", "pwd", "secret", "token", "key", "jwt", "sig", "authorization", "cookie"}
-	upperSettingWords = []string{"_token", "_secret", "_password", "_key"}
-)
+var credentialWords = []string{"pass", "pwd", "secret", "token", "key", "jwt", "sig", "authorization", "cookie", "seed", "pem", "credential"}
 
 var credentialRules = []credentialRule{
-	{"a JSON field named as a credential", anyPattern(fieldPatterns(credentialField)...), credentialWords},
-	{"an environment entry named as a credential", anyPattern(entryPatterns(credentialEntry)...), credentialWords},
+	{"a JSON field named as a credential", anyPattern(fieldPatterns(credentialField)...), nil},
+	{"an environment entry named as a credential", anyPattern(entryPatterns(credentialEntry)...), nil},
+	{"an argument after a flag named as a credential", anyPattern(argumentPatterns(credentialEntry)...), nil},
 	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), []string{"authorization", "cookie", "-key", "-token"}},
-	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:pass|pwd|(?:[a-z0-9][a-z0-9_.-]*[_-])?(?:password|passwd|secret)|[a-z0-9][a-z0-9_.-]*[_-]token)[ \t]*[:=][ \t]*(` + settingValue + `)`), []string{"pass", "pwd", "secret", "token"}},
-	{"an upper-case setting's value", regexp.MustCompile(`(?:^|[\s{,;(])` + upperSettingName + `(` + settingValue + `)`), upperSettingWords},
-	{"an upper-case setting's value in a JSON string", regexp.MustCompile(`"` + upperSettingName + `(` + settingValueInJSONString + `)`), upperSettingWords},
-	{"a flag's value", regexp.MustCompile(`(?i)(?:^|\s)--?(?:[a-z0-9-]*-)?(?:password|passwd|pass|secret|token)(?:=|[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\\]+)`), []string{"-pass", "-secret", "-token"}},
+	{"a flag's value", regexp.MustCompile(`(?:^|[\s"'])--?` + credentialEntry + `(?:=|[ \t]+)(` + flagValue + `)`), nil},
+	{"a setting's value", regexp.MustCompile(`(?:^|[\s{,;(])` + credentialField + `[ \t]*[:=][ \t]*(` + settingValue + `)`), nil},
+	{"a setting's value in a JSON string", regexp.MustCompile(`"` + credentialField + `[ \t]*[:=][ \t]*(` + settingValueInJSONString + `)`), nil},
 	{"a URL's user info", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@"'<>\\]+)@`), []string{"@"}},
-	{"a credential query parameter", regexp.MustCompile(`(?i)[?&](?:password|auth_token|access_token|refresh_token|id_token|client_secret|api_key|key|token)=([^\s&#"'\\]+)`), []string{"password=", "token=", "client_secret=", "key="}},
+	{"a credential query parameter", regexp.MustCompile(`[?&]` + credentialEntry + `=([^\s&#"'\\]+)`), nil},
+	{"a key query parameter", regexp.MustCompile(`(?i)[?&]key=([^\s&#"'\\]+)`), []string{"?key=", "&key="}},
 	{"a bearer token", regexp.MustCompile(`(?i)\bbearer[ \t]+([A-Za-z0-9._~+/=-]{8,})`), []string{"bearer"}},
 	{"a Google access token", regexp.MustCompile(`\b(ya29\.[0-9A-Za-z_.-]{10,})`), []string{"ya29."}},
 	{"a GitHub token", regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
 	{"a Slack token", regexp.MustCompile(`\b(xox[abposr]-[A-Za-z0-9-]{10,})`), []string{"xox"}},
 	{"an AWS access key", regexp.MustCompile(`\b(AKIA[0-9A-Z]{16})\b`), []string{"akia"}},
 	{"a JSON web token", regexp.MustCompile(`\b(eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})`), []string{"eyj"}},
+	{"a NATS seed", regexp.MustCompile(`(S[ACNOUX][A-Z2-7]{56})\b`), []string{"sa", "sc", "sn", "so", "su", "sx"}},
 	{"a private key", regexp.MustCompile(`(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)`), []string{"private key-----"}},
 }
 
-func (r credentialRule) spans(data, lower []byte) [][2]int {
-	if !holdsAny(lower, r.words) {
+func (r credentialRule) spans(data, lower []byte, named bool) [][2]int {
+	if r.words == nil && !named || r.words != nil && !holdsAny(lower, r.words) {
 		return nil
 	}
 	var spans [][2]int
 	for _, m := range r.re.FindAllSubmatchIndex(data, -1) {
 		start, end := matchedValue(m)
-		if value := data[start:end]; start == end || string(value) == removed || yamlBlock.Match(value) {
+		if value := data[start:end]; start == end || string(value) == removed || noCredential.Match(value) {
 			continue
 		}
 		spans = append(spans, [2]int{start, end})
@@ -405,8 +420,9 @@ func (r credentialRule) spans(data, lower []byte) [][2]int {
 func removeCredentials(data []byte) ([]byte, int) {
 	n := 0
 	lower := asciiLower(data)
+	named := namesACredential(data, lower)
 	for _, r := range credentialRules {
-		spans := r.spans(data, lower)
+		spans := r.spans(data, lower, named)
 		if len(spans) == 0 {
 			continue
 		}
@@ -424,7 +440,28 @@ func removeCredentials(data []byte) ([]byte, int) {
 	return data, n
 }
 
-var yamlBlock = regexp.MustCompile(`^` + yamlBlockHeader + `$`)
+var (
+	noCredential      = regexp.MustCompile(`^(?:true|false|null|` + yamlBlockHeader + `)$`)
+	credentialNameRun = regexp.MustCompile(`^-*` + credentialEntry + `$`)
+	fieldWithoutText  = regexp.MustCompile(`^\\*["']` + jsonSpace + `:` + jsonSpace + `[^\s"'\\]`)
+)
+
+func namesACredential(data, lower []byte) bool {
+	for at := 0; at < len(data); at++ {
+		start := at
+		for at < len(data) && nameByte(lower[at]) {
+			at++
+		}
+		if name := lower[start:at]; holdsAny(name, credentialWords) && credentialNameRun.Match(data[start:at]) && !fieldWithoutText.Match(data[at:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func nameByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '_' || c == '.' || c == '/' || c == '-'
+}
 
 var residueRules = []struct {
 	re     *regexp.Regexp
@@ -441,9 +478,9 @@ var residueRules = []struct {
 const sessionEntryName = "SESSION"
 
 var (
-	identityField = anyPattern(append(entryPatterns(sessionEntryName),
-		`(?i:\b(?:submitter[-_]account|omp-session|(?:cluster-|local-)?queue-name))(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?([^\s"'\\,;{}\]]+)`)...)
-	identityWords       = []string{"submitter", "omp-session", "queue-name"}
+	identityField = anyPattern(append(entryPatterns(`(?:`+sessionEntryName+`|NATS_STORE_CLASS)`),
+		`(?i:\b(?:submitter[-_]account|omp-session|(?:cluster-|local-)?queue-name|compute[-_]?class|storage[-_]class|storageClassName))(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?([^\s"'\\,;{}\]]+)`)...)
+	identityWords       = []string{"submitter", "omp-session", "queue-name", "compute-class", "compute_class", "computeclass", "storage-class", "storage_class", "storageclassname", "nats_store_class"}
 	identityPlaceholder = regexp.MustCompile(`^identity-[0-9]+$`)
 
 	encodedField = anyPattern(append(slices.Concat(entryPatterns(encodedName), fieldPatterns(encodedName)),
@@ -539,8 +576,9 @@ func (s *scrubber) hits(data []byte) []hit {
 			from += i + len(v.lower)
 		}
 	}
+	named := namesACredential(data, lower)
 	for _, r := range credentialRules {
-		for _, span := range r.spans(data, lower) {
+		for _, span := range r.spans(data, lower, named) {
 			hits = append(hits, hit{at: span[0], reason: "holds " + r.name})
 		}
 	}
@@ -563,7 +601,7 @@ func (s *scrubber) hits(data []byte) []hit {
 		for _, m := range identityField.FindAllSubmatchIndex(data, -1) {
 			start, end := matchedValue(m)
 			if value := bytes.Trim(data[start:end], `"'`); len(value) > 0 && !identityPlaceholder.Match(value) {
-				hits = append(hits, hit{start, "names an account, a session or a queue that is no placeholder", ": declare it as an identity"})
+				hits = append(hits, hit{start, "names an account, a session, a queue or a class that is no placeholder", ": declare it as an identity"})
 			}
 		}
 	}

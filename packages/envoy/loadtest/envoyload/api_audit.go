@@ -244,6 +244,8 @@ type PinnedAuditConn struct {
 
 	mu             sync.Mutex
 	sub            *nats.Subscription
+	pendingMsgs    int
+	pendingBytes   int
 	subjects       []string
 	disconnectedAt *time.Time
 	dropped        int64
@@ -336,6 +338,10 @@ func (p *PinnedAuditConn) subscribe(subject string) error {
 		_ = sub.Unsubscribe()
 		return fmt.Errorf("envoyload: the audit connection to %s: pending limits: %w", p.cfg.Server, err)
 	}
+	if p.pendingMsgs, p.pendingBytes, err = sub.PendingLimits(); err != nil {
+		_ = sub.Unsubscribe()
+		return fmt.Errorf("envoyload: the audit connection to %s: read the pending limits: %w", p.cfg.Server, err)
+	}
 	p.sub = sub
 	return nil
 }
@@ -388,7 +394,7 @@ func (p *PinnedAuditConn) State() AuditConnState {
 	return AuditConnState{
 		Server: p.cfg.Server, ServerID: p.serverID, ClientID: p.clientID, ConnectedAt: p.connectedAt,
 		DisconnectedAt: disconnected, Subscriptions: slices.Clone(p.subjects),
-		PendingMsgs: p.cfg.PendingMsgs, PendingBytes: p.cfg.PendingBytes,
+		PendingMsgs: p.pendingMsgs, PendingBytes: p.pendingBytes,
 		Dropped: p.readDroppedLocked(), SlowConsumerEvents: p.slowEvents,
 	}
 }
@@ -1772,10 +1778,14 @@ func (e *AuditEngine) failuresLocked(rec AuditRecord, problems []string) []Failu
 			out = append(out, FailureRecord{Kind: auditFailWholeRun, Detail: p})
 		}
 		if !rec.WholeRun.WithinTolerance {
-			out = append(out, FailureRecord{Kind: auditFailWholeRun, Detail: fmt.Sprintf("the whole run's %d advisories against %d calls of api.total, beyond 1%%", rec.WholeRun.Advisories, rec.WholeRun.APITotalDelta)})
+			out = append(out, rec.WholeRun.failure())
 		}
 	}
 	return out
+}
+
+func (w AuditWholeRun) failure() FailureRecord {
+	return FailureRecord{Kind: auditFailWholeRun, Detail: fmt.Sprintf("the whole run's %d advisories against %d calls of api.total, beyond 1%%", w.Advisories, w.APITotalDelta)}
 }
 
 type auditEntry struct {

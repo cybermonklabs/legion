@@ -1,0 +1,1020 @@
+package envoyload
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+const (
+	recordedAfterSlack = time.Second
+	scrapeGapSlack     = 1.5
+	evaluatorReadSlack = 0.2
+	coreEvidenceName   = "core.evidence"
+)
+
+var finalizationOrder = []string{"workload_cut", "stop", "collect", "finalize_output", "shutdown_evidence", "finalizers", "write_results"}
+
+func wholeIssues(ctx context.Context, in *JudgeInput, v *judgeView) []string {
+	var issues issueList
+	for _, name := range []string{"cluster", "programs", "phases", "steps", "consumer_reads", "processes", "stored_rows", "evaluator", "not_run"} {
+		if why, absent := v.absent[name]; absent {
+			issues.addf("%s", why)
+		}
+	}
+	if len(issues) > 0 {
+		return issues
+	}
+	for _, part := range []struct {
+		name        string
+		held, asked bool
+	}{{"audit", v.audit != nil, v.run.Run.Audit != nil}, {"replay", v.replay != nil, v.run.Run.Corpus != nil}} {
+		if part.held != part.asked {
+			issues.addf("the record holds a part %s: %v, and its run file asks for one: %v", part.name, part.held, part.asked)
+		}
+	}
+	servers, replicas := clusterIssues(v)
+	return slices.Concat(issues, harnessIdentityIssues(v), targetIdentityIssues(v), servers, replicas, v.programIssues(), v.routeIssues(),
+		v.outputIssues(), v.endIssues(), v.endStopIssues(), v.evaluatorIssues(), v.unscheduledIssues(), v.eventIssues(),
+		durableIssues(ctx, in, v), in.answerIssues(ctx, v), in.storedRowIssues(ctx, v), in.auditReadIssues(ctx, v.audit), v.phaseTimeIssues(), in.transcriptIssues(v), v.measureIssues(), in.followIssues(v))
+}
+
+func (v *judgeView) brokenBuildIssues() []string {
+	rec := v.rec
+	issues := issueList(harnessIdentityIssues(v))
+	if len(rec.Builds) != len(v.run.Builds) {
+		issues.addf("the record names %d builds under test, and its run file %d", len(rec.Builds), len(v.run.Builds))
+	} else {
+		for i, want := range v.run.Builds {
+			if b := rec.Builds[i]; !builtAs(want, b) || deref(b.Digest) != want.Digest || b.Commit != nil || b.BinarySHA256 != nil || deref(b.Error) == "" {
+				issues.addf("the record holds the build %d as %+v, and not as the failure of %s %s", i, b, want.Program, want.Digest)
+			}
+		}
+	}
+	if !reflect.DeepEqual(rec.Failures, buildFailures(rec.Builds)) {
+		issues.addf("the attempt failed by %+v, which are not its builds' errors", rec.Failures)
+	}
+	if a := rec.Attempt; a.StartedAt.IsZero() || !a.StartedAt.Before(a.EndedAt) || !a.EndedAt.Before(a.DeadlineAt) {
+		issues.addf("the attempt ran from %s to %s, before its deadline at %s", a.StartedAt, a.EndedAt, a.DeadlineAt)
+	}
+	if held := rec.LoadSections; held != nil && !reflect.DeepEqual(*held, LoadSections{}) || rec.Finalization != nil ||
+		len(rec.EventParts)+len(rec.ProcessOutput)+len(rec.Finalizers)+len(rec.Execution.Artifacts) > 0 {
+		issues.addf("the record holds parts of a run that started")
+	}
+	return issues
+}
+
+func reconcileWhole(whole []string, clauses []ClauseVerdict) []string {
+	named := map[string]bool{}
+	for _, clause := range clauses {
+		for _, issue := range clause.issues {
+			named[issue] = true
+		}
+	}
+	return slices.DeleteFunc(whole, func(issue string) bool { return named[issue] })
+}
+
+func (run *EffectiveRun) generation(program, instance string) (RunProgram, RunGeneration) {
+	for _, p := range run.Run.Programs {
+		for _, g := range p.Generations {
+			if p.Program == program && g.InstanceID == instance {
+				return p, g
+			}
+		}
+	}
+	return RunProgram{Program: program}, RunGeneration{InstanceID: instance}
+}
+
+func (v *judgeView) beforeCounters(program string) bool {
+	return slices.ContainsFunc(v.run.Builds, func(b BuildSpec) bool { return b.Program == program && b.Drive == "" && b.BeforeCounters })
+}
+
+func (v *judgeView) programIssues() []string {
+	var issues issueList
+	instances, programOf := startedGenerations(v.run)
+	for _, p := range v.programs {
+		switch {
+		case programOf[p.InstanceID] == p.Program && p.Drive == "":
+		case p.Program == ProgramObserver && p.InstanceID == HarnessObserverUser && !p.Measured && v.run.watched():
+			continue
+		case p.Drive != "" && len(v.drives[p.Drive]) > 0 && !p.Measured:
+		default:
+			issues.addf("the record names the program %s %s of the drive %q, measured %v, which its run file does not start", p.Program, p.InstanceID, p.Drive, p.Measured)
+			continue
+		}
+		issues = append(issues, v.processIdentityIssues(p)...)
+	}
+	for _, instance := range instances {
+		program, generation := v.run.generation(programOf[instance], instance)
+		rows := slices.DeleteFunc(slices.Clone(v.programs), func(p jvProgram) bool {
+			return p.Program != program.Program || p.InstanceID != instance || p.Drive != ""
+		})
+		if len(rows) != 1 {
+			issues.addf("the record names %s %s %d times, not once, and its run file starts it", program.Program, instance, len(rows))
+			continue
+		}
+		machine := program.MachineID
+		if program.Program == programDispatch {
+			machine = cmp.Or(machine, programDispatch)
+		}
+		p := rows[0]
+		got := RunProgram{Program: deref(p.Build), Mode: deref(p.Mode), MachineID: deref(p.MachineID), Edge: p.Edge,
+			Generations: []RunGeneration{{InstanceID: p.InstanceID, Address: p.Address, InboxPrefix: p.InboxPrefix, NATSUser: p.NATSUser}}}
+		want := RunProgram{Program: program.Program, Mode: program.Mode, MachineID: machine, Edge: program.Edge,
+			Generations: []RunGeneration{{InstanceID: instance, Address: generation.Address, InboxPrefix: cmp.Or(generation.InboxPrefix, p.InboxPrefix), NATSUser: cmp.Or(generation.NATSUser, p.NATSUser)}}}
+		if !reflect.DeepEqual(got, want) || !p.Measured || p.Account != AccountENVOY {
+			issues.addf("the record names %s %s as %+v in the account %s, measured %v, and its run file as %+v", program.Program, instance, got, p.Account, p.Measured, want)
+		}
+		if first := v.phases; len(first) > 0 && instance == firstGeneration(program) && p.StartedAt.After(first[0].StartedAt) {
+			issues.addf("%s %s started at %s, after the load did", program.Program, instance, p.StartedAt)
+		}
+		known := programClientNames(program, generation)
+		if v.beforeCounters(program.Program) {
+			known = append(known, "envoy")
+		}
+		strange := slices.DeleteFunc(slices.Clone(p.ConnectionNames), func(name string) bool {
+			return slices.ContainsFunc(known, func(client string) bool { return name == client || strings.HasPrefix(name, client+" ") })
+		})
+		if len(p.ConnectionNames) == 0 || len(strange) > 0 || !slices.IsSorted(p.ConnectionNames) || len(slices.Compact(slices.Clone(p.ConnectionNames))) != len(p.ConnectionNames) {
+			issues.addf("the record names the connections %q of %s %s, which are not of its clients %q, each once", p.ConnectionNames, program.Program, instance, known)
+		}
+	}
+	return issues
+}
+
+func firstGeneration(program RunProgram) string {
+	if len(program.Generations) == 0 {
+		return ""
+	}
+	return program.Generations[0].InstanceID
+}
+
+func (v *judgeView) output(program, instance string) *ProcessOutput {
+	for i := range v.rec.ProcessOutput {
+		if o := &v.rec.ProcessOutput[i]; o.Program == program && o.InstanceID == instance {
+			return o
+		}
+	}
+	return nil
+}
+
+func (v *judgeView) processIdentityIssues(p jvProgram) []string {
+	var issues issueList
+	o := v.output(p.Program, p.InstanceID)
+	if o == nil || o.WaitResult == nil {
+		issues.addf("the record holds no whole output of %s %s, which it names as a program", p.Program, p.InstanceID)
+		return issues
+	}
+	if p.PID == nil || deref(o.PID) != *p.PID {
+		issues.addf("the record names %s %s as process %d, and its output as process %d", p.Program, p.InstanceID, deref(p.PID), deref(o.PID))
+	}
+	if late := o.StartedAt.Sub(p.StartedAt); late < 0 || late > recordedAfterSlack {
+		issues.addf("%s %s started at %s, and its output at %s", p.Program, p.InstanceID, p.StartedAt, o.StartedAt)
+	}
+	switch {
+	case p.EndedAt == nil && p.Program != programDispatch:
+		issues.addf("%s %s has no end", p.Program, p.InstanceID)
+	case p.EndedAt != nil && !p.EndedAt.Equal(o.WaitResult.At):
+		issues.addf("%s %s ended at %s, and its Wait returned at %s", p.Program, p.InstanceID, *p.EndedAt, o.WaitResult.At)
+	}
+	if p.R7ProcessID != nil {
+		issues.addf("%s %s names the process id %q of another harness", p.Program, p.InstanceID, *p.R7ProcessID)
+	}
+	return issues
+}
+
+func (v *judgeView) routeIssues() []string {
+	var issues issueList
+	type row struct{ build, method, path string }
+	var owed []row
+	for _, p := range v.run.Run.Programs {
+		if p.Program == programProbe || len(p.Generations) == 0 || p.Program == programDispatch && !v.run.Dispatch {
+			continue
+		}
+		for _, route := range probedRoutes(p.Program) {
+			owed = append(owed, row{p.Program, route.Method, route.Path})
+		}
+	}
+	held := make([]row, 0, len(v.routes))
+	var lacking []jvNotRun
+	servesQuestions := slices.ContainsFunc(v.routes, func(r jvRoute) bool { return r.Build == programDispatch && r.Served })
+	for _, r := range v.routes {
+		held = append(held, row{r.Build, r.Method, r.Path})
+		if r.Error != nil || r.Status == 0 || r.NotServed != (r.Status == http.StatusNotFound) || r.Served == r.NotServed {
+			issues.addf("the route %s %s of %s is recorded served %v and not served %v by the status %d (%s)", r.Method, r.Path, r.Build, r.Served, r.NotServed, r.Status, deref(r.Error))
+		}
+		if r.NotServed && !(r.Build == programDispatch && servesQuestions) {
+			lacking = append(lacking, jvNotRun{Name: "not_served", Build: r.Build, Route: r.Path, BeforeCounters: v.beforeCounters(r.Build)})
+		}
+	}
+	if !slices.Equal(held, owed) {
+		issues.addf("the record asks its builds for the routes %v, and the programs of its run file serve %v", held, owed)
+	}
+	for _, l := range lacking {
+		if !slices.Contains(v.notRun, l) {
+			issues.addf("the build of %s serves no %s, and not_run does not say so", l.Build, l.Route)
+		}
+	}
+	for _, n := range v.notRun {
+		if n.Name == "not_served" && !slices.Contains(lacking, n) {
+			issues.addf("not_run says that the build of %s serves no %s, and its route probe does not", n.Build, n.Route)
+		}
+	}
+	if !reflect.DeepEqual(v.programsNotRun, []jvProgramNotRun{{Program: programDispatch, Mode: redeliverWebhooksMode, Reason: redeliverWebhooksWhy}}) {
+		issues.addf("the record names the programs %+v as not run", v.programsNotRun)
+	}
+	return issues
+}
+
+func (v *judgeView) outputIssues() []string {
+	var issues issueList
+	seen := map[string]bool{}
+	for _, o := range v.rec.ProcessOutput {
+		if seen[o.InstanceID] {
+			issues.addf("the record holds two outputs of %s", o.InstanceID)
+		}
+		seen[o.InstanceID] = true
+		switch o.InstanceID {
+		case evaluatorInstanceID, postgresProgram:
+		default:
+			if !slices.ContainsFunc(v.programs, func(p jvProgram) bool { return p.InstanceID == o.InstanceID && p.Program == o.Program }) &&
+				!strings.HasPrefix(o.InstanceID, postgresProgram+"-") {
+				issues.addf("the record holds an output of %s %s, which it does not name as a program", o.Program, o.InstanceID)
+			}
+		}
+		if o.PID == nil || *o.PID <= 0 {
+			issues.addf("the output of %s names no process", o.InstanceID)
+		}
+		if w := o.WaitResult; w != nil {
+			want := ""
+			switch {
+			case w.Signal != nil:
+				want = "signal: " + *w.Signal
+			case w.ExitCode == nil:
+				want = "an exit code"
+			case *w.ExitCode != 0:
+				want = fmt.Sprintf("exit status %d", *w.ExitCode)
+			}
+			if deref(w.Error) != want || w.At.Before(o.StartedAt) {
+				issues.addf("the Wait of %s returned %q at %s, after its start at %s, which is not %q", o.InstanceID, deref(w.Error), w.At, o.StartedAt, want)
+			}
+		}
+		names := make([]string, 0, len(o.Streams))
+		for _, s := range o.Streams {
+			names = append(names, s.Stream)
+			var length int64
+			for i, part := range s.Parts {
+				if part.Index != i || part.Offset != length || part.Object != fmt.Sprintf("output/%s/%s-%d", o.InstanceID, s.Stream, i) || !sha256Pattern.MatchString(part.SHA256) {
+					issues.addf("part %d of the %s of %s is %+v, which does not follow the part before it", i, s.Stream, o.InstanceID, part)
+				}
+				length += part.Length
+			}
+			if length != s.Bytes {
+				issues.addf("the %s of %s holds %d bytes, and its parts %d", s.Stream, o.InstanceID, s.Bytes, length)
+			}
+		}
+		if !slices.Equal(names, []string{"stdout", "stderr"}) {
+			issues.addf("the output of %s holds the streams %v, not stdout and stderr", o.InstanceID, names)
+		}
+	}
+	return issues
+}
+
+func (v *judgeView) endIssues() []string {
+	var issues issueList
+	rec := v.rec
+	if !rec.LoadOffered {
+		issues.addf("the record says that the run offered no load")
+	}
+	for _, failure := range rec.Failures {
+		issues.addf("the attempt failed: %s: %s", failure.Kind, failure.Detail)
+	}
+	if x := rec.Execution; len(x.MissingArtifacts) > 0 || len(x.Artifacts) < len(jobServers) {
+		issues.addf("the attempt stored %d artifacts, without %v, fewer than one log of each of %d servers", len(x.Artifacts), x.MissingArtifacts, len(jobServers))
+	} else {
+		for i, server := range jobServers {
+			if a := x.Artifacts[i]; a.Path != server+".log" || a.Object != "artifacts/"+a.Path || a.Bytes == 0 {
+				issues.addf("artifact %d is %q in %q of %d bytes, not the log of %s", i, a.Path, a.Object, a.Bytes, server)
+			}
+		}
+	}
+	for i, part := range rec.EventParts {
+		if part.Object != fmt.Sprintf("events-%d.jsonl", i) || part.Bytes == 0 {
+			issues.addf("event part %d is %q of %d bytes, which does not follow the part before it", i, part.Object, part.Bytes)
+		}
+	}
+	named := map[string]bool{}
+	for _, f := range rec.Finalizers {
+		if named[f.Name] {
+			issues.addf("the record holds two results of finalizer %s", f.Name)
+		}
+		named[f.Name] = true
+		if f.Name != coreEvidenceName {
+			continue
+		}
+		counted := map[string]any{"builds": float64(len(rec.Builds)), "event_parts": float64(len(rec.EventParts)), "process_outputs": float64(len(rec.ProcessOutput)), "problems": []any{}}
+		if f.Observer != ObserverCore || !reflect.DeepEqual(f.Record, counted) {
+			issues.addf("the finalizer %s of %s counted %v, and the record holds %v", f.Name, f.Observer, f.Record, counted)
+		}
+	}
+	if !named[coreEvidenceName] {
+		issues.addf("the record holds no result of finalizer %s", coreEvidenceName)
+	}
+	f, a := rec.Finalization, rec.Attempt
+	if f == nil || f.WorkloadCutAt == nil || f.StopStartedAt == nil || f.CompletedAt == nil {
+		issues.addf("the record holds no whole finalization")
+		return issues
+	}
+	steps, ordered := make([]string, 0, len(f.Order)), true
+	for i, step := range f.Order {
+		steps = append(steps, step.Step)
+		ordered = ordered && (i == 0 || !step.At.Before(f.Order[i-1].At))
+	}
+	if !slices.Equal(steps, finalizationOrder) {
+		issues.addf("the finalization ran the steps %v, not %v", steps, finalizationOrder)
+		return issues
+	}
+	if !ordered || !f.Order[0].At.Equal(*f.WorkloadCutAt) || !f.Order[1].At.Equal(*f.StopStartedAt) || !f.Order[len(f.Order)-1].At.Equal(*f.CompletedAt) {
+		issues.addf("the finalization's steps %v do not follow each other from its cut at %s and its stop at %s to its end at %s", f.Order, *f.WorkloadCutAt, *f.StopStartedAt, *f.CompletedAt)
+	}
+	if bound := DefaultFinalizationBound; f.BoundS != bound.Seconds() || f.CompletedAt.Sub(*f.WorkloadCutAt) > bound {
+		issues.addf("the finalization took %s of a bound of %gs, not at most %s", f.CompletedAt.Sub(*f.WorkloadCutAt), f.BoundS, bound)
+	}
+	if last := a.EndedAt.Sub(*f.CompletedAt); a.StartedAt.IsZero() || last < 0 || last > recordedAfterSlack || !a.EndedAt.Before(a.DeadlineAt) ||
+		slices.ContainsFunc(v.programs, func(p jvProgram) bool { return p.StartedAt.Before(a.StartedAt) }) {
+		issues.addf("the attempt ran from %s to %s, before its deadline at %s, which does not hold its programs and its finalization", a.StartedAt, a.EndedAt, a.DeadlineAt)
+	}
+	return issues
+}
+
+type endStop struct {
+	Outcome     string         `json:"outcome"`
+	Error       *string        `json:"error"`
+	AtS         float64        `json:"at_s"`
+	Phase       *string        `json:"phase"`
+	Params      map[string]any `json:"params"`
+	NotRunRoute *string        `json:"not_run_route"`
+	StartedAt   time.Time      `json:"started_at"`
+	EndedAt     *time.Time     `json:"ended_at"`
+	Evidence    evidenceList   `json:"evidence"`
+	Listeners   []struct {
+		InstanceID string    `json:"instance_id"`
+		SIGTERMAt  time.Time `json:"sigterm_at"`
+	} `json:"listeners"`
+}
+
+func (v *judgeView) endStopIssues() []string {
+	var issues issueList
+	var events struct {
+		Stops []endStop `json:"run_end_stop"`
+	}
+	if err := json.Unmarshal(v.rec.LoadSections.Events, &events); err != nil || len(events.Stops) != 1 {
+		issues.addf("the record holds %d stops of the run's listeners at its end, not one (%v)", len(events.Stops), err)
+		return issues
+	}
+	stop, f := events.Stops[0], v.rec.Finalization
+	if stop.Outcome != "made" || stop.Error != nil || stop.AtS != 0 || stop.Phase != nil || len(stop.Params) > 0 || stop.NotRunRoute != nil || stop.EndedAt == nil {
+		issues.addf("the stop of the run's listeners at its end reads %s (%s) in phase %q at %gs", stop.Outcome, deref(stop.Error), deref(stop.Phase), stop.AtS)
+		return issues
+	}
+	if f != nil && f.WorkloadCutAt != nil && f.StopStartedAt != nil && (stop.StartedAt.Before(f.WorkloadCutAt.Add(-recordedAfterSlack)) || stop.EndedAt.Before(stop.StartedAt) || stop.EndedAt.After(*f.StopStartedAt)) {
+		issues.addf("the stop of the run's listeners ran from %s to %s, not between the cut of the load at %s and the finalization's stop at %s", stop.StartedAt, *stop.EndedAt, *f.WorkloadCutAt, *f.StopStartedAt)
+	}
+	kinds := make([]string, 0, len(stop.Evidence))
+	for _, e := range stop.Evidence {
+		kinds = append(kinds, e.Kind)
+		if e.Object != nil || e.At.Before(stop.StartedAt) || e.At.After(*stop.EndedAt) {
+			issues.addf("the evidence %s of the stop at the run's end is of %s, outside of it", e.Kind, e.At)
+		}
+	}
+	owed := make([]string, len(stop.Listeners), len(stop.Listeners)+2)
+	for i := range owed {
+		owed[i] = "process_wait"
+	}
+	if owed = append(owed, "registration_transcripts", "recipient_transcripts"); !slices.Equal(kinds, owed) {
+		issues.addf("the stop of %d listeners at the run's end holds the evidence %v, not %v", len(stop.Listeners), kinds, owed)
+		return issues
+	}
+	for _, e := range stop.Evidence[len(stop.Listeners):] {
+		if e.Detail != "[]" {
+			issues.addf("the stop at the run's end holds %s of its own, and it asks for none", e.Kind)
+		}
+	}
+	stopped := map[string]bool{}
+	for i, l := range stop.Listeners {
+		o := v.output(programListener, l.InstanceID)
+		if o == nil || o.WaitResult == nil || stopped[l.InstanceID] {
+			issues.addf("the run's end stops the listener %s, whose output the record does not hold, or twice", l.InstanceID)
+			continue
+		}
+		stopped[l.InstanceID] = true
+		var wait struct {
+			InstanceID string `json:"instance_id"`
+			ExitCode   *int   `json:"exit_code"`
+			Signal     string `json:"signal"`
+			StdoutEOF  bool   `json:"stdout_eof"`
+			StderrEOF  bool   `json:"stderr_eof"`
+		}
+		w := o.WaitResult
+		err := json.Unmarshal([]byte(stop.Evidence[i].Detail), &wait)
+		if err != nil || wait.InstanceID != l.InstanceID || !reflect.DeepEqual(wait.ExitCode, w.ExitCode) || wait.Signal != deref(w.Signal) || !wait.StdoutEOF || !wait.StderrEOF {
+			issues.addf("the stop of %s at the run's end shows the Wait %s, and its output another", l.InstanceID, stop.Evidence[i].Detail)
+		}
+		if l.SIGTERMAt.Before(stop.StartedAt) || w.At.Before(l.SIGTERMAt) || stop.Evidence[i].At.Before(w.At) {
+			issues.addf("%s got its SIGTERM at %s and ended at %s, outside of the stop from %s", l.InstanceID, l.SIGTERMAt, w.At, stop.StartedAt)
+		}
+	}
+	for _, p := range v.programs {
+		if p.Program == programListener && p.Measured && p.EndedAt != nil && p.EndedAt.After(stop.StartedAt) && !stopped[p.InstanceID] {
+			issues.addf("the listener %s ended at %s, after the stop at the run's end began, which does not name it", p.InstanceID, *p.EndedAt)
+		}
+	}
+	return issues
+}
+
+func (v *judgeView) evaluatorIssues() []string {
+	var issues issueList
+	e, h := v.evaluator, v.rec.Harness
+	intervals := EvaluatorIntervals{ProbeScrapeS: probeScrapeInterval.Seconds(), ListenerScrapeS: listenerScrapeInterval.Seconds(), DispatchScrapeS: dispatchScrapeInterval.Seconds(),
+		EvaluationS: evaluationInterval.Seconds(), AlertReadS: alertReadInterval.Seconds()}
+	if e.Intervals != intervals {
+		issues.addf("the evaluator ran at the intervals %+v, not %+v", e.Intervals, intervals)
+	}
+	if h.Prometheus == nil || e.PrometheusVersion == "" || h.Prometheus.Version != e.PrometheusVersion || !sha256Pattern.MatchString(h.Prometheus.ArchiveSHA256) {
+		issues.addf("the evaluator ran Prometheus %q, and the harness fetched %+v", e.PrometheusVersion, h.Prometheus)
+	}
+	if h.Rules == nil || h.Rules.Source != rulesSourcePath || h.Rules.Rendered != e.RulesRendered || e.RulesSource != rulesSourcePath || e.RulesCommitted != rulesCommittedPath || !strings.HasSuffix(e.RulesRendered, evaluatorRulesFile) {
+		issues.addf("the evaluator loaded %q, rendered from %q beside %q, and the harness states %+v", e.RulesRendered, e.RulesSource, e.RulesCommitted, h.Rules)
+	}
+	if e.ReadFailures != 0 || len(e.ReadErrors) > 0 {
+		issues.addf("%d reads of the evaluator's answers failed, %d of them listed", e.ReadFailures, len(e.ReadErrors))
+	}
+	instances, programOf := startedGenerations(v.run)
+	owed := map[string]string{}
+	for _, instance := range instances {
+		_, generation := v.run.generation(programOf[instance], instance)
+		owed[programOf[instance]+"-"+instance] = "http://" + generation.Address + metricsPath
+	}
+	seen := map[string]bool{}
+	for _, target := range e.Targets {
+		interval := listenerScrapeInterval
+		if strings.HasPrefix(target.ScrapePool, programProbe+"-") {
+			interval = probeScrapeInterval
+		}
+		if url, found := owed[target.ScrapePool]; !found || url != target.ScrapeURL || seen[target.ScrapePool] {
+			issues.addf("the evaluator scraped %q of the pool %q, which is no program that the run file starts, or twice", target.ScrapeURL, target.ScrapePool)
+		}
+		seen[target.ScrapePool] = true
+		if len(target.Scrapes) == 0 {
+			issues.addf("the evaluator never scraped %s", target.ScrapePool)
+		}
+		for i, scrape := range target.Scrapes {
+			if scrape.At.IsZero() || scrape.At.After(scrape.ReadAt) || (scrape.Health == "up") != (scrape.Error == "") ||
+				i > 0 && (!scrape.At.After(target.Scrapes[i-1].At) || scrape.At.Sub(target.Scrapes[i-1].At).Seconds() > scrapeGapSlack*interval.Seconds() && scrape.Error == "") {
+				issues.addf("the scrape %d of %s reads %+v, which does not follow the scrape before it by its interval", i, target.ScrapePool, scrape)
+			}
+		}
+	}
+	for _, pool := range slices.Sorted(maps.Keys(owed)) {
+		if !seen[pool] {
+			issues.addf("the evaluator scraped no target of the pool %s, whose program the run file starts", pool)
+		}
+	}
+	return append(issues, v.alertIssues()...)
+}
+
+func (v *judgeView) alertIssues() []string {
+	var issues issueList
+	e := v.evaluator
+	var first time.Time
+	reached := map[string][]string{}
+	for _, rule := range e.Rules {
+		name := rule.Group + "/" + rule.Alert
+		if rule.Status != ruleNotRun && (rule.Health != "ok" || rule.LastError != "" || len(rule.Transitions) == 0) {
+			issues.addf("rule %s reads health %q (%s) after %d transitions", name, rule.Health, rule.LastError, len(rule.Transitions))
+		}
+		if rule.Status == ruleNotRun && (rule.Health != "" || len(rule.Transitions) > 0) {
+			issues.addf("rule %s was not run, and reads health %q after %d transitions", name, rule.Health, len(rule.Transitions))
+		}
+		for i, t := range rule.Transitions {
+			reached[rule.Alert] = append(reached[rule.Alert], t.State)
+			if first.IsZero() || t.ReadAt.Before(first) {
+				first = t.ReadAt
+			}
+			if (t.At == nil) != (t.State == "unknown") || t.At != nil && (t.At.IsZero() || t.At.After(t.ReadAt)) || i > 0 && (t.ReadAt.Before(rule.Transitions[i-1].ReadAt) || t.State == rule.Transitions[i-1].State) {
+				issues.addf("the transition %d of rule %s reads %+v, which does not follow the one before it", i, name, t)
+			}
+		}
+	}
+	for _, alert := range e.Alerts {
+		for _, state := range alert.States {
+			if !slices.Contains(reached[alert.Labels["alertname"]], state.State) {
+				issues.addf("an alert %v was %s, and its rule never was", alert.Labels, state.State)
+			}
+		}
+		if len(alert.States) == 0 {
+			issues.addf("an alert %v was in no state", alert.Labels)
+		}
+	}
+	if f := v.rec.Finalization; f != nil && f.WorkloadCutAt != nil && !first.IsZero() {
+		if due := f.WorkloadCutAt.Sub(first).Seconds() / alertReadInterval.Seconds(); relDiff(float64(e.Reads), due) > evaluatorReadSlack && relDiff(float64(e.Reads)-1, due) > evaluatorReadSlack {
+			issues.addf("the evaluator read its rules and alerts %d times, and its run asks for %.0f", e.Reads, due)
+		}
+	}
+	for _, m := range e.MetricsAtStart {
+		if m.ReadAt.IsZero() || !first.IsZero() && m.ReadAt.After(first) {
+			issues.addf("the /metrics answer of %s from the run's start is of %s, after the evaluator's first read", m.InstanceID, m.ReadAt)
+		}
+	}
+	return issues
+}
+
+func (v *judgeView) unscheduledIssues() []string {
+	var issues issueList
+	scheduled := map[string]bool{"run_end_stop": true}
+	planted := map[string]bool{}
+	for _, p := range v.run.Run.Phases {
+		for _, e := range p.Events {
+			scheduled[e.Event] = true
+		}
+		if p.Fault != nil {
+			planted[p.Fault.Fault] = true
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(v.events)) {
+		if !scheduled[name] {
+			issues.addf("the record holds the event %s, which its run file does not schedule", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(v.drives)) {
+		if !scheduled[name] {
+			issues.addf("the record holds the drive %s, which its run file does not schedule", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(v.faults)) {
+		if !planted[name] {
+			issues.addf("the record holds the fault %s, which its run file does not plant", name)
+		}
+	}
+	return issues
+}
+
+func (v *judgeView) phaseTimeIssues() []string {
+	var issues issueList
+	before := v.rec.Attempt.StartedAt
+	for _, p := range v.phases {
+		times := []time.Time{before, p.PreparedAt, p.StartedAt, p.RampEndAt, p.EndedAt}
+		if p.SettledAt != nil {
+			times = append(times, *p.SettledAt)
+		}
+		times = append(times, p.ComparisonCutAt)
+		if !slices.IsSortedFunc(times, time.Time.Compare) || p.PreparedAt.IsZero() || p.SettledAt != nil && p.SettledAt.Sub(p.EndedAt) > v.run.Settle+recordedAfterSlack {
+			issues.addf("the times of phase %s do not follow each other from its preparation at %s to its cut at %s, with its settle in %s", p.Name, p.PreparedAt, p.ComparisonCutAt, v.run.Settle)
+		}
+		before = p.ComparisonCutAt
+	}
+	for i, s := range v.steps[:min(len(v.steps), len(v.phases))] {
+		if s.StartedAt.Before(v.phases[i].EndedAt) || i+1 < len(v.phases) && s.EndedAt.After(v.phases[i+1].PreparedAt) {
+			issues.addf("%s was read from %s to %s, and not between its phase and the next", stepName(s), s.StartedAt, s.EndedAt)
+		}
+		if s.EndedAt.After(before) {
+			before = s.EndedAt
+		}
+	}
+	if f := v.rec.Finalization; f != nil && f.WorkloadCutAt != nil && len(v.phases) > 0 && before.After(f.WorkloadCutAt.Add(recordedAfterSlack)) {
+		issues.addf("the last phase and its reads ended at %s, after the run's load at %s", before, *f.WorkloadCutAt)
+	}
+	return issues
+}
+
+func (v *judgeView) measureIssues() []string {
+	var issues issueList
+	excusing := slices.ContainsFunc(v.run.Builds, func(b BuildSpec) bool { return b.BeforeCounters })
+	for _, p := range v.phases {
+		if p.Load == nil {
+			continue
+		}
+		for _, axis := range slices.Sorted(maps.Keys(p.Load.Steady)) {
+			held := axis == "live_sessions" || axis == "roles_held"
+			if c := p.Load.Steady[axis]; c.Sent < c.Accepted || !held && c.Sent > c.Planned {
+				issues.addf("phase %s sent %g of %s, and planned %g and had %g accepted", p.Name, c.Sent, axis, c.Planned, c.Accepted)
+			}
+		}
+		for _, family := range slices.Sorted(maps.Keys(p.Load.StoredByFamily)) {
+			if f := p.Load.StoredByFamily[family]; f.Excused != 0 && !excusing {
+				issues.addf("phase %s excuses %g of the family %s, and no build of its run may leave a message out", p.Name, f.Excused, family)
+			}
+		}
+		if s := p.Sessions; (s.Dropped > 0) != (s.DropsStartedAt != nil) || (s.Dropped > 0) != (s.DropsEndedAt != nil) {
+			issues.addf("phase %s dropped %d sessions, and the times of its drops say otherwise", p.Name, s.Dropped)
+		}
+	}
+	owed := slices.Sorted(slices.Values(clusterAccounts(v.run)))
+	for _, s := range v.steps {
+		if s.IncludingAuditAdvisories != (v.audit != nil) {
+			issues.addf("%s says %v that it holds the audit's advisories", stepName(s), s.IncludingAuditAdvisories)
+		}
+		for _, sv := range s.Servers {
+			var accounts []string
+			for _, a := range sv.AdvisorySubscribers {
+				accounts = append(accounts, a.Account)
+			}
+			if slices.Sort(accounts); !slices.Equal(accounts, owed) {
+				issues.addf("%s read the audit subscribers of the accounts %v on server %s, and the cluster has %v", stepName(s), accounts, sv.Server, owed)
+			}
+		}
+	}
+	if v.evaluator == nil {
+		return issues
+	}
+	late := func(at, read time.Time) bool { return read.Before(at) || read.Sub(at) > 2*alertReadInterval }
+	for _, target := range v.evaluator.Targets {
+		if n := countOf(target.Scrapes, func(s TargetScrape) bool { return late(s.At, s.ReadAt) }); n > 0 {
+			issues.addf("%d scrapes of %s were read before they ran, or more than %s after", n, target.ScrapeURL, 2*alertReadInterval)
+		}
+	}
+	for _, rule := range v.evaluator.Rules {
+		if n := countOf(rule.Transitions, func(t RuleTransition) bool { return t.At != nil && late(*t.At, t.ReadAt) }); n > 0 {
+			issues.addf("%d states of rule %s/%s were read before they began, or more than %s after", n, rule.Group, rule.Alert, 2*alertReadInterval)
+		}
+	}
+	return issues
+}
+
+type askedFollow struct {
+	session string
+	at      int64
+}
+
+type followTranscripts struct {
+	registered map[askedFollow]RegistrationTranscript
+	stopped    map[askedFollow]bool
+}
+
+func (p jvPhase) followTranscripts() followTranscripts {
+	read := followTranscripts{registered: map[askedFollow]RegistrationTranscript{}, stopped: map[askedFollow]bool{}}
+	registrations, _, err := p.transcripts()
+	var stops []StopTranscript
+	if errors.Join(err, json.Unmarshal(p.Stops, &stops)) != nil {
+		return read
+	}
+	for _, r := range registrations {
+		read.registered[askedFollow{r.SessionID, r.SentAt.UnixNano()}] = r
+	}
+	for _, s := range stops {
+		read.stopped[askedFollow{s.SessionID, s.Delete.AnsweredAt.UnixNano()}] = true
+	}
+	return read
+}
+
+func (in *JudgeInput) followIssues(v *judgeView) []string {
+	var issues issueList
+	if v.changes == nil {
+		return issues
+	}
+	registered, stopped := map[askedFollow]RegistrationTranscript{}, map[askedFollow]bool{}
+	for _, p := range v.phases {
+		read := cached(in.cache, "follows", slices.Concat(p.Registrations, p.Stops), func() followTranscripts { return p.followTranscripts() })
+		maps.Copy(registered, read.registered)
+		maps.Copy(stopped, read.stopped)
+	}
+	unshown, first := 0, ""
+	for _, c := range v.changes.Follows {
+		key, shown := askedFollow{c.SessionID, c.AskedAt.UnixNano()}, true
+		switch c.Change {
+		case ChangeFollow:
+			r, held := registered[key]
+			shown = held && slices.Equal(r.Topics, c.Topics) && (c.AnsweredAt == nil) == (r.Status != http.StatusOK) && (c.AnsweredAt == nil || c.AnsweredAt.Equal(r.At))
+		case ChangeStop:
+			shown = c.AnsweredAt != nil && stopped[askedFollow{c.SessionID, c.AnsweredAt.UnixNano()}]
+		}
+		if !shown {
+			if unshown++; unshown == 1 {
+				first = fmt.Sprintf("%s's %s at %s", c.SessionID, c.Change, c.AskedAt.Format(time.RFC3339Nano))
+			}
+		}
+	}
+	if unshown > 0 {
+		issues.addf("%d changes of what a session follows stand in no transcript of the session, the first %s", unshown, first)
+	}
+	return issues
+}
+
+func countOf[T any](list []T, is func(T) bool) int {
+	n := 0
+	for _, one := range list {
+		if is(one) {
+			n++
+		}
+	}
+	return n
+}
+
+type readTranscripts struct {
+	issues  issueList
+	streams map[string]bool
+}
+
+func (in *JudgeInput) transcriptIssues(v *judgeView) []string {
+	var issues issueList
+	addresses := map[string]string{}
+	for _, p := range v.programs {
+		if p.Program == programListener {
+			addresses[p.InstanceID] = p.Address
+		}
+	}
+	streams := map[string]bool{}
+	for _, p := range v.phases {
+		read := cached(in.cache, "transcripts", slices.Concat(inputOf(addresses, p.PhaseMeasures, p.StoredMessages), p.Registrations, p.Frames), func() readTranscripts { return p.readTranscripts(addresses) })
+		issues = append(issues, read.issues...)
+		maps.Copy(streams, read.streams)
+	}
+	if faulted := slices.ContainsFunc(v.run.Phases, func(p EffectivePhase) bool { return p.Fault != nil }); !faulted && len(streams) > 1 {
+		issues.addf("the transcripts name the streams %v, and nothing replaced the run's one", slices.Sorted(maps.Keys(streams)))
+	}
+	return issues
+}
+
+func (p jvPhase) readTranscripts(addresses map[string]string) readTranscripts {
+	read := readTranscripts{streams: map[string]bool{}}
+	registrations, frames, err := p.transcripts()
+	if err != nil {
+		read.issues.addf("the transcripts of phase %s do not read: %v", p.Name, err)
+		return read
+	}
+	wrong, first := map[string]int{}, map[string]string{}
+	note := func(broken bool, what, session string, at time.Time) {
+		if !broken {
+			return
+		}
+		if wrong[what]++; wrong[what] == 1 {
+			first[what] = session + " at " + at.Format(time.RFC3339Nano)
+		}
+	}
+	for _, r := range registrations {
+		address, started := addresses[r.ListenerInstance]
+		topics := slices.Compact(slices.Sorted(slices.Values(r.Topics)))
+		note(!started || r.ListenerAddr != "http://"+address, "registrations at no listener of the run", r.SessionID, r.SentAt)
+		note((r.Status == http.StatusOK) != (r.Err == ""), "registrations whose status and error disagree", r.SessionID, r.SentAt)
+		note(!r.RequestRecorded || r.SentAt.IsZero() || r.At.Before(r.SentAt) || r.At.After(p.ComparisonCutAt), "registrations with no request before their answer", r.SessionID, r.SentAt)
+		note(len(topics) == 0 || topics[0] == "" || len(topics) != len(r.Topics), "registrations of no topic, or of one twice", r.SessionID, r.SentAt)
+		note(r.ResumePresent != (r.ResumeStreamID != "") || r.ResumePresent != (r.ResumeSeq > 0), "registrations that resume from half a position", r.SessionID, r.SentAt)
+		note(r.ClientInstanceID == "" || r.DeliveryEpoch == "", "registrations of no client", r.SessionID, r.SentAt)
+		if r.ResumeStreamID != "" {
+			read.streams[r.ResumeStreamID] = true
+		}
+	}
+	stored := map[uint64][]StoredMessage{}
+	for _, m := range p.StoredMessages {
+		stored[m.StreamSeq] = append(stored[m.StreamSeq], m)
+	}
+	undisturbed := len(p.Events) == 0 && p.Fault == nil
+	for _, f := range frames {
+		_, started := addresses[f.ListenerInstance]
+		messages, settled := stored[f.StreamSeq], f.AnswerWord == bus.RelayReplyDone && f.ReceiptAt != nil && f.AnswerErr == ""
+		note(!started, "receipts from no listener of the run", f.SessionID, f.ReceivedAt)
+		note(!strings.HasSuffix(f.ReplyInbox, "."+f.SessionID) || !strings.HasPrefix(f.ReplySubject, f.ReplyInbox+"."), "receipts that another session's inbox answers", f.SessionID, f.ReceivedAt)
+		note(f.Delivered < 1 || f.ReceivedAt.Before(f.StoredAt.Add(-recordedAfterSlack)), "receipts of what was not stored or sent yet", f.SessionID, f.ReceivedAt)
+		note((f.AnswerWord == "") != f.AnsweredAt.IsZero() || f.AnswerWord != "" && f.AnsweredAt.Before(f.ReceivedAt), "receipts whose answer has no time after them", f.SessionID, f.ReceivedAt)
+		note(f.ReceiptAt != nil && (f.AnswerWord != bus.RelayReplyDone || f.ReceiptAt.Before(f.ReceivedAt) || f.ReceiptAt.After(f.AnsweredAt)), "receipts told outside of their answer", f.SessionID, f.ReceivedAt)
+		note(undisturbed && !settled, "receipts that a session did not settle, with nothing that kept it from it", f.SessionID, f.ReceivedAt)
+		note(len(messages) > 0 && !slices.ContainsFunc(messages, func(m StoredMessage) bool {
+			return m.Subject == f.Subject && m.StoredAt.Equal(f.StoredAt) && m.EventID == f.EventID
+		}),
+			"receipts of a message that the stream stored otherwise", f.SessionID, f.ReceivedAt)
+		read.streams[f.StreamID] = true
+	}
+	for _, what := range slices.Sorted(maps.Keys(wrong)) {
+		read.issues.addf("phase %s holds %d %s, the first of %s", p.Name, wrong[what], what, first[what])
+	}
+	return read
+}
+
+func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
+	var issues issueList
+	for _, p := range v.phases {
+		answers := in.phaseAnswers(ctx, p)
+		issues = append(issues, answers.issues...)
+		for _, s := range v.steps {
+			if s.Phase == p.Name && p.Step != nil && s.Index == *p.Step && !sameLatency(answers.acks, s.PublishAck) {
+				issues.addf("%s records other publish-acknowledgement times than its phase's stored answers show", stepName(s))
+			}
+		}
+	}
+	return issues
+}
+
+func (in *JudgeInput) phaseAnswers(ctx context.Context, p jvPhase) phaseAnswers {
+	return cached(in.cache, "answers", slices.Concat(inputOf(p.PhaseMeasures), in.partInput(p.RequestAnswers)), func() phaseAnswers { return requestTimings(ctx, in, p) })
+}
+
+func (in *JudgeInput) readAgain(ctx context.Context, held StepServerReads) StepServerReads {
+	pages := 0
+	reads := map[string]*TimedRead{"/debug/pprof/heap": &held.HeapProfile, debugHeapPath: &held.HeapDebug1, "/varz": &held.Varz, "/raftz": &held.Raftz,
+		"memory.current": &held.MemoryCurrent, "memory.stat": &held.MemoryStat, "io.stat": &held.IOStat, "io.pressure": &held.IOPressure, "diskstats": &held.DiskStats}
+	for i := range held.RaftzAccounts {
+		reads["/raftz?acc="+url.QueryEscape(held.RaftzAccounts[i].Account)] = &held.RaftzAccounts[i].Read
+	}
+	collector := StepCollector{Read: func(ctx context.Context, _ StepServer, path string) ([]byte, error) {
+		read := reads[path]
+		if strings.HasPrefix(path, "/jsz?") && pages < len(held.JSZPages) {
+			read = &held.JSZPages[pages]
+			pages++
+		}
+		if read == nil {
+			return nil, fmt.Errorf("the record holds no read of %s", path)
+		}
+		return in.citedObject(ctx, read.Object)
+	}}
+	return collector.collectServer(ctx, StepServer{Name: held.Server})
+}
+
+func readRefs(held StepServerReads) []byte {
+	refs := []any{held.Server}
+	for _, account := range held.RaftzAccounts {
+		refs = append(refs, account.Account)
+	}
+	held.AdvisorySubscribers = nil
+	for _, read := range stepReads(&held) {
+		refs = append(refs, read.Object)
+	}
+	return inputOf(refs, len(held.JSZPages))
+}
+
+func (in *JudgeInput) subscriberIssues(ctx context.Context, read AdvisorySubscriberRead) error {
+	raw, err := in.citedObject(ctx, read.Read.Object)
+	if err != nil {
+		return err
+	}
+	subs, err := ParseSubsz(raw)
+	if err != nil {
+		return err
+	}
+	if count := max(subs.Total, len(subs.Subscriptions)); read.Subscriptions == nil || *read.Subscriptions != count {
+		return fmt.Errorf("it lists %d subscribers", count)
+	}
+	return nil
+}
+
+func (in *JudgeInput) auditReadIssues(ctx context.Context, audit *AuditRecord) []string {
+	var issues issueList
+	if audit == nil {
+		return issues
+	}
+	point := func(what, server string, p AuditVarzPoint) {
+		if p.Read == nil || !readDone(*p.Read) {
+			issues.addf("%s of server %s cites no whole /varz answer", what, server)
+			return
+		}
+		raw, err := in.citedObject(ctx, p.Read.Object)
+		if err != nil {
+			issues.addf("%s of server %s: %v", what, server, err)
+			return
+		}
+		stored, err := ParseVarz(raw)
+		if err != nil || stored.ServerName != server || !sameJSON(auditVarzPoint(stored, p.Read), p) || p.Read.CompletedAt.Before(p.Read.StartedAt) {
+			issues.addf("%s of server %s holds api.total %d at %s, and its stored /varz of %q %d at %s (%v)", what, server, p.APITotal, p.Now, stored.ServerName, stored.JetStream.Stats.API.Total, stored.Now, err)
+		}
+	}
+	for _, q := range audit.QuietPoint {
+		point("the quiet-point read", q.Server, q.AuditVarzPoint)
+	}
+	for _, s := range audit.Steps {
+		for _, sv := range s.Servers {
+			point("the first read of step "+stepKey(s.Phase, s.Index), sv.Server, sv.First)
+			point("the second read of step "+stepKey(s.Phase, s.Index), sv.Server, sv.Second)
+		}
+	}
+	for _, d := range audit.Drain {
+		for i, p := range d.EqualReads {
+			point(fmt.Sprintf("the drain read %d", i), d.Server, p)
+		}
+		if sys := d.SystemVarz; sys.Now == nil || sys.AnsweredAt == nil || sys.Now.Before(sys.RequestedAt) || sys.Now.After(*sys.AnsweredAt) {
+			issues.addf("server %s's system-account /varz is not of a time between its request at %s and its answer", d.Server, sys.RequestedAt)
+		}
+	}
+	for _, r := range audit.Readiness {
+		raw, err := in.citedObject(ctx, r.Read.Object)
+		if err != nil {
+			issues.addf("the readiness read of account %s of server %s: %v", r.Account, r.Server, err)
+			continue
+		}
+		stored, err := ParseSubsz(raw)
+		if listed := slices.ContainsFunc(stored.Subscriptions, func(s SubszEntry) bool { return s.Account == auditAccount }); err != nil || r.Listed != listed {
+			issues.addf("server %s's readiness for account %s says %v that the audit's subscription is listed, and its stored /subsz %v (%v)", r.Server, r.Account, r.Listed, listed, err)
+		}
+	}
+	return issues
+}
+
+func readValues(r StepServerReads) map[string]any {
+	accounts := slices.Clone(r.RaftzAccounts)
+	for i := range accounts {
+		accounts[i].Read = TimedRead{}
+	}
+	return map[string]any{"memory_current_bytes": r.MemoryCurrentBytes, "memory_stat_values": r.MemoryStatValues, "io_stat_values": r.IOStatValues, "io_pressure_values": r.IOPressureValues,
+		"diskstats_values": r.DiskStatsValues, "memstats": r.MemStats, "memstats_sum_holds": r.MemStatsSumHolds, "raftz_accounts": accounts}
+}
+
+func (in *JudgeInput) storedReadIssues(ctx context.Context, v *judgeView) []string {
+	var issues issueList
+	ids := map[string]string{}
+	for _, s := range v.cluster.Servers {
+		ids[s.Name] = s.ServerID
+	}
+	for at, s := range v.steps {
+		listed := make([]StepServerReads, 0, len(s.Servers))
+		for _, held := range s.Servers {
+			again := cached(in.cache, "step reads", readRefs(held), func() StepServerReads { return in.readAgain(ctx, held) })
+			where := stepName(s) + " server " + held.Server
+			own := held
+			own.AdvisorySubscribers = nil
+			mine, stored := stepReads(&own), stepReads(&again)
+			if len(mine) != len(stored) {
+				issues.addf("%s holds %d reads, and its stored answers ask for %d", where, len(mine), len(stored))
+				continue
+			}
+			for i := range mine {
+				if deref(mine[i].Error) != deref(stored[i].Error) {
+					issues.addf("%s: the stored answer of %s reads %q, and the record %q", where, stored[i].Path, deref(stored[i].Error), deref(mine[i].Error))
+				}
+			}
+			values, want := readValues(held), readValues(again)
+			for _, name := range slices.Sorted(maps.Keys(values)) {
+				if !reflect.DeepEqual(values[name], want[name]) {
+					issues.addf("%s: its %s is not what its stored answer holds", where, name)
+				}
+			}
+			for _, read := range held.AdvisorySubscribers {
+				if err := in.subscriberIssues(ctx, read); err != nil {
+					issues.addf("%s: the stored /subsz answer of account %s: %v", where, read.Account, err)
+				}
+			}
+			if again.VarzSnapshot.ServerName != held.Server || again.VarzSnapshot.Version != v.cluster.NATSServerVersion || again.VarzSnapshot.ServerID == "" {
+				issues.addf("%s: its stored /varz is of the server %q, nats-server %s, and the cluster's is %s", where, again.VarzSnapshot.ServerName, again.VarzSnapshot.Version, v.cluster.NATSServerVersion)
+			}
+			if at == 0 && !v.serverKilledBefore(s) && again.VarzSnapshot.ServerID != ids[held.Server] {
+				issues.addf("%s: its stored /varz is of the server id %s, and the cluster's is %s", where, again.VarzSnapshot.ServerID, ids[held.Server])
+			}
+			listed = append(listed, StepServerReads{Server: held.Server, Pages: again.Pages, JSZPages: held.JSZPages})
+		}
+		if at == len(v.steps)-1 && len(listed) == len(s.Servers) && !sameJSON(listedStreams(listed), v.cluster.Streams) {
+			issues.addf("the cluster's streams are not those that the /jsz answers of %s list", stepName(s))
+		}
+		issues = append(issues, stepSpanIssues(s)...)
+	}
+	return issues
+}
+
+func (v *judgeView) serverKilledBefore(s StepRecord) bool {
+	return slices.ContainsFunc(v.events["kill_nats_server"], func(e jvEvent) bool { return e.StartedAt.Before(s.StartedAt) })
+}
+
+func sameJSON(a, b any) bool {
+	left, errLeft := json.Marshal(a)
+	right, errRight := json.Marshal(b)
+	return errLeft == nil && errRight == nil && string(left) == string(right)
+}
+
+func stepSpanIssues(s StepRecord) []string {
+	var issues issueList
+	var first, last time.Time
+	for i := range s.Servers {
+		for _, read := range stepReads(&s.Servers[i]) {
+			if first.IsZero() || read.StartedAt.Before(first) {
+				first = read.StartedAt
+			}
+			if read.CompletedAt != nil && read.CompletedAt.After(last) {
+				last = *read.CompletedAt
+			}
+			if read.CompletedAt != nil && read.CompletedAt.Before(read.StartedAt) {
+				issues.addf("%s: a read of %s completed before it started", stepName(s), s.Servers[i].Server)
+			}
+		}
+	}
+	c := s.Collection
+	switch {
+	case c.LatestCompletion == nil || c.SpanS == nil:
+		issues.addf("%s holds no window of its reads", stepName(s))
+	case !c.EarliestStart.Equal(first) || c.LatestCompletion.Before(last) || len(s.Failures) == 0 && !c.LatestCompletion.Equal(last) ||
+		relDiff(*c.SpanS, c.LatestCompletion.Sub(c.EarliestStart).Seconds()) > 1e-6:
+		issues.addf("%s says that its reads ran from %s to %s, %gs, and they ran from %s to %s", stepName(s), c.EarliestStart, *c.LatestCompletion, *c.SpanS, first, last)
+	case c.Within5S != (len(s.Failures) == 0 && *c.SpanS <= stepReadSpan.Seconds()):
+		issues.addf("%s says %v that its reads stand within 5 seconds, with %d failures over %gs", stepName(s), c.Within5S, len(s.Failures), *c.SpanS)
+	}
+	if first.Before(s.StartedAt) || s.EndedAt.Before(last) {
+		issues.addf("%s ran from %s to %s, and its reads from %s to %s", stepName(s), s.StartedAt, s.EndedAt, first, last)
+	}
+	return issues
+}

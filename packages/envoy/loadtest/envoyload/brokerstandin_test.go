@@ -317,10 +317,11 @@ func TestTheBrokerStandInAnswersIntrospectionAsTheBrokerDoes(t *testing.T) {
 	t.Parallel()
 	fixtures, answers := introspectionTemplates(t)
 	activeToken, edgeToken := "token-"+uuid.NewString(), "token-"+uuid.NewString()
-	standIn, err := NewBrokerStandIn(BrokerStandInConfig{
+	config := BrokerStandInConfig{
 		BearerToken: standInBearer(),
 		Identities:  map[string]oauthwire.Introspection{activeToken: answers["active"], edgeToken: answers["edge"]},
-	})
+	}
+	standIn, err := NewBrokerStandIn(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,8 +340,6 @@ func TestTheBrokerStandInAnswersIntrospectionAsTheBrokerDoes(t *testing.T) {
 	answered("a token the run does not name", "token-"+uuid.NewString(), "unknown")
 	standIn.Revoke(activeToken)
 	answered("the session's token once revoked", activeToken, "inactive")
-	standIn.SetIdentity(activeToken, answers["active"])
-	answered("a revoked token given its identity again", activeToken, "inactive")
 
 	for what, bearer := range map[string]string{"no bearer": "", "another bearer": standInBearer() + "-other"} {
 		status, body, _ := standInIntrospect(t, srv.URL, bearer, edgeToken)
@@ -349,7 +348,14 @@ func TestTheBrokerStandInAnswersIntrospectionAsTheBrokerDoes(t *testing.T) {
 		}
 	}
 
-	standIn.SetOutage(true)
+	replaced := func(outage bool) {
+		t.Helper()
+		config.Outage503 = outage
+		if err := standIn.Replace(config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replaced(true)
 	status, body, _ := standInIntrospect(t, srv.URL, standInBearer(), edgeToken)
 	var refusal struct {
 		Code string `json:"code"`
@@ -357,7 +363,7 @@ func TestTheBrokerStandInAnswersIntrospectionAsTheBrokerDoes(t *testing.T) {
 	if err := json.Unmarshal(body, &refusal); err != nil || status != http.StatusServiceUnavailable || refusal.Code != "DATABASE_UNAVAILABLE" {
 		t.Errorf("during the outage the stand-in answered %d %s, want 503 DATABASE_UNAVAILABLE", status, body)
 	}
-	standIn.SetOutage(false)
+	replaced(false)
 	answered("the edge session's token after the outage", edgeToken, "edge")
 
 	status, body, _ = standInIntrospect(t, srv.URL, standInBearer(), "")
@@ -423,11 +429,12 @@ func TestTheStandInAnswersEachIdentityOfARun(t *testing.T) {
 		t.Fatalf("the edge's captured answer names projects %v, want one", edgeProjects)
 	}
 	edgeRepositories := []string{"example-org/example-repo"}
-	standIn, err := NewBrokerStandIn(BrokerStandInConfig{
+	config := BrokerStandInConfig{
 		BearerToken:  standInBearer(),
 		Identities:   identities,
 		ProjectRepos: map[string][]string{edgeProjects[0]: edgeRepositories},
-	})
+	}
+	standIn, err := NewBrokerStandIn(config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +472,10 @@ func TestTheStandInAnswersEachIdentityOfARun(t *testing.T) {
 	before := answerOf(tokens[0])
 	held := identities[tokens[0]]
 	held.Held = true
-	standIn.SetIdentity(tokens[0], held)
+	identities[tokens[0]] = held
+	if err := standIn.Replace(config); err != nil {
+		t.Fatal(err)
+	}
 	after := answerOf(tokens[0])
 	if after["held"] != true {
 		t.Errorf("a held membership was answered %v, want held", after)

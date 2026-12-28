@@ -1,0 +1,58 @@
+# runs/h-v-replay.yaml with less load, for the record beside this file (README.md "The short runs").
+checks: [h-v-replay]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+corpus:
+  name: fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398
+  manifest_sha256: ca79fdc2b98012cf580f2a4c253e1b89da6aae4c5fd611a22a1c7a340d997ed8
+phases:
+  - name: replay
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {live_sessions: 0.1, registrations_per_s: 0.1, roles_held: 0.1, session_starts_and_ends_per_min: 0.1, question_map_per_s: 0.1}
+    ramp: 30s
+    duration: 5m
+    replay_rate_per_s: 30
+settle:
+  bound: 2m
+knobs:
+  foreign_secret: 1
+expect_fail: [replay.signature]

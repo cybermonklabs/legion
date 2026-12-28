@@ -1,12 +1,14 @@
 package envoyload
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -131,8 +133,11 @@ func compareJSON(path string, got, want any, differences *issueList) {
 			return
 		}
 	case []any:
-		if got, ok := got.([]any); ok && len(got) == len(want) {
-			for i := range want {
+		if got, ok := got.([]any); ok {
+			if len(got) != len(want) {
+				differences.addf("%s has %d entries, not %d", path, len(got), len(want))
+			}
+			for i := range min(len(got), len(want)) {
 				compareJSON(path+"["+strconv.Itoa(i)+"]", got[i], want[i], differences)
 			}
 			return
@@ -142,17 +147,16 @@ func compareJSON(path string, got, want any, differences *issueList) {
 			return
 		}
 	}
-	short := func(value any) string {
-		data, _ := json.Marshal(value)
-		return clipMessage(data)
-	}
-	if said := [2]string{short(got), short(want)}; said[0] != said[1] {
-		differences.addf("%s is %s, not %s", path, said[0], said[1])
+	said, _ := json.Marshal(got)
+	stated, _ := json.Marshal(want)
+	if !bytes.Equal(said, stated) {
+		differences.addf("%s is %s, not %s", path, clipMessage(said), clipMessage(stated))
 	}
 }
 
 type owedStep struct {
 	phase          RunPhase
+	profile        ResolvedProfile
 	index          int
 	scale          string
 	factor         float64
@@ -170,11 +174,11 @@ func owedSteps(run *EffectiveRun) []owedStep {
 			if err != nil {
 				factor = 1
 			}
-			owed = append(owed, owedStep{phase: file, scale: file.Scale, factor: factor, ramp: phase.Ramp, duration: phase.Duration})
+			owed = append(owed, owedStep{phase: file, profile: phase.Profiles[0], scale: file.Scale, factor: factor, ramp: phase.Ramp, duration: phase.Duration})
 			continue
 		}
 		for index, factor := range file.Steps {
-			owed = append(owed, owedStep{phase: file, index: index, scale: strconv.FormatFloat(factor, 'g', -1, 64), factor: factor, ramp: phase.Ramp, duration: phase.StepDuration})
+			owed = append(owed, owedStep{phase: file, profile: phase.Profiles[index], index: index, scale: strconv.FormatFloat(factor, 'g', -1, 64), factor: factor, ramp: phase.Ramp, duration: phase.StepDuration})
 		}
 	}
 	return owed
@@ -230,8 +234,20 @@ func (in *JudgeInput) memoryScheduleIssues() []string {
 		issues.addf("the run file of h-v-memory, whose schedule this run repeats, does not read: %v", err)
 		return issues
 	}
-	if in.Run.Run.Seed != memory.Run.Seed {
-		issues.addf("the run's seed is %d, and that of %s is %d", in.Run.Run.Seed, memoryRunFile, memory.Run.Seed)
+	run, repeated := in.Run.Run, memory.Run
+	for _, part := range []struct {
+		name          string
+		run, repeated any
+	}{
+		{"seed", run.Seed, repeated.Seed},
+		{"builds", run.Builds, repeated.Builds},
+		{"programs", run.Programs, repeated.Programs},
+		{"session_assignment", run.Sessions, repeated.Sessions},
+		{"nats", run.NATS, repeated.NATS},
+	} {
+		if !reflect.DeepEqual(part.run, part.repeated) {
+			issues.addf("the run's %s is %+v, and that of %s is %+v", part.name, part.run, memoryRunFile, part.repeated)
+		}
 	}
 	steps := owedSteps(memory)
 	for _, s := range owedSteps(in.Run) {
@@ -278,9 +294,13 @@ func (v *judgeView) phaseIssues() []string {
 
 func (v *judgeView) profileRunIssues() []string {
 	issues := issueList(v.phaseIssues())
-	for _, p := range v.phases {
+	owed := owedSteps(v.run)
+	for i, p := range v.phases {
 		if issue := p.loadIssue(); issue != "" {
 			issues.addf("phase %s at %s times %s", p.Name, deref(p.Profile.Scale), issue)
+		}
+		if i < len(owed) {
+			issues = slices.Concat(issues, owed[i].statedIssues(p), owed[i].loadIssues(p))
 		}
 	}
 	return issues

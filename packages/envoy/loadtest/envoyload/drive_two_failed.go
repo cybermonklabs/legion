@@ -27,8 +27,8 @@ const (
 	failedRequestsDrive = "two_failed_requests"
 
 	directReadWait     = 10 * time.Second
-	leaderReadWait     = 5 * time.Second
-	leaderReadDelay    = 7500 * time.Millisecond
+	leaderReadWait     = directReadWait / 2
+	leaderReadDelay    = directReadWait * 3 / 4
 	leaderReadLogged   = leaderReadWait + 5*time.Second
 	failedRequestPoll  = 10 * time.Millisecond
 	failedRequestTry   = 4*driveRequestWait + leaderReadDelay + leaderReadLogged
@@ -55,26 +55,31 @@ type FailedRequestReads struct {
 // sent the read on and Connection which of its connections carried it. SeenAt is when the drive's
 // proxy read it off that connection, and RefusedAt when the proxy read NATS's refusal of it, nil for
 // the read the proxy dropped (Outcome). EndedAt is when the listener stopped waiting for the read:
-// directReadWait after SeenAt for the one with no answer, and the time of its answer for the other.
+// the time of its answer for the refused one. For the one with no answer nothing shows that end, so
+// it is worked out as directReadWait after SeenAt, and the drive refuses a build that sets another
+// wait (BuildSpec.requestWaitSet).
 //
 // Status, Body and AnsweredAt are the route's HTTP answer. A route that answers 200 before it makes
 // its read names no failure there: the read's answer is then the line LogLine that the listener
 // logs, and AnswerFrom says which of the two is the answer. Names are the subjects whose refusal
-// that answer names.
+// that answer names. AnsweredAfterRefusal says whether that answer came once NATS had refused the
+// second read: an earlier answer can name no refusal at any build, so only a later one tells a build
+// that hands one read's refusal to the other from a build that does not.
 type FailedRequest struct {
-	Route      string        `json:"route"`
-	Subject    string        `json:"subject"`
-	Connection int           `json:"connection"`
-	Outcome    string        `json:"outcome"`
-	SeenAt     time.Time     `json:"seen_at"`
-	RefusedAt  *time.Time    `json:"refused_at"`
-	EndedAt    time.Time     `json:"ended_at"`
-	Status     int           `json:"status"`
-	Body       string        `json:"body"`
-	AnsweredAt time.Time     `json:"answered_at"`
-	AnswerFrom string        `json:"answer_from"`
-	LogLine    *DriveLogLine `json:"log_line"`
-	Names      []string      `json:"names"`
+	Route                string        `json:"route"`
+	Subject              string        `json:"subject"`
+	Connection           int           `json:"connection"`
+	Outcome              string        `json:"outcome"`
+	SeenAt               time.Time     `json:"seen_at"`
+	RefusedAt            *time.Time    `json:"refused_at"`
+	EndedAt              time.Time     `json:"ended_at"`
+	Status               int           `json:"status"`
+	Body                 string        `json:"body"`
+	AnsweredAt           time.Time     `json:"answered_at"`
+	AnswerFrom           string        `json:"answer_from"`
+	LogLine              *DriveLogLine `json:"log_line"`
+	Names                []string      `json:"names"`
+	AnsweredAfterRefusal bool          `json:"answered_after_refusal"`
 }
 
 func (r FailedRequest) answer() string {
@@ -105,22 +110,22 @@ func deniedSubjects(text string) []string {
 	return subjects
 }
 
-func overlapIssue(unanswered, refused FailedRequest) string {
+func overlapIssue(unanswered, refused FailedRequest, wait time.Duration) string {
 	after := refused.SeenAt.Sub(unanswered.SeenAt)
 	switch {
 	case unanswered.SeenAt.IsZero() || refused.SeenAt.IsZero() || refused.RefusedAt == nil:
 		return "the proxy did not see both reads and the refusal"
 	case unanswered.Connection != refused.Connection:
 		return fmt.Sprintf("the listener sent its two reads on connections %d and %d, and keeps what NATS refused apart for each", unanswered.Connection, refused.Connection)
-	case after <= leaderReadWait:
-		return fmt.Sprintf("the refused read was sent %s after the unanswered one, not over %s, so its own wait can end first", after, leaderReadWait)
-	case !refused.RefusedAt.Before(unanswered.SeenAt.Add(directReadWait)) || !refused.RefusedAt.Before(unanswered.EndedAt):
-		return fmt.Sprintf("NATS refused the second read at %s, after the first one's wait of %s from %s", refused.RefusedAt.Format(time.RFC3339Nano), directReadWait, unanswered.SeenAt.Format(time.RFC3339Nano))
+	case after <= wait/2:
+		return fmt.Sprintf("the refused read was sent %s after the unanswered one, not over %s, so its own wait can end first", after, wait/2)
+	case !refused.RefusedAt.Before(unanswered.SeenAt.Add(wait)) || !refused.RefusedAt.Before(unanswered.EndedAt):
+		return fmt.Sprintf("NATS refused the second read at %s, after the first one's wait of %s from %s", refused.RefusedAt.Format(time.RFC3339Nano), wait, unanswered.SeenAt.Format(time.RFC3339Nano))
 	}
 	return ""
 }
 
-func failedRequestIssues(at string, d jvDrive) []string {
+func failedRequestIssues(at string, d jvDrive, wait time.Duration) []string {
 	var issues issueList
 	requests, err := driveReadAs[[]FailedRequest](d, "requests")
 	if err != nil {
@@ -139,13 +144,11 @@ func failedRequestIssues(at string, d jvDrive) []string {
 	if unanswered.Subject == "" || refused.Subject == "" || unanswered.Subject == refused.Subject {
 		issues.addf("%s's two requests are on %q and %q, not on two subjects", at, unanswered.Subject, refused.Subject)
 	}
-	if why := overlapIssue(unanswered, refused); why != "" {
+	if why := overlapIssue(unanswered, refused, wait); why != "" {
 		issues.addf("%s's two requests did not fail at the same time: %s", at, why)
 	}
 	if text := unanswered.answer(); unanswered.Status < http.StatusBadRequest || text == "" {
 		issues.addf("%s's unanswered request was answered %d %q, not with an error", at, unanswered.Status, text)
-	} else if names := deniedSubjects(text); unanswered.RefusedAt != nil || len(names) > 0 {
-		issues.addf("%s's unanswered request blames a refusal, of %q, that is another request's: %s", at, names, text)
 	}
 	if text := refused.answer(); !slices.Equal(deniedSubjects(text), []string{refused.Subject}) {
 		issues.addf("%s's refused request does not name the refusal of its own subject %s alone, in its %s answer: %d %q", at, refused.Subject, refused.AnswerFrom, refused.Status, text)
@@ -232,6 +235,8 @@ func (w *readWatch) refusals(connection int, from, until time.Time) int {
 
 type failedReads struct {
 	w          *loadWorkload
+	e          *EventContext
+	wait       time.Duration
 	watch      *readWatch
 	listener   *ProcessSpool
 	address    string
@@ -262,7 +267,8 @@ func (w *loadWorkload) twoFailedRequests(ctx context.Context, e *EventContext) (
 		err = errors.Join(err, revokeErr)
 	}()
 
-	r := &failedReads{w: w, unanswered: w.driveMark("unanswered-read"), refused: w.driveMark("refused-read")}
+	r := &failedReads{w: w, e: e, wait: cmp.Or(w.opts.DirectReadWait, directReadWait),
+		unanswered: w.driveMark("unanswered-read"), refused: w.driveMark("refused-read")}
 	r.watch = &readWatch{direct: directReadSubject(r.unanswered), leader: SessionLeaderReadSubjects()[0]}
 	socket, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -325,7 +331,7 @@ func (r *failedReads) try(ctx context.Context) (requests []FailedRequest, why st
 	}); err != nil {
 		return nil, "", err
 	}
-	if err := workloadSleep(ctx, time.Until(direct.at.Add(leaderReadDelay))); err != nil {
+	if err := r.e.sleep(ctx, time.Until(direct.at.Add(r.wait*3/4))); err != nil {
 		return nil, "", err
 	}
 	refused, err := r.ask(ctx, http.MethodDelete, "/v1/sessions/"+r.refused)
@@ -356,7 +362,7 @@ func (r *failedReads) try(ctx context.Context) (requests []FailedRequest, why st
 	}
 	unanswered := got.request
 	unanswered.Subject, unanswered.Connection, unanswered.Outcome = r.watch.direct, direct.connection, requestUnanswered
-	unanswered.SeenAt, unanswered.EndedAt = direct.at, direct.at.Add(directReadWait)
+	unanswered.SeenAt, unanswered.EndedAt = direct.at, direct.at.Add(r.wait)
 	unanswered.Names = deniedSubjects(unanswered.answer())
 	if err := workloadSleep(ctx, time.Until(unanswered.EndedAt)); err != nil {
 		return nil, "", err
@@ -368,7 +374,9 @@ func (r *failedReads) try(ctx context.Context) (requests []FailedRequest, why st
 	if others := r.watch.refusals(leader.connection, direct.at, until) - 1; others > 0 {
 		why = fmt.Sprintf("NATS refused other reads of %s on the same connection beside the two: %d", r.watch.leader, others)
 	}
-	return []FailedRequest{unanswered, refused}, cmp.Or(overlapIssue(unanswered, refused), why), nil
+	unanswered.AnsweredAfterRefusal = !unanswered.AnsweredAt.Before(refusal.at)
+	refused.AnsweredAfterRefusal = !refused.EndedAt.Before(refusal.at)
+	return []FailedRequest{unanswered, refused}, cmp.Or(overlapIssue(unanswered, refused, r.wait), why), nil
 }
 
 func (r *failedReads) ask(ctx context.Context, method, route string) (FailedRequest, error) {

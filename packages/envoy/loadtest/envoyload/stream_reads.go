@@ -25,9 +25,9 @@ const (
 
 const harnessNamePrefix, standInPrefix = "load-", "load-profile-service-"
 
-// StreamReads is what one kind of consumer read of a phase's stored messages: its consumers, the
-// messages NATS delivered to them, how many of those deliveries were second ones, and the bytes of
-// both (StoredMessage.Bytes).
+// StreamReads is what one kind of consumer read of a phase's stored messages: the consumers that
+// were there in the measured window, the messages NATS delivered to them, how many of those
+// deliveries were second ones, and the bytes of both (StoredMessage.Bytes).
 type StreamReads struct {
 	Consumers   int    `json:"consumers"`
 	Deliveries  int    `json:"deliveries"`
@@ -48,15 +48,18 @@ type consumerSpan struct {
 type consumerPosition struct {
 	kind        string
 	createdAt   time.Time
+	readAt      time.Time
 	spans       []consumerSpan
+	base        *jetstream.SequenceInfo
 	deliveries  uint64
 	redelivered uint64
 }
 
 type streamReadTracker struct {
-	mu        sync.Mutex
-	consumers map[consumerLifetime]*consumerPosition
-	readAt    time.Time
+	mu         sync.Mutex
+	consumers  map[consumerLifetime]*consumerPosition
+	readAt     time.Time
+	windowFrom time.Time
 }
 
 func streamReadKind(info *jetstream.ConsumerInfo) string {
@@ -113,6 +116,21 @@ func (t *streamReadTracker) observe(readAt time.Time, info *jetstream.ConsumerIn
 	}
 	last.through = max(last.through, info.Delivered.Stream)
 	position.deliveries = max(position.deliveries, info.Delivered.Consumer)
+	if readAt.After(position.readAt) {
+		position.readAt = readAt
+	}
+	if position.base == nil && !readAt.Before(t.windowFrom) && info.Created.Before(t.windowFrom) {
+		position.base = &jetstream.SequenceInfo{Consumer: info.Delivered.Consumer, Stream: info.Delivered.Stream}
+	}
+}
+
+func (t *streamReadTracker) beginWindow(from time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.windowFrom = from
+	for _, consumer := range t.consumers {
+		consumer.base = nil
+	}
 }
 
 func (t *streamReadTracker) through() time.Time {
@@ -132,9 +150,11 @@ func (t *streamReadTracker) summarize(stored, all []StoredMessage) map[string]St
 	exact, wildcard := map[string][]spanReader{}, map[string][]spanReader{}
 	summary := map[string]StreamReads{StreamReadSession: {}, StreamReadListener: {}, StreamReadService: {}, StreamReadStandIn: {}}
 	for _, consumer := range t.consumers {
-		reads := summary[consumer.kind]
-		reads.Consumers++
-		summary[consumer.kind] = reads
+		if !consumer.readAt.Before(t.windowFrom) {
+			reads := summary[consumer.kind]
+			reads.Consumers++
+			summary[consumer.kind] = reads
+		}
 		for i := range consumer.spans {
 			reader := spanReader{consumer, &consumer.spans[i]}
 			filters := reader.span.filters
@@ -168,13 +188,16 @@ func (t *streamReadTracker) summarize(stored, all []StoredMessage) map[string]St
 			}
 		}
 	}
-	type size struct{ messages, bytes uint64 }
+	type size struct{ messages, bytes, atBase uint64 }
 	firsts := make(map[*consumerPosition]size, len(t.consumers))
 	for _, m := range all {
 		each(m, func(consumer *consumerPosition) {
 			first := firsts[consumer]
 			first.messages++
 			first.bytes += uint64(m.Bytes)
+			if consumer.base != nil && m.StreamSeq <= consumer.base.Stream {
+				first.atBase++
+			}
 			firsts[consumer] = first
 		})
 	}
@@ -187,7 +210,10 @@ func (t *streamReadTracker) summarize(stored, all []StoredMessage) map[string]St
 		})
 	}
 	for consumer, first := range firsts {
-		if consumer.deliveries <= first.messages+consumer.redelivered {
+		if base := consumer.base; base != nil && base.Consumer > first.atBase {
+			consumer.redelivered = max(consumer.redelivered, base.Consumer-first.atBase)
+		}
+		if consumer.readAt.Before(t.windowFrom) || consumer.deliveries <= first.messages+consumer.redelivered {
 			continue
 		}
 		again := consumer.deliveries - first.messages - consumer.redelivered

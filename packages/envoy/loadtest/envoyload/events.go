@@ -75,11 +75,13 @@ func (r EventRecord) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// SessionTiming is one session's recovery observation. A missing origin, answer or delivery is
-// null, never a zero duration. RegisteredAt is a reconnected session's first accepted registration,
-// null for a replica's kill; it is observed current once it also has each message stored for it
-// before that moment. ListenerInstance is the harness's assignment, not a process
-// identity inferred from a frame's reply subject.
+// SessionTiming is one session's recovery observation: from OriginAt until ObservedAt, when the
+// session received the message StreamSeq, which the event had stored for it (StoredAt) while the
+// session could receive nothing. A missing origin, answer or delivery is null, never a zero
+// duration. StreamSeq is null for a session that does not read its messages at once, for which no
+// message waits. RegisteredAt is a reconnected session's first accepted registration, null for a
+// replica's kill. ListenerInstance is the harness's assignment, not a process identity inferred
+// from a frame's reply subject.
 type SessionTiming struct {
 	SessionID        string     `json:"session_id"`
 	ListenerInstance string     `json:"listener_instance"`
@@ -107,40 +109,60 @@ func timingSamples(observations []SessionTiming) (int, []float64) {
 	return missing, samples
 }
 
+func waitingSamples(observations []SessionTiming) (waiting, missing int, samples []float64) {
+	for _, observation := range observations {
+		switch {
+		case observation.StreamSeq == nil:
+		case observation.MS == nil:
+			waiting, missing = waiting+1, missing+1
+		default:
+			waiting, samples = waiting+1, append(samples, *observation.MS)
+		}
+	}
+	return waiting, missing, samples
+}
+
+func messageWaits(observations []SessionTiming, stored []MovedMessage) {
+	bySession := make(map[string]StoredMessage, len(stored))
+	for _, message := range stored {
+		bySession[message.SessionID] = message.Stored
+	}
+	for i := range observations {
+		if message, waits := bySession[observations[i].SessionID]; waits {
+			observations[i].StreamSeq, observations[i].StoredAt = new(message.StreamSeq), new(message.StoredAt)
+		}
+	}
+}
+
+func timeWaiting(observations []SessionTiming, frames []FrameTranscript, through time.Time) {
+	bySession := make(map[string]*SessionTiming, len(observations))
+	for i := range observations {
+		observation := &observations[i]
+		observation.ThroughAt, observation.ObservedAt, observation.MS = through, nil, nil
+		if observation.OriginAt != nil && observation.StreamSeq != nil {
+			bySession[observation.SessionID] = observation
+		}
+	}
+	for i := range frames {
+		frame := &frames[i]
+		observation := bySession[frame.SessionID]
+		if observation == nil || frame.StreamSeq != *observation.StreamSeq || frame.ReceivedAt.Before(*observation.OriginAt) || frame.ReceivedAt.After(through) {
+			continue
+		}
+		if observation.ObservedAt == nil || frame.ReceivedAt.Before(*observation.ObservedAt) {
+			observation.ObservedAt = new(frame.ReceivedAt)
+			observation.MS = new(float64(frame.ReceivedAt.Sub(*observation.OriginAt)) / float64(time.Millisecond))
+		}
+	}
+}
+
 func completeKillTimings(record *EventRecord, frames []FrameTranscript, through time.Time) {
 	if record.Name != "kill_delivering_replica" {
 		return
 	}
-	origin, _ := record.Fields["killed_at"].(time.Time)
-	bySession := make(map[string]*SessionTiming, len(record.Observations))
-	for i := range record.Observations {
-		observation := &record.Observations[i]
-		observation.ThroughAt = through
-		bySession[observation.SessionID] = observation
-		observation.OriginAt, observation.ObservedAt, observation.MS = nil, nil, nil
-		observation.StreamSeq, observation.StoredAt = nil, nil
-		if origin.IsZero() {
-			continue
-		}
-		observation.OriginAt = new(origin)
-	}
-	if !origin.IsZero() {
-		for i := range frames {
-			frame := &frames[i]
-			observation := bySession[frame.SessionID]
-			if observation == nil || frame.ReceivedAt.Before(origin) || frame.ReceivedAt.After(through) {
-				continue
-			}
-			if observation.ObservedAt == nil || frame.ReceivedAt.Before(*observation.ObservedAt) {
-				observation.ObservedAt = new(frame.ReceivedAt)
-				observation.ListenerInstance = frame.ListenerInstance
-				observation.StreamSeq, observation.StoredAt = new(frame.StreamSeq), new(frame.StoredAt)
-				observation.MS = new(float64(frame.ReceivedAt.Sub(origin)) / float64(time.Millisecond))
-			}
-		}
-	}
-	missing, samples := timingSamples(record.Observations)
-	record.Fields["next_delivery"], record.Fields["no_delivery"] = latencySummary(samples), missing
+	timeWaiting(record.Observations, frames, through)
+	waiting, missing, samples := waitingSamples(record.Observations)
+	record.Fields["messages_waiting"], record.Fields["next_delivery"], record.Fields["no_delivery"] = waiting, latencySummary(samples), missing
 	record.Fields["timing_observed_through_at"] = through
 }
 
@@ -164,46 +186,114 @@ func completeRevocations(record *EventRecord, frames []FrameTranscript, pathOf f
 			*at = new(frame.ReceivedAt)
 		}
 	}
+	var sent []PathMessage
+	_ = evidenceList(record.Evidence).read("sent_on_paths", &sent)
+	missed := firstMissed(sent, frames)
+	for i := range sessions {
+		sessions[i].FirstMissedByPath = missed[sessions[i].SessionID]
+	}
 }
 
 const pathDirect, pathRole, pathTopic = "direct", "role", "topic"
 
-func undelivered(from time.Time, before map[string]time.Time, stored []StoredMessage, frames []FrameTranscript, ledger *RecipientLedger) map[string]bool {
-	last := from
-	for _, at := range before {
-		if at.After(last) {
-			last = at
-		}
-	}
-	stored = slices.DeleteFunc(slices.Clone(stored), func(m StoredMessage) bool { return m.StoredAt.Before(from) || !m.StoredAt.Before(last) })
-	lacking := map[string]bool{}
-	accounting := DeliveryAccounting{Each: func(outcome DeliveryOutcome, d LostDelivery) {
-		if at, asked := before[d.SessionID]; asked && outcome == DeliveryLost && d.StoredAt.Before(at) {
-			lacking[d.SessionID] = true
-		}
-	}}
-	accounting.CountStorageToReceipt(stored, ledger, frames)
-	return lacking
+var sessionPathNames = []string{pathDirect, pathRole, pathTopic}
+
+func (m *R3LastMessages) on(path string) **time.Time {
+	return map[string]**time.Time{pathDirect: &m.Direct, pathRole: &m.Role, pathTopic: &m.Topic}[path]
 }
 
-func currentAt(frames []timingFrame, since, registered time.Time) time.Time {
-	current := registered
-	first := map[uint64]time.Time{}
+// PathMessage is one message that an event sent a session on one of its paths, as the stream
+// stored it.
+type PathMessage struct {
+	SessionID string
+	Path      string
+	Stored    StoredMessage
+}
+
+func firstMissed(sent []PathMessage, frames []FrameTranscript) map[string]R3LastMessages {
+	received := receivedKeys(frames)
+	missed := map[string]R3LastMessages{}
+	for _, message := range slices.SortedFunc(slices.Values(sent), func(a, b PathMessage) int { return cmp.Compare(a.Stored.StreamSeq, b.Stored.StreamSeq) }) {
+		session := missed[message.SessionID]
+		at := session.on(message.Path)
+		switch {
+		case at == nil:
+			continue
+		case received[faultDeliveryKey{message.SessionID, message.Stored.StreamSeq}]:
+			*at = nil
+		case *at == nil:
+			*at = new(message.Stored.StoredAt)
+		}
+		missed[message.SessionID] = session
+	}
+	return missed
+}
+
+func receivedKeys(frames []FrameTranscript) map[faultDeliveryKey]bool {
+	received := make(map[faultDeliveryKey]bool, len(frames))
 	for i := range frames {
-		frame := &frames[i]
-		if !frame.StoredAt.Before(registered) {
+		received[faultDeliveryKey{frames[i].SessionID, frames[i].StreamSeq}] = true
+	}
+	return received
+}
+
+// OwnMessages is how the messages that an event stored for sessions fared: how many there are, how
+// many their session received, and the time from the storage to the first receipt of each of those.
+// A phase's storage_to_receipt holds none of them.
+type OwnMessages struct {
+	Stored           int            `json:"stored"`
+	Received         int            `json:"received"`
+	StorageToReceipt LatencySummary `json:"storage_to_receipt"`
+}
+
+var ownMessageKinds = []string{"messages_stored", "messages_waiting", "post_move_stored", "stored_after_old_process_ended", "sent_on_paths"}
+
+func ownMessages(evidence []EventEvidence, frames []FrameTranscript) (*OwnMessages, error) {
+	stored := map[faultDeliveryKey]time.Time{}
+	held := false
+	for _, entry := range evidence {
+		if !slices.Contains(ownMessageKinds, entry.Kind) {
 			continue
 		}
-		if at, seen := first[frame.StreamSeq]; !seen || frame.ReceivedAt.Before(at) {
-			first[frame.StreamSeq] = frame.ReceivedAt
+		held = true
+		var messages []MovedMessage
+		if err := json.Unmarshal([]byte(entry.Detail), &messages); err != nil {
+			return nil, fmt.Errorf("unreadable %s evidence: %w", entry.Kind, err)
+		}
+		for _, message := range messages {
+			stored[faultDeliveryKey{message.SessionID, message.Stored.StreamSeq}] = message.Stored.StoredAt
 		}
 	}
-	for _, at := range first {
-		if !at.Before(since) && at.After(current) {
-			current = at
+	if !held {
+		return nil, nil
+	}
+	first := map[faultDeliveryKey]time.Time{}
+	for i := range frames {
+		key := faultDeliveryKey{frames[i].SessionID, frames[i].StreamSeq}
+		if _, own := stored[key]; !own {
+			continue
+		}
+		if at, seen := first[key]; !seen || frames[i].ReceivedAt.Before(at) {
+			first[key] = frames[i].ReceivedAt
 		}
 	}
-	return current
+	samples := make([]float64, 0, len(first))
+	for key, at := range first {
+		samples = append(samples, float64(at.Sub(stored[key]))/float64(time.Millisecond))
+	}
+	return &OwnMessages{Stored: len(stored), Received: len(first), StorageToReceipt: latencySummary(samples)}, nil
+}
+
+func completeOwnMessages(record *EventRecord, frames []FrameTranscript) error {
+	own, err := ownMessages(record.Evidence, frames)
+	if err != nil || own == nil {
+		return err
+	}
+	if record.Fields == nil {
+		record.Fields = map[string]any{}
+	}
+	record.Fields["own_messages"] = own
+	return nil
 }
 
 type EventMaker func(context.Context, *EventContext, ScheduledEvent) (EventRecord, error)
@@ -380,10 +470,12 @@ type ReplicaWaitResult struct {
 }
 
 // StartReplacement starts alongside old. WaitReady must observe GET /v1.
-// AssignedSessions is sampled before terminating the generation.
+// AssignedSessions is sampled before terminating the generation. SampleProcesses takes the run's
+// process samples, a replica's last ones where its signal follows: a signal itself waits for none.
 type ReplicaController interface {
 	StartReplacement(context.Context, ReplicaProcess, string) (ReplicaProcess, error)
 	WaitReady(context.Context, ReplicaProcess) error
+	SampleProcesses(context.Context) error
 	SIGKILL(context.Context, ReplicaProcess) error
 	SIGTERM(context.Context, ReplicaProcess) error
 	Wait(context.Context, ReplicaProcess) (ReplicaWaitResult, error)
@@ -391,13 +483,23 @@ type ReplicaController interface {
 }
 
 // ServerID is the id that the server's process answers with now, an error where none answers. Each
-// process of a server has an id of its own.
+// process of a server has an id of its own. MoveStreamLeader has a server lead the notification
+// stream, waits until it leads and each replica of the stream is current, and answers which server
+// led before.
 type NATSClusterController interface {
+	MoveStreamLeader(ctx context.Context, server string) (before string, err error)
+	StreamLeadership(context.Context) (StreamLeadership, error)
 	KillServer(context.Context, string) error
 	RestartServer(context.Context, string) error
 	WaitServer(context.Context, string) error
 	WaitStreamAccepts(context.Context) (StreamAcceptance, error)
 	ServerID(context.Context, string) (string, error)
+}
+
+// StreamLeadership names the servers that lead the notification stream and the cluster's meta group.
+type StreamLeadership struct {
+	Stream string
+	Meta   string
 }
 
 // StreamAcceptance is the first publish of a wait that the stream acknowledged: when it was sent
@@ -436,12 +538,12 @@ type EventContext struct {
 	// StoreMessages sends count messages in turn to the sessions ids, through the listeners via, and
 	// answers each one's stored copy.
 	StoreMessages func(ctx context.Context, via, ids []string, count int) ([]MovedMessage, error)
-	// SendOnPaths sends a running session one message on each path by which a message reaches a
-	// session, direct, role and topic, and answers each path's message as the stream stored it.
-	SendOnPaths func(ctx context.Context, id string) (map[string]StoredMessage, error)
-	// Undelivered answers which of the sessions still lack a message that was stored for them from
-	// from on and before the time given for each.
-	Undelivered      func(from time.Time, before map[string]time.Time) map[string]bool
+	// StoreForEach sends each of the sessions ids one message through the listeners via and answers
+	// the stored copies. Where then is given, the sends start all at once, and then runs for a
+	// session as soon as its own message is stored.
+	StoreForEach func(ctx context.Context, via, ids []string, then func(ctx context.Context, i int) error) ([]MovedMessage, error)
+	// OpenPaths prepares a running session's three paths (SessionPaths).
+	OpenPaths        func(ctx context.Context, id string) (SessionPaths, error)
 	RevokeCredential func(context.Context, string) ([]EventEvidence, error)
 	// Admits answers which NATS servers let a session's own credential connect now.
 	Admits           func(ctx context.Context, id string) ([]string, error)
@@ -452,6 +554,18 @@ type EventContext struct {
 	nextSession      int
 	load             eventLoad
 	slowInterval     time.Duration
+	leaderSettle     time.Duration
+	revokedWatch     time.Duration
+}
+
+// SessionPaths sends one running session messages on each path by which a message reaches a
+// session: direct, role and topic. Stored answers every message sent so far as the stream stored
+// it. Close leaves the role path's role out of those that the run's next step looks for: the
+// session keeps its claim, since the listener takes no hand-back from a revoked one.
+type SessionPaths interface {
+	Send(ctx context.Context, path string) error
+	Stored(ctx context.Context) ([]PathMessage, error)
+	Close()
 }
 
 func (e *EventContext) now() time.Time {
@@ -693,18 +807,34 @@ var sideAEvents = []namedWaits{
 	{"clean_stop", []EventWait{}},
 	{"new_delivery_epoch", []EventWait{}},
 	{"reconnect", []EventWait{SettleWait}},
-	{"reconnect_all", []EventWait{SettleWait}},
+	{"reconnect_all", []EventWait{SettleWait, SettleWait}},
 	{"slow_recipients", []EventWait{SettleWait, FixedWait(slowMessages * SlowRecipientInterval), SettleWait}},
 	{"absent_recipients", []EventWait{SettleWait, FixedWait(absentWatch)}},
-	{"kill_delivering_replica", []EventWait{sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait}},
+	{"kill_delivering_replica", []EventWait{sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait, SettleWait}},
 	{"rolling_restart", []EventWait{
 		sampleLockWait, FixedWait(defaultReadyTimeout), FixedWait(defaultReadyTimeout),
 		sampleLockWait, FixedWait(defaultNodeLostAfter), SettleWait, SettleWait, SettleWait, SettleWait,
 	}},
-	{"kill_nats_server", []EventWait{sampleLockWait, ParamWait("down_for"), sampleLockWait, FixedWait(defaultReadyTimeout)}},
-	{"revoke_credential", []EventWait{SettleWait, EachSession(authLockWait), FixedWait(revokedWatch)}},
+	{"kill_nats_server", []EventWait{
+		FixedWait(leaderMoveBound), leaderOverrun, FixedWait(leaderSettle),
+		sampleLockWait, ParamWait("down_for"), sampleLockWait, FixedWait(defaultReadyTimeout),
+	}},
+	{"revoke_credential", []EventWait{SettleWait, EachSession(FixedWait(revokeLead)), EachSession(authLockWait), EachSession(FixedWait(revokedWatch))}},
 	{"nojs_requests", []EventWait{FixedWait(nojsAdvisoryWait)}},
 	{"run_end_stop", []EventWait{EachListener(sampleLockWait), EachListener(FixedWait(defaultNodeLostAfter))}},
+}
+
+func eventsInsideFault(fault *ScheduledEvent, ramp time.Duration, events []ScheduledEvent) []string {
+	if fault == nil || fault.Name != "expired_or_restored_stream" {
+		return nil
+	}
+	var inside []string
+	for _, event := range events {
+		if event.At > ramp && event.At <= ramp+faultExpiryWait {
+			inside = append(inside, fmt.Sprintf("%s at %s", event.Name, event.At))
+		}
+	}
+	return inside
 }
 
 func init() {
@@ -786,23 +916,37 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			spec.Listener = replicas[(index+1)%len(replicas)].InstanceID
 			moved[i] = spec
 		}
+		if e.StoreForEach == nil {
+			return record, errors.New("reconnect_all needs an independent stream observer")
+		}
 		reconnectAt := record.StartedAt
+		var stored []MovedMessage
+		record.Fields["all_closed_at"] = nil
 		defer func() {
 			if record.Observations == nil {
-				record.Observations = e.registrationTimings(moved, reconnectAt, minTime(e.now(), reconnectAt.Add(e.bound())))
+				record.Observations = e.registrationTimings(moved, reconnectAt, e.now())
 			}
 			record.Fields["reconnect_at"] = reconnectAt
 			record.Fields["most_registrations_in_flight"] = mostInFlight(e.Sessions.Registrations(), moved, reconnectAt)
 			for i := range record.Observations {
 				record.Observations[i].EventStartedAt, record.Observations[i].Phase = record.StartedAt, record.Phase
 			}
-			missing, samples := timingSamples(record.Observations)
-			record.Fields["sessions"], record.Fields["not_current"], record.Fields["current_again"] = len(moved), missing, latencySummary(samples)
+			messageWaits(record.Observations, stored)
+			timeWaiting(record.Observations, e.Sessions.Transcripts(), e.now())
+			waiting, missing, samples := waitingSamples(record.Observations)
+			record.Fields["sessions"], record.Fields["messages_waiting"] = len(moved), waiting
+			record.Fields["not_current"], record.Fields["current_again"] = missing, latencySummary(samples)
 			record.Fields["registered_again"] = registeredAgain(record.Observations, reconnectAt)
 		}()
 		if err = atOnce(ctx, len(moved), func(ctx context.Context, i int) error {
 			return connections.DisconnectSession(ctx, moved[i].ID)
 		}); err != nil {
+			return record, err
+		}
+		record.Fields["all_closed_at"] = e.now()
+		stored, err = e.StoreForEach(ctx, instancesOf(replicas), sessionIDs(prompt(moved)), nil)
+		e.evidence(&record, "messages_waiting", nonNilSlice(stored))
+		if err != nil {
 			return record, err
 		}
 		reconnectAt = e.now()
@@ -814,10 +958,11 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			e.setSpec(i, spec)
 		}
 		record.Observations, err = e.waitRegistrations(ctx, moved, reconnectAt)
-		if err == nil {
-			err = e.waitCurrent(ctx, record.Observations, reconnectAt)
-		}
 		back()
+		if err == nil {
+			messageWaits(record.Observations, stored)
+			err = e.waitWaiting(ctx, record.Observations, reconnectAt.Add(e.bound()))
+		}
 	case "register":
 		var count int
 		count, err = eventSessions(event)
@@ -888,6 +1033,8 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		record.Fields["server"] = server
 		record.Fields["killed_at"], record.Fields["restarted_at"] = nil, nil
 		record.Fields["stream_accepts_again_ms"], record.Fields["server_serves_again_ms"] = nil, nil
+		record.Fields["stream_leader_before"], record.Fields["stream_leader_at_kill"], record.Fields["stream_leader_after"] = nil, nil, nil
+		record.Fields["led_meta_group"] = nil
 		if server == "" || server == "observer_server" || server == e.ObserverServer {
 			record.Outcome = "refused"
 			return record, errors.New("cannot kill the observer server or an unnamed server")
@@ -904,6 +1051,24 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 			return record, fmt.Errorf("%s does not answer before its kill: %w", server, err)
 		}
 		back := e.away(serviceAway)
+		led, moveErr := e.NATSController.MoveStreamLeader(ctx, server)
+		if led != "" {
+			record.Fields["stream_leader_before"] = led
+		}
+		if moveErr != nil {
+			return record, moveErr
+		}
+		if err = e.sleep(ctx, cmp.Or(e.leaderSettle, leaderSettle)); err != nil {
+			return record, err
+		}
+		leads, leadErr := e.NATSController.StreamLeadership(ctx)
+		if leadErr != nil {
+			return record, leadErr
+		}
+		record.Fields["stream_leader_at_kill"], record.Fields["led_meta_group"] = leads.Stream, leads.Meta == server
+		if leads.Stream != server {
+			return record, fmt.Errorf("%q leads the notification stream at the kill, not %s, so its loss would stop nothing", leads.Stream, server)
+		}
 		if err = e.NATSController.KillServer(ctx, server); err != nil {
 			return record, err
 		}
@@ -936,17 +1101,22 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 		if err = e.NATSController.WaitServer(ctx, server); err != nil {
 			return record, err
 		}
-		record.Fields["server_serves_again_ms"] = since(e.now())
+		served := e.now()
+		record.Fields["server_serves_again_ms"] = since(served)
 		if after, err = e.NATSController.ServerID(ctx, server); err != nil {
 			return record, fmt.Errorf("%s does not answer after its start: %w", server, err)
 		}
 		if after == before {
 			return record, fmt.Errorf("%s answers after its start as %s, the process that the event was to kill", server, before)
 		}
-		e.evidence(&record, "nats_back", map[string]string{"server": server, "server_id": after})
+		e.evidence(&record, "nats_back", map[string]any{"server": server, "server_id": after, "served_at": served})
 		if probing.Wait(); acceptErr != nil {
 			return record, acceptErr
 		}
+		if leads, leadErr = e.NATSController.StreamLeadership(ctx); leadErr != nil {
+			return record, leadErr
+		}
+		record.Fields["stream_leader_after"] = leads.Stream
 		back()
 		record.Fields["stream_accepts_again_ms"] = since(accepted.AcceptedAt)
 		e.evidence(&record, "stream_publish_accepted", accepted)
@@ -958,6 +1128,9 @@ func makeSideAEvent(ctx context.Context, e *EventContext, event ScheduledEvent) 
 				return record, errors.New("no replica controller for finalization")
 			}
 			if err = e.runTerminationHooks(ctx, replica, false); err != nil {
+				return record, err
+			}
+			if err = e.ReplicaController.SampleProcesses(ctx); err != nil {
 				return record, err
 			}
 			if err = e.ReplicaController.SIGTERM(ctx, replica); err != nil {
@@ -1106,10 +1279,20 @@ func (e *EventContext) recordWait(ctx context.Context, replica ReplicaProcess, r
 	return nil
 }
 
+func readsAtOnce(s SessionSpec) bool {
+	return !s.Revoked && !s.Policy.Absent && s.Policy.SlowInterval == 0
+}
+
 func prompt(specs []SessionSpec) []SessionSpec {
-	return slices.DeleteFunc(slices.Clone(specs), func(s SessionSpec) bool {
-		return s.Revoked || s.Policy.Absent || s.Policy.SlowInterval > 0
-	})
+	return slices.DeleteFunc(slices.Clone(specs), func(s SessionSpec) bool { return !readsAtOnce(s) })
+}
+
+func sessionIDs(specs []SessionSpec) []string {
+	ids := make([]string, len(specs))
+	for i, spec := range specs {
+		ids[i] = spec.ID
+	}
+	return ids
 }
 
 func (e *EventContext) promptSessions(record *EventRecord) []SessionSpec {
@@ -1140,7 +1323,13 @@ func (e *EventContext) promptSessions(record *EventRecord) []SessionSpec {
 }
 
 const (
-	revokedWatch = 2 * time.Second
+	leaderMoveBound = time.Minute
+	leaderSettle    = 10 * time.Second
+
+	pathInterval = 100 * time.Millisecond
+	revokeLead   = time.Second
+	revokedWatch = 5 * time.Second
+
 	absentWatch  = 2 * time.Second
 	slowMessages = 3
 	slowSlack    = 0.01
@@ -1333,7 +1522,7 @@ func (e *EventContext) revokeCredentials(ctx context.Context, event ScheduledEve
 	if err != nil {
 		return err
 	}
-	if e.RevokeCredential == nil || e.SendOnPaths == nil || e.Admits == nil {
+	if e.RevokeCredential == nil || e.OpenPaths == nil || e.Admits == nil {
 		return errors.New("no credential revoker")
 	}
 	chosen := e.promptSessions(record)
@@ -1345,105 +1534,149 @@ func (e *EventContext) revokeCredentials(ctx context.Context, event ScheduledEve
 		return err
 	}
 	defer held.release()
-	type revocation struct {
-		id    string
-		at    time.Time
-		paths map[uint64]string
-		last  map[string]*time.Time
-	}
-	revoked := make([]*revocation, count)
-	bySession := make(map[string]*revocation, count)
-	for i, spec := range chosen[:count] {
+	for _, spec := range chosen[:count] {
 		own[spec.ID] = true
-		revoked[i] = &revocation{id: spec.ID, paths: map[uint64]string{}, last: map[string]*time.Time{"direct": nil, "role": nil, "topic": nil}}
-		bySession[spec.ID] = revoked[i]
 	}
-	defer e.away(credentialRevoked(own))()
-	send := func(step string) error {
-		for _, r := range revoked {
-			sent, err := e.SendOnPaths(ctx, r.id)
-			e.evidence(record, "sent_"+step, sent)
-			if err != nil {
-				return fmt.Errorf("send %s on each path: %w", r.id, err)
-			}
-			for path, message := range sent {
-				r.paths[message.StreamSeq] = path
-			}
-		}
-		return nil
-	}
-	read := 0
-	receive := func() (int, []float64) {
-		frames := e.Sessions.Transcripts()
-		for _, frame := range frames[read:] {
-			r := bySession[frame.SessionID]
-			if r == nil {
-				continue
-			}
-			if path, ok := r.paths[frame.StreamSeq]; ok && (r.last[path] == nil || frame.ReceivedAt.After(*r.last[path])) {
-				r.last[path] = new(frame.ReceivedAt)
-			}
-		}
-		read = len(frames)
-		missing := 0
-		for _, r := range revoked {
-			for _, at := range r.last {
-				if at == nil {
-					missing++
-				}
-			}
-		}
-		return missing, nil
-	}
-	for _, r := range revoked {
-		admitting, err := e.Admits(ctx, r.id)
-		e.evidence(record, "admitted_before", map[string]any{"session_id": r.id, "servers": nonNilSlice(admitting)})
+	var sessions []R3RevokedSession
+	sent, refused := []PathMessage{}, map[string]int{}
+	left := e.bound()
+	for _, spec := range chosen[:count] {
+		back := func() {}
+		var revoked R3RevokedSession
+		var messages []PathMessage
+		revoked, messages, refused[spec.ID], err = e.revokeSession(ctx, record, spec.ID, &left, func() {
+			back = e.away(credentialRevoked(map[string]bool{spec.ID: true}))
+		})
+		defer func() { back() }()
+		sent = append(sent, messages...)
 		if err != nil {
-			return err
+			break
 		}
-		if len(admitting) == 0 {
-			return fmt.Errorf("no NATS server admits %s's credential before its revocation, which would change nothing", r.id)
-		}
+		sessions = append(sessions, revoked)
 	}
-	if err := send("before"); err != nil {
+	e.evidence(record, "sent_on_paths", sent)
+	e.evidence(record, "refused_on_paths", refused)
+	if err != nil {
 		return err
-	}
-	if _, _, err := e.awaitChecks(ctx, e.now().Add(e.bound()), "messages before a revocation have no delivery", receive); err != nil {
-		return err
-	}
-	for _, r := range revoked {
-		evidence, err := e.RevokeCredential(ctx, r.id)
-		record.Evidence = append(record.Evidence, evidence...)
-		if err != nil {
-			return err
-		}
-		r.at = e.now()
-		admitting, err := e.Admits(ctx, r.id)
-		e.evidence(record, "admitted_after", map[string]any{"session_id": r.id, "servers": nonNilSlice(admitting)})
-		if err != nil {
-			return err
-		}
-		if len(admitting) > 0 {
-			return fmt.Errorf("%s still admits %s's credential after its revocation", strings.Join(admitting, " and "), r.id)
-		}
-		i := e.specIndex(r.id)
-		spec := e.SessionSpecs[i]
-		spec.Revoked = true
-		e.setSpec(i, spec)
-	}
-	if err := send("after"); err != nil {
-		return err
-	}
-	if err := e.sleep(ctx, revokedWatch); err != nil {
-		return err
-	}
-	receive()
-	sessions := make([]R3RevokedSession, count)
-	for i, r := range revoked {
-		sessions[i] = R3RevokedSession{SessionID: r.id, RevokedAt: r.at, LastMessageByPath: R3LastMessages{Direct: r.last[pathDirect], Role: r.last[pathRole], Topic: r.last[pathTopic]}}
 	}
 	record.Fields["sessions"] = sessions
+	paths := make(map[uint64]string, len(sent))
+	for _, message := range sent {
+		paths[message.Stored.StreamSeq] = message.Path
+	}
+	completeRevocations(record, e.Sessions.Transcripts(), func(seq uint64) string { return paths[seq] })
+	for i := range sessions {
+		for _, path := range sessionPathNames {
+			if *sessions[i].FirstMissedByPath.on(path) == nil {
+				return fmt.Errorf("session %s received each message sent it on its %s path up to %s after its revocation, so nothing cut it off", sessions[i].SessionID, path, e.now().Sub(sessions[i].RevokedAt))
+			}
+		}
+	}
 	return nil
+}
+
+func (e *EventContext) revokeSession(ctx context.Context, record *EventRecord, id string, left *time.Duration, revoking func()) (revoked R3RevokedSession, sent []PathMessage, refused int, err error) {
+	revoked.SessionID = id
+	admitting, err := e.Admits(ctx, id)
+	e.evidence(record, "admitted_before", map[string]any{"session_id": id, "servers": nonNilSlice(admitting)})
+	if err != nil {
+		return revoked, nil, 0, err
+	}
+	if len(admitting) == 0 {
+		return revoked, nil, 0, fmt.Errorf("no NATS server admits %s's credential before its revocation, which would change nothing", id)
+	}
+	paths, err := e.OpenPaths(ctx, id)
+	if err != nil {
+		return revoked, nil, 0, fmt.Errorf("open the paths of %s: %w", id, err)
+	}
+	stop := make(chan struct{})
+	var sending sync.WaitGroup
+	var turnedAway int
+	var sendErr error
+	sending.Go(func() { turnedAway, sendErr = e.sendEvery(ctx, paths, stop) })
+	defer func() {
+		close(stop)
+		sending.Wait()
+		stored, readErr := paths.Stored(ctx)
+		paths.Close()
+		sent, refused, err = stored, turnedAway, errors.Join(err, sendErr, readErr)
+	}()
+	if err := e.sleep(ctx, revokeLead); err != nil {
+		return revoked, nil, 0, err
+	}
+	began := e.now()
+	var readErr error
+	_, _, err = e.awaitChecks(ctx, began.Add(*left), "paths of "+id+" delivered no message before its revocation", func() (int, []float64) {
+		var stored []PathMessage
+		if stored, readErr = paths.Stored(ctx); readErr != nil {
+			return 0, nil
+		}
+		received, delivers := receivedKeys(e.Sessions.Transcripts()), map[string]bool{}
+		for _, message := range stored {
+			if received[faultDeliveryKey{id, message.Stored.StreamSeq}] {
+				delivers[message.Path] = true
+			}
+		}
+		return len(sessionPathNames) - len(delivers), nil
+	})
+	*left -= e.now().Sub(began)
+	if err := errors.Join(err, readErr); err != nil {
+		return revoked, nil, 0, err
+	}
+	revoking()
+	evidence, err := e.RevokeCredential(ctx, id)
+	record.Evidence = append(record.Evidence, evidence...)
+	if err != nil {
+		return revoked, nil, 0, err
+	}
+	revoked.RevokedAt = e.now()
+	admitting, err = e.Admits(ctx, id)
+	e.evidence(record, "admitted_after", map[string]any{"session_id": id, "servers": nonNilSlice(admitting)})
+	if err != nil {
+		return revoked, nil, 0, err
+	}
+	if len(admitting) > 0 {
+		return revoked, nil, 0, fmt.Errorf("%s still admits %s's credential after its revocation", strings.Join(admitting, " and "), id)
+	}
+	i := e.specIndex(id)
+	spec := e.SessionSpecs[i]
+	spec.Revoked = true
+	e.setSpec(i, spec)
+	return revoked, nil, 0, e.sleep(ctx, revoked.RevokedAt.Add(cmp.Or(e.revokedWatch, revokedWatch)).Sub(e.now()))
+}
+
+func (e *EventContext) sendEvery(ctx context.Context, paths SessionPaths, stop <-chan struct{}) (refused int, err error) {
+	waiting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-waiting.Done():
+		}
+	}()
+	var mu sync.Mutex
+	var sends sync.WaitGroup
+	began := e.now()
+	for due := began; e.sleep(waiting, due.Sub(e.now())) == nil; due = due.Add(pathInterval) {
+		for _, path := range sessionPathNames {
+			sends.Go(func() {
+				sendErr := paths.Send(ctx, path)
+				if sendErr == nil {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if systemRefused(LoadError{Status: loadErrorStatus(sendErr)}) {
+					refused++
+					return
+				}
+				err = errors.Join(err, fmt.Errorf("send on the %s path: %w", path, sendErr))
+			})
+		}
+	}
+	sends.Wait()
+	return refused, err
 }
 
 func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, record *EventRecord, own map[string]bool) (err error) {
@@ -1501,7 +1734,8 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	var back func()
 	var lostAt time.Time
 	if event.Name == "kill_delivering_replica" {
-		record.Fields["instance_id"], record.Fields["killed_at"], record.Fields["next_delivery"], record.Fields["no_delivery"] = old.InstanceID, nil, LatencySummary{}, len(ids)
+		record.Fields["instance_id"], record.Fields["killed_at"], record.Fields["next_delivery"], record.Fields["no_delivery"] = old.InstanceID, nil, LatencySummary{}, 0
+		record.Fields["messages_waiting"], record.Fields["stored_after_kill"] = 0, LatencySummary{}
 		for _, id := range ids {
 			record.Observations = append(record.Observations, SessionTiming{SessionID: id, ListenerInstance: old.InstanceID,
 				EventStartedAt: record.StartedAt, Phase: record.Phase})
@@ -1518,6 +1752,9 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		if err := e.runTerminationHooks(ctx, old, true); err != nil {
 			return err
 		}
+		if err := e.ReplicaController.SampleProcesses(ctx); err != nil {
+			return err
+		}
 		back = e.listenerAway(old, targets)
 		if err := e.ReplicaController.SIGKILL(ctx, old); err != nil {
 			return err
@@ -1525,6 +1762,9 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		lostAt = e.now()
 		e.retire(old.InstanceID)
 		record.Fields["killed_at"] = lostAt
+		for i := range record.Observations {
+			record.Observations[i].OriginAt = new(lostAt)
+		}
 	} else {
 		newID := eventString(event.Params, "new_instance_id")
 		record.Fields["old_instance_id"], record.Fields["new_instance_id"] = old.InstanceID, newID
@@ -1558,6 +1798,9 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 			return err
 		}
 		targets = []ReplicaProcess{replacement}
+		if err := e.ReplicaController.SampleProcesses(ctx); err != nil {
+			return err
+		}
 		back = e.listenerAway(old, targets)
 		if err := e.ReplicaController.SIGTERM(ctx, old); err != nil {
 			return err
@@ -1599,18 +1842,21 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		to = append(to, spec.ID)
 	}
 	via := instancesOf(targets)
-	if messages > 0 || event.Name == "rolling_restart" {
-		if e.StoreMessages == nil {
-			return errors.New("messages during a move need an independent stream observer")
-		}
-		if len(to) == 0 {
-			return errors.New("messages during a move need a moved session that reads its messages at once")
-		}
+	if e.StoreMessages == nil || e.StoreForEach == nil {
+		return errors.New("messages during a move need an independent stream observer")
+	}
+	if len(to) == 0 {
+		return errors.New("messages during a move need a moved session that reads its messages at once")
 	}
 	if messages > 0 {
 		storing.Go(func() { stored, storeErr = e.StoreMessages(storeCtx, via, to, messages) })
 	}
-	if err := e.moveAtOnce(ctx, connections, moved); err != nil {
+	if event.Name == "kill_delivering_replica" {
+		err = e.storeThenMove(ctx, connections, record, via, moved, lostAt)
+	} else {
+		err = e.moveAtOnce(ctx, connections, moved)
+	}
+	if err != nil {
 		return err
 	}
 	for i, id := range ids {
@@ -1625,6 +1871,11 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 	e.evidence(record, "moved_registration_transcripts", e.ownRegistrations(own))
 	if err != nil {
 		return err
+	}
+	if event.Name == "kill_delivering_replica" {
+		if err := e.waitWaiting(ctx, record.Observations, e.now().Add(e.bound())); err != nil {
+			return err
+		}
 	}
 	if messages > 0 {
 		storing.Wait()
@@ -1653,6 +1904,27 @@ func (e *EventContext) moveReplica(ctx context.Context, event ScheduledEvent, re
 		return e.seeSuccessor(ctx, record, moved, via, to[:1], awaitEnd)
 	}
 	return nil
+}
+
+func (e *EventContext) storeThenMove(ctx context.Context, connections SessionConnections, record *EventRecord, via []string, moved []SessionSpec, lostAt time.Time) error {
+	reading := prompt(moved)
+	others := slices.DeleteFunc(slices.Clone(moved), readsAtOnce)
+	until := e.now().Add(e.bound())
+	var moving sync.WaitGroup
+	var moveErr error
+	moving.Go(func() { moveErr = e.moveAtOnce(ctx, connections, others) })
+	stored, err := e.StoreForEach(ctx, via, sessionIDs(reading), func(ctx context.Context, i int) error {
+		return e.move(ctx, connections, reading[i], until)
+	})
+	moving.Wait()
+	e.evidence(record, "messages_waiting", nonNilSlice(stored))
+	messageWaits(record.Observations, stored)
+	took := make([]float64, len(stored))
+	for i, message := range stored {
+		took[i] = float64(message.Stored.StoredAt.Sub(lostAt)) / float64(time.Millisecond)
+	}
+	record.Fields["stored_after_kill"] = latencySummary(took)
+	return errors.Join(err, moveErr)
 }
 
 func (e *EventContext) seeSuccessor(ctx context.Context, record *EventRecord, moved []SessionSpec, via, to []string, awaitEnd func() error) error {
@@ -1713,24 +1985,26 @@ func (e *EventContext) registrationTimings(moved []SessionSpec, since, through t
 
 func (e *EventContext) moveAtOnce(ctx context.Context, connections SessionConnections, moved []SessionSpec) error {
 	until := e.now().Add(e.bound())
-	return atOnce(ctx, len(moved), func(ctx context.Context, i int) error {
-		for {
-			began, ctx := e.now(), recordingCalls(ctx)
-			err := connections.MoveSession(ctx, moved[i].ID, moved[i].Listener)
-			var refusal *RefusedRegistration
-			switch {
-			case err == nil:
-				return nil
-			case !e.refused(ctx, actionRegistration, moved[i].ID, began, err) || !e.now().Before(until):
-				return err
-			case errors.As(err, &refusal):
-				return nil
-			}
-			if err := e.sleep(ctx, moveRetryPause); err != nil {
-				return err
-			}
+	return atOnce(ctx, len(moved), func(ctx context.Context, i int) error { return e.move(ctx, connections, moved[i], until) })
+}
+
+func (e *EventContext) move(ctx context.Context, connections SessionConnections, spec SessionSpec, until time.Time) error {
+	for {
+		began, ctx := e.now(), recordingCalls(ctx)
+		err := connections.MoveSession(ctx, spec.ID, spec.Listener)
+		var refusal *RefusedRegistration
+		switch {
+		case err == nil:
+			return nil
+		case !e.refused(ctx, actionRegistration, spec.ID, began, err) || !e.now().Before(until):
+			return err
+		case errors.As(err, &refusal):
+			return nil
 		}
-	})
+		if err := e.sleep(ctx, moveRetryPause); err != nil {
+			return err
+		}
+	}
 }
 
 const moveRetryPause = 100 * time.Millisecond
@@ -1821,33 +2095,12 @@ func (e *EventContext) waitRegistrations(ctx context.Context, moved []SessionSpe
 	return observations, err
 }
 
-func (e *EventContext) waitCurrent(ctx context.Context, observations []SessionTiming, since time.Time) error {
-	registered := make(map[string]time.Time, len(observations))
-	for _, observation := range observations {
-		registered[observation.SessionID] = *observation.RegisteredAt
-	}
-	var lacking map[string]bool
-	_, _, err := e.awaitChecks(ctx, since.Add(e.bound()), "sessions registered again lack a message stored for them before", func() (int, []float64) {
-		if e.Undelivered != nil {
-			lacking = e.Undelivered(since.Add(-e.bound()), registered)
-		}
-		return len(lacking), nil
+func (e *EventContext) waitWaiting(ctx context.Context, observations []SessionTiming, deadline time.Time) error {
+	_, _, err := e.awaitChecks(ctx, deadline, "sessions have not received the message that waited for them", func() (int, []float64) {
+		timeWaiting(observations, e.Sessions.Transcripts(), e.now())
+		_, missing, samples := waitingSamples(observations)
+		return missing, samples
 	})
-	bySession := map[string][]timingFrame{}
-	for _, frame := range e.Sessions.Transcripts() {
-		if _, moved := registered[frame.SessionID]; moved {
-			bySession[frame.SessionID] = append(bySession[frame.SessionID], timingFrame{SessionID: frame.SessionID, StreamSeq: frame.StreamSeq, StoredAt: frame.StoredAt, ReceivedAt: frame.ReceivedAt})
-		}
-	}
-	through := e.now()
-	for i := range observations {
-		observation := &observations[i]
-		observation.ThroughAt, observation.ObservedAt, observation.MS = through, nil, nil
-		if !lacking[observation.SessionID] {
-			at := currentAt(bySession[observation.SessionID], since, *observation.RegisteredAt)
-			observation.ObservedAt, observation.MS = &at, new(float64(at.Sub(since))/float64(time.Millisecond))
-		}
-	}
 	return err
 }
 
@@ -1922,14 +2175,6 @@ func firstLatencies(found []bool, latency []float64) (int, []float64) {
 		}
 	}
 	return missing, out
-}
-
-func scheduleTopics(count int) []string {
-	topics := make([]string, count)
-	for i := range topics {
-		topics[i] = scheduleTopic(i)
-	}
-	return topics
 }
 
 func scheduleTopic(n int) string {

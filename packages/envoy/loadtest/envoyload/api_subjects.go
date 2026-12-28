@@ -8,8 +8,6 @@ import (
 
 const apiSubjectPrefix = "$JS.API."
 
-const consumerMsgNextPrefix = apiSubjectPrefix + "CONSUMER.MSG.NEXT."
-
 // ErrUnknownAPISubject is the error of a subject that no committed form matches.
 var ErrUnknownAPISubject = errors.New("no committed $JS.API. subject form of nats-server v2.15.4 matches it")
 
@@ -95,11 +93,6 @@ func ClassifyAPISubject(subject string) (operation string, excluded bool, err er
 		}
 	}
 	return "", false, fmt.Errorf("envoyload: the API subject %q: %w", subject, ErrUnknownAPISubject)
-}
-
-// IsConsumerMsgNext is whether subject is a consumer's pull, $JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>.
-func IsConsumerMsgNext(subject string) bool {
-	return strings.HasPrefix(subject, consumerMsgNextPrefix)
 }
 
 func matchAPISubjectTokens(form, tokens []string) bool {

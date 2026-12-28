@@ -59,24 +59,15 @@ type reasoningCaller struct {
 func (c reasoningCaller) reader() model.Actor { return c.proving.Recorded() }
 
 func (s *server) reasoningCallerOf(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (reasoningCaller, bool) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	recorded, ok := s.requireActor(w, resolved, supplied)
+	recorded, ok := s.requireActor(w, r, supplied)
 	if !ok {
 		return reasoningCaller{}, false
 	}
 	return reasoningCaller{proving: proving, recorded: recorded}, true
-}
-
-func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
-	}
-	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
 }
 
 type storedEnd struct{ kind, id string }

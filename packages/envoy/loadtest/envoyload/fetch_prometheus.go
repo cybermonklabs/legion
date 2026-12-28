@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"archive/tar"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -22,8 +24,9 @@ import (
 )
 
 const (
-	ciToolsPath   = ".github/ci-tools.yaml"
-	prometheusRow = "promtool"
+	ciToolsPath       = ".github/ci-tools.yaml"
+	prometheusRow     = "promtool"
+	archiveFetchLimit = 5 * time.Minute
 )
 
 // PrometheusPin is the `promtool` row of .github/ci-tools.yaml: the release's version, the
@@ -87,14 +90,17 @@ func ReadPrometheusPin(checkout string) (PrometheusPin, error) {
 // ArchiveFetch answers the bytes at url. FetchPrometheus closes the reader.
 type ArchiveFetch func(ctx context.Context, url string) (io.ReadCloser, error)
 
-// HTTPArchiveFetch fetches with client, refusing any answer but 200.
+// HTTPArchiveFetch fetches with client, refusing any answer but 200. The fetch and the read of its
+// answer end after client's own Timeout, or after archiveFetchLimit where it has none.
 func HTTPArchiveFetch(client *http.Client) ArchiveFetch {
+	limited := *client
+	limited.Timeout = cmp.Or(client.Timeout, archiveFetchLimit)
 	return func(ctx context.Context, url string) (io.ReadCloser, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := client.Do(req)
+		resp, err := limited.Do(req)
 		if err != nil {
 			return nil, err
 		}

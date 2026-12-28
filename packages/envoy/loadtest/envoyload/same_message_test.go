@@ -40,7 +40,7 @@ func TestOnePublicationReachesEachFollowerAndEachFilteredReader(t *testing.T) {
 			{At: 200 * time.Millisecond, Family: "github"},
 		},
 		resolved: &resolvedSchedule{
-			messages: []resolvedPublication{{subject: followed}, {subject: unfollowed}},
+			messages: []resolvedPublication{{subject: followed, identity: "followed"}, {subject: unfollowed, identity: "unfollowed"}},
 			sessionTopics: map[int][]string{
 				0: {followed},
 				1: {followed},
@@ -52,6 +52,7 @@ func TestOnePublicationReachesEachFollowerAndEachFilteredReader(t *testing.T) {
 			},
 		},
 	}
+	schedule.resolved.profile = quietProfile(schedule.Messages, schedule.resolved.serviceFilters)
 	profile := ResolvedProfile{
 		Version: schedule.Version, Scale: schedule.Scale,
 		Axes: ProfileAxes{LiveSessions: ScalarAxis{Value: 3}},
@@ -147,12 +148,14 @@ func TestOnePublicationReachesEachFollowerAndEachFilteredReader(t *testing.T) {
 	}
 	readers := map[string]int{}
 	for _, reader := range record.ServiceConsumers.Consumers {
-		if reader.Eligible > 0 {
+		id := standInReader(reader.Name)
+		if reader.Eligible > 0 && id < 0 {
 			readers[reader.Name] = reader.Eligible
 		}
-		if reader.Name != serviceDurableName(0) && reader.Name != serviceDurableName(1) {
+		if id < 0 {
 			continue
 		}
+		readers[serviceDurableName(id)] += reader.Eligible
 		if !slices.Equal(reader.FilterSubjects, []string{followed}) || reader.Eligible != 1 || !maps.Equal(reader.Excluded, map[string]int{"filter_mismatch": 1}) {
 			t.Errorf("filtered reader = %+v, want one matching publication and one filter mismatch", reader)
 		}

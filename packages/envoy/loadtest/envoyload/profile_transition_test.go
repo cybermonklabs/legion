@@ -173,6 +173,7 @@ func (r profileTransitionRig) releaseEvents(t *testing.T) []map[string]json.RawM
 }
 
 func TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSessions(t *testing.T) {
+	t.Parallel()
 	rig := newProfileTransitionRig(t)
 	addStateAndPublication := func(schedule *Schedule) {
 		schedule.resolved.profile.stateMessages = 1
@@ -263,6 +264,7 @@ func TestCausalProfileTransitionReclaimsMovedRolesWithoutRestartingSharedSession
 // kept send, the claim that depended on it is not made and is on record with the send's status and
 // the send as its cause, and the step, its cleanup and the next step go on to their ends.
 func TestCausalProfileTransitionAllowsAnOwnedRoleDrop(t *testing.T) {
+	t.Parallel()
 	for _, refused := range []bool{false, true} {
 		t.Run(fmt.Sprintf("kept send refused %t", refused), func(t *testing.T) { testCausalProfileKeptRoleDrop(t, refused) })
 	}
@@ -339,6 +341,7 @@ func testCausalProfileKeptRoleDrop(t *testing.T, refused bool) {
 }
 
 func TestCausalProfileTransitionPreservesLossAtItsOriginalComparisonCut(t *testing.T) {
+	t.Parallel()
 	rig := newProfileTransitionRig(t)
 	rig.work.oc.Run.Settle = 20 * time.Millisecond
 	var once sync.Once
@@ -403,10 +406,12 @@ func (tr profileTransitionTransport) RoundTrip(req *http.Request) (*http.Respons
 }
 
 func TestCausalProfileTransitionRejectsARealSupersededRelease(t *testing.T) {
+	t.Parallel()
 	testCausalProfileUnresolvedRelease(t, false)
 }
 
 func TestCausalProfileTransitionRejectsRemovalWithoutVacancy(t *testing.T) {
+	t.Parallel()
 	testCausalProfileUnresolvedRelease(t, true)
 }
 
@@ -487,6 +492,7 @@ func testCausalProfileUnresolvedRelease(t *testing.T, reclaimAfter bool) {
 }
 
 func TestCausalProfileFinalStepPreservesInitialRolesForFinalHooks(t *testing.T) {
+	t.Parallel()
 	rig := newProfileTransitionRig(t)
 	var moments []DriverMoment
 	driver := rig.work.oc.Driver

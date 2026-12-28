@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -92,6 +93,7 @@ func requireFindingAt(t *testing.T, refusal error, file string, line int) {
 // refused, never left in or rewritten, and so is a field that names an account, a session or a queue
 // nobody declared.
 func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
+	t.Parallel()
 	const (
 		bucket   = "acme-results-bucket"
 		domain   = "labels.acme.example"
@@ -99,6 +101,7 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		cluster  = "acme-cluster-7"
 		project  = "acme-project"
 		session  = "session-fake-4e1b"
+		class    = "acme-class"
 	)
 	rules := scrubRulesOf(t, "# the run's private names\n"+
 		"bucket "+bucket+"\n"+
@@ -107,7 +110,8 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		"identity "+cluster+"\n"+
 		"identity "+project+"\n"+
 		"identity "+project+"\n"+
-		"identity "+session+"\n")
+		"identity "+session+"\n"+
+		"identity "+class+"\n")
 	const (
 		podUID     = "6b0f8f1e-3c2a-4d5e-9f10-2a3b4c5d6e7f"
 		generation = "1765311065123456"
@@ -122,7 +126,7 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		"manager/complete.json": `{"metadata":{"name":"envoy-spike-x7k2p","uid":"` + podUID + `",` +
 			`"labels":{"` + domain + `/omp-session":"` + session + `","owner":"acme-owner"},` +
 			`"annotations":{"size.` + domain + `/source":"placeholder"}},` +
-			`"spec":{"template":{"spec":{"nodeSelector":{"cloud.google.com/compute-class":"build-class"},` +
+			`"spec":{"template":{"spec":{"nodeSelector":{"cloud.google.com/compute-class":"` + class + `"},` +
 			`"containers":[{"name":"driver","image":"` + strings.ToUpper(registry[:8]) + registry[8:] + `/` + project + `/worker@` + digest + `"}]}}},` +
 			`"status":{"startTime":"` + started + `","conditions":[{"type":"Complete","lastTransitionTime":"` + ended + `"}]},` +
 			`"pods":[{"uid":"` + podUID + `","nodeName":"` + node + `"}]}`,
@@ -257,7 +261,7 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, v := range []string{bucket, domain, registry, cluster, project, session} {
+		for _, v := range []string{bucket, domain, registry, cluster, project, session, class} {
 			if strings.Contains(strings.ToLower(rel+"\n"+string(b)), v) {
 				t.Errorf("%s still names %s", rel, v)
 			}
@@ -270,7 +274,7 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 	if len(manifest.Files) != len(raw) || len(m.Files) != len(raw) {
 		t.Errorf("the manifest lists %d files, want %d", len(manifest.Files), len(raw))
 	}
-	want := map[string]bool{"bucket-1": true, "domain-1": true, "host-1.example": true, "identity-1": true, "identity-2": true, "identity-3": true}
+	want := map[string]bool{"bucket-1": true, "domain-1": true, "host-1.example": true, "identity-1": true, "identity-2": true, "identity-3": true, "identity-4": true}
 	for _, p := range manifest.Placeholders {
 		if !want[p.Placeholder] || p.Replacements == 0 {
 			t.Errorf("placeholder %+v: want one of %v, replaced at least once", p, want)
@@ -297,8 +301,8 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		in := writeCaptureTree(t, map[string]string{"a.txt": "a\n", "node/x" + cluster + "/memory.stat": "anon 1\n"})
 		requireRefused(t, in, rules, cluster)
 	})
-	t.Run("a field that names an account, a session or a queue is refused in each form until its value is declared", func(t *testing.T) {
-		const account, session, queue = "acme.acme-worker", "session-fake-9c2d", "acme-queue"
+	t.Run("a field that names an account, a session, a queue or a class is refused in each form until its value is declared", func(t *testing.T) {
+		const account, session, queue, class = "acme.acme-worker", "session-fake-9c2d", "acme-queue", "acme-scratch"
 		files := map[string]string{
 			"manager/active.json": "{\"metadata\":{\"labels\":{\n" +
 				`"example.com/submitter-account": "` + account + `",` + "\n" +
@@ -314,10 +318,15 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 				`{"value":"` + session + `","name":"SESSION"}]}` + "\n",
 			"manager/job.yaml": "labels:\n  example.com/submitter-account: " + account + "\nenv:\n" +
 				"  - {name: SESSION, value: \"" + session + "\"}\n  - name: SESSION\n    value: " + session + "\n",
+			"manager/pod.yaml": "nodeSelector:\n  cloud.google.com/compute-class: " + class + "\nspec:\n  storageClassName: \"" + class + "\"\nenv:\n" +
+				"  - {name: NATS_STORE_CLASS, value: \"" + class + "\"}\n",
+			"cluster/results.json": "{\"store_volume\":{\n\"storage_class\":\"" + class + "\",\"size_gib\":265},\n" +
+				"\"object\":{\"storageClass\":\"STANDARD\"}}\n",
 		}
 		in := writeCaptureTree(t, files)
-		refused := requireRefused(t, in, rules, account, session, queue)
-		named := map[string][]int{"manager/active.json": {2, 3, 4, 5, 6, 8, 9, 11, 12}, "manager/job.yaml": {2, 4, 6}}
+		refused := requireRefused(t, in, rules, account, session, queue, class)
+		named := map[string][]int{"manager/active.json": {2, 3, 4, 5, 6, 8, 9, 11, 12}, "manager/job.yaml": {2, 4, 6},
+			"manager/pod.yaml": {2, 4, 6}, "cluster/results.json": {2}}
 		found := 0
 		for file, lines := range named {
 			for _, line := range lines {
@@ -330,10 +339,10 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 		}
 
 		out := filepath.Join(t.TempDir(), "captured")
-		if _, err := scrubTree(in, out, scrubRulesOf(t, "identity "+account+"\nidentity "+session+"\nidentity "+queue+"\n")); err != nil {
+		if _, err := scrubTree(in, out, scrubRulesOf(t, "identity "+account+"\nidentity "+session+"\nidentity "+queue+"\nidentity "+class+"\n")); err != nil {
 			t.Fatal(err)
 		}
-		placeholders := strings.NewReplacer(account, "identity-1", session, "identity-2", queue, "identity-3")
+		placeholders := strings.NewReplacer(account, "identity-1", session, "identity-2", queue, "identity-3", class, "identity-4")
 		for file, text := range files {
 			if got, want := readScrubbed(t, out, file), placeholders.Replace(text); got != want {
 				t.Errorf("%s scrubs to:\n%s\nwant\n%s", file, got, want)
@@ -524,6 +533,7 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 
 	t.Run("a setting named as a credential loses its value, and no other name does", func(t *testing.T) {
 		t.Parallel()
+		natsSeed := "SU" + strings.Repeat("A2", 28)
 		for _, row := range []struct{ in, want string }{
 			{"ENVOY_TOKEN=" + "token-fake-1a2b\n", "ENVOY_TOKEN=<removed>\n"},
 			{"ENVOY_API_TOKEN: token-fake-1a2b\n", "ENVOY_API_TOKEN: <removed>\n"},
@@ -557,6 +567,25 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			{`{"annotations":{"example.com/webhook-secret":"value-fake-3c4d"}}`, `{"annotations":{"example.com/webhook-secret":"<removed>"}}`},
 			{"signing_secret: value-fake-3c4d\n", "signing_secret: <removed>\n"},
 			{"envoy listen --webhook-secret value-fake-3c4d --port 1\n", "envoy listen --webhook-secret <removed> --port 1\n"},
+			{"NATS_NKEY_SEED=value-fake-3c4d\n", "NATS_NKEY_SEED=<removed>\n"},
+			{`[{"name":"NATS_NKEY_SEED","value":"value-fake-3c4d"}]`, `[{"name":"NATS_NKEY_SEED","value":"<removed>"}]`},
+			{"env:\n  - name: NATS_NKEY_SEED\n    value: value-fake-3c4d\n", "env:\n  - name: NATS_NKEY_SEED\n    value: <removed>\n"},
+			{"+ env PGPASSWORD=value-fake-3c4d psql\n", "+ env PGPASSWORD=<removed> psql\n"},
+			{"[default]\naws_secret_access_key = value-fake-3c4d\n", "[default]\naws_secret_access_key = <removed>\n"},
+			{"api_key=value-fake-3c4d\n", "api_key=<removed>\n"},
+			{"db_pass: value-fake-3c4d\nmust_pass: true\n", "db_pass: <removed>\nmust_pass: true\n"},
+			{`{"WEBHOOK_SECRET_B64":"value-fake-3c4d"}`, `{"WEBHOOK_SECRET_B64":"<removed>"}`},
+			{`{"nkey":"` + natsSeed + `"}`, `{"nkey":"<removed>"}`},
+			{"the seed " + natsSeed + " signs\n", "the seed <removed> signs\n"},
+			{"envoy listen --api-key value-fake-3c4d --port 1\n", "envoy listen --api-key <removed> --port 1\n"},
+			{"envoy listen --db-password=value,fake --port 1\n", "envoy listen --db-password=<removed> --port 1\n"},
+			{"envoy listen --token_b64=value-fake-3c4d --port 1\n", "envoy listen --token_b64=<removed> --port 1\n"},
+			{"GET /v1?at=1&key=value-fake-3c4d HTTP/1.1\n", "GET /v1?at=1&key=<removed> HTTP/1.1\n"},
+			{`{"argv":["run","--password","value fake 3c4d","-v"]}`, `{"argv":["run","--password","<removed>","-v"]}`},
+			{`{"applied":"{\"args\":[\"--api-key\", \"value-fake-3c4d\"]}"}`, `{"applied":"{\"args\":[\"--api-key\", \"<removed>\"]}"}`},
+			{"args:\n  - --api-key\n  - value-fake-3c4d\n  - -v\n", "args:\n  - --api-key\n  - <removed>\n  - -v\n"},
+			{"argv: [run, --password, \"value fake 3c4d\", -v]\n", "argv: [run, --password, <removed>, -v]\n"},
+			{"GET /v1?at=1&aws_secret_access_key=value-fake-3c4d HTTP/1.1\n", "GET /v1?at=1&aws_secret_access_key=<removed> HTTP/1.1\n"},
 		} {
 			got, n := removeCredentials([]byte(row.in))
 			if string(got) != row.want || n != 1 {
@@ -586,9 +615,61 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			`[{"name":"MODE","value":"capture"},{"name":"ENVOY_TOKEN","valueFrom":{"secretKeyRef":{"name":"envoy","key":"listener"}}}]`,
 			`{"secretName":"envoy","automountServiceAccountToken":false}`,
 			"automountServiceAccountToken: false\nmust_pass: true\n",
+			`{"name":"dedupe_key","value":"delivery-1"}`,
+			"kv_key=session.load-1\n",
+			`{"key":"listener","seed":"20261201"}`,
+			"seed: 20261201\nPYTHONHASHSEED=0\n",
+			"revoke_credential: load-session-00000001\n",
+			"envoy_auth_total{credential=\"shared_token\"} 3\n",
+			"Speculation_Store_Bypass:\tthread vulnerable\n",
+			`["go","test","-run","TestToken","-v"]`,
+			"envoy listen --token-file /run/envoy/token\n",
 		} {
 			if got, n := removeCredentials([]byte(in)); string(got) != in || n != 0 {
 				t.Errorf("%q scrubs to %q with %d removed, want it unchanged", in, got, n)
+			}
+		}
+	})
+	t.Run("one rule names a credential in each form and in a run file", func(t *testing.T) {
+		t.Parallel()
+		names := []string{"NATS_NKEY_SEED", "APIKEY", "AUTHTOKEN", "api_key", "aws_secret_access_key", "authToken", "apiKey", "clientSecret", "dbPassword"}
+		for _, word := range []string{"PASSWORD", "PASSWD", "PASS", "PWD", "TOKEN", "SECRET", "KEY"} {
+			names = append(names, "DB"+word, "PG"+word, "EXAMPLE_"+word)
+		}
+		for _, word := range []string{"password", "passwd", "pass", "pwd", "token", "secret"} {
+			names = append(names, "example_"+word)
+		}
+		for _, name := range names {
+			for _, form := range []string{
+				"%s=value-fake-3c4d\n",
+				"%s = value-fake-3c4d\n",
+				"%s: value-fake-3c4d\n",
+				"export %s='value-fake-3c4d'\n",
+				`{"%s":"value-fake-3c4d"}`,
+				`["%s=value-fake-3c4d"]`,
+				`{"script":"env %s=value-fake-3c4d run"}`,
+				`{"name":"%s","value":"value-fake-3c4d"}`,
+				`{"value":"value-fake-3c4d","name":"%s"}`,
+				"env:\n  - name: %s\n    value: value-fake-3c4d\n",
+				"env:\n  - {name: %s, value: value-fake-3c4d}\n",
+				"run --%s value-fake-3c4d\n",
+				"run --%s=value-fake-3c4d\n",
+				`["--%s","value-fake-3c4d"]`,
+				"http://127.0.0.1:1/?%s=value-fake-3c4d\n",
+			} {
+				in := fmt.Sprintf(form, name)
+				got, n := removeCredentials([]byte(in))
+				if bytes.Contains(got, []byte("value-fake-3c4d")) || n != 1 {
+					t.Errorf("%q scrubs to %q with %d removed, want its value removed", in, got, n)
+				}
+				if json.Valid([]byte(in)) && !json.Valid(got) {
+					t.Errorf("%q is JSON, and its scrub %q is not", in, got)
+				}
+			}
+			rf := runTestFile(t, jobTestExternalRun)
+			rf.ExternalTest.Env[name] = "value-fake-3c4d"
+			if _, err := RenderJobManifest(jobTestOptions(runTestYAML(t, rf))); err == nil || !strings.Contains(err.Error(), "external_test.env "+name) {
+				t.Errorf("the render of an external test's variable %s: %v, want a refusal naming it", name, err)
 			}
 		}
 	})

@@ -29,7 +29,7 @@ type answerHop struct {
 // HopAnswer is one request the hop forwarded and the listener's answer to it, which the sender
 // never got: the request's method and path, when the hop began to forward it, the listener's
 // status and the size of its answer's body (0 and no answered_at where no answer came, with the
-// error), and when the hop cut the sender's connection.
+// error), and when the hop turned to cut the sender's connection, just before the cut.
 type HopAnswer struct {
 	Method      string     `json:"method"`
 	Path        string     `json:"path"`
@@ -43,8 +43,9 @@ type HopAnswer struct {
 
 const publishRoute = "/v1/messages/publish"
 
-func (a *HopAnswer) wholeAnswerOf(route string) bool {
-	return a != nil && a.Path == route && a.Status != 0 && a.AnsweredAt != nil && a.Error == "" && !a.CutAt.Before(*a.AnsweredAt)
+func (a *HopAnswer) wholeAnswerOf(route string, returned time.Time) bool {
+	return a != nil && a.Path == route && a.Status != 0 && a.AnsweredAt != nil && a.Error == "" &&
+		!a.CutAt.Before(*a.AnsweredAt) && !returned.Before(a.CutAt)
 }
 
 var hopByHopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
@@ -64,7 +65,7 @@ func newAnswerHop(target *url.URL, bound time.Duration) (*answerHop, error) {
 	}
 	h := &answerHop{
 		target: target, bound: bound, listener: listener, served: make(chan struct{}),
-		client: &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		client: &http.Client{Transport: tracedTransport{pooledTransport()}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	h.server = &http.Server{Handler: h, ReadHeaderTimeout: bound}
 	go func() {

@@ -117,10 +117,10 @@ func TestDropFaultReconcilesLogsWithoutChangingIndependentLoss(t *testing.T) {
 		}, false, 1},
 		{"a holder receipt through a linked role forward is delivered", func(c *faultCut, _ *[]StoredDiscard) {
 			c.Stored[2].Role = "reviewer"
-			c.Stored[2].RoleForwards = &RoleFrameForward{SessionID: dropTestSession, StreamSeq: 101}
+			c.Forwarded = []ForwardedRoleMessage{{StreamSeq: 3, SessionID: dropTestSession, Forwards: []RoleForward{{SessionID: "ses_next", StreamSeq: 101}}}}
 			for i := range c.Frames {
 				if c.Frames[i].StreamSeq == 3 {
-					c.Frames[i].StreamSeq = 101
+					c.Frames[i].SessionID, c.Frames[i].StreamSeq = "ses_next", 101
 				}
 			}
 		}, false, 1},

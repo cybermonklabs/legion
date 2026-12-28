@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,11 +57,42 @@ func physicalRoleSender(sessions []ProfileSession, holder int) (string, error) {
 	return "", fmt.Errorf("physical schedule: a role send needs a sender other than its holder, session %d", holder)
 }
 
+func quietProfile(messages []ProfileMessage, filters map[int][]string) *peakConstruction {
+	profile := &peakConstruction{serviceFactor: 1, serviceReaders: map[int]peakServiceReader{}}
+	for _, message := range messages {
+		profile.lastPublication = max(profile.lastPublication, message.At)
+	}
+	for i, id := range slices.Sorted(maps.Keys(filters)) {
+		profile.serviceRoles = append(profile.serviceRoles, peakServiceRole{name: serviceDurableName(id), filters: filters[id]})
+		profile.serviceReaders[id] = peakServiceReader{role: i}
+	}
+	return profile
+}
+
+func standInReader(consumer string) int {
+	reader, _ := strings.CutPrefix(consumer, standInPrefix)
+	_, id, _ := strings.Cut(reader, "-")
+	if n, err := strconv.Atoi(id); err == nil && reader != consumer {
+		return n
+	}
+	return -1
+}
+
 func resolvePhysicalSchedule(schedule Schedule) (Schedule, error) {
 	r := &resolvedSchedule{
 		messages: make([]resolvedPublication, len(schedule.Messages)), sessionTopics: map[int][]string{},
 		registrationTopics: make([][]string, len(schedule.Registrations)), serviceFilters: map[int][]string{},
-		roleSends: make([]resolvedPublication, len(schedule.RoleSends)),
+	}
+	schedule.Webhooks = slices.Clone(schedule.Webhooks)
+	for i, hook := range schedule.Webhooks {
+		if hook.recipe != nil {
+			continue
+		}
+		recipe := &peakWebhook{notifying: true, target: 1, serial: i + 1}
+		if hook.Route == "github" {
+			recipe.action = "none"
+		}
+		schedule.Webhooks[i].recipe = recipe
 	}
 	roles := make(map[int]int, len(schedule.Roles))
 	for _, role := range schedule.Roles {
@@ -73,9 +105,6 @@ func resolvePhysicalSchedule(schedule Schedule) (Schedule, error) {
 		sessions := physicalRecipientIDs(message, RecipientSession)
 		roleIDs := physicalRecipientIDs(message, RecipientRole)
 		publication := resolvedPublication{subject: physicalFamilySubject(message.Family, physicalGroupKey(message))}
-		if len(schedule.Sessions) > 0 && !bus.OverlapsPrivateStreamSubject(publication.subject) && bus.ListenerOwnLaneOf(publication.subject) == "" {
-			publication.sender = scheduleSessionID(schedule.Sessions[0].ID)
-		}
 		switch {
 		case len(roleIDs) > 0:
 			if message.Family != "agent" || len(roleIDs) != 1 || len(sessions) != 0 {
@@ -86,7 +115,11 @@ func resolvePhysicalSchedule(schedule Schedule) (Schedule, error) {
 				return Schedule{}, fmt.Errorf("physical schedule: role %d has no scheduled holder", roleIDs[0])
 			}
 			publication = resolvedPublication{path: publicationRole, target: scheduleRoleID(roleIDs[0]), subject: contracts.LegacyAgentSubject(scheduleSessionID(holder))}
-			publication.sender, _ = physicalRoleSender(schedule.Sessions, holder)
+			sender, err := physicalRoleSender(schedule.Sessions, holder)
+			if err != nil {
+				return Schedule{}, err
+			}
+			publication.sender = sender
 		case message.Family == "agent" && len(sessions) > 0:
 			if len(sessions) != 1 {
 				return Schedule{}, fmt.Errorf("physical schedule: agent message %d needs %d session recipients; one direct API action targets one session", i, len(sessions))
@@ -104,6 +137,7 @@ func resolvePhysicalSchedule(schedule Schedule) (Schedule, error) {
 				r.sessionTopics[id] = append(r.sessionTopics[id], publication.subject)
 			}
 		}
+		publication.identity = fmt.Sprintf("profile-%d-%d", schedule.Seed, i)
 		r.messages[i] = publication
 		for _, id := range physicalRecipientIDs(message, RecipientServiceDurable) {
 			r.serviceFilters[id] = append(r.serviceFilters[id], publication.subject)
@@ -131,17 +165,7 @@ func resolvePhysicalSchedule(schedule Schedule) (Schedule, error) {
 	for id, filters := range r.serviceFilters {
 		r.serviceFilters[id] = slices.Compact(slices.Sorted(slices.Values(filters)))
 	}
-	for i, send := range schedule.RoleSends {
-		holder, found := roles[send.Role]
-		if !found {
-			return Schedule{}, fmt.Errorf("physical schedule: role send %d has no holder", i)
-		}
-		sender, err := physicalRoleSender(schedule.Sessions, holder)
-		if err != nil {
-			return Schedule{}, err
-		}
-		r.roleSends[i] = resolvedPublication{path: publicationRole, subject: contracts.LegacyAgentSubject(scheduleSessionID(holder)), sender: sender, target: scheduleRoleID(send.Role)}
-	}
+	r.profile = quietProfile(schedule.Messages, r.serviceFilters)
 	schedule.resolved = r
 	return schedule, schedule.validatePhysical()
 }
@@ -184,7 +208,7 @@ func (s Schedule) MeasureOffered() OfferedMeasures {
 		}
 	}
 	storeMinutes := map[time.Duration]float64{}
-	if err := s.walkPhysical(func(_, _ int, at time.Duration, publication resolvedPublication, eligible EligibleResult) error {
+	if err := s.walkPhysical(func(_ int, at time.Duration, publication resolvedPublication, eligible EligibleResult) error {
 		m.StoredPerSByFamily[physicalSubjectFamily(publication.subject)] += perS(1)
 		minute := at / time.Minute
 		storeMinutes[minute]++

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -49,7 +50,7 @@ func failedTestRequests() []FailedRequest {
 			AnsweredAt: at(2000), AnswerFrom: answeredInHTTP, Names: []string{}},
 		{Route: "DELETE /v1/sessions/ses-b", Subject: failedTestLeader, Connection: 1, Outcome: requestRefused, SeenAt: at(7501), RefusedAt: &refusedAt, EndedAt: at(12500),
 			Status: 200, AnsweredAt: at(7500), AnswerFrom: answeredInLog, LogLine: failedTestLogLine("read key ses-b of KV bucket envoy_sessions from its stream's leader: " + failedTestDenial(failedTestLeader)),
-			Names: []string{failedTestLeader}},
+			Names: []string{failedTestLeader}, AnsweredAfterRefusal: true},
 	}
 }
 
@@ -65,15 +66,16 @@ func headTestRequests() []FailedRequest {
 	refused := &requests[1]
 	body, _ := json.Marshal(map[string]string{"error": "envoy: NATS refused the publish: read key ses-b of KV bucket envoy_sessions from its stream's leader: " + failedTestDenial(failedTestLeader)})
 	refused.Status, refused.Body, refused.AnswerFrom, refused.LogLine = 403, string(body), answeredInHTTP, nil
-	refused.AnsweredAt, refused.EndedAt = judgeT0.Add(7503*time.Millisecond), judgeT0.Add(7503*time.Millisecond)
+	refused.AnsweredAt, refused.EndedAt, refused.AnsweredAfterRefusal = judgeT0.Add(7503*time.Millisecond), judgeT0.Add(7503*time.Millisecond), true
 	return requests
 }
 
-// The clause of the two failed requests passes on two reads of one build that failed together, each
-// blaming its own subject alone, whether the refused one's answer is a log line, as before a session's
+// The clause of the two failed requests passes on two reads of one build that failed together, the
+// refused one blaming its own subject alone, whether its answer is a log line, as before a session's
 // delete read its key ahead of its answer, or that route's own HTTP answer. It takes neither two
 // answers that name no failure nor a refused read that ended as a timeout, which is what a build shows
-// whose unanswered read took the other's refusal.
+// whose unanswered read took the other's refusal. It asks nothing of what the unanswered read's answer
+// names: the listener gives that answer before the refusal exists, at any build.
 func TestTwoFailedRequestsPassOnlyWhereEachBlamesItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	judge := func(t *testing.T, requests any) []string {
@@ -82,7 +84,7 @@ func TestTwoFailedRequestsPassOnlyWhereEachBlamesItsOwnSubject(t *testing.T) {
 		if err := json.Unmarshal(workloadRaw(map[string]any{"reads": []DriveRead{{Name: "requests", Value: requests}}}), &d); err != nil {
 			t.Fatal(err)
 		}
-		return failedRequestIssues("two_failed_requests[0]", d)
+		return failedRequestIssues("two_failed_requests[0]", d, directReadWait)
 	}
 	for name, requests := range map[string][]FailedRequest{"a log line": failedTestRequests(), "an HTTP answer": headTestRequests()} {
 		if issues := judge(t, requests); len(issues) > 0 {
@@ -107,8 +109,8 @@ func TestTwoFailedRequestsPassOnlyWhereEachBlamesItsOwnSubject(t *testing.T) {
 		{"the refused read blames another subject too", "does not name the refusal", failedTestRequests(), func(_, refused *FailedRequest) {
 			refused.LogLine = failedTestLogLine(failedTestDenial(failedTestLeader) + "; " + failedTestDenial(failedTestDirect))
 		}},
-		{"the unanswered read blames the refusal", "that is another request's", failedTestRequests(), func(unanswered, _ *FailedRequest) {
-			unanswered.Body = headTestRequests()[1].Body
+		{"the refused read blames only the other's subject", "does not name the refusal", failedTestRequests(), func(_, refused *FailedRequest) {
+			refused.LogLine = failedTestLogLine(failedTestDenial(failedTestDirect))
 		}},
 		{"one subject", "not on two subjects", failedTestRequests(), func(unanswered, _ *FailedRequest) { unanswered.Subject = failedTestLeader }},
 		{"both refused", "not one that got no answer", failedTestRequests(), func(unanswered, _ *FailedRequest) { unanswered.Outcome = requestRefused }},
@@ -233,43 +235,24 @@ func TestAListenerFromBeforeReadyzIsReadyOnceItIsHealthy(t *testing.T) {
 	}
 }
 
-func disturbFailedRequests(ctx context.Context, w *loadWorkload) error {
-	ask := func(method, route string) (int, error) {
-		w.recordMu.Lock()
-		last := w.programs[len(w.programs)-1]
-		address, drive := last["address"], last["drive"]
-		w.recordMu.Unlock()
-		if drive != failedRequestsDrive {
-			return 0, nil
-		}
-		req, err := http.NewRequestWithContext(ctx, method, fmt.Sprintf("http://%s%s", address, route), nil)
-		if err != nil {
-			return 0, err
-		}
-		setWorkloadIdentity(req.Header, route, w.apiToken)
-		response, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return 0, nil
-		}
-		return response.StatusCode, response.Body.Close()
-	}
-	for {
-		if status, err := ask(http.MethodGet, "/readyz"); err != nil {
-			return err
-		} else if status == http.StatusOK {
-			break
-		}
-		if err := workloadSleep(ctx, 10*time.Millisecond); err != nil {
-			return err
-		}
-	}
-	if err := workloadSleep(ctx, 3*time.Second); err != nil {
+func refusedDelete(ctx context.Context, w *loadWorkload) error {
+	w.recordMu.Lock()
+	address := w.programs[len(w.programs)-1]["address"]
+	w.recordMu.Unlock()
+	const route = "/v1/sessions/ses-beside"
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, fmt.Sprintf("http://%s%s", address, route), nil)
+	if err != nil {
 		return err
 	}
-	if status, err := ask(http.MethodDelete, "/v1/sessions/ses-beside"); err != nil || status != http.StatusForbidden {
-		return fmt.Errorf("answered %d (%v), want NATS's refusal", status, err)
+	setWorkloadIdentity(req.Header, route, w.apiToken)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
 	}
-	return nil
+	if response.StatusCode != http.StatusForbidden {
+		err = fmt.Errorf("answered %d, want NATS's refusal", response.StatusCode)
+	}
+	return errors.Join(err, response.Body.Close())
 }
 
 // A drive whose listener ends before it serves anything is not made: its record names the start, holds
@@ -307,8 +290,10 @@ func TestADriveWhoseListenerDoesNotStartIsNotMade(t *testing.T) {
 // that may not read a session's key from the leader and behind a proxy that drops one direct read,
 // and that listener makes the two reads. The listener here is this checkout's: its delete of a
 // session reads the key before it answers, so the refusal is in its HTTP answer. Another refused read
-// of the listener falls between the first two, so the drive makes both again and says why. Then the
-// listener, its user and its durable are gone, and the run's own listener never was the drive's.
+// of the listener falls between the first two, once the proxy has dropped the first, so the drive
+// makes both again and says why. Then the listener, its user and its durable are gone, and the run's
+// own listener never was the drive's. The drive takes the first read to end after two seconds here,
+// inside the ten that the listener waits for it, so the two reads still overlap.
 func TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -339,12 +324,18 @@ func TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild(t *testing.T) {
 	if directReadWait != bus.RequestTimeout {
 		t.Errorf("the drive takes a listener to wait %s for a direct read, and this checkout's waits %s", directReadWait, bus.RequestTimeout)
 	}
+	w.opts.DirectReadWait = 2 * time.Second
 	replicas, users, before := w.liveReplicas(), len(w.auth.Users), durables()
 
 	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
-	e := &EventContext{}
-	disturbed := make(chan error, 1)
-	go func() { disturbed <- disturbFailedRequests(ctx, w) }()
+	disturbed, disturbErr := false, error(nil)
+	e := &EventContext{Sleep: func(ctx context.Context, d time.Duration) error {
+		until := time.Now().Add(d)
+		if !disturbed {
+			disturbed, disturbErr = true, refusedDelete(ctx, w)
+		}
+		return workloadSleep(ctx, time.Until(until))
+	}}
 	record, err := RunEvent(WithDriveHooks(ctx, w.driveHooks(e, sessions)), e, ScheduledEvent{Name: failedRequestsDrive, Phase: "steady"})
 	if err != nil || record.Outcome != "made" {
 		var log []byte
@@ -356,8 +347,8 @@ func TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild(t *testing.T) {
 		t.Fatalf("the drive was %s: %v\n%s\n%s", record.Outcome, err, workloadRaw(record), log)
 	}
 	t.Logf("the record: %s", workloadRaw(record))
-	if err := testwait.Receive(t, "the read beside the drive's two to end", disturbed); err != nil {
-		t.Fatalf("the drive's listener took no other delete during the first try: %v", err)
+	if disturbErr != nil {
+		t.Fatalf("the drive's listener took no other delete during the first try: %v", disturbErr)
 	}
 	if want := `{"discarded":["NATS refused other reads of ` + failedTestLeader + ` on the same connection beside the two: 1"],"tries":2}`; record.Evidence[0].Detail != want {
 		t.Errorf("the drive's tries are %s, want %s", record.Evidence[0].Detail, want)
@@ -373,7 +364,7 @@ func TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild(t *testing.T) {
 	if err := json.Unmarshal(workloadRaw(record), &written); err != nil {
 		t.Fatal(err)
 	}
-	if issues := failedRequestIssues(failedRequestsDrive, written); len(issues) > 0 {
+	if issues := failedRequestIssues(failedRequestsDrive, written, w.opts.DirectReadWait); len(issues) > 0 {
 		t.Errorf("the record does not pass drives.failed-requests: %q", issues)
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(map[string]any{failedRequestsDrive: []EventRecord{record}})))

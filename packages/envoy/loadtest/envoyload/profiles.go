@@ -670,7 +670,6 @@ type Schedule struct {
 	Churn         []ProfileChurn
 	Registrations []ProfileRegistration
 	Messages      []ProfileMessage
-	RoleSends     []ProfileRoleSend
 	Webhooks      []ProfileWebhook
 	QuestionMaps  []time.Duration
 	resolved      *resolvedSchedule
@@ -700,10 +699,6 @@ type ProfileMessage struct {
 	At         time.Duration
 	Family     string
 	Recipients []ProfileRecipients
-}
-type ProfileRoleSend struct {
-	At   time.Duration
-	Role int
 }
 type ProfileWebhook struct {
 	At           time.Duration

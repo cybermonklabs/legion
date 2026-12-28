@@ -72,10 +72,10 @@ type profileServiceEvent struct {
 }
 
 func (w *loadWorkload) prepareProfileServices(ctx context.Context, schedule Schedule) (_ *profileServiceReaders, err error) {
-	if schedule.resolved == nil || schedule.resolved.profile == nil {
-		return nil, errors.New("profile services: the schedule holds no resolved causal construction")
-	}
 	profile := schedule.resolved.profile
+	if len(profile.serviceRoles) == 0 && len(schedule.resolved.serviceFilters) == 0 {
+		return &profileServiceReaders{work: w}, nil
+	}
 	if profile.serviceFactor < 1 || len(profile.serviceRoles) == 0 ||
 		len(profile.serviceReaders) != len(profile.serviceRoles)*profile.serviceFactor ||
 		len(profile.serviceReaders) != len(schedule.resolved.serviceFilters) {
