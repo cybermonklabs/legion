@@ -500,6 +500,21 @@ function message(
   })
 }
 
+function status(text: string): Promise<ModCallResults["session.message"]> {
+  const { server } = started()
+  return server.request("session.message", {
+    content: [{ text, type: "text" }],
+    message: { kind: "status", text },
+  })
+}
+
+/** Sends a card after what came before it, and checks that its prompt is the first one since `sent`. */
+async function nextPromptIsCard(sent: number, text: string, turnId: string): Promise<void> {
+  expect(await message(text)).toEqual({ as: "prompt" })
+  await turn(turnId, 1)
+  expect(submits.slice(sent)).toEqual([{ asUser: false, text }])
+}
+
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
   await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
@@ -712,29 +727,23 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
-test("a quiet card is a row that starts no turn, in an idle session and at the end of a turn that did not read it", async () => {
-  const { server } = started()
+test("a status line to an idle session is a row, and no prompt goes out for it", async () => {
   const sent = submits.length
   const stored = appends.length
-  const quiet = (text: string) =>
-    server.request("session.message", {
-      content: [{ text, type: "text" }],
-      message: { kind: "card", quiet: true, text },
-    })
+  const line = "envoy:\n  notice: Envoy inbound unavailable\n  error: The operation timed out."
 
-  expect((await quiet("told while idle")).as).toBe("row")
-  await turn("turn-around-quiet", 1, async () => {
-    expect((await quiet("told in a turn")).as).toBe("row")
-  })
-
-  expect(appends.slice(stored).map(({ text }) => text)).toEqual([
-    "told while idle",
-    "told in a turn",
-  ])
-  expect(submits).toHaveLength(sent)
-  expect((await server.request("session.state", undefined)).idle).toBe(true)
+  expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
+  expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
+  expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
+  await nextPromptIsCard(sent, "the first card after an idle status line", "turn-after-status")
 })
-
+test("a status line stored after a turn's last request is quoted by no prompt", async () => {
+  const sent = submits.length
+  await turn("turn-status-unread", 2, async () => {
+    expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
+  })
+  await nextPromptIsCard(sent, "the first card after an unread status line", "turn-after-unread")
+})
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length

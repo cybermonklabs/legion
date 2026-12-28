@@ -51,7 +51,6 @@ import { REGISTRATION_SETTLE_MS, SHUTDOWN_SETTLE_MS } from "@legion/envoy-client
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
   inboundRestoredNoticeText,
-  inboundUnavailable,
   inboundUnavailableNoticeText,
   UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
@@ -240,6 +239,7 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -290,14 +290,20 @@ interface ChannelNotificationOf<Take, Block> {
   readonly dispatchMessageId?: string
   readonly take?: Take
   readonly blocks?: readonly Block[]
+  /** True for a notice that asks nothing of the model, which starts no turn in an idle session. */
+  readonly status?: true
   readonly carried?: string
 }
 
 export type ChannelNotification = ChannelNotificationOf<TakenMessage, ModContentBlock>
 
-export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
+export function terminalNotifier(claude: Pick<ModSession, "show" | "showStatus">): ChannelNotifier {
   return {
-    notification: async ({ content, blocks, eventId, dispatchMessageId }) => {
+    notification: async ({ content, blocks, eventId, dispatchMessageId, status }) => {
+      if (status === true) {
+        await claude.showStatus(content)
+        return "taken"
+      }
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,
@@ -310,12 +316,12 @@ export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotif
 }
 
 export function claudeNotifier(
-  claude: Pick<ModSession, "connected" | "note" | "show">,
+  claude: Pick<ModSession, "connected" | "show" | "showStatus">,
   pane?: ChannelNotifier,
 ): ChannelNotifier {
   return {
     ...(pane ?? terminalNotifier(claude)),
-    note: (content) => (claude.connected() ? claude.note(content) : undefined),
+    note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
   }
 }
 
@@ -400,6 +406,8 @@ interface ChannelWaitingMark {
 export interface ChannelDeliveryPath extends ChannelDelivery {
   markWaitingPersonMessages(): ChannelWaitingMark
   notice(content: string, addressed?: string): Promise<void>
+  /** Shows a notice that asks nothing of the model and wakes no idle session. */
+  status(content: string): Promise<void>
 }
 
 export interface FollowResult {
@@ -1379,6 +1387,16 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
         }
       })
     },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (input.notifier.card !== undefined) {
+          await input.notifier.card({ content, status: true })
+        } else {
+          await input.notifier.notification({ content, status: true })
+        }
+      })
+    },
     inbox() {
       return [...inbox]
     },
@@ -1386,6 +1404,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
 }
 
 const REDIAL_FLUSH_RETRY_MS = 250
+const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
@@ -1697,15 +1716,27 @@ function installChannelSetup<Host extends object, Mod>(
   }) ?? { turnStopLifetime: undefined, turnStop: undefined }
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  const noticeOnceRead = async (notice: string, addressed: string): Promise<void> => {
+    for (;;) {
+      try {
+        return await delivery.notice(notice, addressed)
+      } catch (error) {
+        if (!(error instanceof StartupDeferral)) throw error
+      }
+      await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
+    }
+  }
   const tell: TellSession = (notice, addressed) => {
     if (vars.shuttingDown || addressed !== identity.id) return
-    const telling = options.notifier.note?.(notice) ?? delivery.notice(notice, addressed)
+    const telling = options.notifier.note?.(notice) ?? noticeOnceRead(notice, addressed)
     telling.catch((error: unknown) => {
       sessionStderr(
         `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
       )
     })
   }
+  const showStatus = (content: string): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile = handoffFileOf({ options })
 
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
@@ -1798,6 +1829,7 @@ function installChannelSetup<Host extends object, Mod>(
     turnStop,
     showNotice,
     tell,
+    showStatus,
     handoffFile,
     serialized,
     shutdownSettleMs,
@@ -1947,6 +1979,7 @@ function installRelay(
     sessionStderr,
     delivery,
     showNotice,
+    showStatus,
     serialized,
     dedupe,
     tellGapNotice,
@@ -2271,12 +2304,14 @@ function installRelay(
     await ledger.released(topics, settledShortKeys)
   }
 
-  const inboundOutage = inboundUnavailable(
+  const inboundOutage = inboundUnavailableWithTopics(
     (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
       sessionStderr(line(outage.why, retrying))
-      showNotice(inboundUnavailableNoticeText(outage, retrying)).catch((noticeError: unknown) => {
+      const text = inboundUnavailableNoticeText(outage, retrying)
+      const shown = wakes ? showNotice(text) : showStatus(text)
+      shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -2284,9 +2319,11 @@ function installRelay(
     },
     {
       restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+        const text = inboundRestoredNoticeText(kind)
+        const shown = wakes ? showNotice(text) : showStatus(text)
+        shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
           )

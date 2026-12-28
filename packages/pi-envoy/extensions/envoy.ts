@@ -1896,11 +1896,11 @@ function installDispatchReply(
   const lost = lostAnswers((notice, session) => {
     if (!vars.shuttingDown && sessionOpen(session)) later.unwritten.sendNotice(notice);
   });
-  const postDispatchReply = async (
+  const postReply = async (
     delivery: DispatchDelivery,
     result: DeliveryReplyArgs,
     replySessionID: string
-  ): Promise<void> => {
+  ): Promise<DispatchWriteLandedError | undefined> => {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
         addressed: replySessionID,
@@ -1915,6 +1915,7 @@ function installDispatchReply(
         result,
         PI_ENVOY_USER_AGENT
       );
+      return undefined;
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
       logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
@@ -1923,8 +1924,16 @@ function installDispatchReply(
         attempt: delivery.attempt,
         error: error.message,
       });
-      lost.tell(delivery, result, replySessionID, error);
+      return error;
     }
+  };
+  const postDispatchReply = async (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    replySessionID: string
+  ): Promise<void> => {
+    const landed = await postReply(delivery, result, replySessionID);
+    if (landed !== undefined) lost.tell(delivery, result, replySessionID, landed);
   };
 
   const typedPictures = new TypedPictures();
@@ -1940,7 +1949,7 @@ function installDispatchReply(
   const postAnswer: typeof postDispatchReply = (delivery, result, session) =>
     lost.watch(delivery, result, session, postDispatchReply(delivery, result, session));
 
-  return { postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
+  return { postReply, postDispatchReply, postAnswer, tellLost: lost.tell, typedPictures };
 }
 
 type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
@@ -2247,6 +2256,7 @@ function installPersonTurns(
     holdSession,
     releaseSession,
     underWay,
+    postReply,
     postDispatchReply,
     postAnswer,
     tellLost,
@@ -2288,10 +2298,10 @@ function installPersonTurns(
     delivery: DispatchDelivery,
     replySessionID: string,
     result: DeliveryReplyArgs,
-    frameComesAgain = false
+    post = postAnswer
   ): Promise<void> => {
     try {
-      await (frameComesAgain ? postDispatchReply : postAnswer)(delivery, result, replySessionID);
+      await post(delivery, result, replySessionID);
     } catch (error) {
       if (
         !(error instanceof DispatchServiceError) ||
@@ -2301,12 +2311,12 @@ function installPersonTurns(
       ) {
         throw error;
       }
-      await postDispatchReply(
+      await postReply(
         delivery,
         { ...result, body: `Dispatch refused the command report: ${error.message}` },
         replySessionID
       );
-      if (frameComesAgain) tellLost(delivery, result, replySessionID, error);
+      tellLost(delivery, result, replySessionID, error);
     }
   };
 
@@ -2366,7 +2376,7 @@ function installPersonTurns(
             delivery,
             address.session_id,
             commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome),
-            true
+            postDispatchReply
           );
         } else {
           await postDispatchReply(

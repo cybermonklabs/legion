@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-  In Claude Code and Codex sessions, when Dispatch stores no try of the answer to a side question in a
-  person's direct post, or of the outcome of a command in one, a notice in the session names the post,
-  holds the answer's whole text and gives the `dispatch comment --reply-to` command that sends it
-  again. Before, only the log said so. After a write that may have landed, the notice says to read the
-  conversation first. In Claude Code it starts no turn, except in a pane with no link to the plugin's
-  mod, where it is a queued card. In an idle Codex session it starts one. A session that ended gets
-  none.
+  In Claude Code and Codex sessions, when a person's direct post arrives as a comment and Dispatch
+  stores no try of the answer to its side question, or of the outcome of its command, a notice in the
+  session names the post, holds the answer's whole text and gives the `dispatch comment --reply-to`
+  command that sends it again. Before, only the log said so, as it still does for a direct message.
+  After a write that may have landed, the notice says to read the conversation first. In Claude Code
+  it starts no turn, except in a pane with no link to the plugin's mod, where it is a queued card. In
+  an idle Codex session it starts one. A session that ended gets none.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-9373

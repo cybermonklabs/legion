@@ -449,8 +449,6 @@ function mentionProblem(mentions: unknown): string | undefined {
   return deliveryCount > MAX_COMMENT_MENTIONS ? COMMENT_MENTION_LIMIT_RULE : undefined;
 }
 
-/** Whether a `dispatch_comment` call names its place by `reply_to` alone, so the comment is posted
- *  in that comment's own conversation. */
 export function isBareCommentReply(input: Readonly<Record<string, unknown>>): boolean {
   return (
     typeof input["reply_to"] === "string" &&

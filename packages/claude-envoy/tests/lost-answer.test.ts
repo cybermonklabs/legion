@@ -28,6 +28,7 @@ import {
 } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
+import { StartupDeferral } from "../src/startup-deferral"
 import {
   COMMAND_WAITING_MS,
   createUserTurnRouter,
@@ -65,8 +66,15 @@ async function start(
   standIn: DirectReplyStandIn,
   {
     linked = true,
+    inPane = false,
+    unread = 0,
     runCommand = async () => "",
-  }: { readonly linked?: boolean; readonly runCommand?: () => Promise<string> } = {},
+  }: {
+    readonly linked?: boolean
+    readonly inPane?: boolean
+    readonly unread?: number
+    readonly runCommand?: () => Promise<string>
+  } = {},
 ) {
   const directory = scratchState()
   const configPath = join(directory, "envoy.json")
@@ -83,15 +91,16 @@ async function start(
   const rows: string[] = []
   const turns: string[] = []
   const cards: string[] = []
+  let reads = 0
 
   const answers: { [N in ModCallName]?: (args: ModCallArguments[N]) => Promise<unknown> } = {
     "model.fork": async () => ({ isAnswered: true, text: ANSWER }),
     "config.set": async ({ value }) => ({ value }),
     "command.run": async () => ({ text: await runCommand() }),
     "session.message": async ({ message }) => {
-      const quiet = message.kind === "card" && message.quiet === true
-      ;(quiet ? rows : turns).push(message.text)
-      return quiet ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
+      const isRow = message.kind === "status"
+      ;(isRow ? rows : turns).push(message.text)
+      return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
     },
   }
   const claude = modSession({
@@ -106,6 +115,11 @@ async function start(
   const codex = createCodexDelivery({
     sessionId: () => identity.id,
     inboxDirectory: (session) => codexInboxDirectory(directory, session),
+    synchronize: async () => {
+      reads += 1
+      if (reads <= unread) throw new StartupDeferral("the Codex transcript is still being read")
+      return () => true
+    },
     queue: async ({ content }) => {
       turns.push(content)
     },
@@ -120,7 +134,7 @@ async function start(
   const notifier =
     host === "Codex"
       ? codexCardNotifier(codex.deliver)
-      : claudeNotifier(claude, linked ? undefined : pane)
+      : claudeNotifier(claude, inPane ? pane : undefined)
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       configFile,
@@ -158,6 +172,7 @@ async function start(
   return {
     cards,
     identity,
+    reads: () => reads,
     rows,
     session,
     turns,
@@ -298,19 +313,62 @@ for (const { host, shown, outcome } of [
   })
 }
 
-test("a Claude Code pane with no link to the mod gets the notice as a queued card", async () => {
+for (const { linked, gets, shown } of [
+  { linked: true, gets: "a row, which starts no turn", shown: { rows: 1, cards: 0 } },
+  { linked: false, gets: "a queued card", shown: { rows: 0, cards: 1 } },
+]) {
+  test(`a Claude Code pane with ${linked ? "a" : "no"} link to the mod gets the notice as ${gets}`, async () => {
+    const standIn = directReplyStandIn(() => "older build")
+    const { cards, rows, take, told } = await start("Claude Code", standIn, {
+      inPane: true,
+      linked,
+    })
+
+    take(SIDE_QUESTION)
+    await throughRouteWaits(standIn, 1, () => expect(told()).toEqual([]))
+    await turnsUntil("the notice", () => told().length > 0)
+    await noMore()
+
+    expect({ rows: rows.length, cards: cards.length }).toEqual(shown)
+    expect(told()).toEqual([expect.stringContaining("did not store")])
+  })
+}
+
+const second = () => jest.advanceTimersByTime(1_000)
+
+for (const unread of [1, 3]) {
+  test(`a Codex session whose transcript is unread at ${unread} of the notice's tries is told once`, async () => {
+    const standIn = directReplyStandIn(() => "older build")
+    const { reads, take, turns } = await start("Codex", standIn, { unread })
+
+    take(SIDE_QUESTION)
+    await throughRouteWaits(standIn, 1)
+    await turnsUntil("the first try of the notice", () => reads() > 0)
+    await turnsUntil("the notice", () => turns.length > 0, { each: second })
+    second()
+    await noMore()
+
+    expect(turns).toEqual([expect.stringContaining(ANSWER)])
+    expect(reads()).toBe(unread + 1)
+  })
+}
+
+test("a Codex session that ends while its transcript is unread gets no further try of the notice", async () => {
   const standIn = directReplyStandIn(() => "older build")
-  const { cards, take, told } = await start("Claude Code", standIn, { linked: false })
+  const { identity, reads, take, told } = await start("Codex", standIn, { unread: 100 })
 
   take(SIDE_QUESTION)
-  await throughRouteWaits(standIn, 1, () => expect(told()).toEqual([]))
-  await turnsUntil("the queued card", () => cards.length > 0)
+  await throughRouteWaits(standIn, 1)
+  await turnsUntil("the first try of the notice", () => reads() > 0)
   await noMore()
+  identity.set("ses_after_clear")
+  for (let left = 3; left > 0; left -= 1) {
+    second()
+    await noMore()
+  }
 
-  expect(cards).toEqual([
-    expect.stringContaining("did not store why this side question got no answer"),
-  ])
-  expect(told()).toEqual(cards)
+  expect(reads()).toBe(1)
+  expect(told()).toEqual([])
 })
 
 test("a lost word that a command still runs brings no notice, and its lost outcome brings one", async () => {

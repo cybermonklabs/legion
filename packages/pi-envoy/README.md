@@ -236,8 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
-When no try of a side question's answer or of a command's outcome is stored in Dispatch, the session
-gets a notice with its text and the command that sends it again; the notice starts no turn.
+When a direct post reached the session as a comment and Dispatch stored no try of a side question's
+answer or of a command's outcome in it, the session gets a notice with its text and the command that
+sends it again; the notice starts no turn. For a direct message only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
