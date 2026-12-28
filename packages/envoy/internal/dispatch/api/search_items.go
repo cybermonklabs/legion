@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"time"
@@ -20,22 +21,34 @@ const (
 )
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
-// it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
-// drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
+// it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
+// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap,
+// until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
-// each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
-// lock, and drains only where it does. Between passes it sends no statement. The boot registers
+// before each batch a pass reads whether the queue holds a row (store.SearchItemsQueued), which takes
+// no lock, and ends where it holds none. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. The boot starts it in every process
-// (cmd/dispatch/startup_store_loops.go).
+// process while the hub had no connection are drained then. Every process whose roles include
+// worker starts it (cmd/dispatch/roles.go).
 //
-// It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items and of its BM25 counts takes (store's lockSearchItemsQuery), so two
-// processes' workers and the counts fill write one batch at a time, and each batch reads the live
-// tables only once it holds the lock.
+// A pass drains again at once while a batch comes back full, and once more after its first batch
+// that took rows and was not full, where the queue holds a row by then. Rows that a person commits
+// while a batch runs wake every worker process, but the pass they wake in another process is refused
+// while this batch runs, so the one batch more writes them without a wait for this process's next
+// pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass
+// that drained on while any batch took a row would not end under a steady stream of writes.
+//
+// It takes no lease of the lease pool. Each batch tries for a lease of its own transaction, and a
+// pass that finds another process's batch holding it ends without waiting. No notification says that
+// the other batch ended, or that its process stopped and left its rows, so the refused worker passes
+// again after searchItemsWorkerRetry, until it reads the queue empty or its own batch takes the
+// lease. With the lease, a batch takes the one advisory lock every writer of search_items and of its
+// counts takes before it reads (store's lockSearchItemsQuery), so it still waits behind a transaction
+// that takes that lock without the lease: a batch of the BM25 counts fill or of the search word
+// counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
+// the worker of a release before the lease during a roll.
 //
 // A read or a batch that fails is logged and the queue rows stay, since they go only with a
 // batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
@@ -44,41 +57,60 @@ func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-cha
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
 
+type searchItemsDrain int
+
+const (
+	searchItemsDrained searchItemsDrain = iota
+	searchItemsHeldElsewhere
+	searchItemsDrainFailed
+)
+
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
 	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
 	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
-		if drainSearchItemsQueue(ctx, database) || ctx.Err() != nil {
-			retry.Reset()
-			return time.Time{}
+		drain := drainSearchItemsQueue(ctx, database)
+		if drain == searchItemsDrainFailed && ctx.Err() == nil {
+			return c.Now().Add(retry.Next())
 		}
-		return c.Now().Add(retry.Next())
+		retry.Reset()
+		if drain == searchItemsHeldElsewhere {
+			return c.Now().Add(searchItemsWorkerRetry)
+		}
+		return time.Time{}
 	}}
 }
 
-func drainSearchItemsQueue(ctx context.Context, database *store.Store) bool {
-	queued, err := database.SearchItemsQueued(ctx)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
-		}
-		return false
-	}
-	if !queued {
-		return true
-	}
+func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchItemsDrain {
+	followedUp := false
 	for ctx.Err() == nil {
-		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		queued, err := database.SearchItemsQueued(ctx)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
+			}
+			return searchItemsDrainFailed
+		}
+		if !queued {
+			return searchItemsDrained
+		}
+		taken, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
 			}
-			return false
+			return searchItemsDrainFailed
 		}
-		if taken < store.SearchItemsQueueBatch {
-			return true
+		switch {
+		case !held:
+			return searchItemsHeldElsewhere
+		case taken == store.SearchItemsQueueBatch:
+		case taken > 0 && !followedUp:
+			followedUp = true
+		default:
+			return searchItemsDrained
 		}
 	}
-	return false
+	return searchItemsDrainFailed
 }
 
 // The build before this one runs this fill under the same name, so the two builds of a roll take
@@ -95,8 +127,9 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
 // bm25CountsFillLease, pausing before each batch while the answers reads latency times are slow
 // (sessionanswers.Pause), and keeps trying for that lease until the fill's record reads done,
-// whichever process finishes it (runLeasedFill). The boot starts it in the background
-// (cmd/dispatch/startup_store_loops.go).
+// whichever process finishes it (runLeasedFill). It tries again every retry (bm25CountsFillRetry when
+// retry is zero), jittered; only a test gives one (the server's DISPATCH_TEST_LEASE_INTERVAL). Every
+// process whose roles include api starts it in the background (cmd/dispatch/roles.go).
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
@@ -104,16 +137,16 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // registry has not admitted serves none, so before then the pause would never hold the fill back.
 // So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
 // before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency, retry)
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, retry time.Duration) {
 	var pause func(context.Context) error
 	if latency != nil {
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
@@ -121,7 +154,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          bm25CountsFillRetry,
+		retry:          cmp.Or(retry, bm25CountsFillRetry),
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
@@ -155,24 +188,26 @@ const searchWordCountsListEmptyLine = "dispatch: no project is on the search wor
 // RunSearchWordCountsFill walks search_items for the search word counts
 // (store.FillSearchWordCounts) whenever a project is on their list, under
 // searchWordCountsFillLease, so one process of a roll walks, and looks again every
-// searchWordCountsFillInterval, jittered, until ctx ends: the migration lists every project once, and
-// a recount by hand or a statement that finds a count wrong lists one while the server runs. A look
-// takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
+// interval (searchWordCountsFillInterval when interval is zero), jittered, until ctx ends: the
+// migration lists every project once, and a recount by hand or a statement that finds a count wrong
+// lists one while the server runs. A look takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
 // empty, at its start and after each walk, with how many times in all a statement listed a project
 // again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
 // triggers keep every project's counts and whether a statement has ever found one of them wrong.
 //
-// The boot runs it on the goroutine of RunBM25CountsFill, once that fill has returned, and on that
-// fill's reservation of the lease pool (cmd/dispatch/startup_store_loops.go), so the two never hold
-// a connection of the pool at once, and the pool needs no connection more for it.
+// Every process whose roles include worker runs it, as a job with a lease caller of its own
+// (cmd/dispatch/roles.go), since the BM25 counts fill runs in the processes whose roles include api.
+// The two can run at one time: both take the search items lock for one bounded batch at a time, so a
+// worker batch can wait behind one batch of each.
 //
 // A failed walk is logged and the next look tries again from the cursors its committed batches
 // left; ctx ending is no failure.
-func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases)
+func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases, interval time.Duration) {
+	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases, interval)
 }
 
-func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true
 	warned := map[string]int{}
 	for {
@@ -194,7 +229,7 @@ func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *sto
 			sayEmpty = false
 			slog.Info(searchWordCountsListEmptyLine, "relists", relists)
 		}
-		if c.Sleep(ctx, duty.Jittered(searchWordCountsFillInterval)) != nil {
+		if c.Sleep(ctx, duty.Jittered(interval)) != nil {
 			return
 		}
 	}

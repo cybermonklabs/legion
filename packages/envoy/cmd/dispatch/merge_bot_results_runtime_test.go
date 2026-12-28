@@ -948,13 +948,13 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 	}
 	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
 		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, name).Scan(&held); err != nil {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&held); err != nil {
 			t.Fatalf("take the %s lease: %v", name, err)
 		}
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})
