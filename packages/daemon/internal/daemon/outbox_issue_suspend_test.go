@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -323,10 +324,12 @@ func TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns(t *testing.T) {
 	}
 
 	confirmOutboxNeverMerged(t, pool, done.Key)
+	rig.readTaskAdmission()
 	applyFact(t, pool, "dispatch", "child-todo", intake.DispatchIssue{Key: done.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: done.Title, Parent: root.Key, Rank: "V"}, engine, admission)
+	rig.workflowPass(t, "after-child-todo")
 	stopController := api.runSuspensionOnly(t)
 	run("the re-entered child's branch and status")
-	run("the re-entered child's planner start")
+	run("the re-entered child's architect start")
 	stopController()
 	if !slices.Contains(api.created, doneSandbox) {
 		t.Fatalf("the re-entered child's start created %v, want a new Sandbox %s", api.created, doneSandbox)
@@ -531,6 +534,29 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	return rig
 }
 
+// readTaskAdmission wires Dispatch's workflow read into admission, as production does (workflow_configuration.go): a
+// todo child that carries no legion label is admitted once that read binds it to its parent (R72).
+func (r *fenceRig) readTaskAdmission() {
+	r.admission.UseTaskAdmission(localWorkflowRead(r.pool, record.NewStore(), "LEGION"), func(string) {})
+}
+
+// workflowPass applies an admission tick after the workflow read and pays its owed passes and rank asks with a fresh
+// read, as the daemon's issue reconcile does after a move.
+func (r *fenceRig) workflowPass(t *testing.T, id string) {
+	t.Helper()
+	ctx := workflowRead(t, r.ctx, r.pool, record.NewStore(), r.admission)
+	if _, err := intake.ApplyFact(ctx, r.pool, "controller", "workflow-pass-"+id, intake.ControllerTick{}, r.engine, r.admission); err != nil {
+		t.Fatalf("apply the pass %s: %v", id, err)
+	}
+	ctx = workflowRead(t, r.ctx, r.pool, record.NewStore(), r.admission)
+	if err := payOwedPasses(ctx, r.pool, r.engine, r.admission); err != nil {
+		t.Fatal(err)
+	}
+	if err := testrank.DrainAdmission(ctx, r.pool, r.admission, r.engine, r.admission); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	t.Parallel()
 	departed := func(t *testing.T, rig *fenceRig, child fenceIssue, start int64) {
@@ -657,35 +683,32 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
+		rig.readTaskAdmission()
 		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
+		rig.workflowPass(t, "after-child-todo")
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
-				back.Phase, back.Generation, back.Tree, child.Generation+1)
+		// The re-entry admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479).
+		if back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Status != "in_progress" || back.Tree != rig.root.Key {
+			t.Fatalf("the re-entered child = %s %s at generation %d in tree %s, want it admitted in progress at generation %d under the tree it was parked in",
+				back.Status, back.Phase, back.Generation, back.Tree, child.Generation+1)
 		}
 		queued := startRequestsOf(t, rig.pool, child.Key)
-		if len(queued) != 2 {
-			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
+		if len(queued) != 1 {
+			t.Fatalf("the re-entry queued %d starts, want the child's architect's alone: %+v", len(queued), queued)
 		}
 		readmission := record.Readmission{Issue: child.Key, Seq: 3}
 		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
 			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
+			t.Fatalf("the re-entry's start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
 				row, row.Readmission, back.Generation, readmission)
-		}
-		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
-			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)
-		}
-		if row := queued[1]; row.Task == "" || row.Entry == 0 {
-			t.Fatalf("the re-entry's start = %+v, want it carrying the phase's own task at the entry the transition raised", row)
 		}
 
 		stopController := rig.api.runSuspensionOnly(t)
 		rig.run("the re-entered child's branch and status")
-		rig.run("the re-entered child's planner start")
+		rig.run("the re-entered child's architect start")
 		stopController()
 		if !slices.Contains(rig.api.created, child.sandbox) {
 			t.Fatalf("the re-entered child's start created %v, want the Sandbox %s built again: the way back is the way in", rig.api.created, child.sandbox)
@@ -693,15 +716,12 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		if uid := rig.api.uid(child.sandbox); uid == "" || uid == "sandbox-uid-child" {
 			t.Fatalf("the re-entered child's Sandbox uid = %q, want one other than the Sandbox its park deleted", uid)
 		}
-		if got := rig.storedClaim("legion-legion-legion-209-planner"); got.LastStartRow == 0 || got.SessionFile != "" {
-			t.Fatalf("the re-entered child's planner = %+v, want a fresh launch of the new run's first phase", got)
-		}
 		if got := rig.storedClaim(child.suspended.Token); got.LastStartRow != 0 || got.State != supervise.StateQueued || got.Session != child.suspended.Session {
 			t.Fatalf("the re-entered child's implementer = %+v, want the old run's role left suspended with its session and no start recorded against it", got)
 		}
 	})
 
-	t.Run("a re-admitted tree starts its mid-phase member again", checkReopenedMembers)
+	t.Run("a re-admitted tree wakes the task read of its mid-phase member", checkReopenedMembers)
 }
 
 func checkReopenedMembers(t *testing.T) {
@@ -715,10 +735,12 @@ func checkReopenedMembers(t *testing.T) {
 	for _, issue := range []record.Issue{root, member} {
 		putOutboxIssue(t, pool, records, issue)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
@@ -791,6 +813,7 @@ func checkReopenedMembers(t *testing.T) {
 		}
 	}
 
+	reads = nil
 	applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
@@ -799,65 +822,17 @@ func checkReopenedMembers(t *testing.T) {
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
 		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
 	}
-	resume := resumeTaskOf(t, pool, engine, member.Key)
-	taskless := map[claim.Role]bool{}
-	var owed *record.SuperviseRequest
-	for _, row := range startRequestsOf(t, pool, member.Key) {
-		wantPhase := phase.Phase("")
-		if row.Role == claim.RoleImplementer {
-			wantPhase = carried.Phase
+	// The re-admission wakes the member's task read and queues no positional start: the task workflow, not admission,
+	// brings its roles back (R69, spec.md:479).
+	if starts := startRequestsOf(t, pool, member.Key); len(starts) != 0 || !slices.Contains(reads, member.Key) {
+		t.Fatalf("the re-admission queued the starts %+v of the member and woke the task reads of %v; want no positional start and a read of %s",
+			starts, reads, member.Key)
+	}
+	for _, tok := range []claim.Token{worker, earlier} {
+		kept, found, err := trees.ClaimOfProject(ctx, "legion", tok)
+		if err != nil || !found || kept.State != supervise.StateQueued || kept.Over || kept.SessionFile == "" {
+			t.Fatalf("%s after the re-admission = %+v, found=%t err=%v; want it queued, not over, with its session kept for the task workflow to resume", tok, kept, found, err)
 		}
-		if row.Generation != carried.Generation || row.Phase != wantPhase || row.Tree != root.Tree {
-			t.Fatalf("the re-admission queued %+v for the member, want its own run, tree and phase %q: only the step's worker starts phase work", row, wantPhase)
-		}
-		if row.Role != claim.RoleImplementer {
-			taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
-			continue
-		}
-		if owed != nil {
-			t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
-		}
-		owed = &row
-	}
-	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
-		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
-	}
-	if owed == nil || !implementerStartHolds(owed.Task, resume, claim.IssueBranch(member.Key)) || !owed.ResumeTask || !owed.NeedsSlot {
-		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q with the implementer's branch preparation, held for the member's slot", owed, resume)
-	}
-
-	run("the re-admitted tree's branches and relaunches")
-	run("the relaunches left over the branches")
-	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-	run("the member's resume task, once its slot came")
-	for _, tc := range []struct {
-		token   claim.Token
-		session string
-	}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
-		machine, found := sup.Machine(tc.token)
-		if !found {
-			t.Fatalf("re-admission did not restore %s", tc.token)
-		}
-		testwait.Returns(t, string(tc.token)+"'s machine's decisions in flight to end", machine.Wait)
-		resumes := resumesOf(rt, tc.token)
-		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {
-			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
-		}
-	}
-	machine, _ := sup.Machine(worker)
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if got := machine.Claim(); got.Pending == nil || !implementerStartHolds(got.Pending.Task, resume, claim.IssueBranch(member.Key)) || got.Pending.Phase != carried.Phase {
-		t.Fatalf("the member's implementer holds %+v, want the phase's resume task with its branch preparation, carried by the row that waited for the slot", got.Pending)
-	}
-	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
-		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
-	}
-	var left int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
-		t.Fatal(err)
-	}
-	if left != 0 {
-		t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
 	}
 }
 
