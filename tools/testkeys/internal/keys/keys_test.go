@@ -1622,7 +1622,7 @@ func TestAPackageHasAnInitTaskWhereTheCompilerGivesItOne(t *testing.T) {
 		`struct{ R []rune }{[]rune("a")}`, `&[]rune{'a'}`, `string(rune(65))`, `[]string{"a"}`, `f`,
 		`func() int { return f() }`, `S{A: 1, F: f}`, `&S{1, f}`, `[]*S{{A: 1}, {F: f}}`, `[...]int{3: 1}`,
 		`map[any]int{1: 1, "a": 2}`, `map[string]*S{"a": {A: 1}}`, `[]map[int]int{{1: 1}}`, `new(S)`,
-		`make(map[string]int)`, `make(chan int)`}
+		`make(map[string]int)`, `make(chan int)`, `string([]rune("a"))`, `[]string{string([]rune("a"))}`}
 	runs := []string{`f()`, `func() int { return 1 }()`, `g()`, `any([]byte("x"))`}
 	files, imports := map[string]string{}, ""
 	for i, form := range slices.Concat(inert, runs) {
