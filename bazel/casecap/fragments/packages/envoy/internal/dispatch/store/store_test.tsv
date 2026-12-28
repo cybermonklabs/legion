@@ -124,7 +124,6 @@
 ["TestEveryMigrationFileIsEmbedded"]	1800
 ["TestEveryMigrationLeavesANewDatabaseHoldingBtreeGin"]	1800
 ["TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch"]	1800
-["TestEveryPredicateCheckAgreesWithItsGoCode"]	1800
 ["TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned"]	1800
 ["TestEverySessionDispatchOpensRunsWithJITOff"]	1800
 ["TestEveryStoredPullRequestReadsNoHeadRepository"]	1800
