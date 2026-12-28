@@ -1,0 +1,431 @@
+// Package eventstoretest starts the event stores of eventstore's backup test from the files
+// Legion's store runs: the source, one ClickHouse server with a Keeper of its own, and the
+// destination, a Keeper ensemble of three and the store's replicas.
+//
+// Build migrates the source and the destination's first replica, as a fresh store is migrated,
+// and stops them: the backup stores' build action (stores.bzl) runs it once for each build of the
+// migrations and archives the data directories it leaves, and the test starts each server again
+// from them rather than run both migrations on every run.
+package eventstoretest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/testport"
+)
+
+// Passwords are the passwords of the stores' logins, which the build's migrations and the test
+// both sign in with.
+var Passwords = eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
+
+// KeeperHosts are the loopback addresses of the destination's Keeper servers. Keeper keeps each
+// member's address in its log and refuses a member that comes back at another, so the ensemble
+// Build makes runs at these addresses again.
+var KeeperHosts = []string{"127.38.0.1", "127.38.0.2", "127.38.0.3"}
+
+// KeeperSettings turns off each Keeper's sync of its log: the test restores a backup, not Keeper's
+// log after a crash.
+const KeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
+
+// CreateDatabase makes the store's database on a server that lacks it.
+const CreateDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
+
+// SourceDir is the source's directory under the stores' root. Each server's directory holds its
+// files and its data directory, data.
+const SourceDir = "source"
+
+// AppliedFile, under the stores' root, holds the versions each migration of Build applied.
+const AppliedFile = "applied.json"
+
+// KeeperDir is the directory of Keeper server id under the stores' root.
+func KeeperDir(id int) string { return fmt.Sprintf("keeper-%d", id) }
+
+// ReplicaDir is the directory of the destination's replica i under the stores' root.
+func ReplicaDir(i int) string { return fmt.Sprintf("replica-%d", i) }
+
+// Applied is the versions each migration of Build applied.
+type Applied struct {
+	Source, Destination []int
+}
+
+// ServerFiles is what one ClickHouse server of the test reads, beside the store's own files: its
+// name, its replica's name, the offset of its ports from the store's, its backups' endpoint and
+// login, and the test's overrides.
+type ServerFiles struct {
+	Name, Replica       string
+	Offset              int
+	Config              string
+	Backup, BackupUsers string
+	Override            string
+}
+
+// SourceFiles is the source's files: the store's file of one server, whose Keeper keeps its data
+// under the server's data directory.
+func SourceFiles(backup, backupUsers string) ServerFiles {
+	return ServerFiles{
+		Name: "source", Replica: "source-0", Config: eventstore.ConfigXML(), Backup: backup, BackupUsers: backupUsers,
+		Override: "<keeper_server>\n" +
+			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
+			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
+			"        " + KeeperSettings + "\n" +
+			"    </keeper_server>",
+	}
+}
+
+// ReplicaFiles is the files of the destination's replica i, on the store's file of a replica of
+// the ensemble at KeeperHosts.
+func ReplicaFiles(i int, backup, backupUsers string) ServerFiles {
+	name := ReplicaDir(i)
+	return ServerFiles{Name: name, Replica: name, Offset: i, Config: eventstore.EnsembleConfigXML(KeeperHosts), Backup: backup, BackupUsers: backupUsers}
+}
+
+const baseConfig = `<clickhouse>
+    <logger><level>information</level><log>{dir}/server.log</log><errorlog>{dir}/error.log</errorlog></logger>
+    <path>{data}/</path>
+    <tmp_path>{data}/tmp/</tmp_path>
+    <user_files_path>{data}/user_files/</user_files_path>
+    <format_schema_path>{data}/format_schemas/</format_schema_path>
+    <users_config>users.xml</users_config>
+    <default_profile>default</default_profile>
+    <default_database>default</default_database>
+    <mark_cache_size>67108864</mark_cache_size>
+</clickhouse>
+`
+
+const baseUsers = `<clickhouse>
+    <profiles><default/></profiles>
+    <quotas><default/></quotas>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>::/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+        </default>
+    </users>
+</clickhouse>
+`
+
+// URL is the server's HTTP endpoint.
+func (f ServerFiles) URL() string {
+	return fmt.Sprintf("http://127.0.0.1:%d", eventstore.HTTPPort+f.Offset)
+}
+
+// NativePort is the server's native port.
+func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset }
+
+// Write writes the server's files under dir, whose data directory is dir/data. A server with no
+// backups' endpoint takes no backup file.
+func (f ServerFiles) Write(dir string) error {
+	data := filepath.Join(dir, "data")
+	expand := strings.NewReplacer("{dir}", dir, "{data}", data).Replace
+	files := map[string]string{
+		"config.xml":                        expand(baseConfig),
+		"users.xml":                         baseUsers,
+		"config.d/" + eventstore.ConfigFile: f.Config,
+		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
+			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
+			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
+			"    <path>{data}/</path>\n    %s\n</clickhouse>\n",
+			eventstore.HTTPPort+f.Offset, f.NativePort(), eventstore.InterserverHTTPPort+f.Offset, f.Override)),
+		"users.d/" + eventstore.UsersFile: eventstore.UsersXML(Passwords),
+	}
+	if f.Backup != "" {
+		files["config.d/"+eventstore.BackupFile] = f.Backup
+		files["users.d/"+eventstore.BackupFile] = f.BackupUsers
+	}
+	return writeFiles(dir, files)
+}
+
+// Command runs the server from the files Write wrote under dir.
+func (f ServerFiles) Command(binary, dir string) *exec.Cmd {
+	cmd := exec.Command(binary, "server", "--config-file="+filepath.Join(dir, "config.xml"))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), eventstore.ReplicaEnv+"="+f.Replica, eventstore.InterserverHostEnv+"=127.0.0.1")
+	return cmd
+}
+
+// WriteKeeper writes the files of Keeper server id of the ensemble at KeeperHosts under dir, whose
+// data directory is dir/data.
+func WriteKeeper(dir string, id int) error {
+	host, data := KeeperHosts[id-1], filepath.Join(dir, "data")
+	return writeFiles(dir, map[string]string{
+		eventstore.KeeperConfigFile: eventstore.KeeperConfigXML(KeeperHosts),
+		"conf.d/zz-test.xml": "<clickhouse>\n    <listen_host replace=\"replace\">" + host + "</listen_host>\n" +
+			"    <interserver_listen_host>" + host + "</interserver_listen_host>\n    <path>" + data + "/</path>\n" +
+			"    <keeper_server>\n        <log_storage_path>" + data + "/log</log_storage_path>\n" +
+			"    " + KeeperSettings + "\n" +
+			"        <snapshot_storage_path>" + data + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
+	})
+}
+
+// KeeperCommand runs Keeper server id from the files WriteKeeper wrote under dir.
+func KeeperCommand(binary, dir string, id int) *exec.Cmd {
+	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d", eventstore.KeeperServerIDEnv, id))
+	return cmd
+}
+
+// ClaimKeeperHosts claims KeeperHosts among the loopback addresses the tests of this machine hold,
+// for owner, a process ID; release gives back the claims it made.
+func ClaimKeeperHosts(owner int) (release func(), err error) {
+	var claimed []string
+	release = func() {
+		for _, host := range claimed {
+			_ = testport.Release(testport.ClaimDir(), host, owner)
+		}
+	}
+	for _, host := range KeeperHosts {
+		ip := net.ParseIP(host).To4()
+		if _, err := testport.ClaimFrom(testport.ClaimDir(), owner, func() net.IP { return ip }); err != nil {
+			release()
+			return nil, fmt.Errorf("claim the Keeper address %s, which the built destination's ensemble runs at: %w", host, err)
+		}
+		claimed = append(claimed, host)
+	}
+	return release, nil
+}
+
+func writeFiles(dir string, files map[string]string) error {
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type process struct {
+	name, log string
+	cmd       *exec.Cmd
+	ended     chan error
+}
+
+func start(name, dir string, cmd *exec.Cmd) (*process, error) {
+	log, err := os.OpenFile(filepath.Join(dir, "stdout.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Start(); err != nil {
+		_ = log.Close()
+		return nil, fmt.Errorf("start %s: %w", name, err)
+	}
+	p := &process{name: name, log: log.Name(), cmd: cmd, ended: make(chan error, 1)}
+	go func() {
+		p.ended <- cmd.Wait()
+		_ = log.Close()
+	}()
+	return p, nil
+}
+
+func (p *process) stop() error {
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		return fmt.Errorf("stop %s: %w", p.name, err)
+	}
+	select {
+	case <-p.ended:
+		return nil
+	case <-time.After(2 * time.Minute):
+		_ = p.cmd.Process.Kill()
+		<-p.ended
+		return fmt.Errorf("%s did not stop within 2 minutes of SIGTERM", p.name)
+	}
+}
+
+func (p *process) kill() {
+	_ = p.cmd.Process.Kill()
+	<-p.ended
+}
+
+func (p *process) logTail() string {
+	text, err := os.ReadFile(p.log)
+	if err != nil {
+		return err.Error()
+	}
+	if len(text) > 3000 {
+		text = text[len(text)-3000:]
+	}
+	return string(text)
+}
+
+func await(ctx context.Context, p *process, fact string, holds func(context.Context) bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for !holds(ctx) {
+		select {
+		case err := <-p.ended:
+			return fmt.Errorf("%s ended while waiting for %s: %v; its log ends: %s", p.name, fact, err, p.logTail())
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %s: %w; its log ends: %s", fact, ctx.Err(), p.logTail())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+func answers(ctx context.Context, endpoint string) bool {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/ping", nil)
+	if err != nil {
+		return false
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false
+	}
+	_ = response.Body.Close()
+	return response.StatusCode == http.StatusOK
+}
+
+func execAsDefault(ctx context.Context, endpoint, statement string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/?"+url.Values{"wait_end_of_query": {"1"}}.Encode(), strings.NewReader(statement))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-ClickHouse-User", "default")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s: %s", statement, body)
+	}
+	return nil
+}
+
+// Build makes the stores under root: it starts the source and the destination's Keeper servers
+// and first replica from the store's files, migrates the source and that replica at once, stops
+// each server with SIGTERM, so Keeper holds no session of a server that is gone, and writes the
+// versions each migration applied to AppliedFile.
+func Build(ctx context.Context, binary, root string) (Applied, error) {
+	var applied Applied
+	release, err := ClaimKeeperHosts(os.Getpid())
+	if err != nil {
+		return applied, err
+	}
+	defer release()
+	var started []*process
+	stopped := false
+	defer func() {
+		if !stopped {
+			for _, p := range started {
+				p.kill()
+			}
+		}
+	}()
+	for id := 1; id <= eventstore.KeeperReplicas; id++ {
+		dir := filepath.Join(root, KeeperDir(id))
+		if err := WriteKeeper(dir, id); err != nil {
+			return applied, err
+		}
+		p, err := start(KeeperDir(id), dir, KeeperCommand(binary, dir, id))
+		if err != nil {
+			return applied, err
+		}
+		started = append(started, p)
+	}
+	startServer := func(dir string, files ServerFiles) (*process, error) {
+		if err := files.Write(dir); err != nil {
+			return nil, err
+		}
+		p, err := start(files.Name, dir, files.Command(binary, dir))
+		if err != nil {
+			return nil, err
+		}
+		started = append(started, p)
+		if err := await(ctx, p, files.Name+" to answer /ping", func(ctx context.Context) bool { return answers(ctx, files.URL()) }); err != nil {
+			return nil, err
+		}
+		return p, execAsDefault(ctx, files.URL(), CreateDatabase)
+	}
+	source := SourceFiles("", "")
+	sourceProcess, err := startServer(filepath.Join(root, SourceDir), source)
+	if err != nil {
+		return applied, err
+	}
+	wait := eventstore.KeeperWaitCommand(KeeperHosts)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if out, err := exec.CommandContext(waitCtx, wait[0], wait[1:]...).CombinedOutput(); err != nil {
+		return applied, fmt.Errorf("a member of the Keeper ensemble joins its quorum: %w: %s", err, out)
+	}
+	writer := ReplicaFiles(1, "", "")
+	writerProcess, err := startServer(filepath.Join(root, ReplicaDir(1)), writer)
+	if err != nil {
+		return applied, err
+	}
+	var group sync.WaitGroup
+	errs := make([]error, 2)
+	for i, s := range []struct {
+		files   ServerFiles
+		process *process
+		applied *[]int
+	}{{source, sourceProcess, &applied.Source}, {writer, writerProcess, &applied.Destination}} {
+		group.Go(func() {
+			versions, err := telemetry.Migrate(ctx, telemetry.NewClient(s.files.URL(), telemetry.Login{User: eventstore.SchemaUser, Password: Passwords.Schema}),
+				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
+			if err == nil && len(versions) == 0 {
+				err = errors.New("applied no migration to a new store")
+			}
+			if err != nil {
+				errs[i] = fmt.Errorf("migrate %s: %w; its log ends: %s", s.files.Name, err, s.process.logTail())
+			}
+			*s.applied = versions
+		})
+	}
+	group.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return applied, err
+	}
+	stopped = true
+	servers, keepers := started[eventstore.KeeperReplicas:], started[:eventstore.KeeperReplicas]
+	for _, p := range append(servers, keepers...) {
+		if stopErr := p.stop(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		}
+	}
+	if err != nil {
+		return applied, err
+	}
+	encoded, err := json.Marshal(applied)
+	if err != nil {
+		return applied, err
+	}
+	return applied, os.WriteFile(filepath.Join(root, AppliedFile), encoded, 0o644)
+}
+
+// ReadApplied reads the versions each migration of Build applied from the stores under root.
+func ReadApplied(root string) (Applied, error) {
+	var applied Applied
+	encoded, err := os.ReadFile(filepath.Join(root, AppliedFile))
+	if err != nil {
+		return applied, err
+	}
+	return applied, json.Unmarshal(encoded, &applied)
+}

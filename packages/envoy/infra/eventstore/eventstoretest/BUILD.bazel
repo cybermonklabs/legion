@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "eventstoretest",
+    srcs = [
+        "archive.go",
+        "stores.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/eventstore/eventstoretest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/eventstore",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/testport",
+    ],
+)

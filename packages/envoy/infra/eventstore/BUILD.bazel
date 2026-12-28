@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load(":stores.bzl", "backup_stores")
 
 # gazelle:build_tags clickhouselive
 
@@ -36,6 +37,7 @@ go_test(
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore/eventstoretest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
@@ -43,6 +45,10 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+backup_stores(
+    name = "backup_stores",
 )
 
 # keep
@@ -53,6 +59,7 @@ go_tagged_test(
     of = "eventstore_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
+        ":backup_stores",
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
@@ -60,6 +67,7 @@ go_tagged_test(
     deadline = 180,
     env = {
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
+        "EVENTSTORE_STORES_RUNFILE": "$(rlocationpath :backup_stores)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
     package_test_files = False,

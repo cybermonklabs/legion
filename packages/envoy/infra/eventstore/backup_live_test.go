@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/eventstore"
+	"github.com/sjawhar/envoy/infra/eventstore/eventstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,12 +36,10 @@ const (
 	backupPrefix = "events/"
 )
 
-// This test restores the backup, not Keeper's log after a crash.
-const backupTestKeeperSettings = "<coordination_settings><force_sync>false</force_sync></coordination_settings>"
-
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
 	wgetBinary := "wget"
+	storesArchive := os.Getenv("EVENTSTORE_STORES")
 	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 		require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
@@ -49,6 +48,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		require.NotEmpty(t, wget, "runfile for the GNU wget the backup script calls")
 		wgetBinary = filepath.Join(root, filepath.FromSlash(wget))
 		t.Setenv("PATH", filepath.Dir(wgetBinary)+":"+os.Getenv("PATH"))
+		stores := os.Getenv("EVENTSTORE_STORES_RUNFILE")
+		require.NotEmpty(t, stores, "runfile for the stores the backup stores action migrated")
+		storesArchive = filepath.Join(root, filepath.FromSlash(stores))
 	}
 	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
 	version, err := exec.Command(binary, "--version").CombinedOutput()
@@ -61,54 +63,44 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	bucket := newBucket(t)
 	endpoint := bucket.URL + "/" + backupBucket + "/" + backupPrefix
 	signing := "<access_key_id>test</access_key_id>\n            <secret_access_key>test</secret_access_key>"
-	passwords := eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
+	passwords := eventstoretest.Passwords
 	const backupPassword = "backup0"
+	backup, backupUsers := eventstore.BackupEndpointXML(endpoint, signing), eventstore.BackupUsersXML(backupPassword, endpoint)
 
-	source := startServer(t, binary, serverFiles{
-		name: "source", replica: "source-0", config: eventstore.ConfigXML(),
-		backup: eventstore.BackupEndpointXML(endpoint, signing), passwords: passwords,
-		backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
-		override: "<keeper_server>\n" +
-			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
-			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
-			"        " + backupTestKeeperSettings + "\n" +
-			"    </keeper_server>",
-	})
-	source.exec(t, "default", "", createDatabase)
-	members := []string{claimHost(t), claimHost(t), claimHost(t)}
-	for i, host := range members {
-		startKeeper(t, binary, i+1, host, members)
+	stores := t.TempDir()
+	built := takeStores(t, binary, storesArchive, stores)
+	claimKeeperHosts(t)
+	for id := 1; id <= eventstore.KeeperReplicas; id++ {
+		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
+	source := startServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers))
+	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
+	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[0], eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[1:]...)
 	out, err := wait.CombinedOutput()
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
 	startReplica := func(i int) *server {
-		name := fmt.Sprintf("replica-%d", i)
-		r := startServer(t, binary, serverFiles{
-			name: name, replica: name, offset: i,
-			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
-			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
-		})
-		r.exec(t, "default", "", createDatabase)
+		r := startServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(i)), eventstoretest.ReplicaFiles(i, backup, backupUsers))
+		r.exec(t, "default", "", eventstoretest.CreateDatabase)
 		return r
 	}
 	writer := startReplica(1)
-	// The source and destination use independent servers and Keeper logs.
-	var applied []int
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
-			require.NotEmpty(t, migrateBackupStore(t, source, passwords.Schema))
+			require.NotEmpty(t, built.Source, "the source's build applied every migration")
+			require.Empty(t, migrateBackupStore(t, source, passwords.Schema), "the source holds every migration of this build")
 		})
 		t.Run("Destination", func(t *testing.T) {
 			t.Parallel()
-			applied = migrateBackupStore(t, writer, passwords.Schema)
+			require.NotEmpty(t, built.Destination, "the destination's build applied every migration")
+			require.Empty(t, migrateBackupStore(t, writer, passwords.Schema), "the destination holds every migration of this build")
 		})
 	}) {
 		t.FailNow()
 	}
+	applied := built.Destination
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -123,6 +115,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
 	var names []string
 	for range 3 {
+		if len(names) != 0 {
+			afterTheSecondOf(t, names[len(names)-1])
+		}
 		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
 		require.NoError(t, err, "the backup script: %s", out)
@@ -130,18 +125,22 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		require.Len(t, made, 1, "each run writes one object")
 		require.Regexp(t, "^"+regexp.QuoteMeta(backupPrefix)+eventstore.BackupObjectPattern+"$", made[0])
 		names = append(names, made[0])
-		testwait.Pause(1100 * time.Millisecond)
 	}
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
 
+	last := names[len(names)-1]
 	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
+		afterTheSecondOf(t, last)
 		bucket.setLaterPage(page)
+		before := bucket.names()
 		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
 		require.Error(t, err, "a later page %q fails the run: %s", page, out)
 		require.NotContains(t, out, "DELETE", "the run deletes nothing")
 		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
-		testwait.Pause(1100 * time.Millisecond)
+		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
+		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
+		last = made[0]
 	}
 	bucket.clearLaterPage()
 	source.stop(t)
@@ -179,7 +178,38 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 }
 
-const createDatabase = "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')"
+func takeStores(t *testing.T, binary, archive, root string) eventstoretest.Applied {
+	t.Helper()
+	started := time.Now()
+	if archive == "" {
+		built, err := eventstoretest.Build(t.Context(), binary, root)
+		require.NoError(t, err)
+		t.Logf("migrating the source and the destination took %s", time.Since(started))
+		return built
+	}
+	file, err := os.Open(archive)
+	require.NoError(t, err)
+	defer file.Close()
+	require.NoError(t, eventstoretest.Extract(file, root))
+	built, err := eventstoretest.ReadApplied(root)
+	require.NoError(t, err)
+	t.Logf("taking the migrated stores from %s took %s", filepath.Base(archive), time.Since(started))
+	return built
+}
+
+func claimKeeperHosts(t *testing.T) {
+	t.Helper()
+	release, err := eventstoretest.ClaimKeeperHosts(os.Getpid())
+	require.NoError(t, err)
+	t.Cleanup(release)
+}
+
+func afterTheSecondOf(t *testing.T, name string) {
+	t.Helper()
+	began, err := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(name, backupPrefix), ".tar"))
+	require.NoError(t, err, "the object %s is named by the UTC second its run began in", name)
+	testwait.Pause(time.Until(began.Add(time.Second)))
+}
 
 func migrateBackupStore(t *testing.T, s *server, password string) []int {
 	t.Helper()
@@ -232,14 +262,6 @@ func runBackup(t *testing.T, script string, s *server, client, endpoint, api str
 	return string(out), err
 }
 
-type serverFiles struct {
-	name, replica         string
-	offset                int
-	config, backup        string
-	passwords             eventstore.Passwords
-	backupUsers, override string
-}
-
 type server struct {
 	name, binary, url, log string
 	nativePort             int
@@ -247,60 +269,15 @@ type server struct {
 	stopped                bool
 }
 
-const baseConfig = `<clickhouse>
-    <logger><level>information</level><log>{dir}/server.log</log><errorlog>{dir}/error.log</errorlog></logger>
-    <path>{data}/</path>
-    <tmp_path>{data}/tmp/</tmp_path>
-    <user_files_path>{data}/user_files/</user_files_path>
-    <format_schema_path>{data}/format_schemas/</format_schema_path>
-    <users_config>users.xml</users_config>
-    <default_profile>default</default_profile>
-    <default_database>default</default_database>
-    <mark_cache_size>67108864</mark_cache_size>
-</clickhouse>
-`
-
-const baseUsers = `<clickhouse>
-    <profiles><default/></profiles>
-    <quotas><default/></quotas>
-    <users>
-        <default>
-            <password></password>
-            <networks><ip>::/0</ip></networks>
-            <profile>default</profile>
-            <quota>default</quota>
-        </default>
-    </users>
-</clickhouse>
-`
-
-func startServer(t *testing.T, binary string, f serverFiles) *server {
+func startServer(t *testing.T, binary, dir string, files eventstoretest.ServerFiles) *server {
 	t.Helper()
-	dir := t.TempDir()
-	data := filepath.Join(dir, "data")
-	expand := strings.NewReplacer("{dir}", dir, "{data}", data).Replace
-	httpPort, nativePort, interserverPort := eventstore.HTTPPort+f.offset, eventstore.NativePort+f.offset, eventstore.InterserverHTTPPort+f.offset
-	files := map[string]string{
-		"config.xml":                        expand(baseConfig),
-		"users.xml":                         baseUsers,
-		"config.d/" + eventstore.ConfigFile: f.config,
-		"config.d/" + eventstore.BackupFile: f.backup,
-		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
-			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
-			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
-			"    <path>{data}/</path>\n    %s\n</clickhouse>\n", httpPort, nativePort, interserverPort, f.override)),
-		"users.d/" + eventstore.UsersFile:  eventstore.UsersXML(f.passwords),
-		"users.d/" + eventstore.BackupFile: f.backupUsers,
-	}
-	writeFiles(t, dir, files)
-	s := &server{name: f.name, binary: binary, url: fmt.Sprintf("http://127.0.0.1:%d", httpPort), nativePort: nativePort, log: filepath.Join(dir, "server.log")}
-	s.cmd = exec.Command(binary, "server", "--config-file="+filepath.Join(dir, "config.xml"))
-	s.cmd.Dir = dir
-	s.cmd.Env = append(os.Environ(), eventstore.ReplicaEnv+"="+f.replica, eventstore.InterserverHostEnv+"=127.0.0.1")
+	require.NoError(t, files.Write(dir))
+	s := &server{name: files.Name, binary: binary, url: files.URL(), nativePort: files.NativePort(), log: filepath.Join(dir, "server.log")}
+	s.cmd = files.Command(binary, dir)
 	s.cmd.Stdout, s.cmd.Stderr = logFile(t, dir, "stdout.log"), logFile(t, dir, "stdout.log")
 	require.NoError(t, s.cmd.Start())
 	t.Cleanup(func() { s.stop(t) })
-	testwait.UntilPolling(t, 200*time.Millisecond, "the server "+f.name+" answers /ping", func() (struct{}, bool) {
+	testwait.UntilPolling(t, 200*time.Millisecond, "the server "+files.Name+" answers /ping", func() (struct{}, bool) {
 		response, err := http.Get(s.url + "/ping")
 		if err != nil {
 			return struct{}{}, false
@@ -311,21 +288,10 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 	return s
 }
 
-func startKeeper(t *testing.T, binary string, id int, host string, members []string) {
+func startKeeper(t *testing.T, binary, dir string, id int) {
 	t.Helper()
-	dir := t.TempDir()
-	data := filepath.Join(dir, "data")
-	writeFiles(t, dir, map[string]string{
-		eventstore.KeeperConfigFile: eventstore.KeeperConfigXML(members),
-		"conf.d/zz-test.xml": "<clickhouse>\n    <listen_host replace=\"replace\">" + host + "</listen_host>\n" +
-			"    <interserver_listen_host>" + host + "</interserver_listen_host>\n    <path>" + data + "/</path>\n" +
-			"    <keeper_server>\n        <log_storage_path>" + data + "/log</log_storage_path>\n" +
-			"    " + backupTestKeeperSettings + "\n" +
-			"        <snapshot_storage_path>" + data + "/snapshots</snapshot_storage_path>\n    </keeper_server>\n</clickhouse>\n",
-	})
-	cmd := exec.Command(binary, "keeper", "--config-file="+filepath.Join(dir, eventstore.KeeperConfigFile))
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%d", eventstore.KeeperServerIDEnv, id))
+	require.NoError(t, eventstoretest.WriteKeeper(dir, id))
+	cmd := eventstoretest.KeeperCommand(binary, dir, id)
 	log := filepath.Join(dir, "keeper.log")
 	cmd.Stdout, cmd.Stderr = logFile(t, dir, "keeper.log"), logFile(t, dir, "keeper.log")
 	require.NoError(t, cmd.Start())
@@ -338,15 +304,6 @@ func startKeeper(t *testing.T, binary string, id int, host string, members []str
 			}
 		}
 	})
-}
-
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for name, body := range files {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o644))
-	}
 }
 
 var logFiles sync.Map
