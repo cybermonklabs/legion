@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -206,6 +207,18 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 	}
 }
 
+type endedUnderTheAnswer struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (c *endedUnderTheAnswer) Err() error {
+	if c.ended.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
 func TestARequestTellsWhetherItsPublishWasTaken(t *testing.T) {
 	t.Parallel()
 	const subject = "unsent.request"
@@ -257,6 +270,35 @@ func TestARequestTellsWhetherItsPublishWasTaken(t *testing.T) {
 			}
 			client.replyWaitBegins.Store(&drops)
 			_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "nobody serves its subject, and its time ends with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx := &endedUnderTheAnswer{Context: testwait.Context(t)}
+			ends := func() {
+				if err := client.Connection().Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				ctx.ended.Store(true)
+			}
+			client.replyWaitBegins.Store(&ends)
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "its second try is past the server's limit, after a first that went unanswered", ends: tooLarge, plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			type ownRequest struct{}
+			ctx := context.WithValue(testwait.Context(t), ownRequest{}, true)
+			request := &nats.Msg{Subject: subject, Header: nats.Header{}}
+			sends := 0
+			grows := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) == nil {
+					return
+				}
+				if sends++; sends == 2 {
+					request.Header.Set("Envoy-Probe", strings.Repeat("x", int(client.Connection().MaxPayload())))
+				}
+			}
+			client.beforeConfirmedPublish.Store(&grows)
+			_, err := client.request(ctx, request, false, 50*time.Millisecond)
 			return err
 		}},
 		{name: "its window ends with no answer", ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
