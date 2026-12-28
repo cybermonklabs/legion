@@ -8,7 +8,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/runfiles/_main/bazel/go" "$work/runfiles/_main/packages/envoy/scripts"
 ln -s "$test2json" "$work/runfiles/_main/bazel/go/test2json"
-ln -s "$scripts/database-skips-check.sh" "$scripts/database-skips.sh" "$work/runfiles/_main/packages/envoy/scripts/"
+ln -s "$scripts/database-skips-check.sh" "$scripts/database-skips.sh" "$scripts/pinned-jq" "$work/runfiles/_main/packages/envoy/scripts/"
 export TEST_SRCDIR=$work/runfiles TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs GO_TEST_WRAP_TESTV=1
 export TEST_TARGET=//packages/envoy/internal/dispatch/api:api_norace_test
 unset GO_TEST_SHARD_TESTS GO_TEST_DECLARED_TESTS LEGION_GO_SHARD_FILTER
@@ -36,7 +36,7 @@ expect() {
 }
 
 both='^(TestFirst|TestSecond)$'
-append=TestAnAppendWaitsAtMostOneFillBatchWithThePairStored
+append=TestTheStoredPairTriggerKeepsEachAppendAndPrintsItsCost
 expect 'both ran' 0 'each of the 2 listed tests ran once' 'TestSecond TestFirst' -test.paniconexit0 -test.run "$both"
 expect 'both ran, one argument' 0 'each of the 2 listed tests ran once' 'TestFirst TestSecond' "-test.run=$both" -test.timeout 30s
 expect 'an allowed skip' 0 'each of the 2 listed tests ran once' "TestFirst $append:SKIP" -test.run "^(TestFirst|$append)\$"

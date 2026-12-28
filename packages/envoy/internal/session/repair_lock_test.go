@@ -23,7 +23,8 @@ import (
 // one whose bucket never opened, which only wakes the retry and arms it (armRepairWithin) and
 // answers nil. The test holds repairMu as the retry's attempt would, until its cleanup, after
 // Rewatch has answered: a Rewatch that waits for the lock never answers, and the wait for its
-// answer fails naming it at the test binary's deadline.
+// answer fails naming it at the test binary's deadline. Nothing moves the store's clock, so a
+// Rewatch that sleeps on it, in a sleep that its run's end does not stop, never answers either.
 //
 // Each case runs three times. In the first the run is over before Rewatch is called: its context is
 // cancelled, so for a store whose watcher is open the move's answer is context.Canceled, which
@@ -50,7 +51,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
 				client := setupNATS(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionRetry(time.Hour, time.Hour))...)
+				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())))...)
 				if err != nil {
 					t.Fatalf("open the known-session store: %v", err)
 				}
@@ -77,8 +78,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					WithKnownSessionReplicas(1),
 					WithKnownSessionOpenWait(50*time.Millisecond),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-					WithKnownSessionTimers(clocktest.New(time.Now())),
-					withKnownSessionRetry(time.Hour, time.Hour))
+					WithKnownSessionTimers(clocktest.New(time.Now())))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)
 				}

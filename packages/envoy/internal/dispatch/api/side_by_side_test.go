@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -128,7 +129,7 @@ func TestSideBySideServe(t *testing.T) {
 		t.Fatalf("create the server log: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = serverLog.Close() })
-	opened, err := store.Open(context.Background(), serve.DatabaseURL)
+	opened, err := store.Open(context.Background(), serve.DatabaseURL, store.WithDecorator(asof.Decorate))
 	if err != nil {
 		t.Fatalf("open the database of %s: %v", serve.World.Name, err)
 	}
