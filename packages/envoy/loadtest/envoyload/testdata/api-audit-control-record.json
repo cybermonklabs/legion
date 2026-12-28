@@ -892,6 +892,7 @@
             "excused": 0
           }
         },
+        "control_wakes": 0,
         "refused": {},
         "refused_actions": {},
         "not_served": {},
@@ -1815,6 +1816,7 @@
             "excused": 0
           }
         },
+        "control_wakes": 0,
         "refused": {},
         "refused_actions": {},
         "not_served": {},
@@ -2692,6 +2694,7 @@
             "excused": 0
           }
         },
+        "control_wakes": 0,
         "refused": {},
         "refused_actions": {},
         "not_served": {},
@@ -3569,6 +3572,7 @@
             "excused": 0
           }
         },
+        "control_wakes": 0,
         "refused": {},
         "refused_actions": {},
         "not_served": {},
@@ -4446,6 +4450,7 @@
             "excused": 0
           }
         },
+        "control_wakes": 0,
         "refused": {},
         "refused_actions": {},
         "not_served": {},
