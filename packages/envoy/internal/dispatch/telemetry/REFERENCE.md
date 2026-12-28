@@ -983,7 +983,7 @@ Each of R17's figures reads from the store, in the views below, but for these pa
 - R3's exception for new proofs: `cilists.py`'s `PROOF_LIST` and each run's changed files, of the daily repository read.
 - Which repositories R5's label count applies to (`cilists.py`'s `LABEL_REPOS`) and which push jobs it leaves out (`DEPLOY_LIST`): `events.repository_ci_r5_counts` gives the count of every repository and every push job.
 - Completeness against GitHub: the deliveries GitHub's delivery log lists, which the redelivery sweep does not publish. `events.repository_ci_completeness` gives what the store's records alone show.
-- The dollars theorem-labs paid for its GitHub-hosted minutes: GitHub's bill. `events.repository_ci_runner_minutes` prices every minute by the price list.
+- The dollars the deployment's organization paid for its GitHub-hosted minutes: GitHub's bill. `events.repository_ci_runner_minutes` prices every minute by the price list.
 - The merge queue's other time, a push to a trusted verdict: no check marks a verdict as trusted, so no record exists.
 
 ### events.repository_ci_runs
@@ -4347,7 +4347,7 @@ Each caller's calls to GitHub under one installation by hour, rate resource and 
 ```sql
 SELECT hour, program, caller, resource, status_class, calls, state
 FROM events.github_use_hourly
-WHERE scope_kind = 'installation' AND scope_id = '171974194' AND hour >= now() - INTERVAL 1 DAY
+WHERE scope_kind = 'installation' AND scope_id = '123456789' AND hour >= now() - INTERVAL 1 DAY
 ORDER BY hour, program, caller, resource, status_class
 ```
 
