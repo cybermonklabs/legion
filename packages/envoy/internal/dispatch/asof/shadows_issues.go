@@ -104,7 +104,7 @@ func issueCancelledClosesShadow(cut string) string {
 	cross join lateral (select e.seq, e.payload from public.events e
 		where e.issue_key = i.key and e.type = 'issue.closed' and e.created_at <= ` + cut + `
 		order by e.seq desc limit 1) c
-	where c.payload #>> '{close,disposition}' = 'cancelled'`
+	where true`
 }
 
 func IssueUnchangedAfter(issue, cut string) string {
