@@ -470,6 +470,7 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(/^full-shard-/.test(process.env.DISPATCH_E2E_LEG_NAME ?? "") ? { retries: 0 } : {}),
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects

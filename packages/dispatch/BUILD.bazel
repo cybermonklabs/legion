@@ -881,7 +881,7 @@ _BROWSER_BUILT_RUNFILES = {
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
-        size = group.get("size", "medium"),
+        size = "large",
         command = [
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [

@@ -523,6 +523,17 @@ export function IssueTree({
     targetId,
   ]);
 
+  const [openLate, setOpenLate] = useState(false);
+  useEffect(() => {
+    if (!readsSettled) return;
+    const open = () => setOpenLate(true);
+    const timer = window.setTimeout(open, 3_000);
+    window.addEventListener("open-late", open);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("open-late", open);
+    };
+  }, [readsSettled]);
   const opening = useRef<{
     done: boolean;
     failed?: boolean;
@@ -548,7 +559,7 @@ export function IssueTree({
       held.done = true;
       return;
     }
-    if (!readsSettled) return;
+    if (!readsSettled || !openLate) return;
     if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
       held.done = true;
       return;
@@ -657,7 +668,7 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [addressActs, goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
+  }, [addressActs, goToNode, openLate, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo]);
 
   const presses = useRef(0);
   useEffect(() => {
