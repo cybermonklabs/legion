@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"testing"
 	"time"
 
@@ -151,7 +152,7 @@ func TestAProjectChannelsSecretOutsideTheAirlockIsDeniedToAPrivateProject(t *tes
 			policy.Decision{Outcome: policy.Automatic, Source: source}},
 	} {
 		got, err := c.set.Evaluate("SLACK_TOKEN", c.requester)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(SLACK_TOKEN) %s = %+v, %v; want %+v", c.name, got, err, c.want)
 		}
 	}

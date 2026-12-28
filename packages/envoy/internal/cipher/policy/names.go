@@ -23,8 +23,8 @@ const MaxDottedName = 200
 // names (TagProxy) or, for a profile, the kind its source's proxy tag names, or else its own proxy
 // string. The first label of a dotted name is its kind, so github.legion is behind the kind
 // github. A name behind no such kind takes no kind rule, the kind of its own that a file of no
-// kinds serves a proxy block behind (blockKindName) included, and an uppercase name has no label.
-// Its detail names the label and the kind.
+// kinds serves a proxy block behind (policyrev.PrivateKindName) included, and an uppercase name has
+// no label. Its detail names the label and the kind.
 const ReasonNameKindMismatch = "name-kind-mismatch"
 
 // ErrNameInvalid is a name no secret under the prefix can carry, so no lookup is made for it. Each

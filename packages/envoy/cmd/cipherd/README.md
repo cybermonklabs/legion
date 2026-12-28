@@ -128,9 +128,7 @@ A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a U
 The operate page's "GitHub calls and repeats" has the rules.
 
 `envoy-broker` with no argument serves.
-It takes nine subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is
-with the policy head below.
+For the subcommands, see [Running a subcommand](https://cybermonklabs.github.io/legion/broker/operate/#running-a-subcommand).
 `envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
 page and prints how many it ended;
 it reads the same configuration, binds no listener and applies no migration.
@@ -467,6 +465,16 @@ A consumer decides by the exit status, or by `result` and `differs`, and defines
 canonicalizer of its own.
 Run `policy-config` and `policy-head` from the released image the broker ships, never from a build
 of a branch; this repository's tests run them on fixture settings alone.
+
+`envoy-broker policy gate github-apps` compares the current GitHub App settings and profiles with their Cedar conversion without changing policy or starting a listener.
+It checks GitHub requests on the profile their grant names, App operations on their caller's binding, and by-name decisions.
+It does not select an App.
+Run it from the released image as the broker that will serve the converted credentials.
+It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
+Set `BROKER_POLICY_GATE_PERSONS` to `group:<email>` or, without a directory account, `records`.
+Set `BROKER_POLICY_GATE_OWNERS` to the approved JSON owner table.
+The gate refuses conversion if any App lacks a valid person or group owner in the table.
+See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates) for the flags, report and exit codes.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run

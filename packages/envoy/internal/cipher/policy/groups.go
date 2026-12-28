@@ -33,8 +33,8 @@ func (s *Set) GroupNames() []string {
 	return slices.Compact(names)
 }
 
-// Groups answers the group reader the set's decisions ask (Loader.Groups), and nil for a set no
-// Current published, which admits nobody to a group.
+// Groups answers the group reader the set's decisions ask (Loader.Groups), and nil only for a set
+// built with no reader, which admits nobody to a group.
 func (s *Set) Groups() record.Groups {
 	return s.groups
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/rulehost"
 )
@@ -108,7 +109,7 @@ type Profile struct {
 	Allow []proxyrules.Allow `json:"-"`
 	// blockKind and block are, in a file that declares no kinds, the name of the kind of its own
 	// that the profile's proxy block of kind "", aws or azure is served behind (readsBlocks,
-	// blockKindName), and that block; "" and nil for every other profile. ProfileKind answers the
+	// policyrev.PrivateKindName), and that block; "" and nil for every other profile. ProfileKind answers the
 	// name, since in such a file neither a source's proxy tag nor a proxy string can name a kind,
 	// and digestOf fingerprints the block whole, as the broker before the kinds did. Neither is a
 	// field of the JSON a Profile marshals to, and both go with readsBlocks.
@@ -155,8 +156,8 @@ type ProxyBlock struct {
 // ProxyBlockKindDPoP is the value of ProxyBlock.Kind for a dpop block: the proxy block of a
 // capability the broker mints and holds, the one kind of block a kinds file serves. It names a kind
 // of block, not a way, and not the kind of its own a file of no kinds serves an old block behind
-// (blockKindName): the block's binding takes the dpop way (proxyrules.WayDPoP), and a block's kind
-// is compared with this constant, never with the way.
+// (policyrev.PrivateKindName): the block's binding takes the dpop way (proxyrules.WayDPoP), and a
+// block's kind is compared with this constant, never with the way.
 const ProxyBlockKindDPoP = "dpop"
 
 // proxyEntry is a proxy block as the file writes it: the block, and the judge and guidance a block
@@ -337,7 +338,7 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 			}
 			legacy[i] = &e.Proxy.block.ProxyBlock
 			if blocks {
-				p.blockKind, p.block = blockKindName(e.Name), legacy[i]
+				p.blockKind, p.block = policyrev.PrivateKindName(e.Name), legacy[i]
 				kinds = append(kinds, legacy[i].kindOf(p.blockKind))
 			}
 		}
@@ -864,7 +865,7 @@ func (b *ProxyBlock) binding(name string) proxyrules.Binding {
 // readsBlocks reports whether a profiles file whose kinds are kinds reads a proxy block of kind "",
 // aws or azure, the form the kinds replaced, as the broker before the kinds read it: as its
 // profile's name behind the block's hosts, headers and allow, in the way the block's kind took,
-// which is a kind of its own (kindOf, blockKindName) that no proxy tag names (Kinds). Only a file
+// which is a kind of its own (kindOf, policyrev.PrivateKindName) that no proxy tag names (Kinds). Only a file
 // that declares no kind does: every deployment's file was one before the kinds, and a broker that
 // refused it could not start against it. A file that declares a kind never does, and ParseProfiles
 // refuses such a block there, naming kinds. It is transitional: it goes, with each branch that
@@ -892,42 +893,6 @@ var blockWays = map[string][]string{
 // its kind (blockWays).
 func (b *ProxyBlock) kindOf(name string) proxyrules.Kind {
 	return proxyrules.Kind{Name: name, Hosts: b.Hosts, Headers: b.Headers, Allow: b.Allow, Ways: blockWays[b.Kind]}
-}
-
-// blockKindName is the name of the kind of its own that a file of no kinds serves the proxy block
-// of the profile of name behind (readsBlocks): one lowercase word, as every kind's name is
-// (proxyrules.Validate), and another one for each name a profile may hold, of either form
-// (NameToSlug), so no two blocks share a kind. A letter is itself lowercased, but q; an underscore
-// is x; and q, x, each digit, a dot and a hyphen are q and one letter after it (qq, qx, qa for 0
-// to qj for 9, qk for a dot and ql for a hyphen), so DEEL_API_KEY is deelxapixkey, TOKEN_2 is
-// tokenxqc and github.a-b is githubqkaqlb. No uppercase name holds a dot or a hyphen, so no dotted
-// name's kind is an uppercase name's. A character no name holds, which only a file DecodeProfiles
-// reads may give a name, is left out.
-func blockKindName(name string) string {
-	var b strings.Builder
-	b.Grow(len(name) + 2)
-	for _, c := range name {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		switch {
-		case c == 'q' || c == 'x':
-			b.WriteByte('q')
-			b.WriteRune(c)
-		case c >= 'a' && c <= 'z':
-			b.WriteRune(c)
-		case c == '_':
-			b.WriteByte('x')
-		case c >= '0' && c <= '9':
-			b.WriteByte('q')
-			b.WriteRune('a' + c - '0')
-		case c == '.':
-			b.WriteString("qk")
-		case c == '-':
-			b.WriteString("ql")
-		}
-	}
-	return b.String()
 }
 
 // CheckRequesters reads each profile's requesters against the deployment's registered services

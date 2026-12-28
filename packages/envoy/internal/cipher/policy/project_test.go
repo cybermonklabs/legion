@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func TestAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *testing.T) {
 			t.Errorf("Evaluate(PRIV_KEY) for %s = %v; want %+v", c.credential, err, c.want)
 			continue
 		}
-		if got != c.want {
+		if !reflect.DeepEqual(got, c.want) {
 			if got.Outcome != policy.Deny && c.want.Outcome == policy.Deny {
 				t.Errorf("%s got the private project's secret PRIV_KEY (%+v), but its credential does not name %s; want %+v",
 					c.credential, got, privProject, c.want)
@@ -139,7 +140,7 @@ func TestAPrivateProjectSecretOwnedByAPersonStillAsksItsOwner(t *testing.T) {
 	} {
 		got, err := set.Evaluate(c.name, c.requester)
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
 	}
@@ -172,7 +173,7 @@ func TestAPrivateProjectSecretOfAPublicProjectFollowsOwnerAndTier(t *testing.T) 
 	} {
 		got, err := set.Evaluate(c.name, c.requester)
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.name, c.credential, got, err, c.want)
 		}
 	}
@@ -195,7 +196,7 @@ func TestAPrivateProjectSecretTaggedWithAMissingProjectGoesToNobody(t *testing.T
 		"carol's session naming both":   credential(carol, "", goneProject, privProject),
 		"the service's pod naming GONE": credential("", projectSvc, goneProject),
 	} {
-		if got, err := set.Evaluate("GONE_KEY", r); err != nil || got != want {
+		if got, err := set.Evaluate("GONE_KEY", r); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(GONE_KEY) for %s = %+v, %v; want %+v: a tag naming no project goes to nobody", who, got, err, want)
 		}
 	}

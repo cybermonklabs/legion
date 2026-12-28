@@ -204,10 +204,36 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 	return candidates, nil
 }
 
+// gitHubAppFieldName refuses a name set serves as a profile of another secret, which a stored secret
+// gives up its name to (policy.TagSupersededBy): a request with the github_app field names the stored
+// github-app secret the field narrows.
+func gitHubAppFieldName(set *policy.Set, name string) error {
+	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
+		return gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
+	}
+	return nil
+}
+
+// AnswersGitHubAppField reports whether a request with the github_app field is answered at all for
+// requester and the stored secret name under set: the field is on, and gitHubAppFieldName and
+// checkGitHubAppField, the two checks gitHubAppProfile makes before it chooses, refuse neither. Which
+// profile is then chosen, and whether the policy grants it at once, is the decision to use that
+// profile and no part of this answer. The policy gate (policygate) compares the converted app-field
+// permits with it, on a Machine that holds the three GitHubAppField settings alone, so neither check
+// may read more of m. For this field the converted policy only permits, and forbids none of what is
+// refused here, so the route must keep these refusals after the switch to it.
+func (m *Machine) AnswersGitHubAppField(set *policy.Set, name string, requester policy.Requester) bool {
+	if m.GitHubAppFieldOff || gitHubAppFieldName(set, name) != nil {
+		return false
+	}
+	_, err := m.checkGitHubAppField(set, name, requester)
+	return err == nil
+}
+
 // gitHubAppProfile selects the highest-permission profile granted for the requested target.
 func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
-	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
-		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
+	if err := gitHubAppFieldName(set, name); err != nil {
+		return "", err
 	}
 	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
