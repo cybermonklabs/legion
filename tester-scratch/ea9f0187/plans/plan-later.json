@@ -1,0 +1,58 @@
+{
+ "head": "ea9f0187ebaf1ef81d55dfe9615e66a761c49f71",
+ "tree": "2b42e52c75d5accd436825e285642a153271d876",
+ "positive": [
+  {
+   "label": "later10",
+   "laid": "n0",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZALaterReleasesSendBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "900s",
+    "-count=10",
+    "-race"
+   ]
+  }
+ ],
+ "controls": [
+  {
+   "label": "f1",
+   "mutant": "f1",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZALaterReleasesSendBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "f2",
+   "mutant": "f2",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZALaterReleasesSendBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "f3",
+   "mutant": "f3",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestZZALaterReleasesSendBesideALaneWindow"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}

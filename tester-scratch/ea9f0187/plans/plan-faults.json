@@ -1,0 +1,84 @@
+{
+ "head": "ea9f0187ebaf1ef81d55dfe9615e66a761c49f71",
+ "tree": "2b42e52c75d5accd436825e285642a153271d876",
+ "positive": [
+  {
+   "label": "z0",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-race",
+    "-count=5",
+    "-timeout",
+    "600s"
+   ],
+   "laid": "z0"
+  }
+ ],
+ "controls": [
+  {
+   "label": "c28",
+   "mutant": "c28",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing",
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x10",
+   "mutant": "x10",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "x03",
+   "mutant": "x03",
+   "pkg": "internal/dispatch/outbox",
+   "roots": [
+    "TestAnEarlierTakeThatLandsLateEndsTheTurn",
+    "TestAPausedHolderReadsNothingOnceItsHoldIsAnothers"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  },
+  {
+   "label": "j01",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "mutant": "j01"
+  },
+  {
+   "label": "z1",
+   "mutant": "z1",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestZZAStopDuringAKeepsHandoverKeepsTheOrderAtTheHolder"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}
