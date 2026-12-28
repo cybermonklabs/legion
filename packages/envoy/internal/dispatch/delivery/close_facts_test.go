@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,12 +26,23 @@ const (
 	closeFactsToolsMrg  = "cacacacacacacacacacacacacacacacacacacaca"
 	closeFactsGadget    = "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb"
 	closeFactsGadgetMrg = "cccccccccccccccccccccccccccccccccccccccc"
+	closeFactsHeldHead  = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+	closeFactsHeldMrg   = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	closeFactsStageMrg  = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+	closeFactsApart     = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	closeFactsApartMrg  = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+	closeFactsPromoted  = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+	closeFactsNextHead  = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+	closeFactsNextMrg   = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+	closeFactsPastHead  = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
+	closeFactsPastMrg   = "dadadadadadadadadadadadadadadadadadadada"
+	closeFactsResult    = "dbdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbdbdb"
 	closeFactsBranch    = "integration/work"
 	closeFactsToolsURL  = "https://github.com/acme/tools/pull/5"
 	closeFactsGadgetURL = "https://github.com/acme/gadgets/pull/7"
 )
 
-func closeFactsRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head, headRef, state, issue, merge string, complete bool) {
+func closeFactsRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head, headRef, base, state, issue, merge string, complete bool) {
 	t.Helper()
 	var credited *string
 	if issue != "" {
@@ -44,8 +56,8 @@ func closeFactsRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	if _, err := pool.Exec(ctx, `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete,
 			merge_commit_sha, merged_at, attribution_rule, event_at, checked_at)
-		values ($1, $2, $3, $4, 'main', $5, $6, $7, $8, $9, $10, now(), now())
-	`, repo, number, head, headRef, state, credited, complete, merge, mergedAt, AttributionRuleVersion); err != nil {
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+	`, repo, number, head, headRef, base, state, credited, complete, merge, mergedAt, AttributionRuleVersion); err != nil {
 		t.Fatalf("store %s#%d: %v", repo, number, err)
 	}
 }
@@ -67,6 +79,36 @@ func describeCloseMerges(pulls []MergedPullRequest) []string {
 		described[index] = fmt.Sprintf("%s#%d base=%s head=%s merge=%s rule=%d merged=%s",
 			pull.Repo, pull.Number, pull.BaseRef, pull.HeadSHA, pull.MergeCommitSHA, pull.AttributionRule, describeFoldTime(pull.MergedAt))
 	}
+	return described
+}
+
+func describeCloseLandings(sets []CloseMergeFacts) []string {
+	described := make([]string, len(sets))
+	for index, set := range sets {
+		numbers := make([]string, len(set.Pulls))
+		for at, pull := range set.Pulls {
+			numbers[at] = fmt.Sprintf("#%d", pull.Number)
+		}
+		described[index] = fmt.Sprintf("%s %s [%s]", strings.ToLower(set.Repo), set.Branch, strings.Join(numbers, " "))
+	}
+	slices.Sort(described)
+	return described
+}
+
+func describeCloseHold(repo, commit, merge, answer string) string {
+	return fmt.Sprintf("%s %s holds %s: %s", strings.ToLower(repo), commit, merge, answer)
+}
+
+func describeCloseHolds(holds []CloseHoldFact) []string {
+	described := make([]string, len(holds))
+	for index, fact := range holds {
+		answer := "absent"
+		if fact.Holds != nil {
+			answer = strconv.FormatBool(*fact.Holds)
+		}
+		described[index] = describeCloseHold(fact.Repo, fact.Commit, fact.Merge, answer)
+	}
+	slices.Sort(described)
 	return described
 }
 
@@ -159,12 +201,21 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 			continue
 		}
 		for _, landing := range landed {
+			got, looked := closeFactHold(facts, key.Repo, landing.HeadSHA, key.Merge)
+			if landing.HeadSHA == key.Merge {
+				if looked {
+					t.Errorf("%s: the snapshot looked up whether %s's landing head %s holds itself, which a decision answers without asking",
+						view, key.Branch, landing.HeadSHA)
+				}
+				continue
+			}
 			want, err := storedCommitHold(ctx, q, key.Repo, landing.HeadSHA, key.Merge)
 			if err != nil {
 				t.Fatalf("%s: storedCommitHold: %v", view, err)
 			}
-			if got := closeFactHold(facts, key.Repo, landing.HeadSHA, key.Merge); got != want {
-				t.Errorf("%s: the snapshot says %s's landing head %s %s %s, want the stored answer %s", view, key.Branch, landing.HeadSHA, got, key.Merge, want)
+			if !looked || got != want {
+				t.Errorf("%s: the snapshot looked up whether %s's landing head %s holds %s: %t, answering %s; want it looked up, answering the stored %s",
+					view, key.Branch, landing.HeadSHA, key.Merge, looked, got, want)
 			}
 		}
 	}
@@ -203,21 +254,22 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 		if err != nil {
 			t.Fatalf("%s: storedCommitHold: %v", view, err)
 		}
-		if got := closeFactHold(facts, key.Repo, key.Commit, key.Merge); got != want {
-			t.Errorf("%s: the snapshot says %s %s %s, want the stored answer %s", view, key.Commit, got, key.Merge, want)
+		if got, looked := closeFactHold(facts, key.Repo, key.Commit, key.Merge); !looked || got != want {
+			t.Errorf("%s: the snapshot looked up whether %s holds %s: %t, answering %s; want it looked up, answering the stored %s",
+				view, key.Commit, key.Merge, looked, got, want)
 		}
 	}
 }
 
-func closeFactHold(facts CloseFacts, repo, commit, merge string) HoldAnswer {
+func closeFactHold(facts CloseFacts, repo, commit, merge string) (HoldAnswer, bool) {
 	at := slices.IndexFunc(facts.Holds, func(fact CloseHoldFact) bool {
 		return strings.EqualFold(fact.Repo, repo) && fact.Commit == commit && fact.Merge == merge
 	})
 	if at < 0 {
-		return HoldUnknown
+		return HoldUnknown, false
 	}
 	answer, _ := facts.Holds[at].Answer()
-	return answer
+	return answer, true
 }
 
 // If this test fails because it is brittle, delete it.
@@ -225,13 +277,26 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 81)
-	closeFactsRow(t, ctx, pool, deliveryRepo, 10, closeFactsMerged, "legion/"+issue, "merged", issue, closeFactsMerge, true)
-	closeFactsRow(t, ctx, pool, deliveryRepo, 11, closeFactsOpen, "legion/"+issue+"-b", "open", issue, "", true)
-	closeFactsRow(t, ctx, pool, deliveryRepo, 12, closeFactsLoose, "legion/other", "open", "", "", false)
-	closeFactsRow(t, ctx, pool, deliveryRepo, 13, closeFactsClosed, "legion/closed", "closed", "", "", false)
-	closeFactsRow(t, ctx, pool, deliveryRepo, 20, closeFactsLanding, closeFactsBranch, "merged", "", closeFactsLanded, true)
-	closeFactsRow(t, ctx, pool, "acme/tools", 5, closeFactsToolsHead, "legion/tools", "merged", "", closeFactsToolsMrg, true)
-	closeFactsRow(t, ctx, pool, gadgetsRepo, 7, closeFactsGadget, "legion/gadgets", "merged", "", closeFactsGadgetMrg, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 10, closeFactsMerged, "legion/"+issue, "main", "merged", issue, closeFactsMerge, true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 11, closeFactsOpen, "legion/"+issue+"-b", "main", "open", issue, "", true)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 12, closeFactsLoose, "legion/other", "main", "open", "", "", false)
+	closeFactsRow(t, ctx, pool, deliveryRepo, 13, closeFactsClosed, "legion/closed", "main", "closed", "", "", false)
+	closeFactsRow(t, ctx, pool, "acme/tools", 5, closeFactsToolsHead, "legion/tools", "main", "merged", "", closeFactsToolsMrg, true)
+	closeFactsRow(t, ctx, pool, gadgetsRepo, 7, closeFactsGadget, "legion/gadgets", "main", "merged", "", closeFactsGadgetMrg, true)
+	for _, landing := range []struct {
+		number                    int
+		head, branch, base, merge string
+	}{
+		{20, closeFactsLanding, closeFactsBranch, "main", closeFactsLanded},
+		{21, closeFactsHeldHead, closeFactsBranch, "stage/held", closeFactsHeldMrg},
+		{22, closeFactsMerge, closeFactsBranch, "stage/equal", closeFactsStageMrg},
+		{23, closeFactsApart, closeFactsBranch, "stage/apart", closeFactsApartMrg},
+		{30, closeFactsStageMrg, "stage/equal", "promote/empty", closeFactsPromoted},
+		{40, closeFactsNextHead, "stage/held", "release/next", closeFactsNextMrg},
+		{50, closeFactsPastHead, "release/next", "release/past", closeFactsPastMrg},
+	} {
+		closeFactsRow(t, ctx, pool, deliveryRepo, landing.number, landing.head, landing.branch, landing.base, "merged", "", landing.merge, true)
+	}
 	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, closeFactsToolsURL); err != nil {
 		t.Fatalf("link %s to %s: %v", issue, closeFactsToolsURL, err)
 	}
@@ -241,12 +306,15 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		t.Fatalf("store a branch answer: %v", err)
 	}
 	for _, hold := range []struct {
-		commit string
-		holds  bool
-	}{{closeFactsLanding, true}, {closeFactsOpen, false}} {
+		commit, merge string
+		holds         bool
+	}{
+		{closeFactsLanding, closeFactsMerge, true}, {closeFactsOpen, closeFactsMerge, false}, {closeFactsApart, closeFactsMerge, false},
+		{closeFactsNextHead, closeFactsHeldMrg, true}, {closeFactsPastHead, closeFactsNextMrg, true}, {closeFactsResult, closeFactsLanded, true},
+	} {
 		if _, err := pool.Exec(ctx, `
 			insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, $4, now())
-		`, deliveryRepo, hold.commit, closeFactsMerge, hold.holds); err != nil {
+		`, deliveryRepo, hold.commit, hold.merge, hold.holds); err != nil {
 			t.Fatalf("store an ancestry answer: %v", err)
 		}
 	}
@@ -264,7 +332,10 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		Holds: []CloseHoldQuery{
 			{Repo: deliveryRepo, Commit: closeFactsOpen, Merge: closeFactsMerge}, {Repo: deliveryRepo, Commit: closeFactsNowhere, Merge: closeFactsMerge},
 		},
-		Edit: &CloseBasisEdit{Links: &links},
+		Held:    []CloseHoldQuery{{Repo: deliveryRepo, Commit: closeFactsHeldHead, Merge: closeFactsMerge}},
+		Commits: []string{closeFactsResult},
+		Depth:   3,
+		Edit:    &CloseBasisEdit{Links: &links},
 	}
 
 	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries, HeadAnswers{})
@@ -274,9 +345,68 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 	if !snapshot.Found || snapshot.Proposed == nil {
 		t.Fatalf("ReadCloseFacts found the issue %t and read a proposed view %t, want both", snapshot.Found, snapshot.Proposed != nil)
 	}
-	if !slices.ContainsFunc(snapshot.Stored.Holds, func(fact CloseHoldFact) bool { return fact.Commit == closeFactsLanding }) {
-		t.Fatalf("the snapshot holds %v, want the ancestry of the landing's head the landing key asks", snapshot.Stored.Holds)
+	read, looked := describeCloseLandings(snapshot.Stored.Landings), describeCloseHolds(snapshot.Stored.Holds)
+	var wantSets, wantPairs []string
+	for _, row := range []struct {
+		name         string
+		sets, unread []string
+		pairs        [][4]string
+	}{
+		{name: "the queried landing set with every landing and the queried pairs", sets: []string{"acme/widgets integration/work [#23 #22 #21 #20]"},
+			pairs: [][4]string{{deliveryRepo, closeFactsOpen, closeFactsMerge, "false"}, {deliveryRepo, closeFactsNowhere, closeFactsMerge, "absent"}}},
+		{name: "a stored edge to an empty branch", sets: []string{"acme/widgets main []"},
+			pairs: [][4]string{{deliveryRepo, closeFactsLanding, closeFactsMerge, "true"}}},
+		{name: "a held edge", sets: []string{"acme/widgets stage/held [#40]"},
+			pairs: [][4]string{{deliveryRepo, closeFactsHeldHead, closeFactsMerge, "absent"}}},
+		{name: "an equal-head edge to a populated branch", sets: []string{"acme/widgets stage/equal [#30]"}},
+		{name: "an equal-head edge to an empty branch", sets: []string{"acme/widgets promote/empty []"}},
+		{name: "a stored edge from a walked set", sets: []string{"acme/widgets release/next [#50]"},
+			pairs: [][4]string{{deliveryRepo, closeFactsNextHead, closeFactsHeldMrg, "true"}}},
+		{name: "no edge past Depth", unread: []string{"release/past"},
+			pairs: [][4]string{{deliveryRepo, closeFactsPastHead, closeFactsNextMrg, "true"}}},
+		{name: "no edge from a landing whose head does not hold", unread: []string{"stage/apart"},
+			pairs: [][4]string{{deliveryRepo, closeFactsApart, closeFactsMerge, "false"}}},
+		{name: "a result commit against each candidate merge", pairs: [][4]string{
+			{deliveryRepo, closeFactsResult, closeFactsMerge, "absent"}, {"acme/tools", closeFactsResult, closeFactsToolsMrg, "absent"},
+			{deliveryRepo, closeFactsResult, closeFactsLanded, "true"}, {deliveryRepo, closeFactsResult, closeFactsHeldMrg, "absent"},
+			{deliveryRepo, closeFactsResult, closeFactsStageMrg, "absent"}, {deliveryRepo, closeFactsResult, closeFactsApartMrg, "absent"},
+			{deliveryRepo, closeFactsResult, closeFactsPromoted, "absent"}, {deliveryRepo, closeFactsResult, closeFactsNextMrg, "absent"},
+			{deliveryRepo, closeFactsResult, closeFactsPastMrg, "absent"},
+		}},
+	} {
+		pairs := make([]string, len(row.pairs))
+		for index, pair := range row.pairs {
+			pairs[index] = describeCloseHold(pair[0], pair[1], pair[2], pair[3])
+		}
+		wantSets, wantPairs = append(wantSets, row.sets...), append(wantPairs, pairs...)
+		t.Run(row.name, func(t *testing.T) {
+			for _, set := range row.sets {
+				if !slices.Contains(read, set) {
+					t.Errorf("the snapshot reads no landing set %s; it reads\n\t%s", set, strings.Join(read, "\n\t"))
+				}
+			}
+			for _, branch := range row.unread {
+				if slices.ContainsFunc(read, func(set string) bool { return strings.HasPrefix(set, deliveryRepo+" "+branch+" [") }) {
+					t.Errorf("the snapshot reads the landing set of %s; it reads\n\t%s", branch, strings.Join(read, "\n\t"))
+				}
+			}
+			for _, pair := range pairs {
+				if !slices.Contains(looked, pair) {
+					t.Errorf("the snapshot answers no %s; it answers\n\t%s", pair, strings.Join(looked, "\n\t"))
+				}
+			}
+		})
 	}
+	t.Run("no other landing set or pair", func(t *testing.T) {
+		slices.Sort(wantSets)
+		slices.Sort(wantPairs)
+		if !slices.Equal(read, wantSets) {
+			t.Errorf("the snapshot reads the landing sets\n\t%s\nwant\n\t%s", strings.Join(read, "\n\t"), strings.Join(wantSets, "\n\t"))
+		}
+		if !slices.Equal(looked, wantPairs) {
+			t.Errorf("the snapshot answers\n\t%s\nwant\n\t%s", strings.Join(looked, "\n\t"), strings.Join(wantPairs, "\n\t"))
+		}
+	})
 	closeFactsMatchOneKeyReads(t, ctx, pool, issue, "the stored view", snapshot.Stored, queries)
 
 	tx, err := pool.Begin(ctx)
@@ -288,4 +418,73 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		t.Fatalf("store the proposed link: %v", err)
 	}
 	closeFactsMatchOneKeyReads(t, ctx, tx, issue, "the proposed view", *snapshot.Proposed, queries)
+}
+
+func TestTheSnapshotWalksALandingExactlyWhereLandingHoldsAnswersHolds(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 82)
+	rows := []struct {
+		head, merge  string
+		stored, want HoldAnswer
+		asks         bool
+	}{
+		{"apart", "set", Holds, Holds, true},
+		{"apart", "set", DoesNotHold, DoesNotHold, true},
+		{"apart", "set", HoldUnknown, HoldUnknown, true},
+		{"equal", "set", Holds, Holds, false},
+		{"equal", "set", DoesNotHold, Holds, false},
+		{"equal", "set", HoldUnknown, Holds, false},
+		{"apart", "empty", Holds, HoldUnknown, false},
+		{"apart", "empty", DoesNotHold, HoldUnknown, false},
+		{"apart", "empty", HoldUnknown, HoldUnknown, false},
+		{"equal", "empty", Holds, HoldUnknown, false},
+		{"equal", "empty", DoesNotHold, HoldUnknown, false},
+		{"equal", "empty", HoldUnknown, HoldUnknown, false},
+	}
+	queries := CloseFactQueries{Depth: 2}
+	repos, heads, merges := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	for index, row := range rows {
+		repos[index], heads[index] = fmt.Sprintf("acme/case-%d", index), fmt.Sprintf("e1%038x", index)
+		if row.merge == "set" {
+			merges[index] = fmt.Sprintf("e2%038x", index)
+		}
+		if row.head == "equal" {
+			heads[index] = merges[index]
+		}
+		closeFactsRow(t, ctx, pool, repos[index], 100+index, heads[index], "case", "next", "merged", "", fmt.Sprintf("e3%038x", index), true)
+		if row.stored != HoldUnknown {
+			if _, err := pool.Exec(ctx, `
+				insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values (lower($1), $2, $3, $4, now())
+			`, repos[index], heads[index], merges[index], row.stored == Holds); err != nil {
+				t.Fatalf("store an ancestry answer: %v", err)
+			}
+		}
+		queries.Landings = append(queries.Landings, CloseLandingQuery{Repo: repos[index], Branch: "case", Merge: merges[index]})
+	}
+
+	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("ReadCloseFacts: %v", err)
+	}
+	read := describeCloseLandings(snapshot.Stored.Landings)
+	for index, row := range rows {
+		t.Run(fmt.Sprintf("head %s, merge %s, stored %s", row.head, row.merge, row.stored), func(t *testing.T) {
+			asked := false
+			got := LandingHolds(heads[index], merges[index], func() HoldAnswer {
+				asked = true
+				return row.stored
+			})
+			if got != row.want || asked != row.asks {
+				t.Errorf("LandingHolds answers %s, asking its lookup %t; want %s, asking %t", got, asked, row.want, row.asks)
+			}
+			if walked := slices.Contains(read, repos[index]+" next []"); walked != (got == Holds) {
+				t.Errorf("the snapshot walks the landing to next: %t, want it walked exactly where LandingHolds answers holds, and it answers %s; the snapshot reads\n\t%s",
+					walked, got, strings.Join(read, "\n\t"))
+			}
+			if _, looked := closeFactHold(snapshot.Stored, repos[index], heads[index], merges[index]); looked != asked {
+				t.Errorf("the snapshot looks up whether the landing's head holds its merge: %t, want it looked up exactly where LandingHolds asks its lookup (%t)", looked, asked)
+			}
+		})
+	}
 }
