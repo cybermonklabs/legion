@@ -265,7 +265,7 @@ The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packag
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
-The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
