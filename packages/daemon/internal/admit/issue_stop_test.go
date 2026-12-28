@@ -264,8 +264,6 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 					}
 				}
 				leaf := issue(t, rig.pool, closedLeaf)
-				// The leaf's change carries a task commit no merge contains yet, so the controller's own done
-				// keeps it verifying here while Dispatch shows it done (workflow/engine_dispatch.go:101-110).
 				inTx(t, rig.pool, func(tx pgx.Tx) {
 					const head = "9999999999999999999999999999999999999999"
 					if _, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
@@ -283,14 +281,24 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 				rig.personMove(stopped, "backlog", stopped == ownerRoot)
 				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: "",
 					mirrorReopened: stopped, mirrorClosed: "", mirrorOlder: stopped}
-				if reopened {
-					want[ownerGrandchild] = stopped
-				}
 				mirrored = mirrorOf(t, rig.pool, slices.Sorted(maps.Keys(want))...)
 				for _, key := range slices.Sorted(maps.Keys(want)) {
 					if got := issue(t, rig.pool, key); got.StoppedBy != want[key] {
 						t.Errorf("%s, at %s here, %q in Dispatch at %d and %q in the mirror at %d, is stopped by %q after the person's backlog of %s; want %q",
 							key, got.Status, got.DispatchStatus, got.LastDispatchSeq, mirrored[key].Status, mirrored[key].Seq, got.StoppedBy, stopped, want[key])
+					}
+				}
+				if reopened {
+					var seen map[string]record.StopSeen
+					inTx(t, rig.pool, func(tx pgx.Tx) {
+						var err error
+						if seen, err = record.NewStore().StopsSeen(t.Context(), tx, ownerGrandchild); err != nil {
+							t.Fatalf("read the receipts of %s: %v", ownerGrandchild, err)
+						}
+					})
+					if got := issue(t, rig.pool, ownerGrandchild); got.Status != record.DoneStatus || got.DispatchStatus != "icebox" || len(seen) != 0 {
+						t.Errorf("the intermediate %s reopened to icebox after the stop of %s stands at %s, Dispatch's %s, with receipts %+v; want it done here, icebox in Dispatch, no receipt",
+							ownerGrandchild, stopped, got.Status, got.DispatchStatus, seen)
 					}
 				}
 			})

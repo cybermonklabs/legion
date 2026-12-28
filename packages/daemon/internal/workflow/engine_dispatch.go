@@ -177,10 +177,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if record.OutOfWorkflow(fact.Status) {
 		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
-			// A park of an issue whose run ended at its close reopens it outside the workflow: no run
-			// remains for a stop to hold, and a mark would change how it can resume. It stays done here
-			// and records only Dispatch's status, so a later stop that reaches it while Dispatch shows it
-			// open marks it then. Each open issue beneath takes its own notice of this park.
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// failingHistoryBoard fails each read of one issue's history (its events page and its whole log),
-// as a Dispatch that cannot answer for that issue does, and counts those reads.
 type failingHistoryBoard struct {
 	*nativeRecoveryBoard
 	failing string
@@ -43,7 +41,6 @@ func (b *failingHistoryBoard) EventsPage(ctx context.Context, issue string, afte
 	return b.nativeRecoveryBoard.EventsPage(ctx, issue, after)
 }
 
-// queuedRead says whether the queue holds a read of the issue that a wake asked for.
 func queuedRead(q *taskIssueQueue, key string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -166,8 +163,6 @@ func TestANativeStopNoticeDoesNotWaitOnADescendantsHistory(t *testing.T) {
 				child, got, queuedRead(queue, child))
 		}
 
-		// The woken read of the child, once Dispatch answers for it: its log holds its own notice of the
-		// same stop at its 3.
 		board.failing = ""
 		board.log[child] = []json.RawMessage{edit(child, 1), edit(child, 2), notice(child, 3)}
 		childSnapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Status: "in_progress", Revision: 3}
