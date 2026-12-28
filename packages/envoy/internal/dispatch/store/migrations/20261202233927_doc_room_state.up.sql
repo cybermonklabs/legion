@@ -22,3 +22,14 @@ create table doc_room_state (
 );
 
 create index doc_room_state_removed_at on doc_room_state (removed_at) where removed;
+
+-- The read role reads by column. A deployed database can run this migration after the role's own,
+-- 20261224052013, which grants only the tables that stand. A fresh one runs this first, where the
+-- role may not exist yet, and that migration then makes the grant.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (artifact_id, generation, head, removed, removed_at) on public.doc_room_state to dispatch_reader;
+  end if;
+end
+$$;
