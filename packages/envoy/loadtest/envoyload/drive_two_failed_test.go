@@ -325,7 +325,11 @@ func TestTwoFailedRequestsAreMadeByAListenerOfTheDrivesBuild(t *testing.T) {
 		t.Errorf("the drive takes a listener to wait %s for a direct read, and this checkout's waits %s", directReadWait, bus.RequestTimeout)
 	}
 	w.opts.DirectReadWait = 2 * time.Second
-	replicas, users, before := w.liveReplicas(), len(w.auth.Users), durables()
+	before := testwait.Until(t, "the run's listener to create "+bus.ListenerCIRepairsDurable+", which it does once it is ready", func() ([]string, bool) {
+		names := durables()
+		return names, slices.Contains(names, bus.ListenerCIRepairsDurable)
+	})
+	replicas, users := w.liveReplicas(), len(w.auth.Users)
 
 	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 	disturbed, disturbErr := false, error(nil)
