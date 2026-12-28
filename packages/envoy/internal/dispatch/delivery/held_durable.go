@@ -90,19 +90,18 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 }
 
 type heldDurable struct {
-	nats           *bus.Client
-	leases         DurableLeases
-	holder         uuid.UUID
-	throttle       *bindThrottle
-	config         func(*intakeTuning) natsgo.ConsumerConfig
-	name           string
-	tuning         *intakeTuning
-	key            func(*natsgo.Msg) (string, *contracts.Envelope, bool)
-	handle         func(delivery *intakeDelivery, message intakeMessage)
-	beforeTakeOver func(ctx context.Context) error
-	fallback       func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
-	createdAtTip   func(ctx context.Context) error
-	missed         func(missed, after, at uint64)
+	nats         *bus.Client
+	leases       DurableLeases
+	holder       uuid.UUID
+	throttle     *bindThrottle
+	config       func(*intakeTuning) natsgo.ConsumerConfig
+	name         string
+	tuning       *intakeTuning
+	key          func(*natsgo.Msg) (string, *contracts.Envelope, bool)
+	handle       func(delivery *intakeDelivery, message intakeMessage)
+	fallback     func(config natsgo.ConsumerConfig) natsgo.ConsumerConfig
+	createdAtTip func(ctx context.Context) error
+	missed       func(missed, after, at uint64)
 
 	hold        *duty.Hold
 	settled     *atomic.Bool
