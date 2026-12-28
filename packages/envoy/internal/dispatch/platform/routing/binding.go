@@ -190,8 +190,8 @@ type Binding struct {
 	reader   func(*http.Request) (any, error)
 }
 
-// WithInputReader gives an operation the decoder does not read (Policy.Undecoded) its module's read
-// of the request, today's parse moved out of its handler, which In.ReadInput calls.
+// WithInputReader gives an operation the decoder does not read (OperationFacts.Decoded) its module's
+// read of the request, today's parse moved out of its handler, which In.ReadInput calls.
 func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Binding {
 	binding.reader = read
 	return binding
@@ -239,6 +239,8 @@ type Layer struct {
 	Chain   func(OperationFacts, Hooks) func(http.Handler) http.Handler
 	Request func(r *http.Request, facts OperationFacts) *Request
 	Needs   func(OperationFacts) HookNeeds
+	// TestHooks is the server's test-hooks flag, without which Compose serves no test hook.
+	TestHooks bool
 }
 
 const layerMetadata = "routing.layer"
@@ -266,7 +268,7 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		}
 		switch {
-		case binding.typed && !facts.Decoded() && binding.reader == nil:
+		case binding.typed && facts.needsReader() && binding.reader == nil:
 			return nil, fmt.Errorf("%s %s of module %s: the decoder does not read its request, and its binding gives no input reader (WithInputReader)",
 				facts.Ref.Method, facts.Ref.Path, facts.Module)
 		case facts.Decoded() && binding.reader != nil:
@@ -292,6 +294,9 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 	api.UseMiddleware(policyLayer)
 	var served []OperationRef
 	for _, binding := range bindings {
+		if binding.facts.Policy.TestHook && !layer.TestHooks {
+			continue
+		}
 		registered, ok := binding.facts.Registration(version)
 		if !ok {
 			continue
@@ -436,7 +441,7 @@ func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (A
 	return answer, nil
 }
 
-// Call sends op to the server at base, at its /api/v2 path: the path values in the pattern's
+// Call sends op to the server at base, at its /api/v2 path (servedPath): the path values in the pattern's
 // order, query (a value of op's query type) and a JSON body, and decodes the answer (Decode).
 func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base string, path []string, query any, body any) (Answer[O], error) {
 	refuse := func(format string, args ...any) (Answer[O], error) {
@@ -445,7 +450,7 @@ func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base st
 	if reflect.TypeOf(query) != reflect.TypeOf(op.Query) {
 		return refuse("its query is a %T, and the call gave a %T", op.Query, query)
 	}
-	target, err := fillPath(op.Huma.Path, path)
+	target, err := fillPath(servedPath(op.Policy, op.Huma.Path, 2), path)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -461,7 +466,7 @@ func (op Operation[I, O]) Call(ctx context.Context, client *http.Client, base st
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	address := strings.TrimSuffix(base, "/") + "/api/v2" + target
+	address := strings.TrimSuffix(base, "/") + target
 	if encoded := values.Encode(); encoded != "" {
 		address += "?" + encoded
 	}

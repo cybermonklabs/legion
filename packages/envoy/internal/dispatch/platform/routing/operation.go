@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -81,9 +82,29 @@ func (op Operation[I, O]) Facts() OperationFacts {
 }
 
 // Decoded reports whether the server's decoder reads the operation's request; where it does not
-// (Policy.Undecoded), a typed binding reads it with its module's input reader.
+// (Policy.Undecoded, Policy.TestHook), a typed binding reads it with its module's input reader.
 func (facts OperationFacts) Decoded() bool {
-	return !facts.Policy.Undecoded
+	return !facts.Policy.Undecoded && !facts.Policy.TestHook
+}
+
+// needsReader reports whether a typed binding of the operation needs an input reader: a test hook
+// that declares no query and no body has nothing to read.
+func (facts OperationFacts) needsReader() bool {
+	return facts.Policy.Undecoded || facts.Policy.TestHook && (facts.Query != nil || facts.Body.Kind != BodyNone)
+}
+
+// servedPath is the path that version serves an operation of policy at, from its unversioned path.
+func servedPath(policy Policy, path string, version int) string {
+	if policy.TestHook && version == 2 {
+		return TestHookV2Path("/api/v1" + path)
+	}
+	return "/api/v" + strconv.Itoa(version) + path
+}
+
+// TestHookV2Path is where /api/v2 serves the test hook of the /api/v1 path v1: every hook under
+// one /api/v2/_test, at its own path without its _test segment.
+func TestHookV2Path(v1 string) string {
+	return "/api/v2/_test" + strings.Replace(strings.TrimPrefix(v1, "/api/v1"), "/_test", "", 1)
 }
 
 // Registration is the Huma operation to register at version's path, with today's operation ID for
@@ -94,7 +115,7 @@ func (facts OperationFacts) Registration(version int) (huma.Operation, bool) {
 		return huma.Operation{}, false
 	}
 	registered := facts.Huma
-	registered.Path = "/api/v" + strconv.Itoa(version) + facts.Huma.Path
+	registered.Path = servedPath(facts.Policy, facts.Huma.Path, version)
 	registered.OperationID = OperationID(registered.Method, registered.Path)
 	registered.Errors = slices.Clone(registered.Errors)
 	registered.Middlewares = slices.Clone(registered.Middlewares)

@@ -1025,7 +1025,10 @@ type Policy struct {
 	Versions                Versions
 	// Undecoded says the server's decoder does not read this operation's request; its module's
 	// input reader does (Binding.WithInputReader).
-	Undecoded          bool
+	Undecoded bool
+	// TestHook says the operation is a test hook: served only with the test-hooks flag, at its
+	// path's twin under /api/v2/_test (TestHookV2Path), and read by its module, not the decoder.
+	TestHook           bool
 	Resource           string
 	Kind               ResourceKind
 	Key                string
