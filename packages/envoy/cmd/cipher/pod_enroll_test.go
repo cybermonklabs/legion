@@ -1017,14 +1017,11 @@ func TestEnrollPodWaitsForALostKeysLeaseOnlyForAKeyItMadeAndForAnHourAtMost(t *t
 			fake.Set(start.Add(time.Hour - 200*time.Millisecond))
 			return answer{status: http.StatusOK}
 		}, renew: func(r *http.Request) {
-			select {
-			case <-r.Context().Done():
-			case <-time.After(10 * time.Second):
-			}
+			testwait.Within(r.Context().Done(), testwait.UntilGiveUp(t))
 		}})
 		code, stdout, stderr, _ := enrolPodOnFakeClock(t, fake, writePodToken(t, token), t.TempDir())
-		if code != 1 || stdout != "" {
-			t.Fatalf("enroll --pod whose renewal hangs at the end of the hour = exit %d, stdout %q, stderr %q; want exit 1 once the hour ended, before the renewal's answer 10 s on", code, stdout, stderr)
+		if code != 1 || stdout != "" || strings.Contains(stderr, "Client.Timeout") {
+			t.Fatalf("enroll --pod whose renewal hangs at the end of the hour = exit %d, stdout %q, stderr %q; want exit 1 once the hour ended, not at the client's own limit", code, stdout, stderr)
 		}
 		saysAll(t, "stderr", stderr, "could not renew the lease of the enrollment it already holds")
 	})
