@@ -270,22 +270,25 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
+	// GitHub matches owner and repository names without letter case, and a subscription topic, a
+	// former name's alias target and the canonical record GitHub's listing names can each spell them
+	// differently (resolver.go matches with strings.EqualFold), so the join folds case.
 	byTopic := map[string][]PullRequest{}
 	for _, r := range recs {
 		if !r.TopicOnly && r.MovedTo == nil {
-			byTopic[Topic(r.PullRequest)] = append(byTopic[Topic(r.PullRequest)], r.PullRequest)
+			byTopic[foldedTopic(r.PullRequest)] = append(byTopic[foldedTopic(r.PullRequest)], r.PullRequest)
 		}
 	}
 	for p := range l.retired {
 		if len(l.Subscribers.Sessions(p)) == 0 {
 			delete(l.retired, p)
 		} else {
-			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
+			byTopic[foldedTopic(p)] = append(byTopic[foldedTopic(p)], p)
 		}
 	}
 	var errs []error
 	for _, s := range subscriptions {
-		targets := byTopic[Topic(s.PullRequest)]
+		targets := byTopic[foldedTopic(s.PullRequest)]
 		if s.TopicOnly {
 			errs = append(errs, l.scanOne(s.PullRequest))
 		} else {
@@ -526,6 +529,9 @@ func (l *Listener) now() time.Time {
 func Topic(p PullRequest) string {
 	return contracts.GithubSubject(p.Owner, p.Repo, "pr."+p.Number+"."+TopicKind)
 }
+
+// foldedTopic is Topic without letter case: the key on which a scan joins subscriptions and records.
+func foldedTopic(p PullRequest) string { return strings.ToLower(Topic(p)) }
 
 func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	env := Envelope(p, e)
