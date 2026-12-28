@@ -61,6 +61,13 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
 }
 
+func (r *rig) settle(t *testing.T) {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), presenceStream)
+	require.NoError(t, err)
+	r.cluster.AwaitStreamStored(t, "$G", presenceStream, 3, stream.CachedInfo().State.LastSeq)
+}
+
 func (r *rig) deleteMarkers(t *testing.T, n int, key func(int) string) {
 	t.Helper()
 	r.publishAll(t, n, func(i int) *natsgo.Msg {

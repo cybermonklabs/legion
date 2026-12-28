@@ -189,8 +189,8 @@ function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
   };
 }
 
-export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
-  const reader = RecordReader.parse("presence", body).required([
+export function readEnvoyPresence(reader: RecordReader): EnvoyPresence {
+  reader.required([
     "protocol",
     "session_id",
     "client_instance_id",
@@ -243,6 +243,10 @@ export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
       ? { tmux_place: decodeTmuxPlace(reader.object("tmux_place")) }
       : {}),
   };
+}
+
+export function decodeEnvoyPresence(body: string | Uint8Array): EnvoyPresence {
+  return readEnvoyPresence(RecordReader.parse("presence", body));
 }
 
 export function encodeEnvoyPresence(presence: EnvoyPresence): string {
