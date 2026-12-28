@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -119,6 +121,10 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if len(sessions) == 0 {
 		return []agentResponse{}, true
 	}
+	if sessions, err = s.withoutHiddenRoles(r.Context(), sessions); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
 			return sessions[left].LastSeen > sessions[right].LastSeen
@@ -179,6 +185,43 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		return nil, false
 	}
 	return roster.sessions, true
+}
+
+func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewer.All || !viewer.AnyPrivate {
+		return sessions, err
+	}
+	var projects []string
+	for _, session := range sessions {
+		for _, role := range session.Roles {
+			if project := contracts.RoleProject(role); project != contracts.NoProject && !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+	}
+	if len(projects) == 0 {
+		return sessions, nil
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
+		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	if len(hidden) == 0 {
+		return sessions, nil
+	}
+	shown := slices.Clone(sessions)
+	for index := range shown {
+		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
+			return slices.Contains(hidden, contracts.RoleProject(role))
+		})
+	}
+	return shown, nil
 }
 
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -307,6 +350,11 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	}
 	sessions, ok := s.rosterSessions(w, r)
 	if !ok {
+		return
+	}
+	sessions, err := s.withoutHiddenRoles(r.Context(), sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	ids := make(map[string]struct{}, len(query.ID))
