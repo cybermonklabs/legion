@@ -215,12 +215,12 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
-		faults := p.logLines("event horizon's pool")
+		fault := logLineStarting("dispatch: could not open the event horizon's pool")
 		if settings[i].set == roomsRole {
-			faults = p.logLines("level=ERROR")
+			fault = logLineStarting("").at("ERROR")
 		}
-		if len(faults) != 0 {
-			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		if faults := p.linesMatching(fault); len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, rawLines(faults))
 		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
