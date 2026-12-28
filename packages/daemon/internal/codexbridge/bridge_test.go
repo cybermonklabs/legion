@@ -1171,24 +1171,30 @@ func (input unacknowledgedLifecycleInput) Write(data []byte) (int, error) {
 	return n, os.ErrDeadlineExceeded
 }
 
+// TestBridgeStopsWhenIdleRoleLifecycleMissesItsProbe runs on synctest's clock. The first probe
+// comes roleProbeInterval (5 s) after the lifecycle starts, and the lifecycle starts after the
+// thread marker's fsyncs; on the real clock slow fsyncs pushed the probe, or the negotiation
+// before it, past the fixture's 10 s pipe deadline.
 func TestBridgeStopsWhenIdleRoleLifecycleMissesItsProbe(t *testing.T) {
-	peer, input := net.Pipe()
-	t.Cleanup(func() { _ = peer.Close(); _ = input.Close() })
-	r := bridgeFixture(t, func(cfg *Config) {
-		cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) {
-			return unacknowledgedLifecycleInput{watchedLifecycleInput{input, make(chan struct{})}}, nil
+	synctest.Test(t, func(t *testing.T) {
+		peer, input := net.Pipe()
+		t.Cleanup(func() { _ = peer.Close(); _ = input.Close() })
+		r := bridgeFixture(t, func(cfg *Config) {
+			cfg.Lifecycle = func(context.Context, []string) (io.WriteCloser, error) {
+				return unacknowledgedLifecycleInput{watchedLifecycleInput{input, make(chan struct{})}}, nil
+			}
+		})
+		r.start()
+		r.negotiate()
+		r.state("idle-with-a-live-lifecycle", false)
+		if err := peer.SetReadDeadline(time.Now().Add(7 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		r.read(newFrameReader(peer), "event", "probe")
+		if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "role lifecycle") {
+			t.Fatalf("bridge returned %v after the idle lifecycle stopped accepting probes, want a deadline", err)
 		}
 	})
-	r.start()
-	r.negotiate()
-	r.state("idle-with-a-live-lifecycle", false)
-	if err := peer.SetReadDeadline(time.Now().Add(7 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	r.read(newFrameReader(peer), "event", "probe")
-	if err := r.wait(); err == nil || !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(err.Error(), "role lifecycle") {
-		t.Fatalf("bridge returned %v after the idle lifecycle stopped accepting probes, want a deadline", err)
-	}
 }
 
 type nonreadingLifecycleInput struct {
