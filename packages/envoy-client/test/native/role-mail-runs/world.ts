@@ -15,9 +15,9 @@ import {
   encodeRoleLeaseRead,
   type RoleCatchupAnswer,
   type RoleClaimAnswer,
+  type RoleClaimMode,
   type RoleLeaseHolder,
   type RoleMailCopy,
-  type RoleClaimMode,
   type RoleReleaseMode,
 } from "@legion/contracts/envoy-native";
 import type { HeartbeatAnswer } from "../../../src/native/heartbeat";
