@@ -1,0 +1,426 @@
+import { expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { AgentStreamPlanEntry, AgentStreamSubagent } from "@legion/contracts"
+import { ClaudeWork } from "../src/claude-work"
+
+type Row = Record<string, unknown>
+
+const FIXTURES = join(import.meta.dir, "fixtures", "claude")
+
+function rows(name: string): Row[] {
+  return readFileSync(join(FIXTURES, name), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Row)
+}
+
+const tasks = rows("work-2.1.311-tasks.jsonl")
+const todos = rows("work-2.1.311-todowrite.jsonl")
+
+const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
+const BEFORE_ROWS = at("21:00:00.000")
+const AFTER_ROWS = at("22:00:00.000")
+
+interface Shown {
+  readonly plan: readonly AgentStreamPlanEntry[]
+  readonly subagents: readonly AgentStreamSubagent[]
+}
+
+function watching(startedAt: number) {
+  const shown: Shown[] = []
+  const work = new ClaudeWork({
+    publish: (plan, subagents) => void shown.push({ plan, subagents }),
+    startedAt,
+  })
+  return {
+    shown,
+    work,
+    feed(fed: readonly Row[]): void {
+      for (const row of fed) work.row(row)
+    },
+    last(): Shown {
+      const latest = shown.at(-1)
+      if (latest === undefined) throw new Error("nothing was published")
+      return latest
+    },
+  }
+}
+
+function plans(shown: readonly Shown[]): (readonly AgentStreamPlanEntry[])[] {
+  const distinct: (readonly AgentStreamPlanEntry[])[] = []
+  for (const { plan } of shown) {
+    if (JSON.stringify(plan) !== JSON.stringify(distinct.at(-1))) distinct.push(plan)
+  }
+  return distinct
+}
+
+function says(row: Row, word: string): boolean {
+  return JSON.stringify(row["message"] ?? null).includes(word)
+}
+
+function through(fed: readonly Row[], toolUseId: string): Row[] {
+  const end = fed.findIndex((row) => says(row, toolUseId))
+  if (end === -1) throw new Error(`no row names ${toolUseId}`)
+  return fed.slice(0, end + 1)
+}
+
+function resultOf(fed: readonly Row[], toolUseId: string): Row[] {
+  const end = fed.findIndex((row) => says(row, `"tool_use_id":"${toolUseId}"`))
+  if (end === -1) throw new Error(`no row answers ${toolUseId}`)
+  return fed.slice(0, end + 1)
+}
+
+function prompt(text: string, time: string): Row {
+  const first = tasks.find((row) => row["type"] === "user" && row["promptSource"] === "sdk")
+  return {
+    ...first,
+    message: { content: text, role: "user" },
+    timestamp: `2026-12-28T${time}Z`,
+    uuid: `prompt-${time}`,
+  }
+}
+
+function created(id: string, subject: string, time: string): Row[] {
+  const call = tasks.find((row) => says(row, '"TaskCreate"'))
+  const result = tasks.find((row) => fields(row["toolUseResult"])?.["task"] !== undefined)
+  const toolUseId = `toolu_create_${id}`
+  return [
+    {
+      ...call,
+      message: {
+        content: [
+          { id: toolUseId, input: { description: subject, subject }, name: "TaskCreate", type: "tool_use" },
+        ],
+        role: "assistant",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+    },
+    {
+      ...result,
+      message: {
+        content: [
+          { content: `Task #${id} created successfully: ${subject}`, tool_use_id: toolUseId, type: "tool_result" },
+        ],
+        role: "user",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+      toolUseResult: { task: { id, subject } },
+    },
+  ]
+}
+
+function fields(value: unknown): Row | undefined {
+  return value !== null && typeof value === "object" ? (value as Row) : undefined
+}
+
+const READ = "Read the notes"
+const WRITE = "Write the summary"
+
+test("Claude Code's task tools rebuild the to-do list, its blocked tasks and its deletions", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks)
+  expect(plans(view.shown)).toEqual([
+    [{ content: READ, status: "pending" }],
+    [
+      { content: READ, status: "pending" },
+      { content: WRITE, status: "pending" },
+    ],
+    [
+      { content: READ, status: "in_progress" },
+      { content: WRITE, status: "pending" },
+    ],
+    [
+      { content: READ, status: "in_progress" },
+      { blocker: READ, content: WRITE, status: "blocked" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "pending" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "pending" },
+      { content: "Drop this one", status: "pending" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "pending" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "in_progress" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "completed" },
+    ],
+  ])
+})
+
+test("a TaskList answer replaces the tasks the transcript built", () => {
+  const view = watching(BEFORE_ROWS)
+  const list = tasks.find((row) => fields(row["toolUseResult"])?.["tasks"] !== undefined)
+  if (list === undefined) throw new Error("the fixture holds no TaskList answer")
+  const call = tasks.find((row) => says(row, '"TaskList"'))
+  if (call === undefined) throw new Error("the fixture holds no TaskList call")
+  view.feed([call, list])
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "completed" },
+    { content: WRITE, status: "pending" },
+  ])
+})
+
+test("a prompt after a finished task list clears it, and later tasks start a new list", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(tasks)
+  view.work.row(prompt("next", "21:25:00.000"))
+  expect(view.last().plan).toEqual([])
+  view.feed(created("4", "Plan the next step", "21:25:01.000"))
+  expect(view.last().plan).toEqual([{ content: "Plan the next step", status: "pending" }])
+})
+
+test("a prompt while a task is open keeps the whole list", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(tasks, "toolu_msg_007_0"))
+  view.work.row(prompt("next", "21:24:15.000"))
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "completed" },
+    { content: WRITE, status: "pending" },
+  ])
+})
+
+test("TodoWrite sends each list it writes, and a prompt after a finished list clears it", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(todos)
+  expect(plans(view.shown)).toEqual([
+    [
+      { content: READ, status: "in_progress" },
+      { content: WRITE, status: "pending" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "in_progress" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: WRITE, status: "completed" },
+    ],
+  ])
+  view.work.row(prompt("next", "21:25:00.000"))
+  expect(view.last().plan).toEqual([])
+})
+
+test("the to-do family the model wrote last is the list shown", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(tasks, "toolu_msg_001_1"))
+  view.feed(todos.slice(0, todos.findIndex((row) => row["toolUseResult"] !== undefined) + 1))
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    { content: WRITE, status: "pending" },
+  ])
+  view.feed(created("3", "Back to tasks", "21:24:20.000"))
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "pending" },
+    { content: WRITE, status: "pending" },
+    { content: "Back to tasks", status: "pending" },
+  ])
+})
+
+const COUNT = {
+  agent: "general-purpose",
+  endedAt: at("21:24:14.139"),
+  id: "toolu_msg_003_0",
+  startedAt: at("21:24:13.864"),
+  state: "completed",
+  title: "Count the notes",
+  toolCount: 2,
+} as const
+const MISSING = {
+  agent: "no-such-agent",
+  endedAt: at("21:24:14.267"),
+  id: "toolu_msg_010_0",
+  startedAt: at("21:24:14.263"),
+  state: "failed",
+  title: "Use a missing agent",
+} as const
+
+test("each Agent call is a subagent that its result, a notification or TaskStop ends", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed(resultOf(tasks, "toolu_msg_007_1"))
+  expect(view.last().subagents).toContainEqual({
+    agent: "general-purpose",
+    id: "toolu_msg_007_1",
+    startedAt: at("21:24:14.169"),
+    state: "running",
+    title: "Check the summary",
+  })
+  view.feed(tasks.slice(resultOf(tasks, "toolu_msg_007_1").length))
+  expect(view.last().subagents).toEqual([
+    COUNT,
+    {
+      agent: "general-purpose",
+      endedAt: at("21:24:18.436"),
+      id: "toolu_msg_007_1",
+      startedAt: at("21:24:14.169"),
+      state: "completed",
+      title: "Check the summary",
+      toolCount: 2,
+    },
+    MISSING,
+    {
+      agent: "general-purpose",
+      endedAt: at("21:24:14.383"),
+      id: "toolu_msg_011_1",
+      startedAt: at("21:24:14.289"),
+      state: "incomplete",
+      title: "Long check",
+    },
+  ])
+})
+
+test("a killed notification ends a background agent that no TaskStop answer named", () => {
+  const view = watching(BEFORE_ROWS)
+  const stop = tasks.findIndex((row) => says(row, '"TaskStop"'))
+  const answered = resultOf(tasks, "toolu_msg_014_0").length
+  view.feed([...tasks.slice(0, stop), ...tasks.slice(answered)])
+  expect(view.last().subagents.find(({ id }) => id === "toolu_msg_011_1")).toEqual({
+    agent: "general-purpose",
+    endedAt: at("21:24:14.401"),
+    id: "toolu_msg_011_1",
+    startedAt: at("21:24:14.289"),
+    state: "incomplete",
+    title: "Long check",
+  })
+})
+
+test("a host that starts after a subagent started shows it incomplete until its end is recorded", () => {
+  const view = watching(AFTER_ROWS)
+  const notified = tasks.findIndex(
+    (row) => typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
+  )
+  view.feed(tasks.slice(0, notified))
+  expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toEqual({
+    agent: "general-purpose",
+    id: "toolu_msg_007_1",
+    startedAt: at("21:24:14.169"),
+    state: "incomplete",
+    title: "Check the summary",
+  })
+  expect(view.last().subagents[0]).toEqual(COUNT)
+  view.feed(tasks.slice(notified))
+  expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toMatchObject({
+    endedAt: at("21:24:18.436"),
+    state: "completed",
+    toolCount: 2,
+  })
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "completed" },
+    { content: WRITE, status: "completed" },
+  ])
+})
+
+test("a foreground subagent with no result when the host starts is incomplete", () => {
+  const view = watching(AFTER_ROWS)
+  view.feed(through(tasks, "toolu_msg_003_0"))
+  expect(view.last().subagents).toEqual([
+    { agent: "general-purpose", id: "toolu_msg_003_0", startedAt: at("21:24:13.864"), state: "incomplete", title: "Count the notes" },
+  ])
+})
+
+test("rows of a subagent's own transcript and malformed rows change nothing and throw nothing", () => {
+  const clean = watching(BEFORE_ROWS)
+  clean.feed(tasks)
+  const noisy = watching(BEFORE_ROWS)
+  const sidechain = created("9", "A subagent's own task", "21:24:13.900").map((row) => ({
+    ...row,
+    isSidechain: true,
+  }))
+  const ofAgent = created("8", "Another subagent's task", "21:24:13.950").map((row) => ({
+    ...row,
+    agentId: "ab067ec1d06591c86",
+  }))
+  const junk: unknown[] = [
+    null,
+    7,
+    "row",
+    {},
+    { type: "user" },
+    { type: "assistant" },
+    { message: { content: "text" }, type: "assistant" },
+    { attachment: null, type: "attachment" },
+    { message: 5, type: "user" },
+    { message: { content: [null, 7, { type: "tool_result" }, { tool_use_id: "toolu_unknown", type: "tool_result" }] }, type: "user" },
+    {
+      message: {
+        content: [
+          null,
+          { type: "tool_use" },
+          { id: 5, name: "Agent", type: "tool_use" },
+          { id: "toolu_bad_update", input: "x", name: "TaskUpdate", type: "tool_use" },
+          { id: "toolu_bad_agent", input: { description: 4 }, name: "Agent", type: "tool_use" },
+        ],
+      },
+      timestamp: "not a time",
+      type: "assistant",
+    },
+    {
+      message: { content: [{ tool_use_id: "toolu_bad_update", type: "tool_result" }] },
+      toolUseResult: { success: true, taskId: {} },
+      type: "user",
+    },
+    { attachment: { commandMode: "task-notification", prompt: 9, type: "queued_command" }, type: "attachment" },
+    {
+      attachment: {
+        commandMode: "task-notification",
+        prompt: "<task-notification>\n<status>completed</status>\n</task-notification>",
+        type: "queued_command",
+      },
+      type: "attachment",
+    },
+    { message: { content: [{ id: "toolu_list", input: {}, name: "TaskList", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: { content: [{ tool_use_id: "toolu_list", type: "tool_result" }] },
+      toolUseResult: { tasks: [{ id: "1", status: "done", subject: READ }] },
+      type: "user",
+    },
+    { message: { content: [{ id: "toolu_todo", input: { todos: 3 }, name: "TodoWrite", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: { content: [{ tool_use_id: "toolu_todo", type: "tool_result" }] },
+      toolUseResult: { newTodos: [{ content: 5, status: "done" }, null] },
+      type: "user",
+    },
+    { message: { content: [{ id: "toolu_stop", input: {}, name: "TaskStop", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: { content: [{ tool_use_id: "toolu_stop", type: "tool_result" }] },
+      toolUseResult: { task_id: ["a81c1f27a25eeb197"] },
+      type: "user",
+    },
+  ]
+  const half = Math.floor(tasks.length / 2)
+  expect(() => {
+    noisy.feed(tasks.slice(0, half))
+    for (const row of junk) noisy.work.row(row as Row)
+    noisy.feed([...sidechain, ...ofAgent])
+    noisy.feed(tasks.slice(half))
+  }).not.toThrow()
+  const subagents = (shown: Shown) => shown.subagents.filter(({ id }) => id !== "toolu_bad_agent")
+  expect(plans(noisy.shown)).toEqual(plans(clean.shown))
+  expect(subagents(noisy.last())).toEqual([...clean.last().subagents])
+  expect(noisy.last().subagents.find(({ id }) => id === "toolu_bad_agent")).toMatchObject({
+    state: "incomplete",
+    title: "toolu_bad_agent",
+  })
+})
+
+test("publish sends the current lists, and reset empties both", () => {
+  const view = watching(BEFORE_ROWS)
+  view.work.publish()
+  expect(view.last()).toEqual({ plan: [], subagents: [] })
+  view.feed(tasks)
+  view.work.reset()
+  expect(view.last()).toEqual({ plan: [], subagents: [] })
+  view.feed(todos.slice(0, todos.findIndex((row) => row["toolUseResult"] !== undefined) + 1))
+  expect(view.last().plan).toHaveLength(2)
+  expect(view.last().subagents).toEqual([])
+})
