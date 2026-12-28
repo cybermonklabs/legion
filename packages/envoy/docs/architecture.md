@@ -1103,6 +1103,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The walk reads the floors of up to 64 recipients at once and keeps them for the cycle.
   A floor that was answered before the message's own read was sent needs no more, since the message was still stored then; for any other, one more read shows whether the message still is.
   Before a consumer's delete, the listener saves its floor with the stream's first sequence at that read (`sessionDelivery.keepSettledPosition`), and that pair settles only the messages between the two.
+  It reads the stream's identity before the floor and again after it, and saves nothing where the two differ.
   The same write opens each set whose owed message that position settles, and the search for the set's next message runs beside the delete.
   A `done` that was lost before the message ended tells the session of a loss that is none, which is better than a loss nobody hears of.
 

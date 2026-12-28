@@ -132,8 +132,17 @@ func (m StoredMessage) EndsBefore(maxAge time.Duration) bool {
 }
 
 // SettledPosition reads the floor of sessionID's consumer and then the stream's first sequence. The
-// floor also moves past messages that expired unread, so it settles only those from first on.
+// floor also moves past messages that expired unread, so it settles only those from first on. A floor of
+// one stream settles nothing on another, so the stream is the same before the floor's read and after it.
 func (s *SessionConsumers) SettledPosition(ctx context.Context, sessionID string) (streamID string, first, floor uint64, found bool, err error) {
+	before, err := s.streamState(ctx)
+	if err != nil {
+		return "", 0, 0, false, err
+	}
+	streamID, err = before.streamID()
+	if err != nil {
+		return "", 0, 0, false, err
+	}
 	info, err := s.Info(ctx, sessionID)
 	if errors.Is(err, ErrSessionConsumerNotFound) {
 		return "", 0, 0, false, nil
@@ -141,13 +150,12 @@ func (s *SessionConsumers) SettledPosition(ctx context.Context, sessionID string
 	if err != nil {
 		return "", 0, 0, false, err
 	}
-	state, err := s.streamState(ctx)
+	after, err := s.streamState(ctx)
 	if err != nil {
 		return "", 0, 0, false, err
 	}
-	streamID, err = state.streamID()
-	if err != nil {
-		return "", 0, 0, false, err
+	if after.id != streamID {
+		return "", 0, 0, false, fmt.Errorf("bus: %s was replaced while the position of session %s was read: its identity was %q and is %q", Stream, sessionID, streamID, after.id)
 	}
-	return streamID, max(state.firstSeq, 1), ackFloor(info), true, nil
+	return streamID, max(after.firstSeq, 1), ackFloor(info), true, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -764,4 +765,63 @@ func TestATellingToASessionWithNoEntryClearsNothing(t *testing.T) {
 	rig.leave(t)
 	rig.relays.expiryTold(testwait.Context(t), rig.sessionID, notice.key)
 	rig.requireLoss(t, "to the next host", expiryReturn{epoch: "epoch-2"}, lost)
+}
+
+func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
+	t.Parallel()
+	for _, before := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("replaced before read %d of the stream", before), func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream beside the listener's connections: %v", err)
+			}
+			var armed atomic.Bool
+			var reads atomic.Int32
+			relayed := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(data []byte) ([]byte, error) {
+				if armed.Load() && reads.Add(1) == before {
+					replaceStream(t, js)
+				}
+				return data, nil
+			}).URL()
+			client := relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld))
+			rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, relayed, relayPauseFirst, relayPauseMax))
+			rig.join(t, expirySession)
+			standIn := rig.attach(t, answerDone)
+			for range 3 {
+				rig.store(t, rig.inbox())
+				rig.finish(t, standIn)
+			}
+			rig.relays.setOwned(false)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, rig.sessionID)
+			old := rig.streamID(t)
+			armed.Store(true)
+			rig.deps.consumers.keepSettledPosition(testwait.Context(t), rig.sessionID)
+			armed.Store(false)
+			if rig.streamID(t) == old {
+				t.Fatalf("UNKNOWN: the stream was read %d times, and never replaced", reads.Load())
+			}
+			rig.pass(t, 0)
+			lost := rig.store(t, rig.inbox())
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, lost)
+			rig.requireLoss(t, "after the loss of the new stream's first message", expiryReturn{epoch: "epoch-2"}, lost)
+		})
+	}
+}
+
+func replaceStream(t *testing.T, js natsgo.JetStreamContext) {
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Errorf("read the stream: %v", err)
+		return
+	}
+	info.Config.Metadata[bus.StreamIDMetadataKey] = strings.Repeat("ab", 16)
+	if err := js.DeleteStream(bus.Stream); err != nil {
+		t.Errorf("delete the stream: %v", err)
+	}
+	if _, err := js.AddStream(&info.Config); err != nil {
+		t.Errorf("create the stream again: %v", err)
+	}
 }
