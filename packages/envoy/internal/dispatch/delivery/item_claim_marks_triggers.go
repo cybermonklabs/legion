@@ -77,6 +77,29 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
         ) n`
 }
 
+// itemClaimLeftKeySQL collects in v_removed each old row whose repo and number no new row has. It leaves out a row that only
+// took another spelling of its repository: a new row that no old one had the key of has the same pull request and columns.
+//
+// PL/pgSQL plans the statement once in a session, from the rows of its first call. A nested loop from a call with one row
+// would compare each of a thousand old rows with each new one, and neither a full join nor a window can become one.
+func itemClaimLeftKeySQL(columns ...string) string {
+	same := make([]string, len(columns))
+	for index, column := range columns {
+		same[index] = "coalesce(o." + column + ", n." + column + ")"
+	}
+	return `select jsonb_agg(r.gone) into v_removed
+        from (
+            select apart.gone, bool_or(apart.gone is null) over (partition by apart.repo, apart.number, apart.same) as respelled
+            from (
+                select to_jsonb(o) as gone, regexp_replace(lower(coalesce(o.repo, n.repo)), '\.git$', '') as repo, coalesce(o.number, n.number) as number,
+                    jsonb_build_array(` + strings.Join(same, ", ") + `) as same
+                from old_rows o full join new_rows n on n.repo = o.repo and n.number = o.number
+                where o.repo is null or n.repo is null
+            ) apart
+        ) r
+        where r.gone is not null and not r.respelled;`
+}
+
 func itemClaimMarksTriggersSQL() string {
 	return `create or replace function public.pull_request_heads_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -95,18 +118,15 @@ begin
             select ` + itemClaimHeadInputs + ` from old_rows
             union all
             -- Without an item, a replaced commit is known only here.
-            select ` + itemClaimHeadInputs + ` from old_rows o
-            where o.head_sha <> '' and exists (select from new_rows n where n.repo = o.repo and n.number = o.number and n.head_sha <> o.head_sha)
+            select ` + itemClaimHeadInputs + ` from (
+                select *, max(head_sha) filter (where written) over (partition by repo, number) as head_after
+                from (select ` + itemClaimHeadInputs + `, false as written from old_rows union all select ` + itemClaimHeadInputs + `, true from new_rows) h
+            ) o
+            where not o.written and o.head_sha <> '' and o.head_after <> o.head_sha
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
-        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
-        where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
-            and not exists (
-                select from new_rows n
-                where regexp_replace(lower(n.repo), '\.git$', '') = regexp_replace(lower(o.repo), '\.git$', '')
-                    and n.number = o.number and n.head_sha = o.head_sha
-                    and not exists (select from old_rows before where before.repo = n.repo and before.number = n.number));
+        ` + itemClaimLeftKeySQL("head_sha") + `
     end if;
     if v_removed is not null then
         v_writes := coalesce(v_writes, '[]'::jsonb) || (
@@ -197,20 +217,9 @@ begin
             except
             select ` + itemClaimDeliveryInputs + ` from old_rows
         ) d;
-        select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
-        where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
-            and not exists (
-                select from new_rows n
-                where regexp_replace(lower(n.repo), '\.git$', '') = regexp_replace(lower(o.repo), '\.git$', '')
-                    and n.number = o.number
-                    and not exists (select from old_rows before where before.repo = n.repo and before.number = n.number)
-                    and (n.url, n.issue_key, n.attribution_title_keys, n.attribution_cited_issues, n.attribution_branch_keys,
-                         n.attribution_commit_keys, n.attribution_body_trailer_keys, n.attribution_commit_trailer_keys,
-                         n.attribution_title_only_keys, n.attribution_head_repo, n.attribution_inputs_stale)
-                        is not distinct from
-                        (o.url, o.issue_key, o.attribution_title_keys, o.attribution_cited_issues, o.attribution_branch_keys,
-                         o.attribution_commit_keys, o.attribution_body_trailer_keys, o.attribution_commit_trailer_keys,
-                         o.attribution_title_only_keys, o.attribution_head_repo, o.attribution_inputs_stale));
+        ` + itemClaimLeftKeySQL("url", "issue_key", "attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys",
+		"attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
+		"attribution_head_repo", "attribution_inputs_stale") + `
     end if;
     if v_removed is not null then
         v_writes := coalesce(v_writes, '[]'::jsonb) || (

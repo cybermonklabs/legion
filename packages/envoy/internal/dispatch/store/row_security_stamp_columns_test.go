@@ -168,7 +168,6 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"pull_request_attribution_moves", map[string]any{"repo": repo, "number": 1, "from_key": "KEYCASE-1", "to_key": "KEYCASE-2"}},
 		{"pull_request_event_window_checks", pullRequest},
 		{"pull_request_former_heads", pullRequest},
-		{"pull_request_link_reads", pullRequest},
 		{"pull_request_reads_owed", pullRequest},
 		{"pull_request_reviews", pullRequest},
 		{"pull_request_window_checks", pullRequest},

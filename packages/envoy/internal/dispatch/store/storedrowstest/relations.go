@@ -64,6 +64,13 @@ func ofPullRequests(insert string) relation {
 	return relation{Place{kinds: pullRequestKinds, number: "number::integer"}, insert}
 }
 
+// besideHeads is ofPullRequests for rows that are read where the head of their pull request is.
+func besideHeads(insert string) relation {
+	r := ofPullRequests(insert)
+	r.only = withHead
+	return r
+}
+
 func ofCommits(kinds []Kind, column, insert string) relation {
 	return relation{Place{kinds: kinds, only: withHead, number: fmt.Sprintf(numberOfCommit, column)}, insert}
 }
@@ -194,7 +201,7 @@ var relations = map[string]relation{
 			case when s.attributed <> '' then 'external_link' else coalesce(picked.source, 'none') end, s.title, s.url, s.at, s.at, s.at,
 			case when s.merged then s.at end, case when s.merged then 'e' || right(s.commit, 39) else '' end, nullif(s.read_through, '')
 		from s left join lateral public.pull_request_item_pick(s.url, s.title_keys || s.body_keys, s.cites, s.branch_keys, '{}', s.repo, '{}', '{}', s.title_keys) picked on true`).limitedTo(withHead),
-	"pull_request_link_reads":    ofPullRequests(`insert into pull_request_link_reads (repo, number, generation, due_at) select repo, n, n, at from s`),
+	"pull_request_link_reads":    besideHeads(`insert into pull_request_link_reads (repo, number, generation, due_at) select repo, n, n, at from s`),
 	"pull_request_reads_owed":    ofPullRequests(`insert into pull_request_reads_owed (repo, number, reason, owed_at) select repo, n, 'failure', at from s`),
 	"pull_request_reviews":       ofPullRequests(`insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) select repo, n, 'reviewer', n, 'APPROVED', commit, at from s`),
 	"pull_request_window_checks": ofPullRequests(`insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) select repo, n, commit, '{}', '{}' from s`),

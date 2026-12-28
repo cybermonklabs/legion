@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"math"
 	"strconv"
@@ -26,10 +27,7 @@ func (s *server) askGitHub(ctx context.Context, repo string, item RepositoryItem
 	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
 		return err, nil
 	}
-	standIn := strconv.Itoa(math.MaxInt32)
-	if item.Kind == RepositoryItemCommit {
-		standIn = standInCommit(item.ID)
-	}
+	standIn := standInFor(item)
 	for asked := ""; ; {
 		hidden, closed, err := s.judgeGitHubItem(ctx, repo, item)
 		if err != nil {
@@ -52,20 +50,34 @@ func (s *server) askGitHub(ctx context.Context, repo string, item RepositoryItem
 	}
 }
 
+func standInFor(item RepositoryItem) string {
+	switch item.Kind {
+	case RepositoryItemCommit:
+		return standInCommit(item.ID)
+	case RepositoryItemBranch:
+		return "stand-in-" + rand.Text()
+	default:
+		return strconv.Itoa(math.MaxInt32)
+	}
+}
+
 // judgeGitHubItem says whether the caller of ctx may not know of item, and whether repo is closed to them. The caller's own link
 // makes repositoryUse call a repository readable, so that gate only adds the repositories that a stored rename closes.
+// A branch is asked for to make repo a source of the caller's project, which opens it, so there the branch alone is judged.
 func (s *server) judgeGitHubItem(ctx context.Context, repo string, item RepositoryItem) (hidden, closed bool, err error) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
 		return false, false, errNoRequestViewer
 	}
-	opened, err := s.opensRepository(ctx, repo)
-	if err != nil || !opened {
-		return false, true, err
-	}
-	use, err := s.repositoryUse(ctx, lazy.caller, repo)
-	if err != nil || use.Hidden() {
-		return false, true, err
+	if item.Kind != RepositoryItemBranch {
+		opened, err := s.opensRepository(ctx, repo)
+		if err != nil || !opened {
+			return false, true, err
+		}
+		use, err := s.repositoryUse(ctx, lazy.caller, repo)
+		if err != nil || use.Hidden() {
+			return false, true, err
+		}
 	}
 	named, err := s.repositoryItemUse(ctx, lazy.caller, repo, item)
 	return named.Hidden || named.UnobservedKind, false, err

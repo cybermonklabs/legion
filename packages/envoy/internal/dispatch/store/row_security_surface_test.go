@@ -252,7 +252,12 @@ func countRowSecurityRows(t *testing.T, database *Store, table, where string) in
 
 func rowSecurityMetadataOf(t *testing.T, table string) RowSecurityMetadata {
 	t.Helper()
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+	return rowSecurityMetadataUnder(t, RowSecurityClasses, table)
+}
+
+func rowSecurityMetadataUnder(t *testing.T, classes RowSecurityList, table string) RowSecurityMetadata {
+	t.Helper()
+	metadata, err := RowSecurityMetadataFor(classes, table)
 	if err != nil {
 		t.Fatalf("read the metadata of %s: %v", table, err)
 	}
@@ -285,8 +290,13 @@ func statesItsOwnKey(table string) bool {
 
 func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (all, added []string) {
 	t.Helper()
-	metadata := rowSecurityMetadataOf(t, table)
-	entry := RowSecurityClasses[table]
+	return rowSecurityStoredProtectionUnder(t, database, RowSecurityClasses, table)
+}
+
+func rowSecurityStoredProtectionUnder(t *testing.T, database *Store, classes RowSecurityList, table string) (all, added []string) {
+	t.Helper()
+	metadata := rowSecurityMetadataUnder(t, classes, table)
+	entry := classes[table]
 	names := slices.Clone(metadata.CopyColumns)
 	for _, column := range metadata.Columns {
 		names = append(names, column.Name)

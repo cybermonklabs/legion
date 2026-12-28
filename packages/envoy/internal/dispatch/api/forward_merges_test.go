@@ -1220,10 +1220,12 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsCommitAsAMissingOne(t *tes
 }
 
 // A base that is the head branch, in the repository itself, of a hidden pull request answers as a
-// branch the repository lacks, unless it is the default branch.
+// branch the repository lacks, unless it is the default branch, and so does a branch that no pull request
+// has yet and whose name holds the key of a hidden issue.
 func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *testing.T) {
 	t.Parallel()
-	rig := newForwardItemsRig(t, "hide-1-work", "legion/HIDE-1", "linked-work", "shared-work", "main", "shown-1-work", "release", "patch-1", "a fork's patch-1")
+	rig := newForwardItemsRig(t, "hide-1-work", "legion/HIDE-1", "linked-work", "shared-work", "main", "legion/HIDE-1-next", "shown-1-work", "release",
+		"legion/HIDE-99", "patch-1", "a fork's patch-1")
 	pull := func(number int, branch, head, state, issue string) {
 		t.Helper()
 		seedExec(t, rig.database, "the pull request of "+head, `
@@ -1258,6 +1260,7 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *tes
 		{"the branch of a pull request only an issue's link holds", "linked-work"},
 		{"the branch of a hidden and a visible pull request", "shared-work"},
 		{"a branch named main that is not the default", "main"},
+		{"a branch without a pull request whose name holds a hidden issue's key", "legion/HIDE-1-next"},
 	} {
 		t.Run(hidden.name, func(t *testing.T) {
 			target, tip := forwardMergePath("Acme", "Widgets", hidden.branch, rig.from, rig.to), rig.tips[hidden.branch]
@@ -1271,6 +1274,7 @@ func TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne(t *tes
 		{"the default branch, which heads a hidden pull request", forwardItemsDefault},
 		{"the branch of a visible pull request a hidden issue links", "shown-1-work"},
 		{"a branch of no pull request", "release"},
+		{"a branch without a pull request whose name holds the key of no issue", "legion/HIDE-99"},
 		{"a branch whose name a hidden pull request's fork gives its own", "patch-1"},
 	} {
 		t.Run(shown.name, func(t *testing.T) {

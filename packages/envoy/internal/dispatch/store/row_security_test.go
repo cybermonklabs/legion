@@ -37,7 +37,7 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 		}
 	}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() && entry.Class != RowSecurityBeside || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed && !entry.TargetOnly {
@@ -175,6 +175,14 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 		}
 		if parent := table.PartitionOf; parent != "" && RowSecurityClasses[parent].Class != table.Class {
 			t.Errorf("%s has the class %s, and its partitioned table %s has %s", name, table.Class, parent, RowSecurityClasses[parent].Class)
+		}
+		if table.Class == RowSecurityBeside {
+			if table.KeylessReason == "" {
+				t.Errorf("%s stores no keys and does not say why in KeylessReason", name)
+			}
+			if !RowSecurityClasses[table.Beside.Table].Keyed() {
+				t.Errorf("%s is about a row of %s, which holds no keys either", name, table.Beside.Table)
+			}
 		}
 		if table.View || !table.Keyed() {
 			continue

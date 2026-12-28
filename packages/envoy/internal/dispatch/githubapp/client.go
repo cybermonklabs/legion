@@ -161,10 +161,11 @@ type Installation struct {
 func (i Installation) Live() bool { return i.SuspendedAt.IsZero() }
 
 // Source is a successful access check: the installation that covers the
-// repository and the slug of the App it belongs to.
+// repository, the slug of the App it belongs to and the repository's default branch.
 type Source struct {
 	InstallationID int64
 	AppSlug        string
+	DefaultBranch  string
 }
 
 type cachedToken struct {
@@ -1527,7 +1528,13 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	if status != http.StatusOK {
 		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
-	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
+	var repository struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := json.Unmarshal(body, &repository); err != nil {
+		return Source{}, fmt.Errorf("decode repository %s/%s: %w", owner, repo, ShownErr(err))
+	}
+	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug, DefaultBranch: repository.DefaultBranch}, nil
 }
 
 // AppID is the numeric id of the App this client signs as, 0 where its configuration names none.

@@ -137,6 +137,7 @@ The three share one module, which pins their dependency versions, and one image;
   Its own head and delivery row are for a reader of every project until then, because a title can name an issue of any project.
   A later change of the claims leaves a mark, and until that is settled the policy still shows what it showed before: a request asks `pull_request_items_admission`, which reads the marks.
   A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  Each of the two then waits for the other's transaction to end, so a row that an issue write stores beside its other work needs another way: `pull_request_link_reads` holds no keys, and its policy asks whether the reader may read the head of that number (`RowSecurityBeside`).
   A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
   Such a pull request is one that the key fill has not reached, or one that a build without the writer's mark stored and that is not settled yet.
 
@@ -415,8 +416,11 @@ The three share one module, which pins their dependency versions, and one image;
   The owner reads those facts only in a repository that is open to the reader: for a full member one that is not closed to them, for a limited member one that a project they see holds.
   No field of a row that the reader may not read leaves the judgement, and any other repository counts only the rows that they may read.
 
-- Recording a result or posting a deploy asks GitHub about a commit or a linked pull request that the caller chose, so the caller is judged before each question (`askGitHub`, `internal/dispatch/api/github_item_question.go`).
+- Recording a result, posting a deploy and setting an architecture or spec source ask GitHub about a commit, a linked pull request or a branch that the caller chose, so the caller is judged before each question (`askGitHub`, `internal/dispatch/api/github_item_question.go`).
   The rule of the stored rows decides which repositories are closed: by the proxy's rule the caller's own link would open one.
+  Naming a repository as a source opens it, so for a source only the branch is judged.
+  A branch is judged by the pull requests that it heads and by the issue keys in its name, here and in forward-merge, because a branch is often pushed before its pull request is opened.
+  The repository's default branch is known to each of its readers and is not judged.
   An item hidden from the caller is asked under an id that nobody has, because only GitHub knows how it answers a missing one while it cannot be read.
   The configured recorder of a deploy is not judged.
 

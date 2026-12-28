@@ -23,6 +23,9 @@ const (
 	// RowSecurityServer is a relation the server keeps for its own work, whose rows name or quote rows
 	// of any project. The read-only login reads none of it.
 	RowSecurityServer RowSecurityClass = "server"
+	// RowSecurityBeside is a relation whose row says something only about a row of another relation, which Beside names. It
+	// holds no keys: a request reads the row exactly where it reads that other row, whose policy decides.
+	RowSecurityBeside RowSecurityClass = "beside"
 	// RowSecurityNone is a relation none of whose rows names or quotes a project's row.
 	RowSecurityNone RowSecurityClass = "none"
 )
@@ -135,6 +138,10 @@ type RowSecurityTable struct {
 	// EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
 	// does not hold that mark. The servers of the release that made the content stages send none.
 	EveryProjectReader bool
+	// Beside is the row that a row of a RowSecurityBeside relation is about, and KeylessReason says why the relation stores
+	// no keys, as others about that row do.
+	Beside        RowSecurityParent
+	KeylessReason string
 	// Holds says what a row of the server's own work names or quotes.
 	Holds string
 	// Requests says that a request reads or writes a relation of the server's own work, by name,
@@ -801,7 +808,7 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_event_window_checks": {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_former_heads":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_heads":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{issueOf("issue_key")}, EachTarget: true, Unkeyed: true, TargetOnly: true, KeyOrder: []string{"repo", "number"}, LockOrder: 2300},
-	"pull_request_link_reads":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
+	"pull_request_link_reads":          {Class: RowSecurityBeside, Beside: pullRequestOf("number"), KeylessReason: "an issue write stores the row, and a stamp of it and a write of the pull request's head would each wait for the other's transaction"},
 	"pull_request_reads_owed":          {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_reviews":             {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},
 	"pull_request_window_checks":       {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, EachTarget: true, Unkeyed: true, TargetOnly: true},

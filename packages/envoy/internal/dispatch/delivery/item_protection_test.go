@@ -1003,6 +1003,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			{"a commit that a hidden issue links by the new name", "acme/old", "commit", fmt.Sprintf("%040x", 7), hidden},
 			{"a commit of the repository that uses the old name since", "acme/reused", "commit", fmt.Sprintf("%040x", 7), GitHubItemUse{}},
 			{"a branch of an issue the outsider sees, by the new name", "acme/new", "branch", "work-8", GitHubItemUse{}},
+			{"a branch without a pull request whose name holds a hidden issue's key", "acme/old", "branch", "legion/hide-1-next", hidden},
+			{"a branch without a pull request whose name holds the outsider's key", "acme/old", "branch", "legion/PUB-1", GitHubItemUse{}},
+			{"a branch without a pull request whose name holds the key of no issue", "acme/old", "branch", "legion/HIDE-99", GitHubItemUse{}},
 		} {
 			want := head.outsider
 			if everyProject {

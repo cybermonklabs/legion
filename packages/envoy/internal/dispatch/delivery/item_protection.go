@@ -6,10 +6,12 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -88,7 +90,26 @@ func ReadGitHubItemUse(ctx context.Context, q store.Queryer, repository, kind, i
 			return item.GitHubItemUse, nil
 		}
 	}
-	return GitHubItemUse{}, nil
+	if kind != "branch" || everyProject {
+		return GitHubItemUse{}, nil
+	}
+	named, err := branchNamesHiddenIssue(ctx, q, id, projects)
+	return GitHubItemUse{Hidden: named}, err
+}
+
+// branchNamesHiddenIssue reports whether branch holds the key of an issue outside projects, read as the attribution of a
+// pull request from it reads it. A branch is often pushed before its pull request is opened, and tells as much then.
+func branchNamesHiddenIssue(ctx context.Context, q store.Queryer, branch string, projects []string) (bool, error) {
+	keys := attributiontext.Keys(strings.ToUpper(branch))
+	if len(keys) == 0 {
+		return false, nil
+	}
+	var named bool
+	if err := q.QueryRow(ctx, `select exists (select from issues where key = any($1::text[]) and project_key <> all($2::text[]))`,
+		keys, nonNil(projects)).Scan(&named); err != nil {
+		return false, fmt.Errorf("read the issues that a branch names: %w", err)
+	}
+	return named, nil
 }
 
 // QueueObservedPullRequest records an observed pull request so reconciliation can read its words.

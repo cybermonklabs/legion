@@ -158,23 +158,21 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 			t.Parallel()
 			database := openMigratedTestStore(t, stampsStand)
 			seedContentProjects(t, database)
-			earlier := beforeSessionTuples(contentSQLRegistry())
-			for _, name := range strings.Fields(stage.before) {
-				stamp, err := earlier.stampSQL(name)
-				if err != nil {
-					t.Fatal(err)
+			atThisStage := contentSQLRegistry()
+			install := func(classes RowSecurityList) {
+				t.Helper()
+				for _, name := range strings.Fields(stage.before) {
+					stamp, err := classes.stampSQL(name)
+					if err != nil {
+						t.Fatal(err)
+					}
+					changeRow(t, database, stamp)
 				}
-				changeRow(t, database, stamp)
 			}
+			install(beforeSessionTuples(atThisStage))
 			write(t, database)
 			contentWant(t, database, `select count(*)::text from issue_sessions where project_key is null`, "1")
-			for _, name := range strings.Fields(stage.before) {
-				stamp, err := RowSecurityClasses.stampSQL(name)
-				if err != nil {
-					t.Fatal(err)
-				}
-				changeRow(t, database, stamp)
-			}
+			install(atThisStage)
 			migrateAbove(t, database, stampsStand, latestVersion)
 			changeRow(t, database, unpauseKeyFill)
 			fillRowSecurityKeys(t, database)
@@ -215,7 +213,8 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	}
 	tables := slices.Concat(contentStampedAlone, followers)
 	seedContentProjects(t, database)
-	seedContentCatalog(t, database, tables)
+	atThisStage := contentSQLRegistry()
+	seedContentRows(t, database, atThisStage, tables, contentSeedOverrides)
 	for _, statement := range []string{
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('7c000000-0000-4000-8000-000000000001', 'SEEDA', 'gap', 'gap', 'file', '{"kind":"user","id":"carol"}')`,
@@ -233,7 +232,7 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		contentExec(t, database, statement)
 	}
 	for _, name := range tables {
-		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataOf(t, name).Complete+") is not true") == 0 {
+		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataUnder(t, atThisStage, name).Complete+") is not true") == 0 {
 			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
 		}
 	}
