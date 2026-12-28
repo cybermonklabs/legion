@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -54,22 +53,19 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	families := graphReads(WithResultNodes(ctx), database, linked)
+	families := graphReads(t, WithResultNodes(ctx), database, linked)
 	var (
-		mu       sync.Mutex
 		recorded = map[string]bool{}
 		finished int
 	)
 	t.Run("reads", func(t *testing.T) {
 		for _, family := range families {
 			t.Run(family.name, func(t *testing.T) {
-				t.Parallel()
+				// Not parallel: run in parallel, each family queues for a slot behind the binary's other tests, and that queue counts as this case's time.
 				reads := family.record(t, database)
 				for _, read := range reads {
 					checkGraphRead(t, read, declared)
 				}
-				mu.Lock()
-				defer mu.Unlock()
 				for _, read := range reads {
 					recorded[read.function] = true
 				}
@@ -187,7 +183,9 @@ var readsWithoutAViewer = map[string]string{
 		"recorded at exactly its version and at a result's, to answer only whether its words moved (CheckWordsMoved)",
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
-	"SourceText":       serverWork,
+	"ShortCardSourcesReadable": noNode + " - whether each source a saved short answer read still stands and is of a project its reader may read, " +
+		"through the access clause of each source's kind",
+	"SourceText": serverWork,
 	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
 		"gone with all that stands beneath it, those its caller may not see included",
 	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
@@ -260,7 +258,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 				index+1, read.call, statementTests, statementMarks, statement)
 		}
 		for _, kind := range markedKinds(statement) {
-			if kind == "every kind" || kind == "the row's own kind" {
+			if kind == "every kind" || kind == "the row's own kind" || kind == "the kinds a scope reads" {
 				continue
 			}
 			if !slices.Contains(declared, kind) {
@@ -315,8 +313,8 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(ctx context.Context, database *store.Store, linked string) []graphReadFamily {
-	who := model.Actor{Kind: "user", ID: "alice"}
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked string) []graphReadFamily {
+	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
 		families = append(families, graphReadFamily{name: name, calls: calls})
