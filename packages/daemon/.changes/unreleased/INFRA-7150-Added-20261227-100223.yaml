@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The daemon can answer a question in a stopped Oh My Pi session's name from the saved conversation.
+  The answer loop uses the original thread, checks runner readiness, and blocks a concurrent launch while an answer still owns the conversation.
+  A pod without the configured answer runner leaves answers off.
+  A stopped answer uses read-only GitHub credentials for reads and requires a repository-scoped credential for writes.
+time: 2026-12-27T10:02:23Z
+custom:
+  Issue: INFRA-7150

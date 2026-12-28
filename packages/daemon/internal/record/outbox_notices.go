@@ -180,6 +180,7 @@ func (v VolumeNearFull) MarshalJSON() ([]byte, error) {
 
 type AgentQuestion struct {
 	ID      string               `json:"id"`
+	Claim   string               `json:"claim,omitempty"`
 	Issue   string               `json:"issue"`
 	Session string               `json:"session"`
 	Asker   string               `json:"asker"`

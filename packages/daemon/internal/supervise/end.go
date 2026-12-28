@@ -32,7 +32,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind)
+			return m.endNow(ctx, kind, request.Pause)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -50,7 +50,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
-	return m.endNow(ctx, kind)
+	return m.endNow(ctx, kind, request.Pause)
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {
@@ -74,17 +74,22 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind) error {
-	if m.claim.Locator == nil {
-		return m.ended(ctx, kind, stopOwed)
+func (m *Machine) endNow(ctx context.Context, kind endKind, pause int64) error {
+	stops := stopOwed
+	if m.claim.Locator != nil {
+		if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
+			return fmt.Errorf("end %s: %w", m.claim.Token, err)
+		}
+		stops = stopMade
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
-		return fmt.Errorf("end %s: %w", m.claim.Token, err)
-	}
-	return m.ended(ctx, kind, stopMade)
+	return m.endedFor(ctx, kind, stops, pause)
 }
 
 func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error {
+	return m.endedFor(ctx, kind, stops, 0)
+}
+
+func (m *Machine) endedFor(ctx context.Context, kind endKind, stops endStops, pause int64) error {
 	cause := kind.cause()
 	loc, session, file := cloneLocator(m.claim.Locator), m.claim.Session, m.claim.SessionFile
 	after := m.letGo(ctx, cause)
@@ -104,6 +109,13 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.State = StateQueued
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
+	m.claim.SessionRun.PauseEnd = nil
+	if session != "" {
+		if kind != daemonEnd {
+			pause = 0
+		}
+		m.claim.SessionRun.PauseEnd = &PauseEnd{ID: pause, Session: session, Generation: m.claim.Generation}
+	}
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
 	}
@@ -213,7 +225,7 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd); err != nil {
+		if err := m.endNow(ctx, daemonEnd, 0); err != nil {
 			return err
 		}
 	}

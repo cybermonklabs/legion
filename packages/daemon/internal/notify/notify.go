@@ -379,6 +379,8 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
+	Payload        string
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -386,12 +388,15 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target,
+		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly,
+	}
+	if m.Payload != "" {
+		send.Payload = &m.Payload
 	}
 	if m.InReplyTo != "" {
 		send.InReplyTo = &m.InReplyTo
 	}
-	if m.LiveOnly {
+	if m.LiveOnly || m.ConnectedOnly {
 		send.Handoff = new(false)
 	}
 	body, err := json.Marshal(send)
@@ -416,10 +421,23 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if answer != fault.EnvoyWithBody {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
+			return fmt.Errorf("%w: %w", err, ErrNoHolder)
+		}
 		if failure.Class == fault.Permanent {
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
+	}
+	if m.ConnectedOnly {
+		var sent listenerwire.SendResponse
+		if err := json.NewDecoder(io.LimitReader(response.Body, answerBodyLimit)).Decode(&sent); err != nil {
+			return unreadAnswer("send the message to "+m.Target, response.Status, err)
+		}
+		if sent.Recipient != m.Target || sent.State != "connected" || sent.RecipientState != StateLive {
+			return fmt.Errorf("send to %s returned recipient %q in state %q (%s): %w", m.Target, sent.Recipient, sent.State, sent.RecipientState, ErrNoHolder)
+		}
+		return nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
 	return nil

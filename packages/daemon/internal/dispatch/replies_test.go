@@ -77,7 +77,7 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 				body.AskID != nil || body.Body != "Kiwi." {
 				t.Fatalf("thread comment = %+v", body)
 			}
-		case "/api/v2/comments/c-7/direct-replies":
+		case "/api/v2/comments/c-7/replies":
 			var body struct {
 				Actor   actor   `json:"actor"`
 				Attempt int     `json:"attempt"`
@@ -96,7 +96,7 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 			t.Fatalf("method = %s, want POST", r.Method)
 		}
 		status := http.StatusCreated
-		if r.URL.Path == "/api/v2/comments/c-7/direct-replies" && slices.Contains(got, r.URL.Path) {
+		if r.URL.Path == "/api/v2/comments/c-7/replies" && slices.Contains(got, r.URL.Path) {
 			status = http.StatusOK
 		}
 		got = append(got, r.URL.Path)

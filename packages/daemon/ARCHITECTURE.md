@@ -35,6 +35,22 @@ A fact passes through one pipeline:
 
 - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
 
+- A stopped Oh My Pi worker can answer from its own conversation without starting a tree worker.
+  The broker-backed daemon uses PostgreSQL and a verified pod registration. It leaves answers off under tmux; the file exercise uses fixture registrations.
+  Controller sessions are ineligible, including direct and previously queued messages. A role handoff keeps the session selected by the listener.
+  Both the subscription and operator replay wait for conversation restoration and backfill. A failed restore leaves the delivery retryable rather than treating it as an unknown session.
+  Each end records its session and generation with the queued claim. A positive pause ID identifies the pause that ended it. Zero identifies an independent end, even if a stop was pending.
+  Older supervisors could acknowledge both causes as stopped. The stop cause stays unknown for a selected legacy session without an end witness. Intake records questions immediately and holds any work for that exact session in the paused outbox through resume. Database errors still block acknowledgment. A session already queued before the pause has no stop request and keeps its ordinary route.
+  For a session stopped by the pause, the outbox holds decisions and unanswered work until resume.
+  A posted answer leaves only the decision selection and a reference to the saved exchange for the worker. The daemon sends the wake notice to the recorded session after it holds the role again.
+  A temporary loss of the holder keeps the row pending. The claim transaction records each explicit abandonment by claim, issue, role and session. A decision queued after another replacement can still find its original session. Before sending, the daemon saves the notification stream position. When the response is lost, it reconciles the stored sender, recipient and outbox key before another attempt or decision relay. A gap in the retained history keeps the row pending. An undelivered decision follows its existing route once.
+  The listener's acceptance survives in the outbox row. On restart the daemon checks the stored send key and recipient before it can relay a decision or send again. An interrupted answer and its completed calls go directly to the live original session.
+  Every question blocked by a missing runner exit stays visible in state. The reservation records the first notice in its enqueue transaction, so later questions share that notice until explicit controller clearance.
+  An unexpected active tool sends the fault to the controller without waking the worker.
+  A pod needs the answer runner socket and a matching Oh My Pi release.
+  The daemon records a runner write before it starts and will not launch a worker on that claim without evidence of exit or explicit controller clearance.
+  A delegated reply uses the stopped session's identity; a refusal never falls back to the daemon's credentials.
+
 ## Invariants
 
 - A delivered event's fact that intake applies goes through `intake.ApplyFact`, which commits the event's processed mark, and what the fact changes or keeps, in one transaction before the message is acknowledged: delivery is at-least-once and unordered across topics.

@@ -19,6 +19,9 @@ import (
 
 var ErrNotAWrite = errors.New("posts no comment or review")
 
+// ErrApprovalOutcomeUnknown means no committed daemon record proves the stopped approval.
+var ErrApprovalOutcomeUnknown = errors.New("the daemon has no committed approval")
+
 type Found struct {
 	Exists bool
 	URL    string
@@ -40,6 +43,33 @@ func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds)
 	}
 	ctx, cancel := context.WithTimeout(ctx, bounds.GHCall)
 	defer cancel()
+	// A stopped approval's outcome comes from the daemon's committed record, never from GitHub's
+	// listing: a review GitHub holds that the daemon never committed is not a positive result.
+	if a.host.SubmitApproval != nil {
+		parsed, approval, err := stoppedApprovalArgs(recorded.Args, commandWords(recorded.Args))
+		if err != nil {
+			return Found{}, err
+		}
+		if approval {
+			if a.host.LookupApproval == nil {
+				return Found{}, errors.New("the daemon's recorded approval lookup is unavailable")
+			}
+			repo, number, _, err := namedTarget(parsed)
+			pull, numberErr := strconv.Atoi(number)
+			bodies := parsed.given("body")
+			if err != nil || numberErr != nil || pull <= 0 || len(bodies) == 0 || len(parsed.positionals) != 3 {
+				return Found{}, errors.New("the interrupted approval has no exact pull request and body in its record")
+			}
+			id, err := a.host.LookupApproval(ctx, a.agent, repo, pull, bodies[len(bodies)-1].value, recorded.StartedAt)
+			if err != nil {
+				return Found{}, err
+			}
+			if id == 0 {
+				return Found{}, ErrApprovalOutcomeUnknown
+			}
+			return Found{Exists: true, ID: id, URL: fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo, pull, id)}, nil
+		}
+	}
 	limit := readLimit(bounds)
 	place, err := a.placeOf(ctx, recorded.Args, limit)
 	if err != nil {

@@ -305,6 +305,9 @@ func (c Claim) ProjectReleased() bool {
 
 type ClaimView struct {
 	Claim
+
+	Decisions uint64
+
 	Stopping    bool
 	WakeWaiting *WakeWaiting
 }
@@ -386,6 +389,9 @@ type Deps struct {
 	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease           string
+
+	ClearRunnerExitFence func(context.Context, claim.Token) error
+
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
 	RefreshGate             RefreshAdmitter
@@ -623,7 +629,10 @@ type Machine struct {
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
+	view struct {
+		atomic.Pointer[publishedView]
+		decisions uint64 // advanced under mu, even when unlock cannot publish
+	}
 	stopping              bool
 	decidingMu            sync.Mutex
 	deciding              Event
@@ -1373,7 +1382,7 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Decisions: m.view.decisions, Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
@@ -1433,6 +1442,7 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
+	m.view.decisions++
 	if m.rereadOwed == "" {
 		m.publish()
 	}

@@ -136,10 +136,11 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	return stored, nil
 }
 
-func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow, recipient string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish ||
+		jsonb_build_object('notice_recorded', true, 'notice_recipient', $3::text)
 		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
-		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
+		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken, recipient)
 	return tag.RowsAffected() != 0, err
 }
 

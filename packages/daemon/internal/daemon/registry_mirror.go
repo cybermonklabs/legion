@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -24,28 +25,18 @@ func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logg
 	return recorder
 }
 
-func everyClaimOf(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
+func recordedClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
 	claims, err := st.EveryClaimOfProject(ctx, project)
 	if err != nil {
-		if ctx.Err() == nil {
-			log.Error("legion daemon could not read its claims to restore their sessions", "error", err)
-		}
-		return nil
+		return nil, fmt.Errorf("read the project's claims for conversation restore: %w", err)
 	}
-	return claims
-}
-
-func controllerOfRecord(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
-	record, found, err := st.Controller(ctx, project)
+	controller, found, err := st.Controller(ctx, project)
 	if err != nil {
-		if ctx.Err() == nil {
-			log.Error("legion daemon could not read its controller record to restore its controller's session", "error", err)
-		}
-		return nil
+		return nil, fmt.Errorf("read the controller for conversation restore: %w", err)
 	}
-	if !found || record.Session == "" {
-		return nil
+	if found && controller.Session != "" {
+		claims = append(claims, supervise.Claim{Token: claim.ControllerToken(project), Project: project,
+			Role: claim.RoleController, Session: controller.Session, LastReady: controller.RegisteredAt})
 	}
-	return []supervise.Claim{{Token: claim.ControllerToken(project), Project: project, Role: claim.RoleController,
-		Session: record.Session, LastReady: record.RegisteredAt}}
+	return claims, nil
 }

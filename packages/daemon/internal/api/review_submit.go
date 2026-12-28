@@ -163,64 +163,15 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
-	submitted.Request = reviewRequestKey(submitted, req)
-	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
-	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
-		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
-			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
-			strings.EqualFold(submitted.Repo, assigned.Repo) {
-			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
-		}
-		return err
-	}); err != nil {
-		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review submission; nothing was posted, so send the same review again")
-		return
-	}
-	if submitted.ReviewID != 0 {
-		s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: submitted.ReviewID, Head: submitted.Head})
-		return
-	}
-	github, author, err := s.reviewClient(ctx, submitted)
+	answer, refusal, err := s.recordedReview(ctx, submitted, req, false, target.assignment)
 	if err != nil {
-		s.logRequestFailure(r, err, "api: prepare to post a review", "issue", grant.Issue)
-		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not prepare the review App's GitHub client; nothing was posted")
+		s.logRequestFailure(r, err, "api: submit a review", "issue", grant.Issue, "repo", submitted.Repo, "pullRequest", submitted.Number)
+	}
+	if refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	listed, err := githubrest.GetPages[githubReview](ctx, github, fmt.Sprintf("/pulls/%d/reviews", submitted.Number))
-	if err != nil {
-		s.logRequestFailure(r, err, "api: list the reviews before a submission", "issue", grant.Issue)
-		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not list the pull request's reviews; nothing was posted by this call")
-		return
-	}
-	review, err := s.postReview(ctx, &submitted, req, github, author, listed)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: post a review as the review App", "issue", grant.Issue, "repo", submitted.Repo, "pullRequest", submitted.Number)
-		if errors.Is(err, errAmbiguousReview) {
-			s.writeFailure(w, r, http.StatusConflict, "REVIEW_SUBMISSION_AMBIGUOUS", fmt.Sprintf(
-				"the review of %s#%d may already be posted, but its owner cannot be established: %v. This call posted or credited nothing new. Submit the same review again after a short wait, or inspect the pull request if multiple candidates remain",
-				submitted.Repo, submitted.Number, err))
-			return
-		}
-		s.writeFailure(w, r, http.StatusBadGateway, "GITHUB_WRITE_FAILED", fmt.Sprintf(
-			"could not confirm the review of %s#%d: %v; it may already be posted. Submit the same review again. A retry first checks for the earlier review",
-			submitted.Repo, submitted.Number, err))
-		return
-	}
-	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
-	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
-		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
-		Submitted: &submitted}
-	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
-		submissionRecorder{records: s.records, submitted: submitted, assignment: target.assignment}); err != nil {
-		s.logRequestFailure(r, err, "api: apply a review the daemon submitted", "issue", grant.Issue, "review", review.ID)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
-			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID))
-		return
-	}
-	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, answer)
 }
 
 func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequest, c *supervise.Claim, entry int64, currentHead string) (ReviewSubmitResponse, error) {
@@ -232,7 +183,7 @@ func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequ
 		return ReviewSubmitResponse{}, nil
 	}
 	key := reviewRequestKey(record.SubmittedReview{Claim: c.Token, Entry: entry,
-		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req)
+		Repo: req.PullRequest.Repo, Number: req.PullRequest.Number, Head: head}, *req, false)
 	var id int64
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -261,7 +212,78 @@ func reviewRequestRefusal(req ReviewSubmitRequest) *intake.Refusal {
 	return nil
 }
 
-func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest) string {
+// recordedReview records a review submission, posts it and records what GitHub took. A live
+// submission and a stopped reviewer's approval share it, so both take the same idempotency
+// record, the same repository lock and the same recovery of an earlier review. It writes no
+// HTTP response: a refusal is the caller's to render.
+func (s *server) recordedReview(ctx context.Context, submitted record.SubmittedReview, req ReviewSubmitRequest,
+	stopped bool, assignment *record.ReviewAssignment) (ReviewSubmitResponse, *intake.Refusal, error) {
+	fail := func(status int, code, message string, err error) (ReviewSubmitResponse, *intake.Refusal, error) {
+		return ReviewSubmitResponse{}, &intake.Refusal{Status: status, Code: code, Message: message}, err
+	}
+	entry := submitted.Entry
+	submitted.Request = reviewRequestKey(submitted, req, stopped)
+	defer s.reviewSubmissions.Lock(strings.ToLower(submitted.Repo) + ":" + fmt.Sprint(submitted.Number))()
+	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
+		if assigned := assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
+			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
+			strings.EqualFold(submitted.Repo, assigned.Repo) {
+			return s.records.CompleteReviewAssignment(ctx, tx, *assigned)
+		}
+		return err
+	}); err != nil {
+		logged := fmt.Errorf("api: record a review submission"+": %w", err)
+		return fail(http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review submission; nothing was posted, so send the same review again", logged)
+	}
+	if submitted.ReviewID != 0 {
+		return ReviewSubmitResponse{ReviewID: submitted.ReviewID, Head: submitted.Head}, nil, nil
+	}
+	read, write, author, err := s.reviewClients(ctx, submitted, stopped)
+	if err != nil {
+		logged := fmt.Errorf("api: prepare to post a review"+": %w", err)
+		return fail(http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not prepare the review App's GitHub client; nothing was posted", logged)
+	}
+	listed, err := githubrest.GetPages[githubReview](ctx, read, fmt.Sprintf("/pulls/%d/reviews", submitted.Number))
+	if err != nil {
+		logged := fmt.Errorf("api: list the reviews before a submission"+": %w", err)
+		return fail(http.StatusBadGateway, "GITHUB_WRITE_FAILED", "could not list the pull request's reviews; nothing was posted by this call", logged)
+	}
+	review, err := s.postReview(ctx, &submitted, req, read, write, author, listed)
+	if err != nil {
+		logged := fmt.Errorf("api: post a review as the review App"+": %w", err)
+		if errors.Is(err, errAmbiguousReview) {
+			return fail(http.StatusConflict, "REVIEW_SUBMISSION_AMBIGUOUS", fmt.Sprintf(
+				"the review of %s#%d may already be posted, but its owner cannot be established: %v. This call posted or credited nothing new. Submit the same review again after a short wait, or inspect the pull request if multiple candidates remain",
+				submitted.Repo, submitted.Number, err), logged)
+		}
+		return fail(http.StatusBadGateway, "GITHUB_WRITE_FAILED", fmt.Sprintf(
+			"could not confirm the review of %s#%d: %v; it may already be posted. Submit the same review again. A retry first checks for the earlier review",
+			submitted.Repo, submitted.Number, err), logged)
+	}
+	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
+	fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: review.ID, SubmittedAt: review.SubmittedAt,
+		State: githubReviewStates[submitted.Event], CommitID: review.CommitID, HeadSHA: submitted.Head, Author: review.User.Login, Body: review.Body,
+		Submitted: &submitted}
+	if _, err := s.apply(ctx, "api", "review-submitted:"+submitted.Request, fact,
+		submissionRecorder{records: s.records, submitted: submitted, assignment: assignment}); err != nil {
+		logged := fmt.Errorf("api: apply a review the daemon submitted"+": %w", err)
+		return fail(http.StatusInternalServerError, "FACT_APPLY_FAILED", fmt.Sprintf(
+			"GitHub took review %d, and the daemon could not record it; submit the same review again to recover the earlier review", review.ID), logged)
+	}
+	return ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head}, nil, nil
+}
+
+// reviewRequestKey is the idempotency key of a review submission. A stopped reviewer's approval
+// carries its session, so one claim's live and stopped submissions of the same review are separate
+// records. The field is omitted when empty, so a live submission encodes exactly as before this
+// feature and every key already stored still matches (TestALiveReviewKeepsItsStoredKey).
+func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest, stopped bool) string {
+	var session string
+	if stopped {
+		session = submitted.Session
+	}
 	encoded, err := json.Marshal(struct {
 		Claim    claim.Token        `json:"claim"`
 		Repo     string             `json:"repo"`
@@ -271,7 +293,8 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 		Event    record.ReviewEvent `json:"event"`
 		Body     string             `json:"body"`
 		Comments []ReviewComment    `json:"comments"`
-	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments})
+		Session  string             `json:"stoppedSession,omitempty"`
+	}{submitted.Claim, strings.ToLower(submitted.Repo), submitted.Number, submitted.Head, submitted.Entry, req.Event, req.Body, req.Comments, session})
 	if err != nil {
 		panic(fmt.Sprintf("api: encode a review submission's key: %v", err))
 	}
@@ -373,28 +396,59 @@ func worksLinks(position completionPosition) bool {
 	return position.task == merging
 }
 
-func (s *server) reviewClient(ctx context.Context, submitted record.SubmittedReview) (githubrest.Client, string, error) {
+// reviewClients answers the clients a review submission posts with. A live submission reads and
+// writes with the review App's owner-wide lease, as it always has. A stopped reviewer's approval
+// writes with a lease narrowed to the claim's own repository and reads with the App's read-only
+// lease, so its write reaches no other repository. There is no owner-wide fallback: where no
+// repository-scoped credential is configured, the stopped path is refused.
+func (s *server) reviewClients(ctx context.Context, submitted record.SubmittedReview, stopped bool) (read, write githubrest.Client, author string, err error) {
 	recorded, err := ghrepo.Parse("the repository of "+submitted.Issue+"'s reviewed pull request", submitted.Repo)
 	if err != nil {
-		return githubrest.Client{}, "", err
+		return read, write, "", err
 	}
 	repository := s.serving(recorded)
-	lease, err := s.tokens.Token(ctx, appauth.Review, repository.Owner())
-	if err != nil {
-		return githubrest.Client{}, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
+	api := githubrest.RepositoryAPI(s.githubAPI, repository)
+	var lease appauth.Lease
+	if stopped {
+		scoped, ok := s.tokens.(appauth.RepositoryWriteTokens)
+		if !ok {
+			return read, write, "", errors.New("no repository-scoped GitHub write credential is configured")
+		}
+		if lease, err = scoped.RepositoryWriteToken(ctx, appauth.Review, repository); err != nil {
+			return read, write, "", fmt.Errorf("get the claim's repository-scoped GitHub write credential: %w", err)
+		}
+		if lease.Token == "" {
+			return read, write, "", errors.New("the claim's repository-scoped GitHub write credential is empty")
+		}
+		readLease, readErr := s.tokens.ReadToken(ctx, appauth.Review, repository.Owner())
+		if readErr != nil {
+			return read, write, "", fmt.Errorf("get the review App's read-only GitHub credential: %w", readErr)
+		}
+		if readLease.Token == "" {
+			return read, write, "", errors.New("the review App's read-only GitHub credential is empty")
+		}
+		read = githubrest.Client{Token: readLease.Token, API: api}
+	} else {
+		if lease, err = s.tokens.Token(ctx, appauth.Review, repository.Owner()); err != nil {
+			return read, write, "", fmt.Errorf("mint the review App token for %s: %w", repository, err)
+		}
+		read = githubrest.Client{Token: lease.Token, API: api}
 	}
 	if lease.Identity.Name == "" {
-		return githubrest.Client{}, "", fmt.Errorf("the review App token for %s carries no bot identity", repository)
+		return read, write, "", fmt.Errorf("the review App token for %s carries no bot identity", repository)
 	}
-	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}, lease.Identity.Name, nil
+	return read, githubrest.Client{Token: lease.Token, API: api}, lease.Identity.Name, nil
 }
 
 var errAmbiguousReview = errors.New("ambiguous review submission")
 
 const reviewRetryWait = 2 * time.Minute
 
+// postReview reads with read and creates with write. A live submission passes the same client for
+// both; a stopped reviewer's approval reads with the App's read-only lease and creates with a
+// lease narrowed to the claim's repository.
 func (s *server) postReview(ctx context.Context, submitted *record.SubmittedReview, req ReviewSubmitRequest,
-	github githubrest.Client, author string, listed []githubReview,
+	read, write githubrest.Client, author string, listed []githubReview,
 ) (githubReview, error) {
 	if submitted.AttemptedAt != nil && submitted.Before == nil {
 		return githubReview{}, fmt.Errorf("%w: the submission has no pre-create review list", errAmbiguousReview)
@@ -420,7 +474,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		if other != nil {
 			continue
 		}
-		comments, err := githubrest.GetPages[ReviewComment](ctx, github, fmt.Sprintf("%s/%d/comments", path, review.ID))
+		comments, err := githubrest.GetPages[ReviewComment](ctx, read, fmt.Sprintf("%s/%d/comments", path, review.ID))
 		if err != nil {
 			return githubReview{}, fmt.Errorf("read the inline findings of review %d: %w", review.ID, err)
 		}
@@ -450,7 +504,7 @@ func (s *server) postReview(ctx context.Context, submitted *record.SubmittedRevi
 		return githubReview{}, err
 	}
 	var review githubReview
-	if err := github.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
+	if err := write.Post(ctx, path, githubReviewCreate{CommitID: submitted.Head, Event: githubReviewEvents[submitted.Event], Body: req.Body,
 		Comments: req.Comments}, &review); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status >= 400 && answer.Status < 500 {

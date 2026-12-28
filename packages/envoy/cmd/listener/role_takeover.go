@@ -660,6 +660,9 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleframe.Fr
 	case frame.Role != "" && (frame.Role == role || handover):
 		return frame, takenRoleCopy
 	case frame.Role == "" && handover && messageToSession(frame, previous):
+		if legionSessionWake(frame.Envelope(), previous) {
+			return roleframe.Frame{}, takenNone
+		}
 		return frame, takenDirectCopy
 	}
 	return roleframe.Frame{}, takenNone

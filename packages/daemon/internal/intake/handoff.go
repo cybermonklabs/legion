@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -117,6 +119,36 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 }
 
 type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
+
+// HandoffGate gives the subscription and operator replay the same view of
+// restored history. Only a completed, successful restore makes a miss final.
+type HandoffGate struct {
+	ready   chan struct{}
+	err     error
+	receive HandoffHandler
+}
+
+func NewHandoffGate(receive HandoffHandler) *HandoffGate {
+	return &HandoffGate{ready: make(chan struct{}), receive: receive}
+}
+
+// Restored publishes the result once, after both registry restore and backfill.
+func (g *HandoffGate) Restored(err error) {
+	g.err = err
+	close(g.ready)
+}
+
+func (g *HandoffGate) Receive(ctx context.Context, h Handoff, raw []byte) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-g.ready:
+		if g.err != nil {
+			return false, fmt.Errorf("conversation history unavailable: %w", g.err)
+		}
+		return g.receive(ctx, h, raw)
+	}
+}
 
 type Handoffs struct {
 	token    string
@@ -243,4 +275,61 @@ func handoffOn(subject, token string, data []byte) (Handoff, error) {
 
 func handoffConsumerName(token string) string {
 	return "legion-go-" + token + "-answers"
+}
+
+// StoredWake reconciles a lost HTTP response against the same retained
+// notification stream. Only a complete interval can establish non-delivery.
+func (c *Consumers) StoredWake(ctx context.Context, first record.FirstPublish, project, session, sender string) (bool, error) {
+	if c == nil {
+		return false, errors.New("wake receipt: no notification reader")
+	}
+	stream, err := c.js.Stream(ctx, notificationStream)
+	if err != nil {
+		return false, fmt.Errorf("open wake receipt stream: %w", err)
+	}
+	info := stream.CachedInfo()
+	legacy := "notifications.agent." + session
+	key := "agent." + session + "." + first.DedupeKey
+	start := first.StreamSeq + 1
+	if first.StreamCreated != "" && info.Created.UTC().Format(time.RFC3339Nano) != first.StreamCreated {
+		return false, errors.New("wake receipt: notification stream was replaced")
+	}
+	for _, topic := range []string{legacy, "notifications.agent." + project + "." + session} {
+		for seq := start; seq <= info.State.LastSeq; {
+			msg, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(topic))
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				return false, fmt.Errorf("read stored wake: %w", err)
+			}
+			if msg.Subject != topic || msg.Sequence < seq {
+				return false, errors.New("wake receipt: wrong subject or sequence")
+			}
+			var got HandoffEnvelope
+			if err := json.Unmarshal(msg.Data, &got); err != nil {
+				return false, fmt.Errorf("decode stored wake: %w", err)
+			}
+			if got.DedupeKey == key && got.SourceSession == sender && got.Source == "agent" && got.Role == "" &&
+				(got.Topic == legacy || got.Topic == topic) && got.EventID != "" {
+				return true, nil
+			}
+			seq = msg.Sequence + 1
+		}
+	}
+	// Retention can remove messages and an earlier listener request can
+	// commit while these subject reads are in flight. Neither interval
+	// proves absence. Retry from the saved cursor on the next lease.
+	end, err := stream.Info(ctx)
+	if err != nil {
+		return false, fmt.Errorf("verify wake receipt interval: %w", err)
+	}
+	if first.StreamCreated == "" || !end.Created.Equal(info.Created) || end.State.FirstSeq > start ||
+		end.State.LastSeq < first.StreamSeq || end.State.NumDeleted != 0 {
+		return false, errors.New("wake receipt: incomplete notification history")
+	}
+	if end.State.LastSeq != info.State.LastSeq {
+		return false, fmt.Errorf("wake receipt: stream changed during lookup from %d to %d", info.State.LastSeq, end.State.LastSeq)
+	}
+	return false, nil
 }

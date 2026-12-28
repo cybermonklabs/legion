@@ -815,6 +815,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		if legionSessionWake(item, targetSession) {
+			if !daemonSendsAsItself(r, item) {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a session wake requires its project's daemon")
+				return
+			}
+			held, err := d.holdsWakeRole(ctx, targetSession, item.SourceSession)
+			if err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if !held || state != sessionStateConnected || recipientState != session.Live {
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the original session is not connected and holding its role")
+				return
+			}
+		}
 		var original bus.StoredAck
 		var epoch, streamID string
 		send := request.DirectSend

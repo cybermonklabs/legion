@@ -95,7 +95,7 @@ func (r *outbox) recordRoleNotice(ctx context.Context, row record.OutboxRow, top
 }
 
 func (r *outbox) writeRoleNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, notice roleNotice) error {
-	fresh, err := record.AcceptRoleNotice(ctx, tx, row)
+	fresh, err := record.AcceptRoleNotice(ctx, tx, row, notice.holder)
 	if err != nil || !fresh {
 		return err
 	}
@@ -138,8 +138,15 @@ func (r *outbox) owedNotice(row record.OutboxRow) (roleNotice, bool) {
 	r.owedMu.Lock()
 	defer r.owedMu.Unlock()
 	notice, ok := r.owed[row.ID]
-	if !ok || (notice.lease != row.LeaseToken && (row.FirstPublish == nil || *row.FirstPublish != notice.sent)) {
+	if !ok {
 		return roleNotice{}, false
+	}
+	if notice.lease != row.LeaseToken {
+		first := row.FirstPublish
+		if first == nil || first.NoticeRecorded || first.DedupeKey != notice.sent.DedupeKey ||
+			first.Message != notice.sent.Message || first.Payload != notice.sent.Payload {
+			return roleNotice{}, false
+		}
 	}
 	return notice, true
 }

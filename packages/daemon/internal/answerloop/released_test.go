@@ -93,7 +93,7 @@ func TestReleasedNumberedAgentsHeldDecisionReplyWakesItsOwnClaim(t *testing.T) {
 		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
 		t.Fatalf("wake = %+v; want the held decision addressed to implementer-2's own claim", wake)
 	}
-	if !strings.Contains(wake.Text, "already answered the question in this message") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
+	if !strings.Contains(wake.Text, "already answered the question") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
 		t.Fatalf("wake text = %q, posts at wake = %s; want the answer posted before its wake", wake.Text, r.rec.atWake[0])
 	}
 	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
@@ -168,8 +168,10 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksIsGivenOnceItsAnswerIsIn(t *testi
 	if wake.Key != q.ID || wake.Session != "ses_tester" || wake.Issue != "LEGION-9" {
 		t.Fatalf("wake = %+v; want the question's own, for ses_tester on LEGION-9", wake)
 	}
-	for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "already answered the question in this message",
-		"dispatch://LEGION-9/ask/" + askID, "do not answer it again"} {
+	if wake.Decision == nil || strings.Contains(wake.Text, "Why did you test A?") || strings.Contains(wake.Decision.Text, "Why did you test A?") {
+		t.Fatalf("answered question reached the wake a second time: %+v", wake)
+	}
+	for _, want := range []string{"Selected: B", "already answered the question", "dispatch://LEGION-9/ask/" + askID} {
 		if !strings.Contains(wake.Text, want) {
 			t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
 		}
@@ -206,9 +208,6 @@ func TestIdleReleasedAgentsRepliesTheLoopDoesNotPostWakeIt(t *testing.T) {
 			reply := answered(req, "Half an answer.")
 			reply.Kind, reply.Fault = answer.NotAnswered, answer.ModelCalls
 			return reply
-		}},
-		{"the tool list refused", func(answer.Request) answer.Reply {
-			return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,5 +620,77 @@ func TestIdleReleasedAgentIsToldAMessageOfAnotherSourceByItsSourceAndTopic(t *te
 	want := "github sent you, in a message on " + topic + ", while you were stopped:\nacme/widgets#7 got a review"
 	if got := r.rec.wakes[0].Text; got != want {
 		t.Errorf("the wake tells the agent %q; want %q", got, want)
+	}
+}
+
+func TestStoppedClaimsKeepPreflightAtTheController(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		r := newRig(t)
+		r.conversation("ses_tester", testerToken, 0)
+		r.gate.set(r.gate.released, "ses_tester", !paused)
+		r.cfg.Paused = func() bool { return paused }
+		r.cfg.PauseStopped = func(context.Context, claim.Token, string) (bool, error) { return paused, nil }
+		r.restart()
+		r.answer = func(answer.Request) (answer.Reply, error) { return answer.Reply{Fault: answer.ToolList}, nil }
+		r.receive(messageHandoff("ses_tester", "preflight", 1, "Why plum?"))
+		r.drain()
+		if q := r.only(); q.State != store.QuestionPassedOn || len(r.rec.passed) != 1 || len(r.rec.wakes) != 0 || len(r.dispatch.posts()) != 0 {
+			t.Fatalf("tool preflight diverted from controller: paused=%t state=%s notices=%d wakes=%d", paused, q.State, len(r.rec.passed), len(r.rec.wakes))
+		}
+	}
+}
+
+func TestPauseStoppedSessionKeepsItsDecisionAndUnansweredWork(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		result answer.Reply
+		answered, decision, question bool
+	}{
+		{"decision", answer.Reply{}, false, true, false},
+		{"mixed decision", answer.Reply{Kind: answer.Answered, Text: "Plum."}, true, true, true},
+		{"answer", answer.Reply{Kind: answer.Answered, Text: "Plum."}, true, false, true},
+		{"provider failed", answer.Reply{Fault: answer.ProviderError}, false, false, true},
+		{"bound", answer.Reply{Fault: answer.ModelCalls}, false, false, true},
+		{"nothing asked", answer.Reply{Kind: answer.None}, false, false, true},
+		{"work request", answer.Reply{Kind: answer.NeedsWork, Text: "Run it."}, false, false, true},
+		{"unanswerable", answer.Reply{Kind: answer.NotAnswered, Text: "I cannot tell."}, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_tester", testerToken, 0)
+			r.cfg.Paused = func() bool { return true }
+			r.cfg.PauseStopped = func(_ context.Context, token claim.Token, session string) (bool, error) {
+				return token == testerToken && session == "ses_tester", nil
+			}
+			r.answer = func(answer.Request) (answer.Reply, error) { return tc.result, nil }
+			r.restart()
+			h := messageHandoff("ses_tester", "pause", 1, "Why plum?")
+			if tc.decision {
+				var text *string
+				if tc.question {
+					text = new("Use B. Why plum?")
+				}
+				h = dispatchHandoff("ses_tester", answeredEvent(34, person, askID, "question", []string{"B"}, text))
+			}
+			r.receive(h)
+			r.restart()
+			r.drain()
+			wantWake := tc.decision || !tc.answered
+			if (len(r.dispatch.posts()) == 1) != tc.answered || len(r.dispatch.posts()) > 1 || (len(r.rec.wakes) == 1) != wantWake || len(r.rec.wakes) > 1 || len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 {
+				t.Fatalf("pause-stop misrouted: posts=%d wakes=%d relayed=%d controller=%d", len(r.dispatch.posts()), len(r.rec.wakes), len(r.rec.decisions), len(r.rec.passed))
+			}
+			if wantWake {
+				wake := r.rec.wakes[0]
+				if tc.answered && tc.decision {
+					if wake.Decision == nil || !strings.Contains(wake.Text, "Selected: B") || !strings.Contains(wake.Text, askID) ||
+						strings.Contains(wake.Text, "Why plum?") || strings.Contains(wake.Decision.Text, "Why plum?") {
+						t.Fatalf("paused wake repeated the question or lost its decision: %+v", wake)
+					}
+				}
+				if wake.Token != testerToken || wake.Session != "ses_tester" || (wake.Decision != nil) != tc.decision {
+					t.Fatalf("wake addressed to wrong recipient: %+v", wake)
+				}
+			}
+		})
 	}
 }
