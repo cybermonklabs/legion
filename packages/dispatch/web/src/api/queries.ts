@@ -155,7 +155,6 @@ export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
-    refetchOnMount: "always",
   });
 
 export const standingResultsQuery = (key: string, trees: boolean) =>
