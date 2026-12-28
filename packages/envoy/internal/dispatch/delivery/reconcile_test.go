@@ -1181,8 +1181,9 @@ func creditHeadFromTheList(t *testing.T, r *wholeHistoryRig) {
 // TestTheBackfillCreditsBothRowsFromTheWholeHistory: #N's delivery row was stored from GitHub's
 // 250-commit list, credited to bystander, and its inputs were then forgotten; its head row is
 // complete, merged and credited to bystander too. The backfill reads the pull request, the list's
-// 3 pages and the comparison's 2, files the whole history's keys at the head and main and stores
-// its inputs, own's trailer first, with commit 20's session; the walk then moves both rows to own.
+// 3 pages and the comparison's 2, writes the head row own with the whole history's keys at the head
+// and main and stores the delivery row's inputs, own's trailer first, with commit 20's session; the
+// walk then gives the delivery row its head row's own.
 func TestTheBackfillCreditsBothRowsFromTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	r := newWholeHistoryRig(t, 8620, true)
@@ -1213,8 +1214,8 @@ func TestTheBackfillCreditsBothRowsFromTheWholeHistory(t *testing.T) {
 
 // TestPartialCompletionCreditsBothRowsFromTheWholeHistory: #N's delivery row is partial and its head
 // row is complete and credited to bystander. One reconcile pass completes the row from the whole
-// history, reading its comparison once, and the backfill in the same pass takes the keys that read
-// filed rather than walk the comparison again; the walk then moves both rows to own.
+// history, reading its comparison once, and writes both rows own, so no later step of the pass
+// reads it again.
 func TestPartialCompletionCreditsBothRowsFromTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	r := newWholeHistoryRig(t, 8621, true)

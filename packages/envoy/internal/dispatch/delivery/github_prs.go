@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -39,7 +40,7 @@ type FetchedPullRequest struct {
 	HeadRef        string
 	HeadRepo       string
 	FirstCommitAt  *time.Time
-	history        pullHistory
+	payload        pullRequestPayload
 }
 
 type githubLabel struct {
@@ -151,7 +152,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
-		history:        historyOf(payload),
+		payload:        payload,
 	}, nil
 }
 
@@ -231,7 +232,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-func fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (facts attributionFacts, headRepo string, calls int, keysOnly bool, err error) {
+func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, broker *events.Broker, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (facts attributionFacts, headRepo string, calls int, keysOnly bool, err error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
@@ -257,7 +258,7 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Lo
 	if err != nil {
 		return attributionFacts{}, "", 1 + read, false, err
 	}
-	if err := storeHistoryKeys(ctx, pool, repoFull, number, pull, messages); err != nil {
+	if err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages); err != nil {
 		return attributionFacts{}, "", 1 + read, false, err
 	}
 	facts.CommitMessages = messages

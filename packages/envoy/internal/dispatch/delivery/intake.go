@@ -56,7 +56,9 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
 // IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
-// GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
+// GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run). The calls
+// a read of a merged pull request's whole history makes past GitHub's list of its commits count
+// under HistoryCaller instead (readWholeHistory, readHeadHistory).
 const IntakeCaller = "webhook_intake"
 
 // Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
@@ -668,7 +670,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.github, *settings, payload, number, messages, historyErr)
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.events, w.github, *settings, payload, number, messages, historyErr)
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -682,7 +684,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string, historyErr error) (bool, error) {
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string, historyErr error) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -720,7 +722,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, l
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, logger, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return a.completePullRequest(ctx, clock, logger, pool, broker, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -735,21 +737,23 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, broker *events.Broker, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
 		token := func() (string, error) { return github.RepositoryToken(ctx, owner, repo) }
-		history, _, err := readPullRequestHistory(ctx, waits, logger, github, token, owner, repo, number, fetched.history, nil)
+		history, _, err := readPullRequestHistory(ctx, waits, logger, github, token, owner, repo, number, historyOf(fetched.payload), nil)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return false, limited
 			}
 			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
-		if err := storeHistoryKeys(ctx, pool, repoFull, number, fetched.history, history); err != nil {
+		messages = history
+	}
+	if read == nil || len(read) >= pullRequestCommitListCap {
+		if err := a.storeWholeHistory(ctx, pool, broker, repoFull, fetched.payload, messages); err != nil {
 			return false, err
 		}
-		messages = history
 	}
 	inputs := attributionInputsFrom(attributionFacts{
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,

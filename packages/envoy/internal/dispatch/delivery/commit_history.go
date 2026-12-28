@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,6 +58,49 @@ func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncompl
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
 	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap)
+}
+
+var errHistoryDeferred = errors.New("an earlier read of the pull request's history in this pass failed; a later pass reads it")
+
+type historyReads struct {
+	mu     sync.Mutex
+	failed map[pullRequestKey]error
+}
+
+type historyReadsKey struct{}
+
+func withHistoryReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, historyReadsKey{}, &historyReads{failed: map[pullRequestKey]error{}})
+}
+
+func historyReadKey(repoFull string, number int) pullRequestKey {
+	return pullRequestKey{repo: strings.ToLower(repoFull), number: number}
+}
+
+func historyReadFailed(ctx context.Context, repoFull string, number int) error {
+	reads, _ := ctx.Value(historyReadsKey{}).(*historyReads)
+	if reads == nil {
+		return nil
+	}
+	reads.mu.Lock()
+	failed := reads.failed[historyReadKey(repoFull, number)]
+	reads.mu.Unlock()
+	if failed == nil || historyRefusedForGood(failed) {
+		return failed
+	}
+	return fmt.Errorf("%w: %w", errHistoryDeferred, failed)
+}
+
+func noteHistoryReadFailed(ctx context.Context, repoFull string, number int, err error) {
+	reads, _ := ctx.Value(historyReadsKey{}).(*historyReads)
+	if reads == nil || err == nil {
+		return
+	}
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	if key := historyReadKey(repoFull, number); reads.failed[key] == nil {
+		reads.failed[key] = err
+	}
 }
 
 type pullHistory struct {
@@ -132,6 +179,15 @@ func historyBeyondList(ctx context.Context, waits pageClock, client *githubapp.C
 }
 
 func readWholeHistory(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, reserve func(pagesLeft int) error) ([]string, int, error) {
+	if err := historyReadFailed(ctx, owner+"/"+repo, number); err != nil {
+		return nil, 0, err
+	}
+	messages, pages, err := walkWholeHistory(ctx, waits, client, token, owner, repo, number, pull, reserve)
+	noteHistoryReadFailed(ctx, owner+"/"+repo, number, err)
+	return messages, pages, err
+}
+
+func walkWholeHistory(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, pull pullHistory, reserve func(pagesLeft int) error) ([]string, int, error) {
 	want := -1
 	if pull.commits != nil {
 		want = *pull.commits
@@ -179,4 +235,26 @@ func storeHistoryKeys(ctx context.Context, pool *store.Pool, repoFull string, nu
 		return fmt.Errorf("file the commit keys of %s#%d's whole history at %s: %w", repoFull, number, pull.head, err)
 	}
 	return nil
+}
+
+func (a *Attributor) storeWholeHistory(ctx context.Context, pool *store.Pool, broker *events.Broker, repoFull string, payload pullRequestPayload, messages []string) error {
+	if len(messages) < pullRequestCommitListCap {
+		return storeHistoryKeys(ctx, pool, repoFull, payload.Number, historyOf(payload), messages)
+	}
+	facts := payloadFacts(repoFull, payload)
+	facts.CommitMessages = messages
+	headRepo := headRepositoryOf(payload, repoFull)
+	attributed, err := a.headAttribution(ctx, silentLog, pool, facts, headRepo)
+	if err != nil {
+		return fmt.Errorf("attribute %s#%d from its whole history: %w", repoFull, payload.Number, err)
+	}
+	if headRepo == "" {
+		attributed.complete = true
+	}
+	attributed.messages = messages
+	now := time.Now()
+	head := headRow(repoFull, "", payload, attributed, &now)
+	head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
+	head.wholeHistory = true
+	return UpsertPullRequestHead(withoutDeliveryID(ctx), pool, broker, head)
 }
