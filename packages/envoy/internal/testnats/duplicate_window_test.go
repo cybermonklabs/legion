@@ -40,7 +40,12 @@ func TestTheDuplicateWindowHoldsAcrossASnapshotRestore(t *testing.T) {
 	if err := js.DeleteStream(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	if err := testnats.RestoreStream(ctx, conn, stream, snap); err != nil {
+	members := make([]*natsgo.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		members[i] = testnats.Connect(t, server.URL())
+		t.Cleanup(members[i].Close)
+	}
+	if err := testnats.RestoreStream(ctx, conn, stream, snap, members...); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := conn.JetStream(testnats.MaxWait(t))

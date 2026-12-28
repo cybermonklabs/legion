@@ -1377,6 +1377,31 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
   expect(new Set([second, third, gone]).size).toBe(3);
 });
 
+test("pinned_bun names the binary that runs behind a wrapper first on PATH, not the wrapper", () => {
+  const dir = freshDir("pinned-bun");
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bun"), '#!/bin/sh\nexec "$BEHIND_THE_WRAPPER" "$@"\n', {
+    mode: 0o755,
+  });
+  const named = bash(
+    [
+      "set -euo pipefail",
+      "root=$1 work=$2",
+      '. "$root/scripts/e2e/lib/rig.sh"',
+      fn("fail"),
+      'command -v bun; pinned_bun "this row names the Bun that it runs on"',
+    ].join("\n"),
+    [root, dir],
+    { PATH: `${bin}:${callerPath}`, BEHIND_THE_WRAPPER: process.execPath }
+  );
+  expect(named).toEqual({
+    code: 0,
+    stdout: `${path.join(bin, "bun")}\n${process.execPath}\n`,
+    stderr: "",
+  });
+});
+
 test("start_listening returns on the service's own line with the value it names, keeps the whole output in its log, and fails at once when the service, or its launcher before it starts the service, exits first", () => {
   const dir = freshDir("start-listening");
   mkdirSync(path.join(dir, "logs"));

@@ -615,7 +615,7 @@ architect_plan_answer() {
 
 
 architect_failed() {
-  claims_list | jq -e --arg issue "$issue" 'any(.claims[]; .issue == $issue and .role == "architect" and .state == "failed")' >/dev/null
+  claims_list | jq -e --arg issue "$issue" 'any(.claims[]; .issue == $issue and .role == "architect" and .state == "failed to start")' >/dev/null
 }
 
 
