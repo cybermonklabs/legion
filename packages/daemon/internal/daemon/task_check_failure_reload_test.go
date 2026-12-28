@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ const (
 	reloadFailureOtherHead = "fedcba9876543210fedcba9876543210fedcba98"
 	reloadFailurePull      = 41
 	reloadFailureCheck     = "build"
+	reloadFailureOtherRepo = "acme/gadgets"
 )
 
 type reloadFailureCase struct {
@@ -37,6 +39,7 @@ type reloadFailureCase struct {
 	launched  claim.Agent
 	team      string
 	recipient string
+	alsoRepos []string
 }
 
 var reloadFailureFailed = [3]string{"no", "fail", "failure"}
@@ -214,6 +217,107 @@ func testCIFailureOnReload(t *testing.T, c reloadFailureCase) {
 	}
 }
 
+// TestACIFailureAtOneHeadAndCheckReachesEachIssueAndEachRepository boots the daemon through run. While it runs, Dispatch
+// records that the check "build" failed at one head sha for two issues of one repository, or for the pull requests of
+// one issue in two repositories. Each issue and each repository is told: one notice does not stand for another.
+func TestACIFailureAtOneHeadAndCheckReachesEachIssueAndEachRepository(t *testing.T) {
+	t.Parallel()
+	t.Run("two issues of one repository are both told", func(t *testing.T) {
+		t.Parallel()
+		testCIFailureKeyScope(t, true)
+	})
+	t.Run("two repositories of one issue are both told", func(t *testing.T) {
+		t.Parallel()
+		testCIFailureKeyScope(t, false)
+	})
+}
+
+func testCIFailureKeyScope(t *testing.T, twoIssues bool) {
+	r := newBusRig(t)
+	c := reloadFailureCase{roles: []string{"implementer"}, result: reloadFailureFailed}
+	issues := []string{r.key(3)}
+	if twoIssues {
+		issues = append(issues, r.key(4))
+	} else {
+		c.alsoRepos = []string{reloadFailureOtherRepo}
+	}
+	for _, issue := range issues {
+		r.seedRoot(r.rootAt(issue, phase.Implementing))
+	}
+	recordOutboxWrites(t, r.st.Pool())
+	var mu sync.Mutex
+	failed := map[string]bool{}
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		for _, issue := range issues {
+			if !cutoverSnapshot(req, issue) {
+				continue
+			}
+			mu.Lock()
+			snapshot := reloadFailureSnapshot(r.cfg.Project, issue, c, failed[issue])
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(snapshot); err != nil {
+				t.Errorf("write the workflow of %s: %v", issue, err)
+			}
+			return true
+		}
+		return false
+	})
+	told := func() []string {
+		rows, err := r.st.Pool().Query(context.Background(), `select issue, payload from outbox_written where issue = any($1) and kind = $2 order by id`,
+			issues, string(record.OutboxKindRoleMessage))
+		if err != nil {
+			t.Fatalf("read the role messages written for %v: %v", issues, err)
+		}
+		defer rows.Close()
+		var notices []string
+		for rows.Next() {
+			var issue string
+			var payload []byte
+			var message record.RoleMessage
+			if err := rows.Scan(&issue, &payload); err != nil || json.Unmarshal(payload, &message) != nil {
+				t.Fatalf("read a role message written for %v: %v", issues, err)
+			}
+			if first, _, _ := strings.Cut(message.Body, "\n"); strings.HasPrefix(first, "The CI job for check") {
+				notices = append(notices, issue+": "+first)
+			}
+		}
+		return notices
+	}
+	r.boot()
+	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
+	var want []string
+	seq := int64(10)
+	for _, issue := range issues {
+		mu.Lock()
+		failed[issue] = true
+		mu.Unlock()
+		for i, repo := range append([]string{liveRepo}, c.alsoRepos...) {
+			want = append(want, fmt.Sprintf("%s: The CI job for check %q failed for %s#%d at %s.", issue, reloadFailureCheck, repo, reloadFailurePull+i, reloadFailureHead))
+			seq++
+			event := r.event(issue, "check.state_changed", seq, busSession, map[string]any{
+				"issue": issue, "repo": repo, "head": reloadFailureHead, "check": reloadFailureCheck, "state": "no",
+				"reason": "fail", "ci_case": "failure", "checks": []string{reloadFailureCheck}, "roles": []string{},
+				"pull_requests": []int{reloadFailurePull + i},
+			})
+			r.store(event)
+			r.publish(event)
+		}
+	}
+	slices.Sort(want)
+	toldEach := func() bool {
+		got := told()
+		slices.Sort(got)
+		return slices.Equal(got, want)
+	}
+	if twoIssues && !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
+		t.Fatalf("two issues of %s with check %s failed at %s were told %q, want each told once: %q", liveRepo, reloadFailureCheck, reloadFailureHead, told(), want)
+	}
+	if !twoIssues && !testwait.Holds(time.Minute, testwait.Poll, toldEach) {
+		t.Fatalf("one issue with check %s failed at %s in two repositories was told %q, want each repository told once: %q", reloadFailureCheck, reloadFailureHead, told(), want)
+	}
+}
+
 func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bool) map[string]any {
 	revision, state, reason, ciCase, head := int64(900), "unknown", "ci", "", reloadFailureHead
 	if failed {
@@ -248,6 +352,13 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		}
 		slots = append(slots, slot)
 	}
+	sets, pulls := []any{}, []any{}
+	for i, repo := range append([]string{liveRepo}, c.alsoRepos...) {
+		sets = append(sets, map[string]any{"repository": repo, "head": head, "serial": revision, "current": !c.elsewhere,
+			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": state, "reason": reason, "ci_case": ciCase, "event_cursor": revision}}})
+		pulls = append(pulls, map[string]any{"repository": repo, "number": reloadFailurePull + i, "head": reloadFailureHead,
+			"state": "open", "base": "main", "protected": false})
+	}
 	return map[string]any{
 		"issue": issue, "project": project, "revision": revision, "repository": liveRepo, "open": true,
 		"status": "in_progress", "labeled": true,
@@ -256,10 +367,7 @@ func reloadFailureSnapshot(project, issue string, c reloadFailureCase, failed bo
 		"parent":    nil, "children": []any{}, "asks": []any{},
 		"plan":  map[string]any{"id": reloadFailurePlan, "issue": issue, "source": "default", "generation": 1, "tasks": definitions},
 		"tasks": slots, "attempts": attempts, "failure_rounds": []any{},
-		"checks": []any{map[string]any{"repository": liveRepo, "head": head, "serial": revision, "current": !c.elsewhere,
-			"checks": []any{map[string]any{"id": reloadFailureCheck, "state": state, "reason": reason, "ci_case": ciCase, "event_cursor": revision}}}},
-		"pull_requests": []any{map[string]any{"repository": liveRepo, "number": reloadFailurePull, "head": reloadFailureHead,
-			"state": "open", "base": "main", "protected": false}},
+		"checks": sets, "pull_requests": pulls,
 		"defects": []any{}, "ci_failures": []any{},
 	}
 }
