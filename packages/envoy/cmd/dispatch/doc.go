@@ -395,10 +395,10 @@
 // envoy_dispatch_job_log_reads_total{result} counts the rows of the job-log reader's queue
 // (joblogrefusals.Reader, ci_job_logs_owed) it finished, each once: a job the CI lane delivered
 // completed with the conclusion failure or timed_out, or whose refusal receipt counts a refusal,
-// says lost or says unknown, is downloaded and read; a job cancelled after a step ran with no
-// receipt is not downloaded. Results: refused, clean, gone (GitHub holds no log), too_large (only
-// the first 64 MiB read), unread, marks_lost (read whole, but the job lost marks its scripts wrote)
-// or no_receipt (cancelled with no receipt, never downloaded). Each result's series starts at zero.
+// says lost or says unknown, is downloaded and read; one that did not fail with no usable receipt
+// is not. Results: refused, clean (receipt 0 whole or no receipt step, and no record), gone,
+// too_large (64 MiB read), unread, marks_lost (read whole, but marks lost or the receipt lost,
+// unknown, missing or over the records) or no_receipt (never downloaded). Series start at zero.
 // A log that is gone, too_large, unread or no_receipt is never read again, so its refusals are
 // unknown, and a marks_lost job's are known only as far as its log names them: a census that counts
 // github_job_log_refusal lines reads UNKNOWN for the hours those jobs ran in, never zero. For each

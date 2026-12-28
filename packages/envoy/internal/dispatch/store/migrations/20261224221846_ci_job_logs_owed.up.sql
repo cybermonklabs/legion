@@ -3,16 +3,19 @@
 -- as unknown without a download (cievents.JobLogOwedHandler): a job the CI lane delivers completed
 -- failed or timed out, or whose refusal receipt (its last step's expanded name) counts a refusal,
 -- says lost or says unknown, is owed a download (download true); a job cancelled after a step ran
--- with no receipt is owed only an unread line (download false). A GitHub refusal of an Actions
--- job's token, or of an App token a job mints, lives only in the job's log.
+-- with no receipt, or one that did not fail whose receipt step gave none (receipt 'missing'), is
+-- owed only an unread line (download false). A later delivery of the job with a usable receipt
+-- turns a row owed no download into a download. A GitHub refusal of an Actions job's token, or of
+-- an App token a job mints, lives only in the job's log; the receipt says whether the log holds
+-- them whole (joblogrefusals: clean only at '0 whole' with no record).
 --
 -- One row a job, keyed by its id, so a second delivery of the same completion owes nothing more.
 -- A reader claims a row (claimed_at) before its log is asked for and finishes it with a result
--- (result, done_at) after its lines are written; the first finish wins. A row claimed longer than
--- the reader's lease with no result (a process stopped between the download and the finish) is
--- claimed again, so a job's log is read whole at most once and downloaded once more per such stop.
--- A rate limit, or the hourly cap of an installation's downloads, gives a claimed row back
--- (claimed_at null). The reader deletes finished rows a week after they were owed
+-- (result, done_at) after its lines are written; the first finish wins. A row claimed the reader's
+-- lease ago or longer with no result (a process stopped between the claim and the finish) is
+-- claimed again at the claim's expiry, so a job's log is read whole at most once and downloaded
+-- once more per such stop. A rate limit, or the hourly cap of an installation's downloads, gives a
+-- claimed row back (claimed_at null). The reader deletes finished rows a week after they were owed
 -- (joblogrefusals.Reader).
 --
 -- ci_job_log_downloads counts the log downloads of each repository owner (one App installation)

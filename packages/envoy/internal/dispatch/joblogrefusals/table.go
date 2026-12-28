@@ -41,6 +41,7 @@ var (
 	statusShapes = []*regexp.Regexp{
 		regexp.MustCompile(`\(HTTP (\d{3})\)`),
 		regexp.MustCompile(`(?:^|[\s:])HTTP (\d{3}):`),
+		regexp.MustCompile(`(?:^|[\s:])HTTP (\d{3})\s*$`),
 		regexp.MustCompile(`^(?:< )?HTTP/[\d.]+ (\d{3})\b`),
 		regexp.MustCompile(`returned error: (\d{3})\b`),
 		regexp.MustCompile(`\b(\d{3}) (?:Forbidden|Too Many Requests)\b`),

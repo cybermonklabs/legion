@@ -64,10 +64,11 @@ var ErrMarksLost = errors.New("the job lost refusal marks its scripts wrote")
 // UnknownCredential is the credential of a refusal whose prints name none.
 const UnknownCredential = "unknown"
 
-// The identities by which a record's prints were told one answer's. IdentityNone is a record of a
-// mark that names no request, no answer and no words: it cannot be joined with GitHub's words for
-// the same answer, which count apart, so a census counts these records apart as a possible
-// over-count.
+// The identities by which a record's prints were told one answer's. IdentityRequest is a record
+// whose prints name GitHub's request ID: prints of two different IDs are never one record.
+// IdentityNone is a record of a mark that names no request, no answer and no words: it cannot be
+// joined with GitHub's words for the same answer, which count apart, so a census counts these
+// records apart as a possible over-count.
 const (
 	IdentityRequest = "request"
 	IdentityMark    = "mark"
@@ -244,11 +245,13 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 				s.pending = &print{line: n, at: at, step: s.step, text: string(body), credential: UnknownCredential}
 			}
 			s.pending.atoms |= e
+		}
+		if s.pending != nil {
+			// The block's request ID, whichever of its lines names it (an x-github-request-id
+			// header names no evidence of its own).
 			if id := requestOf(body); id != "" && s.pending.request == "" {
 				s.pending.request = id
 			}
-		}
-		if s.pending != nil {
 			s.last = n
 		}
 		return
@@ -422,14 +425,17 @@ func Scan(log io.Reader) ([]Record, error) {
 	return records, err
 }
 
-// records groups the prints of each answer and decides each group once.
+// records groups the prints of each answer and decides each group once. A group holds at most one
+// request ID: no join puts together two prints, or two groups, that name different IDs.
 func (s *scanner) records() []Record {
 	parent := make([]int, len(s.prints))
 	how := make([]joined, len(s.prints))
 	forms := make([]uint8, len(s.prints))
+	ids := make([]string, len(s.prints))
 	for i, p := range s.prints {
 		parent[i] = i
 		forms[i] = 1 << p.form
+		ids[i] = p.request
 	}
 	var find func(int) int
 	find = func(i int) int {
@@ -439,11 +445,19 @@ func (s *scanner) records() []Record {
 		}
 		return i
 	}
-	union := func(a, b int, by joined) {
+	// apart is whether the groups of a and b name two different request IDs.
+	apart := func(a, b int) bool {
+		a, b = find(a), find(b)
+		return ids[a] != "" && ids[b] != "" && ids[a] != ids[b]
+	}
+	union := func(a, b int, by joined) bool {
 		a, b = find(a), find(b)
 		if a == b {
 			how[a] |= by
-			return
+			return true
+		}
+		if apart(a, b) {
+			return false
 		}
 		if b < a {
 			a, b = b, a
@@ -451,6 +465,10 @@ func (s *scanner) records() []Record {
 		parent[b] = a
 		how[a] |= how[b] | by
 		forms[a] |= forms[b]
+		if ids[a] == "" {
+			ids[a] = ids[b]
+		}
+		return true
 	}
 
 	// The same request ID anywhere in the log.
@@ -481,11 +499,11 @@ func (s *scanner) records() []Record {
 		}
 	}
 	// A mark's words and the print that holds them: a copy's nearest in its step, a file mark with
-	// no copy the first in the log.
+	// no copy the first in the log; never a print whose request ID differs from the mark's.
 	taken := make([]bool, len(s.prints))
-	holds := func(j int, words string) bool {
+	holds := func(i, j int, words string) bool {
 		q := s.prints[j]
-		return q.mark == nil && !taken[j] && strings.Contains(q.text, words)
+		return q.mark == nil && !taken[j] && strings.Contains(q.text, words) && !apart(i, j)
 	}
 	for i, p := range s.prints {
 		if p.mark == nil || p.file || p.mark.words == "" {
@@ -493,7 +511,7 @@ func (s *scanner) records() []Record {
 		}
 		best := -1
 		for j, q := range s.prints {
-			if q.step != p.step || !holds(j, p.mark.words) {
+			if q.step != p.step || !holds(i, j, p.mark.words) {
 				continue
 			}
 			if best < 0 || abs(q.line-p.line) < abs(s.prints[best].line-p.line) ||
@@ -511,7 +529,7 @@ func (s *scanner) records() []Record {
 			continue
 		}
 		for j := range s.prints {
-			if holds(j, p.mark.words) {
+			if holds(i, j, p.mark.words) {
 				taken[j] = true
 				union(i, j, byMark)
 				break
@@ -530,8 +548,7 @@ func (s *scanner) records() []Record {
 		}
 		key := echoKey{p.step, p.echo}
 		for _, j := range seen[key] {
-			if r := find(j); r != find(i) && s.prints[j].form != p.form && forms[r]&(1<<p.form) == 0 {
-				union(i, j, byEcho)
+			if r := find(j); r != find(i) && s.prints[j].form != p.form && forms[r]&(1<<p.form) == 0 && union(i, j, byEcho) {
 				break
 			}
 		}
@@ -622,7 +639,8 @@ func (s *scanner) decideGroup(group []int, how joined) (Record, bool) {
 	}
 	record.Class = class
 	switch {
-	case how&byRequest != 0:
+	case record.Request != "":
+		// Told by GitHub's request ID, whether one print names it or several share it.
 		record.Identity = IdentityRequest
 	case hasMark && identified:
 		record.Identity = IdentityMark

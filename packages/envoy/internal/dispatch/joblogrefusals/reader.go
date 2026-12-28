@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,10 +29,11 @@ import (
 const RefusalMsg = "github_job_log_refusal"
 
 // UnreadMsg is the message of the line Reader writes for an owed job whose refusals it does not
-// know whole: a log it could not read whole, a job that lost marks of its refusals
-// (ResultMarksLost), or a job cancelled with no refusal receipt (ResultNoReceipt), with the fields
-// repo, job_id, run_id, run_attempt, result, error and, where known, job_started_at and
-// job_completed_at. A census reads the hours of such a job as unknown, never as clean.
+// know whole: a log it could not read whole, a job that lost marks of its refusals or whose
+// refusal receipt does not show its log whole (ResultMarksLost), or a job owed no download with no
+// usable receipt (ResultNoReceipt), with the fields repo, job_id, run_id, run_attempt, result, error
+// and, where known, job_started_at and job_completed_at. A census reads the hours of such a job as
+// unknown, never as clean.
 const UnreadMsg = "github_job_log_unread"
 
 // QueueMsg is the message of the line Reader writes at the end of each pass for each repository
@@ -71,8 +73,9 @@ const QuotaFloor = 0.6
 const HourlyCap = 1000
 
 // Lease is how long a claimed row with no result belongs to the read that claimed it. A row claimed
-// longer ago with no result (its process stopped between the download and the finish) is claimed
-// again: one more download for each such stop.
+// Lease ago or longer with no result (its process stopped, or its finish failed, between the claim
+// and the finish) is claimed again at its claim's expiry, the time Pass returns for it, with no
+// notice: one more download for each such stop.
 const Lease = 10 * time.Minute
 
 // The results Reader counts each owed log under (envoy_dispatch_job_log_reads_total{result}).
@@ -82,13 +85,19 @@ const (
 	ResultGone     = "gone"
 	ResultTooLarge = "too_large"
 	ResultUnread   = "unread"
-	// ResultMarksLost is a log read whole whose job lost marks its scripts wrote (ErrMarksLost):
-	// the refusals its log names are written, and the job's are known only as far as those.
+	// ResultMarksLost is a log read whole whose refusals are known only as far as the records it
+	// names: the job lost marks its scripts wrote (ErrMarksLost), or its refusal receipt says lost
+	// or unknown, is missing, or counts more refusals than the log holds records (receiptGap).
 	ResultMarksLost = "marks_lost"
-	// ResultNoReceipt is a job cancelled after a step ran with no refusal receipt
-	// (cievents.RefusalReceiptStep): its log is not downloaded, and its refusals are unknown.
+	// ResultNoReceipt is a job owed no download (cievents.RefusalReceiptStep): one cancelled after
+	// a step ran with no receipt, or one that did not fail whose receipt is missing. Its log is not
+	// downloaded, and its refusals are unknown.
 	ResultNoReceipt = "no_receipt"
 )
+
+// ReceiptMissing is the receipt of a job whose receipt step gave none (its name GitHub did not
+// expand, or the step did not run), as cievents stores it: the receipt was expected and is absent.
+const ReceiptMissing = "missing"
 
 // DB is what Reader asks of Dispatch's database.
 type DB interface {
@@ -113,11 +122,12 @@ type Quota interface {
 // Reader reads the logs ci_job_logs_owed owes, one row at a time, oldest first. It claims a row
 // (claimed_at) before its log is asked for, writes the row's lines, and then finishes it (result,
 // done_at); the first finish wins, so a job's log is read whole at most once, and a row claimed
-// longer than Lease ago with no result is claimed again. Before each download it takes one of its
+// Lease ago or longer with no result is claimed again. Before each download it takes one of its
 // owner's HourlyCap downloads of the clock hour. A row a rate limit, its installation's budget at
 // QuotaFloor (read from Quota where it is set), or the cap kept from being read is given back
-// (Pass). A row owed no download (a job cancelled with no refusal receipt) is finished
-// ResultNoReceipt with no GitHub call.
+// (Pass). A row owed no download is finished ResultNoReceipt with no GitHub call. A log reads
+// clean only where the job's receipt is "0 whole", or the job has no receipt step, and the log
+// holds no record (receiptGap).
 type Reader struct {
 	DB     DB
 	GitHub GitHub
@@ -143,7 +153,10 @@ type owed struct {
 	jobID, runID, attempt int64
 	repo                  string
 	download              bool
-	started, completed    *time.Time
+	// receipt is the job's refusal receipt as cievents stored it, nil for a job with no receipt
+	// step.
+	receipt            *string
+	started, completed *time.Time
 }
 
 func (o owed) owner() string {
@@ -152,17 +165,19 @@ func (o owed) owner() string {
 }
 
 // errNoReceipt is the error of a job owed no download.
-var errNoReceipt = errors.New("the job was cancelled after a step ran and carries no refusal receipt; its log is not downloaded")
+var errNoReceipt = errors.New("the job did not fail and carries no usable refusal receipt; its log is not downloaded")
 
 // Pass deletes the finished rows owed more than Keep ago and the download counts of the hours before
 // then, then reads the owed rows one at a time, oldest first. A read that a GitHub rate limit stops,
 // that a limit Dispatch holds keeps from being sent, or whose installation's REST budget is at
 // QuotaFloor, gives its row back, and the pass reads no other row of that repository's owner; a row
 // past its owner's HourlyCap of the hour is given back the same way. Pass writes the queue line of
-// each owner (QueueMsg) and returns the earliest time one of the waiting owners' rows can be read
-// again (the limit's end, the budget's reset, or the next hour for an owner at the cap), when the
-// loop runs again. It returns the zero time where no owner waits once no row is left: only a new
-// owed row, which notifies cievents.JobLogOwedChannel, then needs another pass.
+// each owner (QueueMsg) and returns the earliest time a row left with no result can be read again,
+// when the loop runs again: the limit's end, the budget's reset, the next hour for an owner at the
+// cap, or the expiry of a live claim (claimed_at plus Lease) whose read stopped before its finish,
+// in this process or another. It returns the zero time where no owner waits and no claim is live
+// once no row is left: only a new owed row, which notifies cievents.JobLogOwedChannel, then needs
+// another pass.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	kept := r.now().Add(-Keep)
 	if _, err := r.DB.Exec(ctx, `delete from ci_job_logs_owed where result is not null and owed_at < $1`, kept); err != nil {
@@ -232,6 +247,13 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 			earliest(until)
 		}
 	}
+	var claimed *time.Time
+	if err := r.DB.QueryRow(context.WithoutCancel(ctx), `select min(claimed_at) from ci_job_logs_owed
+		where result is null and claimed_at > $1::timestamptz - make_interval(secs => $2)`, r.now(), Lease.Seconds()).Scan(&claimed); err != nil {
+		r.log().Error("dispatch job logs: read the live claims", "error", err)
+	} else if claimed != nil {
+		earliest(claimed.Add(Lease))
+	}
 	return next
 }
 
@@ -240,11 +262,11 @@ func (r *Reader) claim(ctx context.Context, waiting []string) (owed, bool, error
 	now := r.now()
 	err := r.DB.QueryRow(ctx, `update ci_job_logs_owed set claimed_at = $1::timestamptz
 		where job_id = (select job_id from ci_job_logs_owed
-			where result is null and (claimed_at is null or claimed_at < $1::timestamptz - make_interval(secs => $2))
+			where result is null and (claimed_at is null or claimed_at <= $1::timestamptz - make_interval(secs => $2))
 				and (not download or split_part(repo, '/', 1) <> all($3::text[]))
 			order by owed_at, job_id limit 1 for update skip locked)
-		returning job_id, repo, run_id, run_attempt, download, job_started_at, job_completed_at`,
-		now, Lease.Seconds(), waiting).Scan(&o.jobID, &o.repo, &o.runID, &o.attempt, &o.download, &o.started, &o.completed)
+		returning job_id, repo, run_id, run_attempt, download, receipt, job_started_at, job_completed_at`,
+		now, Lease.Seconds(), waiting).Scan(&o.jobID, &o.repo, &o.runID, &o.attempt, &o.download, &o.receipt, &o.started, &o.completed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return owed{}, false, nil
 	}
@@ -345,7 +367,7 @@ func (r *Reader) read(ctx context.Context, job owed) (until time.Time, wait, sen
 	if reset, full := r.atFloor(token); full {
 		return reset, true, false
 	}
-	records, result, err := r.scan(ctx, token, owner, repo, job.jobID)
+	records, result, err := r.scan(ctx, token, owner, repo, job.jobID, job.receipt)
 	if until, limited := r.limitEnd(err); limited {
 		limit, _ := githubapp.AsRateLimit(err)
 		return until, true, !limit.Held
@@ -419,7 +441,7 @@ func (r *Reader) finish(ctx context.Context, job owed, records []Record, result 
 	}
 }
 
-func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int64) ([]Record, string, error) {
+func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int64, receipt *string) ([]Record, string, error) {
 	var records []Record
 	var lost error
 	body, status, header, err := r.GitHub.JobLog(ctx, token, owner, repo, jobID, LogLimit, func(log io.Reader) error {
@@ -447,10 +469,44 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 	if lost != nil {
 		return records, ResultMarksLost, lost
 	}
+	if short := receiptGap(receipt, len(records)); short != nil {
+		return records, ResultMarksLost, short
+	}
 	if len(records) > 0 {
 		return records, ResultRefused, nil
 	}
 	return nil, ResultClean, nil
+}
+
+// receiptGap answers why a log read whole with records records does not show the job's refusals
+// whole by its receipt, or nil where it does: completeness is the receipt's, never the scan's. A
+// receipt of "<n> whole" shows them whole where the log holds n records or more (each mark the
+// count step printed is a record; the log may hold refusals no script marked). A receipt of
+// "<n> lost" or "unknown", a missing receipt (ReceiptMissing) and a receipt this reader cannot
+// read do not. A job with no receipt step (nil) is known by its log alone.
+func receiptGap(receipt *string, records int) error {
+	if receipt == nil {
+		return nil
+	}
+	switch count, state, _ := strings.Cut(*receipt, " "); {
+	case *receipt == ReceiptMissing:
+		return errors.New("the job's refusal receipt step gave no receipt")
+	case *receipt == "unknown":
+		return errors.New("the job's refusal receipt says its refusals were not counted")
+	case state == "lost":
+		return fmt.Errorf("the job's refusal receipt (%s) says a mark could not be kept", *receipt)
+	case state == "whole":
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 0 {
+			return fmt.Errorf("the job's refusal receipt %q is not one this reader reads", *receipt)
+		}
+		if n > records {
+			return fmt.Errorf("the job's refusal receipt counts %d refusals and its log holds %d records", n, records)
+		}
+		return nil
+	default:
+		return fmt.Errorf("the job's refusal receipt %q is not one this reader reads", *receipt)
+	}
 }
 
 func (r *Reader) now() time.Time {
