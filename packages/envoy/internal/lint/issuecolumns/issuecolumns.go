@@ -185,11 +185,10 @@ func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
 
 func setsAnIdentityColumn(text string) bool {
 	var tokens []pgmigrate.Token
-	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
-		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
-			tokens = append(tokens, token)
-		}
-	})
+	reader := pgmigrate.Tokens(text)
+	for token := reader.Next(); token.Kind != pgmigrate.TokenEnd; token = reader.Next() {
+		tokens = append(tokens, token)
+	}
 	read := sqlReader{text: text, tokens: tokens}
 	for at := range tokens {
 		if list, ok := read.issueSetList(at); ok && read.assignsAnIdentityColumn(list) {
@@ -213,15 +212,22 @@ func (r sqlReader) word(at int, words ...string) bool {
 }
 
 func (r sqlReader) punctuation(at int, marks ...string) bool {
-	return at < len(r.tokens) && r.tokens[at].Kind == pgmigrate.TokenOther &&
-		slices.Contains(marks, r.text[r.tokens[at].Start:r.tokens[at].End])
+	if at >= len(r.tokens) {
+		return false
+	}
+	switch token := r.tokens[at]; token.Kind {
+	case pgmigrate.TokenWord, pgmigrate.TokenQuoted, pgmigrate.TokenString:
+		return false
+	default:
+		return slices.Contains(marks, r.text[token.Start:token.End])
+	}
 }
 
 func (r sqlReader) name(at int) (string, bool) {
 	if at >= len(r.tokens) {
 		return "", false
 	}
-	return r.tokens[at].Identifier(r.text)
+	return r.tokens[at].Name(r.text)
 }
 
 func (r sqlReader) issuesTable(at int) (int, bool) {
