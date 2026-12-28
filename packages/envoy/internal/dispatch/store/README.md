@@ -246,6 +246,7 @@ The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
+The down file of `20261220171500_issue_list_times` deletes the row of `20261228150000_dispatch_reader_issue_list_columns` itself, for the same reason.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -266,6 +267,10 @@ The event append upserts the row itself, and the release pass `issue-last-event-
 None of the triggers that keep it covers an update of `events.issue_key`, and the delete trigger takes no lock of the issue, so a delete that races an append can leave the row below the newest event: no production statement may do either.
 Where an issue has no row yet, the insert trigger reads the events above the inserted id too, so that an insert of a lower explicit id never leaves the row below an existing event.
 It never reads the events by the issue, because an issue can have hundreds of thousands while an append holds its row, and it runs with `enable_seqscan` off, because the planner does not know the lowest id that it needs.
+
+Triggers on `issues` keep `issue_list_times`, and not the code that writes issues, because a process of an earlier release writes issues too during a rolling release.
+A write of `issues` that fires no trigger, under `session_replication_role = replica` or with the triggers of `issues` disabled, leaves the table behind, and a continued `/api/v2` issue list with a time window then answers by the old times.
+After such a write, run `envoy-dispatch refill-issue-list-times`: it holds off the writes of `issues` until it ends, and the lists answer throughout.
 
 `priority_members_recompute` must read the facts of an issue's ancestors by key: with the ancestors named by `in (select …)`, the planner on tables without statistics reads every `advances` fact of the database, and each write whose trigger calls the function pays for that at its commit.
 
