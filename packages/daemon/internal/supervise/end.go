@@ -184,6 +184,23 @@ func (m *Machine) stopHeldStart(request string) error {
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
 }
 
+// LiftStop lifts a person's or the controller's stop for a start the daemon writes after it without an outbox
+// start row: the task roster's first launch of a new task attempt (spec R36; a new task lifts a stop).
+func (m *Machine) LiftStop(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.StoppedStartRow == 0 {
+		return nil
+	}
+	m.log.Info("supervise: a new task lifts the stop of this claim", "lastStartRow", m.claim.LastStartRow,
+		"stoppedStartRow", m.claim.StoppedStartRow)
+	m.claim.StoppedStartRow = 0
+	return m.persist(ctx)
+}
+
 // askedStopKind is the end a stop asked by by makes: a person's or the controller's stop marks the claim
 // stopped, except the daemon's own controller, which its keeper starts again.
 func (m *Machine) askedStopKind(ctx context.Context, by Asker) (endKind, error) {
