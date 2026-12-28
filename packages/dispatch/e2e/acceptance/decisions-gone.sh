@@ -50,7 +50,7 @@ sweep_grep() {
   [[ "$code" -le 1 ]] || fail sweep "git grep $pattern" "exited $code: $(<"$work/grep")"
 }
 
-readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
+readonly literal='decisions\.md|decisions-md|ArtifactRoleDecisions|GatedStepDecisions|DesignStepDecisions|DecisionStep|HoldDecisionsStep|[Dd]ecisionsStepInterval|HOLD_DECISIONS_STEP|DECISIONS_STEP_INTERVAL|decisionsReleasePass|PassDecisionsPhase1|decisions-phase-1|decisions_step_owed'
 readonly catalog_migration=packages/envoy/internal/dispatch/store/migrations/20261117093337_decisions_documents.up.sql
 readonly baseline_migration=packages/envoy/internal/dispatch/store/migrations/20261222175100_baseline.up.sql
 readonly baseline_decisions_predicate="and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))"
@@ -201,6 +201,7 @@ readonly -a go_settings=(
   'var decisionsStepInterval = 0'
   'var DecisionsStepInterval = 0'
   'const holdSetting = "DISPATCH_TEST_HOLD_DECISIONS_STEP"'
+  'const intervalSetting = "DISPATCH_TEST_DECISIONS_STEP_INTERVAL"'
   'const decisionsReleasePass = 0'
   'const PassDecisionsPhase1 = 0'
   'const decisionsPhase = "decisions-phase-1"'
