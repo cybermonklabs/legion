@@ -667,6 +667,7 @@
 //packages/envoy/internal/dispatch/access:access_test	medium	long	-
 //packages/envoy/internal/dispatch/accesslog:accesslog_test	medium	moderate	-
 //packages/envoy/internal/dispatch/agentstream:agentstream_test	medium	moderate	-
+//packages/envoy/internal/dispatch/api/outside:outside_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_47
 //packages/envoy/internal/dispatch/api:api_access_cases_test	medium	long	900
 //packages/envoy/internal/dispatch/api:api_access_plan_test	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_alone_test	medium	moderate	300
@@ -717,7 +718,6 @@
 //packages/envoy/internal/dispatch/api:api_test_shard_44	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_45	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_46	medium	moderate	300
-//packages/envoy/internal/dispatch/api:api_test_shard_47	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_5	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_6	medium	moderate	300
 //packages/envoy/internal/dispatch/api:api_test_shard_7	medium	moderate	300

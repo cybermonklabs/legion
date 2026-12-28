@@ -303,7 +303,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 47,  # keep
+    shards = 46,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -449,7 +449,6 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -529,10 +528,6 @@ go_test(
 # keep
 vet_findings(
     name = "vet_findings",
-    external = [
-        "identity_cache_test.go",
-        "write_recipients_test.go",
-    ],
     test = "api_test",
     visibility = ["//packages/envoy:__pkg__"],
 )
