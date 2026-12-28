@@ -116,7 +116,8 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	ran := checkSuite(901, "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
 	ran["latest_check_runs_count"] = 1
 	ran["pull_requests"] = []any{}
-	lint := checkRun(1, "lint", "completed", "success", otherApp, "2026-11-30T05:33:00Z")
+	lint := checkRun(1, "lint", "completed", "success", githubActionsApp, "2026-11-30T05:33:00Z")
+	lint["check_suite"] = object{"id": 901}
 	h.github.setCheckRuns(gitHubRepository, headSHA, lint)
 	h.github.setCheckSuites(gitHubRepository, headSHA, waiting, ran)
 
@@ -139,7 +140,7 @@ func TestBesideAnOlderListenerAForkHeadWaitingForApprovalNeitherSettlesNorWaits(
 	approved := checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-30T06:10:00Z")
 	approved["latest_check_runs_count"] = 1
 	approved["pull_requests"] = []any{}
-	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", otherApp, "2026-11-30T06:09:00Z"))
+	h.github.setCheckRuns(gitHubRepository, headSHA, lint, checkRun(2, "test", "completed", "failure", githubActionsApp, "2026-11-30T06:09:00Z"))
 	h.github.setCheckSuites(gitHubRepository, headSHA, approved, ran)
 	advance(Interval)
 	h.pass()
