@@ -289,34 +289,52 @@ func TestATurnThatStartsWithNoOpenTurnEndsTheAskOfARestoredTurn(t *testing.T) {
 	}
 }
 
+// A rebuild after a refused write whose row records another process forgets what the hello of the
+// machine's process said: the shim of the row's process has not said hello to this machine.
 func TestARebuildForgetsWhatAHelloSaidWhereTheRowRecordsAnotherProcess(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		other, wanted bool
-	}{
-		{name: "the row records the machine's process", wanted: true},
-		{name: "the row records another process", other: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t)
-			h.reach(StateWorking)
-			h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-			h.m.mu.Lock()
-			defer h.m.mu.Unlock()
-			row := copyClaim(h.m.claim)
-			if tc.other {
-				other := *row.Locator
-				other.Incarnation += "-another"
-				row.Locator = &other
-			}
-			h.m.keepRowsProcess(row)
-			if h.m.unnumberedShim != tc.wanted {
-				t.Fatalf("after the rebuild the shim numbers no turn end = %t, want %t", h.m.unnumberedShim, tc.wanted)
-			}
-		})
+	h, s, counted := refusedUnnumbered(t)
+	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
 	}
+	oweARead(h, s)
+	row := h.store.load(h.token)
+	other := *row.Locator
+	other.Incarnation += "-another"
+	row.Locator = &other
+	if _, err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	readAgain(h, s)
+	if loc := h.locator(); loc.Incarnation != other.Incarnation {
+		t.Fatalf("fixture: after the read the claim records incarnation %s, want the row's %s", loc.Incarnation, other.Incarnation)
+	}
+
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("the agent was asked %d times after the rebuild onto another process, want never", asks-1)
+	}
+}
+
+// A hello of another generation that comes while a read is owed says nothing of the claim's shim.
+func TestAHelloOfAnotherGenerationWhileAReadIsOwedSaysNothingOfTheShim(t *testing.T) {
+	t.Parallel()
+	h, s, counted := refusedUnnumbered(t)
+	oweARead(h, s)
+	_ = h.handle(StreamHello{Claim: h.token, Generation: h.generation() + 1})
+	readAgain(h, s)
+
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+
+	if asks := counted.asks.Load(); asks != 0 {
+		t.Fatalf("the agent was asked %d times after a hello of another generation, want never", asks)
+	}
+	h.wantState(StateWorking)
 }
 
 func TestAHelloBeforeReadySaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
