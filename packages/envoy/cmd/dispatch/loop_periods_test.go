@@ -31,6 +31,7 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the legacy CI reconcile", cireconcile.Interval, func(p dispatchPeriods) time.Duration { return p.ciReconcile }},
 		{"the webhook redelivery sweep", redeliver.Interval, func(p dispatchPeriods) time.Duration { return p.redelivery }},
 		{"the delivery reconcile", delivery.ReconcileInterval, func(p dispatchPeriods) time.Duration { return p.deliveryReconcile }},
+		{"the merge window's repair pass", delivery.WindowReconcileInterval, func(p dispatchPeriods) time.Duration { return p.windowReconcile }},
 		{"the owed-settlement resume pass", docs.SettlementResumeInterval, func(p dispatchPeriods) time.Duration { return p.settlementResume }},
 		{"the API-use publish", githubrateevents.Interval, func(p dispatchPeriods) time.Duration { return p.gitHubRatePublish }},
 		{"the private-projects writer", privateprojects.Interval, func(p dispatchPeriods) time.Duration { return p.privateProjects }},
@@ -41,14 +42,6 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the line that names a missing store again", missingStoreLogEvery, func(p dispatchPeriods) time.Duration { return p.missingStoreLog }},
 		{"the outbox's and the delivery relay's longest retry", retry.MaxDelay, func(p dispatchPeriods) time.Duration { return p.retryMax }},
 	}
-	overrides := []struct {
-		name       string
-		production time.Duration
-		of         func(dispatchPeriods) time.Duration
-	}{
-		{"the legacy CI verify loop", cireconcile.VerifyInterval, func(p dispatchPeriods) time.Duration { return p.ciVerify }},
-		{"the merge window's reconcile", delivery.WindowReconcileInterval, func(p dispatchPeriods) time.Duration { return p.windowReconcile }},
-	}
 	bounds := []struct {
 		name       string
 		production time.Duration
@@ -57,8 +50,8 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the legacy CI reconcile's pass bound", cireconcile.Interval, func(p dispatchPeriods) time.Duration { return p.ciReconcileBound }},
 		{"the delivery reconcile's pass bound", delivery.ReconcileInterval, func(p dispatchPeriods) time.Duration { return p.deliveryReconcileBound }},
 	}
-	if fields := reflect.TypeFor[dispatchPeriods]().NumField(); fields != len(loops)+len(overrides)+len(bounds) {
-		t.Fatalf("dispatchPeriods holds %d periods and this test %d: give each period a row", fields, len(loops)+len(overrides)+len(bounds))
+	if fields := reflect.TypeFor[dispatchPeriods]().NumField(); fields != len(loops)+len(bounds)+1 {
+		t.Fatalf("dispatchPeriods holds %d periods and this test %d: give each period a row, but for ciVerify", fields, len(loops)+len(bounds)+1)
 	}
 	unset := resolveWith(t, nil)
 	if unset.PeriodCap != 0 {
@@ -70,10 +63,8 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 			t.Errorf("%s runs at %s with no cap, want production's %s", loop.name, got, loop.production)
 		}
 	}
-	for _, loop := range overrides {
-		if got := loop.of(unsetPeriods); got != 0 {
-			t.Errorf("%s is given %s with no test setting, want 0: a period of its own ends the loop's other waits", loop.name, got)
-		}
+	if got := unsetPeriods.ciVerify; got != 0 {
+		t.Errorf("the legacy CI verify loop is given %s with no test setting, want 0: a value also replaces the loop's other waits", got)
 	}
 	var longer, shorter int
 	for _, limit := range []time.Duration{3 * time.Second, 5 * time.Second, 10 * time.Second} {
@@ -92,10 +83,8 @@ func TestEachDispatchLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 				shorter++
 			}
 		}
-		for _, loop := range overrides {
-			if got, want := loop.of(setPeriods), min(loop.production, limit); got != want {
-				t.Errorf("%s is given %s under a %s cap, want %s", loop.name, got, limit, want)
-			}
+		if got, want := setPeriods.ciVerify, min(cireconcile.VerifyInterval, limit); got != want {
+			t.Errorf("the legacy CI verify loop is given %s under a %s cap, want %s", got, limit, want)
 		}
 		for _, bound := range bounds {
 			if got := bound.of(setPeriods); got != bound.production {
