@@ -105,7 +105,7 @@ func TestSchemaTypes(t *testing.T) {
 	}
 }
 
-func TestSchemaStillServesEveryNameAReleaseServed(t *testing.T) {
+func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	s := servedSchema(t)
 	require.Subset(t, slices.Collect(maps.Keys(s.Functions)), []string{"envoy-infra:index:declaredGraphDigest"})
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
