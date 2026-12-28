@@ -399,12 +399,14 @@
 // read again, so its refusals are unknown: a census that counts github_job_log_refusal lines reads
 // UNKNOWN for a window in which any of those three rose, never zero. For each GitHub rate refusal a
 // log holds, the reader writes one JSON line on stderr, msg github_job_log_refusal, with repo,
-// job_id, run_id, run_attempt, class (primary, secondary, graphql or git_transport) and the
-// credential the refusal names; a log it could not read whole writes github_job_log_unread with
-// result and error. Its GitHub calls count under caller kind ci_job_log, one a log: storage's
-// answer to the redirect is not a GitHub call. A read a rate limit keeps from being sent, or whose
-// installation's REST budget the process last saw at joblogrefusals.QuotaFloor used, is given back
-// and tried again at the limit's end or the budget's reset, and that owner's other logs wait with it.
+// job_id, run_id, run_attempt, class (primary, secondary, graphql or git_transport, or unclassified
+// for a script's mark of a 403 or 429 it could not classify, which a census reads as that
+// credential's hour unknown) and the credential the refusal names; a log it could not read whole
+// writes github_job_log_unread with result and error. Its GitHub calls count under caller kind
+// ci_job_log, one a log: storage's answer to the redirect is not a GitHub call. A read a rate limit
+// keeps from being sent, or whose installation's REST budget the process last saw at
+// joblogrefusals.QuotaFloor used, is given back and tried again at the limit's end or the budget's
+// reset, and that owner's other logs wait with it.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to

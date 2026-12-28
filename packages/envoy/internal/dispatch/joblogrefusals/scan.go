@@ -25,10 +25,13 @@
 // met a refusal and carried on writes a whole line of its own, "github-rate-refusal
 // class=<class> credential=<credential>", to $RUNNER_TEMP/github-rate-refusals, and the job's
 // last step, cievents.RefusalMarkStep, prints that file, so its passing job is read too; a mark
-// line counts only in the output of a step whose "##[group]Run " line names that file. The script
-// prints the same mark where it met the refusal, beside GitHub's words for it, which the reader
-// would count too: in a log whose mark step ran, that copy takes the place of one line of its
-// class in its own step, so one refused answer counts once, under the mark's credential.
+// line counts only in the output of a step whose "##[group]Run " line names that file. A mark
+// may also name the class unclassified: a 403 or 429 the script could not classify, its body cut
+// or absent with no remaining 0 and no Retry-After, which the census reads as that credential's
+// hour unknown; only a mark names it. The script prints the same mark where it met the refusal,
+// beside GitHub's words for it, which the reader would count too: in a log whose mark step ran,
+// that copy takes the place of one line of its class in its own step, so one refused answer
+// counts once, under the mark's credential.
 //
 // Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
 // that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and
@@ -49,12 +52,14 @@ import (
 	"strings"
 )
 
-// The classes of a refusal.
+// The classes of a refusal. Unclassified is a mark's only: a 403 or 429 its script could not
+// classify, which leaves that credential's hour unknown.
 const (
 	Primary      = "primary"
 	Secondary    = "secondary"
 	GraphQL      = "graphql"
 	GitTransport = "git_transport"
+	Unclassified = "unclassified"
 )
 
 // UnknownCredential is the credential of a refusal whose line names none.
@@ -71,7 +76,7 @@ type Finding struct {
 }
 
 var (
-	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport)(?: credential=(\S+))?$`)
+	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport|unclassified)(?: credential=(\S+))?$`)
 	credentialID = regexp.MustCompile(`for (installation|user) ID (\d+)`)
 	graphQLType  = regexp.MustCompile(`"type":\s*"RATE_LIMITED"`)
 
@@ -110,7 +115,7 @@ var (
 	shellLine     = []byte("shell: ")
 	testOutput    = []byte("==================== Test output for ")
 	testOutputEnd = bytes.Repeat([]byte("="), 80)
-	classOrder    = []string{Primary, Secondary, GraphQL, GitTransport}
+	classOrder    = []string{Primary, Secondary, GraphQL, GitTransport, Unclassified}
 	headerLines   = 20_000
 )
 
@@ -321,9 +326,9 @@ func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 }
 
 // Scan reads log to its end and answers its findings, one a class and credential, in the order of
-// Primary, Secondary, GraphQL and GitTransport, and within a class in the order each credential
-// first counted. A line longer than 64 KiB is judged by its first 64 KiB. It answers the findings
-// of what it read with any error of the read.
+// Primary, Secondary, GraphQL, GitTransport and Unclassified, and within a class in the order each
+// credential first counted. A line longer than 64 KiB is judged by its first 64 KiB. It answers
+// the findings of what it read with any error of the read.
 func Scan(log io.Reader) ([]Finding, error) {
 	found := &tally{found: map[hit]*Finding{}}
 	var at step

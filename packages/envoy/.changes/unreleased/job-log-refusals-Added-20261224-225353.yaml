@@ -5,16 +5,17 @@ body: |-
   named `github-rate-refusal`. A workflow runs that step after a script marked a refusal, and in
   each job its own check finds taking a GitHub App token the infrastructure mints; a passing job
   whose mint that check cannot see, such as one inside a script the job runs, is not read. Dispatch
-  writes one JSON line `github_job_log_refusal` for each GitHub rate refusal the log holds, with
-  its class (primary, secondary, graphql or git_transport), the job's repository and ids, and the
-  credential the refusal names. A line counts only in the shape a client prints GitHub's answer in,
-  or with the request ID GitHub's answer carries; Bazel's test output, shell traces, diffs and go
-  test's own lines are skipped, and a script's `github-rate-refusal` mark line counts only in the
-  output of the job's last step, which prints `$RUNNER_TEMP/github-rate-refusals`. The copy of a
-  mark a script prints where it met the refusal stands for one line of GitHub's words of its class
-  in that step, so a marked refusal counts once, under the mark's credential. A refusal of an
-  Actions job token, or of an App token a job mints, is written only in the job's log, so these
-  lines are how such a refusal is counted.
+  writes one JSON line `github_job_log_refusal` for each GitHub rate refusal the log holds, with its
+  class (primary, secondary, graphql or git_transport, or `unclassified` for a script's mark of a
+  403 or 429 it could not classify, which a census reads as that credential's hour unknown), the
+  job's repository and ids, and the credential the refusal names. A line counts only in the shape a
+  client prints GitHub's answer in, or with the request ID GitHub's answer carries; Bazel's test
+  output, shell traces, diffs and go test's own lines are skipped, and a script's
+  `github-rate-refusal` mark line counts only in the output of the job's last step, which prints
+  `$RUNNER_TEMP/github-rate-refusals`. The copy of a mark a script prints where it met the refusal
+  stands for one line of GitHub's words of its class in that step, so a marked refusal counts once,
+  under the mark's credential. A refusal of an Actions job token, or of an App token a job mints, is
+  written only in the job's log, so these lines are how such a refusal is counted.
   `envoy_dispatch_job_log_reads_total{result}` counts the logs read; a rise of `gone`, `too_large` or
   `unread` means refusals Dispatch could not count, so a census reads UNKNOWN for that window. Each
   read is one GitHub call under the caller kind `ci_job_log`. A read waits, with the other logs of
