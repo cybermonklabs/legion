@@ -275,14 +275,18 @@ When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on wr
 The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
 When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
 The runner and each step start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
-To read a pod's events back from the log store, unpack the batches in the JSON that `gcloud logging read --format=json` prints:
+To read a pod's events back from the log store in the order the pod wrote them, read the pod's entries oldest first and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
 
 ```sh
-jq -c '.[] | select(.resource.labels.container_name == "test") | (.jsonPayload.daemon_go_batch | arrays | .[] | fromjson? // .) // (.textPayload // .jsonPayload | fromjson? // .)'
+gcloud logging read --project="$project" --order=asc --format=json \
+  "resource.type=\"k8s_container\" AND resource.labels.pod_name=\"$pod\" AND resource.labels.container_name=\"test\"" |
+  jq -c '.[] | select(.resource.labels.container_name == "test") | (.jsonPayload.daemon_go_batch | arrays | .[] | fromjson? // .) // (.textPayload // .jsonPayload | fromjson? // .)'
 ```
 
 It prints one line for each line that `go test` printed, the same whether the store keeps that line in a batch or in an entry of its own, and one line for each other entry of the container, as before batching.
 It unpacks only a `jsonPayload` whose field `daemon_go_batch` is a list, so a `textPayload` that looks like a batch stays one line.
+Without `--order=asc`, `gcloud logging read` prints the newest entry first, and the jq then prints each batch's lines in order but the batches in reverse.
+With `--order=asc`, `gcloud` sets no `--freshness` bound, so the read finds a pod of any day that the log store keeps, not only of the last day.
 
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
