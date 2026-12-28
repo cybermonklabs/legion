@@ -36,6 +36,23 @@ export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
 export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup"] as const;
 export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
+/**
+ * The endpoints that the listener serves for Dispatch alone, each `<service>_<verb>` of its request
+ * subject. `envoy-dispatch-endpoints.ts` holds their bodies.
+ */
+export const ENVOY_DISPATCH_ENDPOINTS = [
+  "interests_list",
+  "interests_unfollow",
+  "sends_resolve",
+  "sessions_successors",
+  "sessions_roles",
+] as const;
+export type DispatchEndpoint = (typeof ENVOY_DISPATCH_ENDPOINTS)[number];
+/**
+ * The longest name JetStream gives a consumer. The identity of a Dispatch is its machine id as its
+ * listener's durable spells it, so no identity that serves is longer.
+ */
+export const ENVOY_DISPATCH_IDENTITY_MAX_BYTES = 255;
 export const ENVOY_INBOX_ROOT = "_INBOX_envoy." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
@@ -331,6 +348,23 @@ export function parseRoleChainSubject(
   return extra.length === 0 && isRoleChainCaller(caller) && isRoleChainIdentity(identity)
     ? { caller, identity }
     : undefined;
+}
+
+export function dispatchEndpointPrefix(endpoint: DispatchEndpoint): string {
+  const [service, verb] = endpoint.split("_");
+  return `envoy.${service}.v1.${verb}.dispatch.`;
+}
+
+export function dispatchEndpointSubject(endpoint: string, identity: string): string {
+  const known = ENVOY_DISPATCH_ENDPOINTS.find((candidate) => candidate === endpoint);
+  if (known === undefined) refuse("not an endpoint for Dispatch", endpoint);
+  if (utf8Bytes(identity) > ENVOY_DISPATCH_IDENTITY_MAX_BYTES || !isSubjectToken(identity)) {
+    refuse(
+      `not an identity of one subject token of at most ${ENVOY_DISPATCH_IDENTITY_MAX_BYTES} bytes`,
+      identity
+    );
+  }
+  return `${dispatchEndpointPrefix(known)}${identity}`;
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
