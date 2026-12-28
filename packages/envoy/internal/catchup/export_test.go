@@ -132,6 +132,8 @@ func NotesWhileItAsks() bool {
 // Standing is the pair of logins that counts, to tell it from the next one.
 func (s *Service) Standing() any { return s.standing() }
 
+func (s *Service) CloseAnsweringLogin() { s.standing().answer.Close() }
+
 func (s *Service) HoldRequests() (release func()) {
 	for range cap(s.inside) {
 		s.inside <- struct{}{}

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	writesAtOnce = 256
+	writesAtOnce = 1024
 	placeTimeout = time.Second
 
 	retryAfterMin = time.Second

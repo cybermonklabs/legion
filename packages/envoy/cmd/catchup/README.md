@@ -55,7 +55,7 @@ If none gets in before the end, the hub cuts the old login and it signs in again
 3. A request of the wrong form is refused with `bad_request`. Without a valid `request_id`, or with a context that is none, it gets no answer. It is counted and logged all the same.
 4. The write has 3 seconds. Only a confirmed one is answered `stands` or `ended`. Every other one is `unavailable`, since it may be stored all the same.
 
-At most 256 writes are under way at one time.
+At most 1,024 writes are under way at one time.
 A request above that waits up to 1 second for a place and is then `unavailable`.
 Each `unavailable` names a wait between 1 and 5 seconds, drawn at random, so that a burst does not come back as one.
 
@@ -105,7 +105,7 @@ It finds no break itself. It writes when the last record was stored, and the rea
 
 | Metric | What it counts |
 | --- | --- |
-| `envoy_catchup_heartbeats_total` | Heartbeats by `outcome`: `stands`, `ended`, `unavailable` (the write was not confirmed), `no_place` (answered `unavailable`, since 256 other writes were under way), `bad_request`, `no_request_id` (no answer, since the request has no valid id or its subject no valid context), `not_sent` (no connection to answer on) |
+| `envoy_catchup_heartbeats_total` | Heartbeats by `outcome`: `stands`, `ended`, `unavailable` (the write was not confirmed), `no_place` (answered `unavailable`, since 1,024 other writes were under way), `bad_request`, `no_request_id` (no answer, since the request has no valid id or its subject no valid context), `not_sent` (no connection to answer on) |
 | `envoy_catchup_answers_refused_total` | Answers that the server refused after they were sent, since the answering login lacks the right. The presence is stored, and the session hears nothing |
 | `envoy_catchup_heartbeats_dropped_total` | Heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_write_seconds` | Time of a write until the store confirmed or refused it, or 3 seconds passed |

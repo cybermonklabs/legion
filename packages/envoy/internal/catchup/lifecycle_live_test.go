@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const writesAtOnce = 256
+const writesAtOnce = 1024
 
 type heldStore struct {
 	url    string
@@ -143,7 +143,7 @@ func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
 		return under, under == 0
 	})
 	r.advance(t, recordEvery-time.Second)
-	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", "256 other writes were under way")
+	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", fmt.Sprintf("%d other writes were under way", writesAtOnce))
 }
 
 func TestAStopLeavesTheQueueBeforeItEndsWhatIsUnderWay(t *testing.T) {
@@ -336,6 +336,18 @@ func TestAnAnswerThatTheServerRefusesIsCounted(t *testing.T) {
 	})
 	r.awaitOutcomes(t, "stands", 2)
 	require.Equal(t, 1, strings.Count(r.logs.String(), "refuses the answers"), "the log says it once:\n%s", r.logs)
+}
+
+func TestAnAnswerThatCannotBeSentIsCounted(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := startReplica(t, s.url)
+	signIn(t, s.url, sessionA).begin(t, "a1")
+	write := testwait.Receive(t, "the write of a heartbeat", s.writes)
+	r.service.CloseAnsweringLogin()
+	confirm(t, write)
+	r.awaitOutcomes(t, "not_sent", 1)
+	require.Zero(t, r.outcomes(t, "stands"), "an answer that no session got counts as one")
 }
 
 func TestAReplicaThatMayNotSubscribeEnds(t *testing.T) {
