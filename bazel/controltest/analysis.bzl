@@ -1,6 +1,8 @@
-"""The control runner refuses invocations that would not exercise the intended fault."""
+"""The control runner refuses invocations that would not exercise the intended fault, and a build
+tag of this repository makes no second build of a third-party package."""
 
-load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts")
+load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
+load("@rules_go//go:def.bzl", "GoArchive")
 
 def _metadata_mismatch_impl(ctx):
     env = analysistest.begin(ctx)
@@ -15,3 +17,27 @@ def _shadowed_override_impl(ctx):
     return analysistest.end(env)
 
 shadowed_override_test = analysistest.make(_shadowed_override_impl, expect_failure = True)
+
+_BUILDS = ["untagged", "testhooks", "pgquery_cgo", "race", "race_testhooks"]
+
+def _third_party_builds_impl(ctx):
+    env = unittest.begin(ctx)
+    archives = {}
+    for build in _BUILDS:
+        paths = [
+            data.file.path
+            for data in getattr(ctx.attr, build)[GoArchive].transitive.to_list()
+            if data.importpath == "example.com/dependency"
+        ]
+        asserts.equals(env, 1, len(paths), "the %s test's archives of the dependency" % build)
+        archives[build] = paths[0]
+    asserts.equals(env, archives["untagged"], archives["testhooks"])
+    asserts.equals(env, archives["race"], archives["race_testhooks"])
+    asserts.false(env, archives["untagged"] == archives["pgquery_cgo"], "pgquery_cgo reaches the dependency")
+    asserts.false(env, archives["untagged"] == archives["race"], "race reaches the dependency")
+    return unittest.end(env)
+
+third_party_builds_test = unittest.make(
+    _third_party_builds_impl,
+    attrs = {build: attr.label(mandatory = True, providers = [GoArchive]) for build in _BUILDS},
+)
