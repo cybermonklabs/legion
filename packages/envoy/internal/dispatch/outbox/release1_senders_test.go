@@ -150,12 +150,12 @@ var laterPlanSizes = []int{1000, 16000}
 // read it past its bound and sent nothing. With the holder at rest the edit's event is published
 // to T-1's topic and to s-edited's, whose attempt only the later release sends, with no relay
 // destination for its intent, and the reply's event is published with no copy to s-replied, which
-// its mention reached, and no fallback copy held of it. Each intent of this build and the reply's
-// is settled. Then, after three more passes,
+// its mention reached. Each intent of this build and the reply's is settled. Then, after three more
+// passes,
 // each run to its end and followed by a claim renewal, and a read of when the intent pass is next
 // due, every one of the later release's rows reads as it did - the mirrored replies' posts and
 // comment attempts, the carried message to s-moved but for the attempt this build adopts, and the
-// reply's comment, mention, message, fallback copies and the message side of its attempt 1 among
+// reply's comment, mention, message and the message side of its attempt 1 among
 // them -, the stand-in listener took one send of each intent of this build, its Retry of the reply
 // in aside among them, and of the reply's, and nothing else but the failed tries of the messages
 // to s-flaky and to s-adopted, this build's Retries of the carried direct message and broadcast
@@ -167,8 +167,8 @@ var laterPlanSizes = []int{1000, 16000}
 // rows are in analyzed, none of the outbox's reads scans them whole or reads them by no index
 // condition.
 // The adoption's read is planned with sequential scans discouraged: at 1,000 rows the planner may
-// read messages whole as the inner side of its message arm's join, a choice of main's join that a
-// fixture this small makes cheap, so its row shows that each of its reads of the posts tables has
+// read messages whole as the inner side of its message arm's join, a choice that a fixture this
+// small makes cheap, so its row shows that each of its reads of the posts tables has
 // an index path.
 //
 // A comment intent of a mirrored attempt that a relay pass's due read hands on, before a Retry of
@@ -702,7 +702,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 			storetest.LaterReleaseDiff(movedBefore, after))
 	}
 	if after := laterPostRows(t, db, []string{reply}, laterPostTables, laterReplyReads...); !maps.Equal(after, replyBefore) {
-		t.Errorf("the reply's comment, mention, message or fallback copies, or the message side the later release "+
+		t.Errorf("the reply's comment, mention or message, or the message side the later release "+
 			"mirrored of its attempt 1, changed:\n%s", storetest.LaterReleaseDiff(replyBefore, after))
 	}
 
@@ -742,12 +742,11 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 // the event's route copy is bound for the session the attempt is for. The rows:
 //   - the reply's attempt 1, pending on both sides under a claim that lapsed, named by that
 //     release's comment intent on the event and by the message intent a Retry of this build in
-//     steer committed over it, opened 10 minutes ago, which a reading of the mention's attempts
-//     would hold the copy back for as a send still under way, and opened 73 hours ago, which it
-//     would read abandoned and settle;
+//     steer committed over it, opened 10 minutes ago, and opened 73 hours ago, past the window in
+//     which any build sends it;
 //   - that release's mirror of a reply whose comment.created names no intent, its attempt 2 a
 //     message attempt of a Retry of this build, mirrored to the comment side and named there by
-//     that release's comment intent, which the old mention rule reads;
+//     that release's comment intent;
 //   - a reply whose mirrored attempt 2 a comment Retry of an older build took, under the mention's
 //     one key, its comment intent on the event beside the message intent of the same attempt, which
 //     the copy decision reads;
@@ -764,8 +763,8 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //   - the carried post's edit whose unpinned role claim names a lapsed holder.
 //
 // In each, the outbox publishes the event and sends the session the attempt is bound for one copy
-// of it, sends the route copy of a role row to s-paired, holds no fallback copy of the post, and
-// the post's rows on both sides, its intents and attempts among them, read as they did. Once SQL
+// of it, sends the route copy of a role row to s-paired, and the post's rows on both sides, its
+// intents and attempts among them, read as they did. Once SQL
 // fails the attempt, a further pass sends no second copy.
 func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 	t.Parallel()
@@ -780,8 +779,8 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 		role   bool
 		lapsed bool
 	}{
-		{"a paired attempt a mention reading would hold the copy back for", pairedOpened(10 * time.Minute), false, false},
-		{"a paired attempt a mention reading would settle as abandoned", pairedOpened(73 * time.Hour), false, false},
+		{"a paired attempt opened 10 minutes ago", pairedOpened(10 * time.Minute), false, false},
+		{"a paired attempt opened 73 hours ago", pairedOpened(73 * time.Hour), false, false},
 		{"an answer, which has a comment.answered and no comment.created", seedLaterPairedAnswer, false, false},
 		{"a mirror whose comment.created names no intent, its attempt 2 a pair", seedLaterMirroredPair, false, false},
 		{"a pair a comment Retry of an older build made over the mirror of attempt 2", seedLaterRetriedOverItsMirror, false, false},

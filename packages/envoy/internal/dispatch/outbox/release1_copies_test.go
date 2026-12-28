@@ -82,6 +82,8 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		{name: "a carried edit, its role held", edit: true, forwards: 1},
 		{name: "a carried edit, its role unclaimed", edit: true, unclaimed: true, keeps: 1},
 		{name: "a carried edit, another route role unclaimed", edit: true, unclaimed: true, otherRoute: true, keeps: 1},
+		{name: "a carried edit whose role lookup fails, another route role unclaimed",
+			edit: true, unclaimed: true, otherRoute: true, lookupFailing: true, keeps: 1},
 		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: 1},
 		{name: "a mirror's role attempt, its role held", forwards: 1},
 		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true, keeps: 1},
@@ -212,7 +214,7 @@ func TestTheOutboxSendsNoMentionOfALaterReleasesAnswer(t *testing.T) {
 func TestALaterReleasesAttemptLeavesTheMentionsThisBuildSettled(t *testing.T) {
 	t.Parallel()
 	laterBaseMessageIntentRow(t)
-	laterSameGroupHistoricalKeyRow(t)
+	laterFailedAttemptRow(t)
 	laterHistoricalMentionKeys(t)
 }
 
@@ -292,8 +294,8 @@ func laterBaseMessageIntentRow(t *testing.T) {
 	}
 }
 
-func laterSameGroupHistoricalKeyRow(t *testing.T) {
-	t.Run("a failed attempt beside a later-release attempt keys the copy", func(t *testing.T) {
+func laterFailedAttemptRow(t *testing.T) {
+	t.Run("a failed attempt beside a later-release attempt holds back no copy", func(t *testing.T) {
 		t.Parallel()
 		rig := newRelayRig(t, newStandInListener(t, nil, nil))
 		db := rig.database

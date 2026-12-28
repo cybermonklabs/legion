@@ -329,7 +329,7 @@ func intentNamesSQL(kinds, post, target, attempt string) string {
 // neither intent of the pair.
 //
 // An intent this is true of still makes its event one with intents. The publisher adds no relay
-// destination for it (internal/dispatch/outbox, selectEventDestinations), and while its attempt is
+// destination for it (internal/dispatch/outbox, eventDestinations), and while its attempt is
 // pending no copy of its event waits on it or ends for it (MentionLeftToLaterReleaseSQL).
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
@@ -373,8 +373,10 @@ func laterReleaseSendsAloneSQL(row string) string {
 // MentionLeftToLaterReleaseSQL is true of the pending comment_deliveries row named row that this
 // build sends nothing for until the later release settles an attempt: one only that release sends
 // (laterReleaseSendsAloneSQL), or one that waits behind such a newer attempt of its mention. The
-// outbox leaves it out of each read that decides a copy, so the copy goes out as if the attempt
-// were not there, and its session can be shown the comment twice.
+// outbox leaves it out where it decides a session's copy (decidePostIntentCopy in
+// internal/dispatch/outbox), so the copy goes out as if the attempt were not there, and its session
+// can be shown the comment twice. The decision on a role's kept copy (decideKeptIntentCopy) passes
+// over every pending attempt.
 func MentionLeftToLaterReleaseSQL(row string) string {
 	return `(` + row + `.state = 'pending' and (` + laterReleaseSendsAloneSQL(row) + `
 		or ` + mentionLaterAttemptSQL(row, laterReleaseSendsAloneSQL("later")) + `))`
