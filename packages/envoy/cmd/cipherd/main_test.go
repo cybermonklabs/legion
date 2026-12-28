@@ -687,8 +687,16 @@ const metricsListenEnv = "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0"
 
 const drainEnv = "BROKER_DRAIN_SECONDS=0"
 
+var row249Began = time.Now()
+
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
+	if held := os.Getenv("ROW249_START_HELD"); held != "" {
+		t.Logf("ROW249 FORCING: %s starts a broker at %s, held %s s", t.Name(), time.Since(row249Began).Round(time.Millisecond), held)
+		if err := exec.Command("sleep", held).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	binary := options.Binary
 	if binary == "" {
 		binary = buildBroker(t)
