@@ -231,7 +231,9 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["norace"] +
+            _TEST_MEMBERSHIP["pg_stat"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
