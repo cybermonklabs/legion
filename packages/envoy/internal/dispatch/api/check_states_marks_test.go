@@ -979,10 +979,11 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		}
 		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
-		var attached, attributed, links int
+		var attached, attributed, links, allAttributed, allLinks int
 		if err := rig.database.Pool.QueryRow(testwait.Context(t), `
-			select count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
-			from check_states_owed where id > $1 and due_at <= now()`, watermark, sentinel, rig.issue, linked).Scan(&attached, &attributed, &links); err != nil {
+			select count(*) filter (where issue_key = $2 and id > $1), count(*) filter (where issue_key = $3 and id > $1),
+				count(*) filter (where issue_key = $4 and id > $1), count(*) filter (where issue_key = $3), count(*) filter (where issue_key = $4)
+			from check_states_owed where due_at <= now()`, watermark, sentinel, rig.issue, linked).Scan(&attached, &attributed, &links, &allAttributed, &allLinks); err != nil {
 			t.Fatalf("count the marks since the verify began: %v", err)
 		}
 		if attached != 0 {
@@ -991,8 +992,8 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if attributed != 1 || links != 1 {
 			t.Fatalf("the verify of the former head left %d marks of %s and %d of %s, want 1 each", attributed, rig.issue, links, linked)
 		}
-		if all := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}; all != [2]int{attributed, links} {
-			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", all[0], rig.issue, all[1], linked, attributed, links)
+		if allAttributed != attributed || allLinks != links {
+			t.Fatalf("the verify of the former head left %d due marks of %s and %d of %s in all, want the %d and %d it made", allAttributed, rig.issue, allLinks, linked, attributed, links)
 		}
 		if asked := standIn.askedAbout(eachHeadH1); asked != 0 {
 			t.Fatalf("the verify of the former head asked GitHub %d times about it, want none", asked)
