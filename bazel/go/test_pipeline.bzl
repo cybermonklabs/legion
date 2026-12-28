@@ -2,7 +2,7 @@ load("@rules_itest//:itest.bzl", "service_test", "service_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "SERVICES", "service_env", "service_test_tags")
-load("//bazel/sh:defs.bzl", "deadline_test", "service_deadline_test", "test_tags")
+load("//bazel/sh:defs.bzl", "ACTION_DEADLINE", "deadline_test", "service_deadline_test", "test_tags")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -12,7 +12,7 @@ _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
 
 def go_case_cap(name, env, data, case_caps, mixed = False):
-    """Declare the checker and target-local cap for a public Go action."""
+    """Declare the checker, target-local cap and action-deadline.sh for a public Go action."""
     prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
     return struct(
         env = env | {
@@ -20,7 +20,7 @@ def go_case_cap(name, env, data, case_caps, mixed = False):
             prefix + "CAP_TARGET": "//%s:%s" % (native.package_name(), name),
             prefix + "CAP_CHECK": "$(rlocationpath %s)" % _CASE_CHECKER,
         },
-        data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
+        data = merge_data(data, [_CASE_CHECKER, ACTION_DEADLINE] + ([case_caps] if case_caps else [])),
     )
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):

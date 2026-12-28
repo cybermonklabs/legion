@@ -77,6 +77,8 @@ _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
 
+ACTION_DEADLINE = "//bazel/sh:action-deadline.sh"
+
 _LOADER_TAGS = IMAGE_TAGS | {loader: built_image_tag(loader) for loader in BUILT_IMAGE_LOADERS}
 _LOADER_LABELS = [str(Label(loader)) for loader in _LOADER_TAGS]
 
@@ -199,8 +201,9 @@ def deadline_of(rule):
 def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], timeout = None, size = None, cacheable = False, services = [], **kwargs):
     """An sh_test of src, run under //bazel/sh:deadline.sh when deadline is given.
 
-    With a deadline, the test's src is deadline.sh, which runs src (put in data) with args,
-    setup and cleanup included, and fails naming the deadline when the run passes it. The test is
+    With a deadline, the test's src is deadline.sh, which runs src (put in data, with
+    action-deadline.sh, which deadline.sh runs first) with args, setup and cleanup included, and
+    fails naming the deadline when the run passes it. The test is
     tagged deadline:<seconds>, and its timeout is deadline_timeout's. Without one, src is the
     test's src. Either way a deadline:<seconds> tag the test inherited (from a go_test_part's or a
     go_tagged_test's `of`) is dropped, so the tag always names the test's own deadline. Every
@@ -234,8 +237,7 @@ def deadline_test(name, src, deadline = None, data = [], args = [], tags = [], t
         return
     if type(data) == "tuple":
         data = list(data)
-    if type(data) != "list" or src not in data:
-        data = [src] + data
+    data = [label for label in [src, ACTION_DEADLINE] if type(data) != "list" or label not in data] + data
     sh_test(
         name = name,
         srcs = ["//bazel/sh:deadline.sh"],
@@ -304,7 +306,7 @@ def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
     service = ctx.attr.service
     env = service[RunEnvironmentInfo]
-    runfiles = ctx.runfiles(files = [ctx.executable.service]).merge(service[DefaultInfo].default_runfiles)
+    runfiles = ctx.runfiles(files = [ctx.executable.service, ctx.file._action_deadline]).merge(service[DefaultInfo].default_runfiles)
     runfiles = runfiles.merge(ctx.attr._deadline[DefaultInfo].default_runfiles)
     return [DefaultInfo(runfiles = runfiles), RunEnvironmentInfo(
         environment = env.environment,
@@ -318,6 +320,7 @@ timed_service_test = rule(
         "service": attr.label(mandatory = True, executable = True, cfg = "target"),
         "data": attr.label_list(allow_files = True),
         "_deadline": attr.label(default = "//bazel/sh:deadline.sh", executable = True, cfg = "target", allow_single_file = True),
+        "_action_deadline": attr.label(default = ACTION_DEADLINE, allow_single_file = True),
     },
 )
 
