@@ -40,8 +40,8 @@ var issueKeyPathAnswers = map[string]struct {
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 }
 
-// The two tests below send each write that takes an issue key the next key of a project, which no
-// issue has yet, while another transaction holds that key's owner lock, from before the request
+// The census parts below send each write that takes an issue key the next key of a project, which
+// no issue has yet, while another transaction holds that key's owner lock, from before the request
 // until the work it leaves has ended. Each write answers without waiting for the lock. Its window
 // compares the fingerprint of every table (databaseFingerprint), which leaves out duty_holds and
 // the publish and claim bookkeeping columns of events, comment and message deliveries and delivery
@@ -49,82 +49,176 @@ var issueKeyPathAnswers = map[string]struct {
 // and a request may add only its own proof and its session's tie. A write that changes tables by
 // design names them, and leaves the key in no value there, but for the issue of the run context
 // that POST /api/v2/going-runs records. The window waits for the detached work of the servers that
-// answered, and for the relay and the outbox; work they do not track is not judged. One test covers
-// the wildcards of the routes' paths, test hooks' included, and the other the fields of their
-// bodies; together they cover the census.
-func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
-	t.Parallel()
-	issues := newUnbornIssues(t)
-	tour := issues.tour
-	twins := map[string]bool{}
-	for _, row := range issueKeyPathRows() {
-		twins[row.route] = true
-	}
-	t.Run("paths of /api/v2", func(t *testing.T) {
-		for _, step := range tourSteps() {
-			if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.route() != issueKeyMarkRoute {
-				continue
-			}
-			param, setup := "key", step.Setup
-			if step.route() == issueKeyMarkRoute {
-				marks := step.Setup(t, tour)
-				if marks.Path["kind"] != "issue" {
-					continue
-				}
-				param, setup = "id", func(*testing.T, *routeTour) tourRequest { return marks }
-			}
-			t.Run(step.name(), func(t *testing.T) {
-				route := tour.stepRoute(t, step)
-				request := setup(t, tour)
-				unborn := issues.key(t, projectOfKey(t, request.Path[param]))
-				request.Path = maps.Clone(request.Path)
-				request.Path[param] = unborn
-				request.As = issues.reachingCaller(t, request.As)
-				row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
-				for _, missing := range step.Missing {
-					if missing.Param == param {
-						row.code = missing.Code.Name()
-					}
-				}
-				if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
-					row.status, row.code = answer.status, answer.code
-				}
-				issues.run(t, tour.served, row, route, request, unborn)
-				twin := route.Method + " /api/v1" + step.Pattern
-				if twins[twin] {
-					return
-				}
-				for _, v1 := range tour.served.routes() {
-					if v1.Method+" "+v1.Pattern == twin {
-						twins[twin] = true
-						unborn = issues.key(t, projectOfKey(t, unborn))
-						request.Path[param] = unborn
-						row.route = twin
-						issues.run(t, tour.served, row, v1, request, unborn)
-					}
-				}
-			})
-		}
-	})
-	for _, row := range issueKeyPathRows() {
-		t.Run(row.name(), func(t *testing.T) {
-			route := tour.mountedRoute(t, row.route)
-			unborn := issues.key(t, tour.project(t))
-			issues.run(t, tour.served, row, route, row.setup(t, tour, unborn), unborn)
-		})
-	}
-	issues.requireCensusCovered(t, true)
+// answered, and for the relay and the outbox; work they do not track is not judged. The path parts
+// cover the wildcards of the routes' paths, test hooks' included, and the body parts the fields of
+// their bodies, each part a fixed slice of its cases; TestTheIssueKeyCensusPartsHoldEveryRow
+// checks that the parts together run each case once and every row of the census.
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 1)
 }
 
-func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *testing.T) {
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 2)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 3)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 4)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 1)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 2)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 3)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
+}
+
+func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	t.Parallel()
-	issues := newUnbornIssues(t)
-	tour := issues.tour
+	tour := newRouteTour(t)
+	held := map[string]bool{}
+	for _, cases := range [][]issueKeyCase{issueKeyPathCases(t, tour), issueKeyBodyCases(t, tour)} {
+		ran := make([]int, len(cases))
+		for part := 1; part <= issueKeyCensusParts; part++ {
+			low, high := issueKeyCensusPartBounds(len(cases), part)
+			for index := low; index < high; index++ {
+				ran[index]++
+				for _, row := range cases[index].rows {
+					held[row] = true
+				}
+			}
+		}
+		for index, times := range ran {
+			if times != 1 {
+				t.Errorf("the census parts run the case %s %d times, want once", cases[index].name, times)
+			}
+		}
+	}
+	wanted := issueKeyRows(t, tour.served, readIssueKeyCensus(t))
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		if !held[name] {
+			t.Errorf("no census part runs a row for %s, which the census records as taking an issue key", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(held)) {
+		if !wanted[name] {
+			t.Errorf("a census part runs a row for %s, which the census does not record as taking an issue key", name)
+		}
+	}
+}
+
+const issueKeyCensusParts = 4
+
+type issueKeyCase struct {
+	name string
+	rows []string
+	run  func(t *testing.T, issues *unbornIssues)
+}
+
+func runIssueKeyCensusPart(t *testing.T, build func(*testing.T, *routeTour) []issueKeyCase, part int) {
+	t.Parallel()
+	issues := &unbornIssues{tour: newRouteTour(t)}
+	cases := build(t, issues.tour)
+	low, high := issueKeyCensusPartBounds(len(cases), part)
+	for _, c := range cases[low:high] {
+		t.Run(c.name, func(t *testing.T) { c.run(t, issues) })
+	}
+}
+
+func issueKeyCensusPartBounds(cases, part int) (int, int) {
+	return cases * (part - 1) / issueKeyCensusParts, cases * part / issueKeyCensusParts
+}
+
+func issueKeyPathCases(t *testing.T, tour *routeTour) []issueKeyCase {
+	t.Helper()
+	pathRows := issueKeyPathRows()
+	twins := map[string]bool{}
+	for _, row := range pathRows {
+		twins[row.route] = true
+	}
+	var cases []issueKeyCase
+	for _, step := range tourSteps() {
+		if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.route() != issueKeyMarkRoute {
+			continue
+		}
+		param, setup := "key", step.Setup
+		if step.route() == issueKeyMarkRoute {
+			marks := step.Setup(t, tour)
+			if marks.Path["kind"] != "issue" {
+				continue
+			}
+			param, setup = "id", func(*testing.T, *routeTour) tourRequest { return marks }
+		}
+		route := tour.stepRoute(t, step)
+		row := issueKeyRow{route: route.Method + " " + route.Pattern, field: "{" + param + "}", status: http.StatusNotFound}
+		for _, missing := range step.Missing {
+			if missing.Param == param {
+				row.code = missing.Code.Name()
+			}
+		}
+		if answer, declared := issueKeyPathAnswers[row.route]; declared && row.code == "" {
+			row.status, row.code = answer.status, answer.code
+		}
+		twin := row
+		twin.route = route.Method + " /api/v1" + step.Pattern
+		var v1 *apiRoute
+		if !twins[twin.route] {
+			for _, mounted := range tour.served.routes() {
+				if mounted.Method+" "+mounted.Pattern == twin.route {
+					twins[twin.route], v1 = true, &mounted
+				}
+			}
+		}
+		c := issueKeyCase{name: step.name(), rows: []string{row.name()}}
+		if v1 != nil {
+			c.rows = append(c.rows, twin.name())
+		}
+		c.run = func(t *testing.T, issues *unbornIssues) {
+			request := setup(t, issues.tour)
+			unborn := nextIssueKey(t, issues.tour.database, projectOfKey(t, request.Path[param]))
+			request.Path = maps.Clone(request.Path)
+			request.Path[param] = unborn
+			request.As = issues.reachingCaller(t, request.As)
+			issues.run(t, issues.tour.served, row, route, request, unborn)
+			if v1 == nil {
+				return
+			}
+			unborn = nextIssueKey(t, issues.tour.database, projectOfKey(t, unborn))
+			request.Path[param] = unborn
+			issues.run(t, issues.tour.served, twin, *v1, request, unborn)
+		}
+		cases = append(cases, c)
+	}
+	for _, row := range pathRows {
+		cases = append(cases, issueKeyCase{name: row.name(), rows: []string{row.name()}, run: func(t *testing.T, issues *unbornIssues) {
+			route := issues.tour.mountedRoute(t, row.route)
+			unborn := nextIssueKey(t, issues.tour.database, issues.tour.project(t))
+			issues.run(t, issues.tour.served, row, route, row.setup(t, issues.tour, unborn), unborn)
+		}})
+	}
+	return cases
+}
+
+func issueKeyBodyCases(t *testing.T, _ *routeTour) []issueKeyCase {
+	t.Helper()
 	reviewRow := issueKeyRow{
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
 	}
-	t.Run(reviewRow.name(), func(t *testing.T) {
+	cases := []issueKeyCase{{name: reviewRow.name(), rows: []string{reviewRow.name()}, run: func(t *testing.T, issues *unbornIssues) {
+		tour := issues.tour
 		w := newCookieCommandWitness(t, tour.database, false)
 		issue, blocker, replacement := tour.issue(t), tour.issue(t), tour.issue(t)
 		path, _ := w.propose(t, "Review an issue blocker", agentwire.PlanChange{
@@ -134,7 +228,7 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 			}),
 		})
 		plan := w.readPlan(t, path)
-		unborn := issues.key(t, projectOfKey(t, issue.Key))
+		unborn := nextIssueKey(t, tour.database, projectOfKey(t, issue.Key))
 		ticked := true
 		input := goingReviewInput{
 			Decision: "approve", Plan: plan.Number, Version: plan.Version,
@@ -161,37 +255,26 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *te
 			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
-	})
+	}}}
 	for _, row := range issueKeyBodyRows() {
-		t.Run(row.name(), func(t *testing.T) {
-			route := tour.mountedRoute(t, row.route)
-			project, request := row.base(t, tour, route)
+		cases = append(cases, issueKeyCase{name: row.name(), rows: []string{row.name()}, run: func(t *testing.T, issues *unbornIssues) {
+			route := issues.tour.mountedRoute(t, row.route)
+			project, request := row.base(t, issues.tour, route)
 			if project == "" {
-				project = tour.project(t)
+				project = issues.tour.project(t)
 			}
-			unborn := issues.key(t, project)
+			unborn := nextIssueKey(t, issues.tour.database, project)
 			body := tourBodyMap(t, request.Body)
 			row.mutate(body, unborn)
 			request.Body = body
-			issues.run(t, tour.served, row, route, request, unborn)
-		})
+			issues.run(t, issues.tour.served, row, route, request, unborn)
+		}})
 	}
-	issues.requireCensusCovered(t, false)
+	return cases
 }
 
 type unbornIssues struct {
-	tour    *routeTour
-	covered map[string]bool
-}
-
-func newUnbornIssues(t *testing.T) *unbornIssues {
-	t.Helper()
-	return &unbornIssues{tour: newRouteTour(t), covered: map[string]bool{}}
-}
-
-func (u *unbornIssues) key(t *testing.T, project string) string {
-	t.Helper()
-	return nextIssueKey(t, u.tour.database, project)
+	tour *routeTour
 }
 
 func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCaller {
@@ -209,13 +292,12 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCalle
 
 func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
 	t.Helper()
-	u.covered[row.name()] = true
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.name(), row.status)
 	}
 	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.Store.Pool.Config())
 	window := openKeyWindow(t, unborn, row.writes, served, call)
-	defer window.close()
+	defer window.hold.Release()
 	sending := u.tour.request(t, route, request, "")
 	what := row.name() + " naming " + unborn
 	answer := answeredAtOnce(t, window.hold, handler, pid, sending, what)
@@ -244,25 +326,6 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	}
 	if later, _ := window.since(after).problems(t, nil, "", ""); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
-	}
-}
-
-func (u *unbornIssues) requireCensusCovered(t *testing.T, paths bool) {
-	t.Helper()
-	wanted := issueKeyRows(t, u.tour.served, readIssueKeyCensus(t))
-	maps.DeleteFunc(wanted, func(name string, _ bool) bool {
-		_, field, _ := strings.Cut(name[strings.Index(name, " ")+1:], " ")
-		return strings.HasPrefix(field, "{") != paths
-	})
-	for _, name := range slices.Sorted(maps.Keys(wanted)) {
-		if !u.covered[name] {
-			t.Errorf("no row ran for %s, which the census records as taking an issue key", name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(u.covered)) {
-		if !wanted[name] {
-			t.Errorf("a row ran for %s, which the census does not record as taking an issue key", name)
-		}
 	}
 }
 

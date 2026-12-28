@@ -1250,7 +1250,7 @@ func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *t
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	response := answeredWhileHeld(t, database, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
+	response := answeredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
 	}
