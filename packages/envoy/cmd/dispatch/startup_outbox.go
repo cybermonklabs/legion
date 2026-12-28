@@ -47,7 +47,13 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_windows_total",
 		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
 	)
-	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker}
+	outboxGivenUpNotesExpired := met.NewCounter(
+		"envoy_dispatch_outbox_given_up_notes_expired_total",
+		"Stretches of a role's kept lane that a listener gave up below the read floor and that no live holder of the role took within outbox.GivenUpNoteLife (72 h): the outbox dropped their notes and logged one WARN for each role, so that role's holder was never told of them",
+	)
+	outboxGivenUpNotesExpired.Declare()
+	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+	deps.Broker = broker
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
@@ -59,9 +65,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
-		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.GivenUpNotesExpired = outboxGivenUpNotesExpired
 		deps.Metrics = met
 		deps.Windows = outboxWindows
 	}
