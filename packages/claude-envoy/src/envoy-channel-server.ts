@@ -2,7 +2,7 @@ import { type Stats, unwatchFile, watchFile } from "node:fs"
 import { type FileHandle, open, rm, stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises"
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
@@ -156,8 +156,8 @@ import {
   findClaudeTranscript,
   pluginDataDirectory,
 } from "./claude-session"
-import { claudeTimelineRow } from "./claude-transcript-events"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { claudeTimelineRow } from "./claude-transcript-events"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -321,9 +321,7 @@ export interface DurableScanResult {
   readonly position?: DurableScanPosition
 }
 
-export type FindDurableEvent = (
-  eventId: string,
-) => Promise<DurableScanResult>
+export type FindDurableEvent = (eventId: string) => Promise<DurableScanResult>
 
 export function terminalNotifier(
   claude: Pick<ModSession, "show" | "showStatus">,
@@ -369,7 +367,8 @@ function fieldContainsText(field: unknown, text: string): boolean {
   for (const block of field) {
     if (typeof block !== "object" || block === null) continue
     if ("text" in block && typeof block.text === "string" && block.text.includes(text)) return true
-    if ("content" in block && typeof block.content === "string" && block.content.includes(text)) return true
+    if ("content" in block && typeof block.content === "string" && block.content.includes(text))
+      return true
   }
   return false
 }
@@ -556,7 +555,12 @@ export function claudeDeliveryReceipt(
         if (path !== undefined) {
           cachedPath = path
           const result = await scanTranscript(
-            path, sessionId, answer, content, receiptSignal, firstPosition,
+            path,
+            sessionId,
+            answer,
+            content,
+            receiptSignal,
+            firstPosition,
           )
           firstPosition = undefined
           if (result === "found") return
@@ -580,7 +584,6 @@ export function claudeDeliveryReceipt(
     }
   }
 }
-
 
 async function findDurableEventInTranscript(
   path: string,
@@ -648,9 +651,7 @@ async function findDurableEventInTranscript(
                 pluginDeliveryContainsText(data, needle)
               ) {
                 const answer: DeliveryReceiptAnswer =
-                  timeline.type === "user"
-                    ? { as: "prompt" }
-                    : { as: "row", uuid: timeline.uuid }
+                  timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
                 return {
                   answer,
                   definitive: true,
@@ -673,10 +674,7 @@ async function findDurableEventInTranscript(
   }
 }
 
-export function claudeFindDurableEvent(
-  configDir: string,
-  sessionId: string,
-): FindDurableEvent {
+export function claudeFindDurableEvent(configDir: string, sessionId: string): FindDurableEvent {
   let cachedPath: string | undefined
   return async (eventId) => {
     const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
