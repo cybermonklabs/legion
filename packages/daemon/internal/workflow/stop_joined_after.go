@@ -1,6 +1,11 @@
 package workflow
 
-import "context"
+import (
+	"context"
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
 
 type stopJoinedAfterKey struct{}
 
@@ -20,4 +25,12 @@ func WithStopJoinedAfter(ctx context.Context, issue string, keys []string) conte
 		joined[key] = true
 	}
 	return context.WithValue(ctx, stopJoinedAfterKey{}, stopJoinedAfter{issue: issue, keys: joined})
+}
+
+func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) []record.Issue {
+	joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter)
+	if !ok || joined.issue != named || len(joined.keys) == 0 {
+		return issues
+	}
+	return slices.DeleteFunc(slices.Clone(issues), func(issue record.Issue) bool { return joined.keys[issue.Key] })
 }

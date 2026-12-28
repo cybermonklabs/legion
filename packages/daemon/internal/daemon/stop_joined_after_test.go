@@ -29,6 +29,7 @@ const (
 	sjaLate      = "LEGION-532" // a running root put under gcStopped after the stop
 	sjaLateBelow = "LEGION-533" // a running root put under gcMiddle after the stop
 	sjaLateChild = "LEGION-534" // the child of sjaLate, which moved with it and has no event of its own
+	sjaCreated   = "LEGION-535"
 )
 
 // EventsAfter answers the events stored on key with a sequence above after, in sequence order, as
@@ -108,14 +109,17 @@ func (b *gcBoard) reparent(key, parent string) {
 }
 
 // TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning takes the whole stop through the issue
-// worker, as production feeds it. gcStopped's move commits with its notices (the open rows below it
-// and sjaEarly); then sjaLate is put under gcStopped and sjaLateBelow under the intermediate, in
-// Dispatch alone or also in this daemon's records (the daemon took the reparent before the stop);
-// only then do the move and the notices reach the daemon, in either order. sjaLate and sjaLateBelow
-// must end as they ran: no stop mark, no stop fence for gcStopped, no release, no suspend and no
-// request that ends a session, also after the daemon's walk. The controls the tree held at the move
-// end stopped by gcStopped: the child sjaEarly and the grandchild beneath the closed or unrecorded
-// intermediate. Two writers stop the late work today: the custody write marks what lifecycleIssues
+// worker, as production feeds it. sjaBefore is put under gcStopped; then gcStopped's move commits with
+// its notices (the open rows below it, sjaEarly and sjaBefore); then sjaLate, with the member
+// sjaLateChild of its tree, is put under gcStopped, sjaLateBelow under the intermediate, and
+// sjaCreated is created beneath gcStopped, in Dispatch alone or also in this daemon's records (the
+// daemon took the reparent or the creation before the stop); only then do the move and the notices
+// reach the daemon, in either order. sjaLate, sjaLateChild, sjaLateBelow and sjaCreated must end as
+// they ran: no stop mark, no stop fence for gcStopped, no release, no
+// suspend and no request that ends a session, also after the daemon's walk. The controls the tree
+// held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore put under it
+// before the move, and the grandchild beneath the closed or unrecorded intermediate. Two writers
+// stop the late work today: the custody write marks what lifecycleIssues
 // walks of Dispatch's children now (task_reconcile.go), and the workflow's stop walks this daemon's
 // records (linger.go ApplyStop, treeStops), which place the late work beneath gcStopped where the
 // records moved it. Both are E6's: every case stays red until E6 applies
@@ -135,12 +139,20 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 						t.Parallel()
 						r := newGCRig(t, gcLocal, shape, gcStopped, "")
 						r.runningRoot(sjaEarly, gcStopped, "Y3")
+						r.runningRoot(sjaBefore, "", "Y6")
 						r.runningRoot(sjaLate, "", "Y4")
+						r.runningMember(sjaLateChild, sjaLate, "Y7")
 						r.runningRoot(sjaLateBelow, "", "Y5")
+						r.runningRoot(sjaCreated, "", "Y8")
+						r.board.reparent(sjaBefore, gcStopped)
+						if recorded {
+							r.recordUnder(sjaBefore, gcStopped)
+						}
 						move, notices := r.localStop(cause)
-						notices = append(notices, r.notices(cause.actor, "backlog", move.Revision, sjaEarly)...)
+						notices = append(notices, r.notices(cause.actor, "backlog", move.Revision, sjaEarly, sjaBefore)...)
 						r.joinAfterStop(sjaLate, gcStopped, recorded)
 						r.joinAfterStop(sjaLateBelow, gcMiddle, recorded)
+						r.createAfterStop(sjaCreated, gcStopped, recorded)
 						first := slices.Concat([]intake.IssueHint{move}, notices)
 						if noticesFirst {
 							first = slices.Concat(notices, []intake.IssueHint{move})
@@ -153,7 +165,8 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 							cause.requireSourceMark(r)(stage)
 							r.requireGrandchildStopped(stage)
 							r.requireRootStopped(stage, sjaEarly)
-							for _, key := range []string{sjaLate, sjaLateBelow} {
+							r.requireRootStopped(stage, sjaBefore)
+							for _, key := range []string{sjaLate, sjaLateChild, sjaLateBelow, sjaCreated} {
 								r.requireJoinedUntouched(stage, key)
 							}
 							r.requireIntermediateUnchanged(stage)
@@ -175,14 +188,37 @@ func (r *gcRig) runningRoot(key, parent, rank string) {
 	r.board.put(key, "in_progress", parent, true)
 }
 
+func (r *gcRig) runningMember(key, tree, rank string) {
+	r.t.Helper()
+	putOutboxIssue(r.t, r.pool, r.records, r.running(key, tree, tree, rank))
+	gcClaim(r.t, r.pool, key, tree)
+	r.board.put(key, "in_progress", tree, false)
+}
+
 // joinAfterStop puts key under parent after the stop committed: Dispatch stores the reparent's
 // event, which follows the move's, and where recorded is set the daemon has taken it as well.
 func (r *gcRig) joinAfterStop(key, parent string, recorded bool) {
 	r.t.Helper()
 	r.board.reparent(key, parent)
-	if !recorded {
-		return
+	if recorded {
+		r.recordUnder(key, parent)
 	}
+}
+
+func (r *gcRig) createAfterStop(key, parent string, recorded bool) {
+	r.t.Helper()
+	r.board.mu.Lock()
+	r.board.issues[key].parent = parent
+	r.board.mu.Unlock()
+	r.board.store(key, "issue.created", gcPerson, map[string]any{"key": key, "title": key, "status": "in_progress", "rank": "Y",
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "parent": parent})
+	if recorded {
+		r.recordUnder(key, parent)
+	}
+}
+
+func (r *gcRig) recordUnder(key, parent string) {
+	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), `update issues set parent = $2 where key = $1`, key, parent); err != nil {
 		r.t.Fatalf("record %s under %s: %v", key, parent, err)
 	}

@@ -1025,6 +1025,7 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 // so a replay of this stop after the issue's own todo does not take it again. It also answers the
 // issues whose claim already stood.
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
+	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
 	fenced := map[string]bool{}
 	for _, issue := range reached {
@@ -1187,6 +1188,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 // there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
 // into its tree only on a won claim: a lost one means this stop already reached that tree.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
+	roots = stopLeavesJoined(ctx, in.Issue, roots)
 	reaches, err := e.stopReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err
