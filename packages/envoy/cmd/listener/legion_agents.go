@@ -182,7 +182,7 @@ func (d *listenerDeps) hidesLegionAgents(r *http.Request, asked legionagents.Ent
 		return true, nil
 	}
 	refusal := d.privateProjects.holdOf(r).agentRefusal(asked)
-	if errors.Is(refusal, errHiddenAgent) {
+	if errors.Is(refusal, errHidden) {
 		return true, nil
 	}
 	return false, refusal
@@ -301,7 +301,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
-				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHiddenAgent) {
+				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHidden) {
 					err = legionagents.ErrNotFound
 				} else if refusal != nil {
 					privateProjectsUnknownRefusal().write(w)

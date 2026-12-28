@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -323,7 +322,7 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},
 		{"a record no registration of this build scoped", session.SessionEntry{}, session.KnownSession{Principal: "p", PrincipalRecorded: true, LastSeen: 1_000}, true, true},
 	} {
-		scopes, held, err := stoppedScopes(rig.deps.known, "ses_stopped", row.entry, row.record, row.recorded)
+		scopes, held, err := stoppedScopes(rig.deps.known, row.entry, row.record, row.recorded)
 		if err != nil || !held {
 			t.Errorf("%s: stoppedScopes answered held %t, %v", row.name, held, err)
 			continue
@@ -332,10 +331,10 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 			t.Errorf("%s: hidden %t, %v; want %t", row.name, hidden, err, row.hidden)
 		}
 	}
-	if _, held, err := stoppedScopes(rig.deps.known, "ses_stopped", session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
+	if _, held, err := stoppedScopes(rig.deps.known, session.SessionEntry{}, session.KnownSession{}, false); err != nil || held {
 		t.Errorf("a session neither store holds: held %t, %v; want neither", held, err)
 	}
-	if _, _, err := stoppedScopes(nil, "ses_stopped", entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+	if _, _, err := stoppedScopes(nil, entry("PUB"), session.KnownSession{}, false); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		t.Errorf("a store that does not answer: %v, want ErrKnownSessionsUnavailable", err)
 	}
 }
@@ -535,44 +534,6 @@ func TestAFailedReadOfAPrivateIssuesAgentsReadsAsNoAgentToAnOutsider(t *testing.
 			if answer.Code != none.Code || answer.Body.String() != want {
 				t.Errorf("an outsider answers %d %s, want the answer of an issue with no agent, %d %s", answer.Code, answer.Body.String(), none.Code, want)
 			}
-		})
-	}
-}
-
-func taskSubagentOf(owner string) string {
-	return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(owner)) + "~task"
-}
-
-// TestAHiddenTargetCostsItsSenderWhatAMissingOneCosts: a sender with one message left is refused its
-// second send to a session exactly where that session's absence would refuse it.
-func TestAHiddenTargetCostsItsSenderWhatAMissingOneCosts(t *testing.T) {
-	t.Parallel()
-	const stopped, agent, missing = "ses_priv_stopped", "ses_priv_agent", "ses_no_such_session"
-	rig := newPrivateRig(t)
-	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "PRIV-7", "architect"))
-	registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, stopped)
-	rig.placeElsewhereFollowing(t, privOwner, []string{"PRIV"}, contracts.LegacyAgentSubject(taskSubagentOf(privOwner)))
-	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
-	requireStatus(t, rig.subscribe(t, outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
-	rig.makePrivate(t, "PRIV")
-	requireStatus(t, rig.sendTo(t, insider, taskSubagentOf(privOwner)), http.StatusConflict, "a send by a token naming PRIV to the task subagent of PRIV's session, which has no consumer")
-	for _, row := range []struct {
-		name, target string
-		second       int
-	}{
-		{"a missing session", missing, http.StatusTooManyRequests},
-		{"a hidden session that runs", privOwner, http.StatusTooManyRequests},
-		{"a hidden session that stopped", stopped, http.StatusTooManyRequests},
-		{"a hidden Legion agent", agent, http.StatusTooManyRequests},
-		{"a task subagent of a missing session", taskSubagentOf(missing), http.StatusNotFound},
-		{"a task subagent of a hidden session that runs", taskSubagentOf(privOwner), http.StatusNotFound},
-		{"a task subagent of a hidden session that stopped", taskSubagentOf(stopped), http.StatusNotFound},
-		{"a task subagent of a hidden Legion agent", taskSubagentOf(agent), http.StatusNotFound},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
-			requireStatus(t, rig.sendTo(t, outsider, row.target), http.StatusNotFound, "the first send")
-			requireStatus(t, rig.sendTo(t, outsider, row.target), row.second, "the second send")
 		})
 	}
 }

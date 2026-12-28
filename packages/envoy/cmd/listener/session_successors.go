@@ -31,7 +31,7 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		hold := d.privateProjects.holdOf(r)
-		hidden, err := hold.hidesSession(d.sessions, d.known, sessionID)
+		hidden, err := hold.hidesNamed(d.sessions, d.known, sessionID)
 		if err != nil {
 			writePrivateHoldError(w, err)
 			return

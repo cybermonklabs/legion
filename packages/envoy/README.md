@@ -567,6 +567,9 @@ A token sees no private project unless it names it, whatever its project scope.
   The issue and role routes decide this from the issue or the role token that the request names, before they read an agent, and answer a hidden one as one with no agent.
   The session route decides it from the session's own entry, and lists the other agents of its role only for a caller it shows the agent to; an entry that does not decode names no project and is hidden while the rule may hide anything.
   Every other session's row, entry and interest record shows no role and no topic of a private project the reader's token does not name, before a `subject` narrows the topics.
+  Each of these reads that takes a session's id, and the send, goes on past a hidden session as past a missing one: it makes the same reads, so a store that does not answer gives both the same error.
+  Hidden by the session's own record or by its Legion agent registry entry means hidden, with two exceptions: the agent routes judge the entry alone, and the lookup of a stopped session, the registration view, the successors, the interests and a send to a task subagent judge the session's own record alone.
+  An error about a session that the listener found itself, from a role, a list or a handover, does not name it, and the listener logs which it was.
 
 - **Sends**: `POST /v1/messages/send` answers a target the rule hides, live or stopped, as a session no listener has heard of, `404`, before anything is stored, handed off or woken.
   The refusal costs the sender's limit what the same send to such a session costs: one message, and nothing where the target is a task subagent's address.

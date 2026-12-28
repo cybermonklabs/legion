@@ -182,9 +182,10 @@ func roleWakeProject(role string) wakeProject {
 }
 
 type legionEntryRead struct {
-	made  bool
-	entry *legionagents.Entry
-	err   error
+	made   bool
+	entry  *legionagents.Entry
+	err    error
+	unseen error
 }
 
 var errLegionRegistryNotOpen = errors.New("the legion agent registry is not open")

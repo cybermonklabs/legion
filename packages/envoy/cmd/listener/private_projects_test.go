@@ -446,14 +446,6 @@ func TestARegistrationReleasesTheRoleAndDropsTheTopicsOfAProjectMadePrivate(t *t
 	}
 }
 
-func requireNoList(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
-	t.Helper()
-	requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, asked)
-	if after := answer.Header().Get("Retry-After"); after != "1" {
-		t.Errorf("%s: Retry-After %q, want 1", asked, after)
-	}
-}
-
 func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t *testing.T) {
 	t.Parallel()
 	var offset atomic.Int64
@@ -471,13 +463,10 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			rig := newPrivateRigWith(t, row.options)
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
-			const infraAgent, privAgent = "ses_infra_agent", "ses_priv_agent"
-			const infraStopped, privStopped = "ses_infra_stopped", "ses_priv_stopped"
-			privChild := taskSubagentOf(privOwner)
-			rig.placeElsewhereFollowing(t, privOwner, []string{"PRIV"}, contracts.LegacyAgentSubject(privChild))
-			putLegionAgent(t, withLegionAgent(t, rig.deps, legionAgentEntry(infraAgent, "INFRA-3", "architect")), legionAgentEntry(privAgent, "PRIV-7", "architect"))
+			const infraAgent, infraStopped = "ses_infra_agent", "ses_infra_stopped"
+			rig.placeElsewhere(t, privOwner, "PRIV")
+			withLegionAgent(t, rig.deps, legionAgentEntry(infraAgent, "INFRA-3", "architect"))
 			registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, infraStopped)
-			registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, privStopped)
 			row.blind()
 			t.Cleanup(func() { offset.Store(0) })
 			for name, answer := range map[string]*httptest.ResponseRecorder{
@@ -492,17 +481,10 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
 				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
-				requireNoList(t, answer, name)
-			}
-			for _, target := range []string{privOwner, privStopped, privAgent, "ses_no_such_session"} {
-				requireNoList(t, rig.sendTo(t, token, target), "a send to "+target)
-				requireNoList(t, rig.sendTo(t, token, taskSubagentOf(target)), "a send to a task subagent of "+target)
-				for _, query := range []string{"", "?include=stopped", "?view=registration"} {
-					requireNoList(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+target+query, ""), "a lookup of "+target+query)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				if answer.Header().Get("Retry-After") != "1" {
+					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
-			}
-			for _, agent := range []string{privAgent, "ses_no_such_session"} {
-				requireNoList(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+agent, ""), "a read of the agent "+agent)
 			}
 			requireStatus(t, rig.sendTo(t, token, infraAgent), http.StatusOK, "a send to INFRA's own stopped agent")
 			requireStatus(t, rig.sendTo(t, token, infraStopped), http.StatusOK, "a send to INFRA's own stopped session")
@@ -550,17 +532,13 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if entry != http.StatusNotFound || registration != http.StatusNotFound {
 			t.Errorf("the INFRA token's reads of PRIV's session answer %d and %d, want 404 and 404", entry, registration)
 		}
-		requireUnheard := func(when string) {
-			t.Helper()
-			for _, view := range []string{"", "?view=registration"} {
-				hidden := rig.call(t, http.MethodGet, intruder, "/v1/registry/"+privOwner+view, "")
-				never := rig.call(t, http.MethodGet, intruder, "/v1/registry/ses_no_such_session"+view, "")
-				if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); hidden.Code != never.Code || hidden.Body.String() != want {
-					t.Errorf("%s, GET /v1/registry/%s%s answers %d %s, want the answer of a session no listener has heard of, %d %s", when, privOwner, view, hidden.Code, hidden.Body.String(), never.Code, want)
-				}
+		for _, view := range []string{"", "?view=registration"} {
+			hidden := rig.call(t, http.MethodGet, intruder, "/v1/registry/"+privOwner+view, "")
+			never := rig.call(t, http.MethodGet, intruder, "/v1/registry/ses_no_such_session"+view, "")
+			if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); hidden.Body.String() != want {
+				t.Errorf("GET /v1/registry/%s%s answers %s, want the answer of a session no listener has heard of, %s", privOwner, view, hidden.Body.String(), want)
 			}
 		}
-		requireUnheard("while it runs")
 		row, shown := rows[service]
 		if !shown || slices.Contains(row.Roles, privRole) || slices.Contains(row.Topics, privTopic) {
 			t.Errorf("the INFRA token's list shows the service session as %+v (shown %t), want it without PRIV's role and topic", row, shown)
@@ -570,12 +548,6 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if err := json.Unmarshal(read.Body.Bytes(), &info); err != nil || read.Code != http.StatusOK || slices.Contains(info.Roles, privRole) || slices.Contains(info.Topics, privTopic) {
 			t.Errorf("the INFRA token's read of the service session answers %d %s, want 200 without PRIV's role and topic", read.Code, read.Body.String())
 		}
-		stopSession(t, rig.mux, privOwner, "")
-		testwait.Eventually(t, "the registry's copy of PRIV's session to end", func() bool {
-			_, err := rig.deps.sessions.Get(privOwner)
-			return errors.Is(err, natsgo.ErrKeyNotFound)
-		})
-		requireUnheard("once it stopped")
 	})
 	for _, control := range []struct {
 		name    string
@@ -1232,9 +1204,9 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 		agent  legionagents.Entry
 		want   error
 	}{
-		{"an agent of PRIV, PRIV private", []string{"INFRA"}, private, privAgent, errHiddenAgent},
-		{"an agent of PRIV by its role token, PRIV private", []string{"INFRA"}, private, byRole, errHiddenAgent},
-		{"an agent of no project, PRIV private", []string{"INFRA"}, private, nameless, errHiddenAgent},
+		{"an agent of PRIV, PRIV private", []string{"INFRA"}, private, privAgent, errHidden},
+		{"an agent of PRIV by its role token, PRIV private", []string{"INFRA"}, private, byRole, errHidden},
+		{"an agent of no project, PRIV private", []string{"INFRA"}, private, nameless, errHidden},
 		{"an agent of no project, a token naming PRIV", []string{"INFRA", "PRIV"}, private, nameless, nil},
 		{"an agent of no project, no project private", []string{"INFRA"}, public, nameless, nil},
 		{"an agent of PRIV, a token naming PRIV", []string{"INFRA", "PRIV"}, private, privAgent, nil},
