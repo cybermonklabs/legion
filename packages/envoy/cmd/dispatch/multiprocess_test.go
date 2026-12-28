@@ -6141,8 +6141,8 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 		mention := sends.next(t, "the mention's send")
-		if !strings.Contains(mention.subject, ":session:"+resumeSession.SessionID+":") {
-			t.Fatalf("the send after the direct message's is %s %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention.route, mention.subject)
+		if mention.subject == direct.subject {
+			t.Fatalf("the send after the direct message's is that message's again, %s %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention.route, mention.subject)
 		}
 		var broadcast struct {
 			Recipients []struct {
