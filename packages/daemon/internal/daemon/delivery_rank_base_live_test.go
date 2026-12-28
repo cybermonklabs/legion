@@ -98,10 +98,6 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
-func (p *deliveryRankProof) buildBase() {
-	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
-}
-
 func (p *deliveryRankProof) resolveBase(rev string) string {
 	t := p.t
 	if rev == "" {
@@ -130,14 +126,13 @@ func (p *deliveryRankProof) resolveBase(rev string) string {
 	return rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
 }
 
-func (p *deliveryRankProof) buildBaseAt(rev string) {
+func (p *deliveryRankProof) buildBase() {
 	t := p.t
 	asked := time.Now()
-	a := p.archives.await(t, p.resolveBase(rev))
-	p.baseRoot, p.baseDispatch = a.root, a.dispatch
+	a := p.archives.await(t, p.resolveBase(os.Getenv("DELIVERY_RANK_BASE_COMMIT")))
 	p.base.legion, p.base.contract = a.legion, a.contract
 	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, t.TempDir())
-	p.note("archived %s: its legion and Dispatch built in %s, ready %s after this step asked", a.commit,
+	p.note("archived %s: its legion built in %s, ready %s after this step asked", a.commit,
 		a.took.Round(time.Millisecond), time.Since(asked).Round(time.Millisecond))
 }
 
@@ -170,11 +165,11 @@ type rankArchives struct {
 }
 
 type rankArchive struct {
-	commit                           string
-	done                             chan struct{}
-	err                              error
-	took                             time.Duration
-	root, legion, dispatch, contract string
+	commit                 string
+	done                   chan struct{}
+	err                    error
+	took                   time.Duration
+	root, legion, contract string
 }
 
 func newRankArchives(t *testing.T, root string) *rankArchives {
@@ -198,7 +193,7 @@ func (s *rankArchives) start(commit string) *rankArchive {
 	}
 	work := filepath.Join(s.dir, commit)
 	a := &rankArchive{commit: commit, done: make(chan struct{}), root: filepath.Join(work, "base"),
-		legion: filepath.Join(work, "legion"), dispatch: filepath.Join(work, "dispatch")}
+		legion: filepath.Join(work, "legion")}
 	s.builds[commit] = a
 	go func() {
 		defer close(a.done)
@@ -236,9 +231,6 @@ func (s *rankArchives) build(a *rankArchive) error {
 			return rankGoIn(s.ctx, filepath.Join(a.root, "packages/daemon"), nil, "build", "-trimpath", "-o", filepath.Join(filepath.Dir(a.legion), "legiond"), "./cmd/legiond")
 		})
 	}
-	g.Go(func() error {
-		return rankGoIn(s.ctx, filepath.Join(a.root, "packages/envoy"), nil, "build", "-trimpath", "-tags", "testhooks", "-o", a.dispatch, "./cmd/dispatch")
-	})
 	g.Go(func() (err error) {
 		a.contract, err = rankRunIn(s.ctx, a.root, []string{"bash", "scripts/daemon-contract.sh"})
 		return err
@@ -548,17 +540,4 @@ func (p *deliveryRankProof) upgrade() {
 		p.t.Fatalf("durable %s was replaced or rewound: before %s %+v, after %s %+v", name, before.Created, before.AckFloor, after.Created, after.AckFloor)
 	}
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
-}
-
-func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, p.stateCommand(p.legion, r, "--json")...)
-	var s struct {
-		Admission struct {
-			Rank json.RawMessage `json:"rank"`
-		} `json:"admission"`
-	}
-	if err := json.Unmarshal([]byte(out), &s); err != nil {
-		p.t.Fatalf("legion state output: %v", err)
-	}
-	return s.Admission.Rank
 }
