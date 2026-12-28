@@ -225,6 +225,12 @@ The three share one module, which pins their dependency versions, and one image;
   While every project is public and no member is limited, the event is the one that the count of all items gives.
 
 - Question and comment-thread follower reads and events omit each session the reader cannot currently see, even when that reader added it earlier.
+  They also omit an agent that the reader sees, if every entry that made it a follower is its own and shows this reader `dispatch` as the writer: the agent's id beside such an entry would say who wrote it.
+  One entry of its own that the reader sees, or an addition by somebody else, shows the agent from the time of that entry on.
+  `shownReasons` (`internal/dispatch/api/agent_reasons.go`) is the one function that decides it, for lists and for writes.
+  For a caller who does not find the agent, removing it from a question answers as for an agent that does not follow, and adding it writes the event of a new follower.
+  Removing a session from a comment thread always answers `204`, and of the session's own entries only those whose writer the caller sees decide whether it writes an event.
+  The stored follow of a thread does not hold who made it, so a read finds the follow's event by its time: in the minute before the follow, and only if that holds none among all events of the thread's issue or document.
   A writer adds a follower only by the id of a session that they see, for every writer and also while every project is public: a session with a row in `agent_sessions` that they see, or a live session that the agents list gives them.
   A hidden id and one that Dispatch has never seen get one refusal before anything is written, so the refusal does not show that a hidden session exists.
   `seenSessions` (`internal/dispatch/api/seen_sessions.go`) is the one function that decides it, and while the listener does not answer it fails instead of calling a session that may have just started unseen.
