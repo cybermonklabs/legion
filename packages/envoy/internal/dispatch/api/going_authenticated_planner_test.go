@@ -537,13 +537,20 @@ func TestCommandHistoryUsesOwnerAndNewestTurn(t *testing.T) {
 
 func TestSignedInWorkerRevisesSpec(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"suggest", "direct", "suggest_and_message", "message_omitted"} {
-		direct := name == "direct"
+	const structuralAfter = "Harbour access.\n\nNorth gate opens at nine.\n\nKeep the tide notice here.\n\nBring a printed tide table.\n\nBoard at pier three.\n"
+	for _, name := range []string{"suggest", "direct", "structural", "structural_later", "suggest_and_message", "message_omitted"} {
+		structural := name == "structural" || name == "structural_later"
+		direct := name == "direct" || structural
 		message := name == "suggest_and_message" || name == "message_omitted"
 		const body = "Please review the proposed ferry schedule."
 		words := commandDocumentWords
 		if message {
 			words += ` Send the issue's agent a BTW: "` + body + `"`
+		}
+		after, diffText := commandDocumentAfter, "See the current ferry map."
+		if structural {
+			words = "Change the north gate opening time to nine, remove the obsolete ferry map paragraph, and add separate notices about bringing a printed tide table and boarding at pier three."
+			after, diffText = structuralAfter, "+Board at pier three."
 		}
 		if direct {
 			words = "Edit the spec directly. " + words
@@ -590,7 +597,7 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 				}
 				return agentloop.Decision{Type: "noul", Noul: &p}, true
 			})
-			prose := goingtest.NewModel(t, goingtest.Reply{Text: commandDocumentAfter}, goingtest.Reply{Text: commandDocumentRationale}, goingtest.Reply{Text: body})
+			prose := goingtest.NewModel(t, goingtest.Reply{Text: after}, goingtest.Reply{Text: commandDocumentRationale}, goingtest.Reply{Text: body})
 			listener, roots, file, _, _ := newWorkerTLSFixture(t, w.server, func(context.Context) (string, error) {
 				return workerChatCanary, nil
 			})
@@ -609,13 +616,21 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 			if message {
 				wantRows, wantCalls = 2, 3
 			}
-			if len(plan.Rows) != wantRows || plan.Rows[0].Item != f.artifact || !strings.Contains(string(plan.Rows[0].After), "See the current ferry map.") {
+			if len(plan.Rows) != wantRows || plan.Rows[0].Item != f.artifact || !strings.Contains(string(plan.Rows[0].After), diffText) {
 				t.Fatalf("the signed-in review did not include the live spec and its diff: %+v", plan)
 			}
 			if req := prose.Requests(); len(req) != wantCalls || !strings.Contains(string(req[0].Body), "Keep the tide notice here.") || len(req[0].Tools) != 0 {
 				t.Fatalf("expected the guarded document in the prose request and no tools, got %d requests", len(req))
 			}
 			f.requireDocument(t, "before approval", before)
+			if structural {
+				token := readDocumentPrecondition(t, w.alice, f.artifact).Token
+				var args editArtifactInput
+				if err := json.Unmarshal(plan.Rows[0].Arguments, &args); err != nil ||
+					plan.Rows[0].Tool != commandDocumentEditTool || args.Precondition == nil || args.Precondition.Document != token {
+					t.Fatalf("expected an explicit edit guarded by the reviewed document token: %+v (%v)", plan.Rows[0], err)
+				}
+			}
 			f.requireSuggestions(t, 0, 0)
 			ticks := []commandTick{{Row: 0, Tick: true}}
 			wantMessages := 0
@@ -636,8 +651,35 @@ func TestSignedInWorkerRevisesSpec(t *testing.T) {
 				t.Fatalf("signed-in worker did not complete the approved change: %+v", workerTLSReadRun(t, w.db, id))
 			}
 			if direct {
-				f.requireDocument(t, "after explicit direct edit", commandDocumentState{commandDocumentAfter, 2, 2})
+				f.requireDocument(t, "after explicit direct edit", commandDocumentState{after, 2, 2})
 				f.requireSuggestions(t, 0, 0)
+				if structural {
+					blocks := readDocumentPreconditionBlocks(t, w.alice, f.artifact)
+					if len(blocks) != 5 || blocks[0] != f.blocks[0] || blocks[1].ID != f.blocks[1].ID || blocks[2] != f.blocks[3] {
+						t.Fatalf("rewrite should keep the opening, gate and tide block IDs and leave the opening and tide block tokens unchanged: %+v", blocks)
+					}
+					want := commandDocumentState{commandDocumentBefore, 3, 3}
+					later := name == "structural_later"
+					if later {
+						res := dispatchRequest(t, w.bob, http.MethodPost, "/api/v2/artifacts/"+f.artifact+"/edits", map[string]any{
+							"ops":     []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Bob's harbour notice."}},
+							"summary": "Update the opening paragraph",
+						}, "")
+						requireCommandStatus(t, "edit a different block as Bob", res, http.StatusOK)
+						want.markdown = strings.Replace(after, "Harbour access.", "Bob's harbour notice.", 1)
+					}
+					res := reverseCommand(w.alice, path)
+					requireCommandStatus(t, "undo the structural edit", res, http.StatusOK)
+					undo := decodeBody[goingplan.Undo](t, res)
+					if len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 {
+						t.Fatalf("expected one document reversal result: %s", res.Body)
+					}
+					field := undo.Lines[0].Fields[0]
+					if field.Field != "document" || field.OK == later || later && (field.By == nil || field.By.ID != commandWitnessBob) {
+						t.Fatalf("Undo did not report the document outcome or its later writer: %+v", field)
+					}
+					f.requireDocument(t, "after undo", want)
+				}
 				return
 			}
 			f.requireDocument(t, "suggestion has not been accepted", before)
