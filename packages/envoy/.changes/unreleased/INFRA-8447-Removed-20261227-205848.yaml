@@ -4,16 +4,28 @@ body: |-
   `WebhookListenerHost` and `Edge`) no longer holds the consumer PAUSE and RESET calls on
   `ENVOY_NOTIFICATIONS.*`, or any call on the repair claims bucket `envoy_consumer_repairs`. No
   listener sent any of them. `natsgrant.ConsumerRepairs` is gone, and the NATS account layout no
-  longer declares the bucket or crosses those calls into `CLIENTS`. The change reaches both the
-  hub's rendered listener users and the broker's NATS auth grants: a `gcp:NatsHub` with a
-  `listener` or `listenerMachineId` user replaces its VM once, with NATS down. A
-  `gcp:ClusteredNatsHub` with such a user rolls its pods once, since that user's protected-consumer
-  denies change, and with them the hub's `deny-render` digest. As for any change of a deny, move
-  the auth service first, then that hub's pin, or else restart its pods once the auth service has
-  rolled out: on a stack with a callout, `envoy-infra barrier-read`, which the writer hold's
-  command runs before an apply that captures a stream barrier subject, refuses a hub pod that
-  started before the auth service's rollout ended. A listener that the auth service admitted keeps
-  the grant it connected with until it reconnects.
+  longer declares the bucket or crosses those calls into `CLIENTS`.
+
+  A hub's render changes only where it holds a listener's user: a `listenerMachineId` entry of
+  `users`, or the hub's own listener where that connects with a seed (`listener`, or a clustered
+  hub's `tailnet.listener`). A listener given `natsAudience` has no such user.
+
+  - A `gcp:NatsHub` with a listener's user replaces its VM once. NATS is down until the new VM
+    serves it.
+  - A `gcp:ClusteredNatsHub` with a listener's user restarts its pods once, one at a time, since
+    that user's denies change with its grant.
+
+  As with any change of a deny, on a hub of either kind that has `authCallout`, roll out the auth
+  service first, then move the hub's pin. A listener that the auth service admitted keeps the old
+  grant until it reconnects, which the new VM or the restarted pods make it do. If the pin moved
+  first, or the hub holds no listener's user, nothing restarts the hub after that rollout. Then:
+
+  - Restart the pods of a `gcp:ClusteredNatsHub`. `envoy-infra barrier-read` refuses the hub until
+    you do.
+  - Restart the listeners that the auth service admits to a `gcp:NatsHub`. `barrier-read` does not
+    read that hub.
+
+  A `permissions` user that copies one of these sets keeps the calls until you copy the set again.
 time: 2026-12-27T20:58:48Z
 custom:
     Issue: INFRA-8447
