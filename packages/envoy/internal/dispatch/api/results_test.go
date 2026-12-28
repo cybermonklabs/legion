@@ -507,7 +507,7 @@ func TestResultsStandingKeepsPassStands(t *testing.T) {
 			{ID: "by-subject"},
 		},
 	}
-	keepStandingResults(&check)
+	keepStandingResults(&check, false)
 	var kept []string
 	for _, result := range check.Results {
 		kept = append(kept, result.ID)
@@ -556,7 +556,7 @@ func TestResultsStandingPropertyFixture(t *testing.T) {
 			check.Results = append(check.Results, result)
 		}
 		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
-		keepStandingResults(&check)
+		keepStandingResults(&check, false)
 		for _, result := range check.Results {
 			row, err := strconv.Atoi(result.ID)
 			if err != nil {

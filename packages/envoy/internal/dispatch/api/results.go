@@ -730,9 +730,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 		}
 		reader.headCI = headCI
 	}
-	if atCut {
-		checksAtTheCut(ctx, checks)
-	} else {
+	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return issueCheckResults{}, reader, err
@@ -749,8 +747,12 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	}
 	for index := range checks {
 		check := &checks[index]
+		ciAtCut := atCut && validCICheck(*check, hasOrdinaryResult(check.Results))
 		if view.standing {
-			keepStandingResults(check)
+			keepStandingResults(check, atCut)
+		}
+		if atCut {
+			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -764,7 +766,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	return body, reader, nil
 }
 
-func keepStandingResults(check *displaymodel.CheckBlock) {
+func keepStandingResults(check *displaymodel.CheckBlock, atCut bool) {
 	count := len(check.Results)
 	check.ResultCount = &count
 	if count < 2 {
@@ -803,6 +805,10 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	for i := range check.Results {
 		result := &check.Results[i]
 		if result.NotCounted != "" {
+			continue
+		}
+		if atCut && qualificationLeftOut(check, result) {
+			keep[result.ID] = struct{}{}
 			continue
 		}
 		pick(&counted, result)
