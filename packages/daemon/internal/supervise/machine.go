@@ -1129,16 +1129,18 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 			return errors.Join(errTaskPreparation, err)
 		}
 		prebuilt = &spec
-		bind := prepare
-		roleConfirmed := true
-		prepare = func(ctx context.Context, generation uint64, roleType string) error {
-			if !roleConfirmed || roleType != spec.RoleType {
-				if err := confirm(ctx, roleType); err != nil {
-					return err
+		if prepare != nil {
+			bind := prepare
+			roleConfirmed := true
+			prepare = func(ctx context.Context, generation uint64, roleType string) error {
+				if !roleConfirmed || roleType != spec.RoleType {
+					if err := confirm(ctx, roleType); err != nil {
+						return err
+					}
 				}
+				roleConfirmed = false
+				return bind(ctx, generation, roleType)
 			}
-			roleConfirmed = false
-			return bind(ctx, generation, roleType)
 		}
 		if err := starting.Err(); err != nil {
 			return err
@@ -1191,6 +1193,31 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if err := m.withheld(); err != nil {
 		return err
 	}
+	return m.stopTaskProcess(ctx, generation)
+}
+
+// StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
+func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation {
+		return errors.New("the ready task process changed before it could restart")
+	}
+	if c.ProcessEndedAt().IsZero() && (c.State != StateReady && c.State != StateIdle || m.send != nil || m.awaitsResult()) {
+		return errors.New("the task process received work before it could restart")
+	}
+	return m.stopTaskProcess(ctx, expected.Generation)
+}
+
+func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
 	}
@@ -3002,7 +3029,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
-	if plan.ReviewWorker(m.claim.Role, commits) {
+	if spec.ReviewsRecordedCommits() {
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		if m.reviewRaisedFor.known && spec.ReviewHead != "" && spec.ReviewHead != m.reviewRaisedFor.head {
 			m.reviewRaisedFor = reviewAt{}

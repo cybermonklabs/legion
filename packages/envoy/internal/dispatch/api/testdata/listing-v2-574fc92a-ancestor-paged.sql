@@ -212,7 +212,85 @@ with recursive ancestor_walk as (
 	       coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}'),
 	       moved.created_at, moved.actor,
 	       priority_resolved.priority, priority_resolved.source,
-	       i.assignee, i.route, i.updated_at, i.last_seq, coalesce((select revision from delivery_rank_issue_revisions where issue_key = i.key), 0), i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, coalesce((select revision from delivery_rank_issue_revisions where issue_key = i.key), 0),
+	       issue_unmet_blockers((select jsonb_object_agg(unmet_link.target_key, jsonb_build_object(
+			'status', unmet_target.status,
+			'close', unmet_target_delivery.close_disposition,
+			'delegated', unmet_target.parent_key = (i.key),
+			'integrations', unmet_target_delivery.integrations,
+			'qualified', unmet_target_delivery.qualified,
+			'owed', unmet_target_delivery.owed))
+		from issue_links unmet_link join issues unmet_target on unmet_target.key = unmet_link.target_key left join lateral (
+			select count(*) filter (where delivery_slot.merging) as integrations,
+			       count(*) filter (where delivery_slot.merging and delivery_slot.delivered) as qualified,
+			       count(*) filter (where delivery_slot.merging and not delivery_slot.delivered or delivery_slot.unstamped)
+			         + (select count(*) from pull_request_heads delivery_open
+			             where delivery_open.issue_key = unmet_target.key and delivery_open.state = 'open'
+			               and not exists (select from workflow_task_pull_requests delivery_binding
+			                 where lower(delivery_binding.repo) = lower(delivery_open.repo)
+			                   and delivery_binding.number = delivery_open.number)
+			               and not exists (select from workflow_task_slots delivery_reporter
+			                 cross join lateral (select lower(coalesce(bound_report.result_pull_request->>'repository', bound_launch.placement->>'repository')) as repo,
+			       coalesce((bound_report.result_pull_request->>'number')::int,
+			                nullif((bound_launch.placement->>'pull_request')::int, 0)) as number
+			  from (select bound_run.result_pull_request from workflow_run_reports bound_run
+			         where bound_run.issue_key = delivery_reporter.issue_key
+			           and bound_run.run_id = coalesce(delivery_reporter.attempt, delivery_reporter.result_attempt)
+			           and bound_run.state in ('accepted', 'applied')
+			         order by bound_run.seq desc limit 1) bound_report
+			  left join lateral (select bound_placed.placement from workflow_run_launches bound_placed
+			         where bound_placed.issue_key = delivery_reporter.issue_key
+			           and bound_placed.run_id = coalesce(delivery_reporter.attempt, delivery_reporter.result_attempt)
+			         order by bound_placed.launch desc limit 1) bound_launch on true) delivery_reported
+			                 where delivery_reporter.issue_key = unmet_target.key
+			                   and delivery_reported.repo = lower(delivery_open.repo)
+			                   and delivery_reported.number = delivery_open.number)) as owed,
+			       (select delivery_close.payload #>> '{close,disposition}'
+			          from events delivery_close
+			         where unmet_target.status = 'done' and delivery_close.issue_key = unmet_target.key
+			           and delivery_close.type = 'issue.closed'
+			           and delivery_close.seq <= unmet_target.last_seq
+			         order by delivery_close.seq desc limit 1) as close_disposition
+			  from (
+			    select delivery_planned.merges and not delivery_planned.cancelled as merging,
+			           delivery_planned.merges is null and not delivery_planned.cancelled
+			             and delivery_planned.task_id <> delivery_planned.task_key as unstamped,
+			           delivery_planned.merges and not delivery_planned.cancelled and exists (
+			             select from (
+			               select lower(delivery_binding.repo) as repo, delivery_binding.number
+			                 from workflow_task_pull_requests delivery_binding
+			                where delivery_binding.issue_key = delivery_planned.issue_key
+			                  and delivery_binding.task_key = delivery_planned.task_key
+			               union all select lower(coalesce(bound_report.result_pull_request->>'repository', bound_launch.placement->>'repository')) as repo,
+			       coalesce((bound_report.result_pull_request->>'number')::int,
+			                nullif((bound_launch.placement->>'pull_request')::int, 0)) as number
+			  from (select bound_run.result_pull_request from workflow_run_reports bound_run
+			         where bound_run.issue_key = delivery_planned.issue_key
+			           and bound_run.run_id = coalesce(delivery_planned.attempt, delivery_planned.result_attempt)
+			           and bound_run.state in ('accepted', 'applied')
+			         order by bound_run.seq desc limit 1) bound_report
+			  left join lateral (select bound_placed.placement from workflow_run_launches bound_placed
+			         where bound_placed.issue_key = delivery_planned.issue_key
+			           and bound_placed.run_id = coalesce(delivery_planned.attempt, delivery_planned.result_attempt)
+			         order by bound_placed.launch desc limit 1) bound_launch on true
+			             ) delivery_bound
+			             join pull_request_heads delivery_head
+			               on lower(delivery_head.repo) = delivery_bound.repo and delivery_head.number = delivery_bound.number
+			            where delivery_head.state = 'merged' and delivery_head.merge_commit_sha <> ''
+			              and (select delivery_final.payload @> jsonb_build_object(
+			                    'head', delivery_head.head_sha, 'merge', delivery_head.merge_commit_sha,
+			                    'base', delivery_head.base_ref, 'protected', true)
+			                from events delivery_final
+			                where delivery_final.issue_key = unmet_target.key and delivery_final.type = 'pull_request.finalized'
+			                  and lower(delivery_final.payload->>'repository') = lower(delivery_head.repo)
+			                  and delivery_final.payload @> jsonb_build_object('number', delivery_head.number, 'state', 'merged')
+			                order by delivery_final.seq desc limit 1)) as delivered
+			      from workflow_task_slots delivery_planned
+			     where delivery_planned.issue_key = unmet_target.key
+			  ) delivery_slot
+			  having issue_planned_blocker_delivery_enabled()
+		) unmet_target_delivery on true
+		where unmet_link.issue_key = i.key and unmet_link.kind = 'blocked_by')), i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       i.claimed_by, i.claimed_at,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,

@@ -111,10 +111,10 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 }
 
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
-	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
 	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
-		"If %s holds your work, complete again with a report whose head is %s; %s",
-		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head, next)
+		"That merge is task %s's work, and only a completion at %s moves the task: complete again with a report whose head is %s. "+
+		"If %s lacks work of yours, tell your architect what it lacks: it keeps task %s in the plan and gives a later plan version that adds a task for that work.",
+		prName(pr.Repo, pr.Number), task, pr.Head, commit, task, pr.Head, pr.Head, pr.Head, task)
 }
 
 func settledPullRequestWords(task, commit string, pr PullRequest) string {

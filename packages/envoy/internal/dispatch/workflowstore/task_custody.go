@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
 
@@ -571,26 +572,62 @@ func (w *TaskWorkflow) TaskLaunchOwner(id, team, project string, revision int64)
 	return a, nil
 }
 
-// ConfirmTaskLaunch records or exactly replays a launch while its attempt still has authority.
-// It answers the review base recorded for the launch.
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch) (string, error) {
+// ReviewComparisonSubject selects a review's frozen pull base and preceding report from the snapshot.
+func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report.Placement) *report.ReviewComparison {
+	if placement == nil || placement.PullRequest <= 0 || !report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) {
+		return nil
+	}
+	if _, production := w.ProductionSource(a); production {
+		return nil
+	}
+	subject := &report.ReviewComparison{Repository: placement.Repository, PullRequest: placement.PullRequest,
+		Head: placement.Revision, State: report.ReviewComparisonUnavailable}
+	if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil && pull.Head == placement.Revision &&
+		strings.EqualFold(pull.HeadRepository, placement.Repository) &&
+		len(pull.BaseCommit) == len(pull.Head) && commitid.Valid(pull.BaseCommit) && !commitid.Zero(pull.BaseCommit) {
+		subject.Base = pull.BaseCommit
+	}
+	previous := w.Attempt(a.Previous)
+	if previous == nil || previous.TaskKey != a.TaskKey || !report.IsReviewTaskRole(previous.Definition.Role, previous.Definition.Type) {
+		return subject
+	}
+	r := previous.Report
+	if r == nil || r.ID == "" || r.Run != previous.ID {
+		return subject
+	}
+	subject.PreviousReceipt = r.ID
+	if !commitid.Valid(r.Commit) || commitid.Zero(r.Commit) || len(r.Commit) != len(subject.Head) {
+		return subject
+	}
+	for _, prior := range previous.Launches {
+		if p := prior.Placement; uint64(prior.Number) == r.Launch && p != nil && p.Revision == r.Commit &&
+			p.PullRequest == placement.PullRequest && strings.EqualFold(p.Repository, placement.Repository) {
+			subject.Previous = r.Commit
+			break
+		}
+	}
+	return subject
+}
+
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
+	confirmation := report.Confirmation{Placement: launch.Placement}
 	if !w.LaunchAllowed(a) {
-		return "", ErrTaskStale
+		return report.Confirmation{}, ErrTaskStale
 	}
 	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
-		return "", ErrTaskStale
+		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
 		want := int64(1)
 		if latest != nil {
 			want = latest.Number + 1
 			if !latest.Retired {
-				return "", ErrTaskStale
+				return report.Confirmation{}, ErrTaskStale
 			}
 		}
 		if launch.Number < want {
-			return "", ErrTaskStale
+			return report.Confirmation{}, ErrTaskStale
 		}
 		// A seal consumes its exact number. Every number before the requested one must be accounted for.
 		var available bool
@@ -600,37 +637,51 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			where issue_key = $1 and run_id = $2 and launch between $3 and $4`,
 			w.Issue, a.ID, want, launch.Number).Scan(&available)
 		if err != nil {
-			return "", err
+			return report.Confirmation{}, err
 		}
 		if !available {
-			return "", ErrTaskStale
+			return report.Confirmation{}, ErrTaskStale
 		}
-		var reviewBase string
+		var pullBase *string
+		comparison := w.ReviewComparisonSubject(a, launch.Placement)
+		if comparison != nil {
+			pullBase = &comparison.Base
+			switch {
+			case !supportsComparison:
+				comparison = nil
+			case evidence != nil && evidence.Matches(*launch.Placement, comparison.Base) &&
+				evidence.PreviousReceipt == comparison.PreviousReceipt && evidence.Previous == comparison.Previous:
+				comparison = evidence
+			}
+		}
 		err = tx.QueryRow(ctx, `insert into workflow_run_launches
-			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base)
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
-				(select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository')))
+				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10)
 			returning coalesce(review_base, '')`,
-			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision).Scan(&reviewBase)
-		return reviewBase, err
+			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision,
+			pullBase, comparison).Scan(&confirmation.ReviewBase)
+		confirmation.ReviewComparison = comparison
+		return confirmation, err
 	}
 	if launch.Number != latest.Number || latest.Retired {
-		return "", ErrTaskStale
+		return report.Confirmation{}, ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
 	if err != nil {
-		return "", err
+		return report.Confirmation{}, err
 	}
 	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement ||
 		stored.Session != "" && launch.Session != "" && stored.Session != launch.Session ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
-		return "", ErrTaskStale
+		return report.Confirmation{}, ErrTaskStale
 	}
 	if stored.Session == "" && launch.Session != "" {
 		_, err = tx.Exec(ctx, `update workflow_run_launches set session = $4, agent_key = $5
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey)
 	}
-	return latest.ReviewBase, err
+	confirmation.ReviewBase, confirmation.ReviewComparison = latest.ReviewBase, latest.ReviewComparison
+	return confirmation, err
 }
 
 func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {

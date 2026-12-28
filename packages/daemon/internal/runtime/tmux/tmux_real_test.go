@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var (
@@ -2084,6 +2085,108 @@ func TestRealTmuxAPanesGitWrapperTrailsACommit(t *testing.T) {
 	want := []string{filepath.Join(bin, "git"), "pane", "", "Omp-Session: " + session, "Legion-Role: architect"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the pane's git and its commit = %q, want %q", got, want)
+	}
+}
+
+func TestRealTmuxReviewerReadsTheRecordedDiffWithoutInterveningHistory(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	r := newRig(t)
+	git := fixturegit.CompiledGit(t)
+	run := fixturegit.Isolated(t, t.TempDir())
+	repo := ghrepo.MustParse("acme/widgets")
+	control, err := workspace.Location(r.stateDir, repo, "LEGION-21")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(control.Clone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	init := fixturegit.InitWorkTree("", "main")
+	run.Run(control.Clone, append([]string{git}, init[1:]...)...)
+	commit := func(body string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(control.Clone, "notes.txt"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run.Run(control.Clone, git, "add", "notes.txt")
+		run.Run(control.Clone, git, "commit", "-qm", body)
+		return run.Run(control.Clone, git, "rev-parse", "HEAD")
+	}
+	ancestor := commit("root\n")
+	base := commit("target\n")
+	run.Run(control.Clone, git, "checkout", "--quiet", "--detach", ancestor)
+	middle := commit("middle\n")
+	head := commit("reviewed\n")
+	want := run.Out(control.Clone, git, "diff", "--no-renames", ancestor, head)
+	if !strings.Contains(want, "\n-root\n+reviewed\n") {
+		t.Fatalf("stock Git did not read the expected full comparison: %s", want)
+	}
+	treatment, err := workspace.Location(r.stateDir, repo, "LEGION-22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{control.Dir, treatment.Dir} {
+		run.Run(control.Clone, git, "worktree", "add", "--quiet", "--detach", dir, head)
+	}
+	if err := os.Remove(filepath.Join(control.Clone, ".git", "objects", middle[:2], middle[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.Try(control.Clone, git, "merge-base", base, head); err == nil {
+		t.Fatal("stock Git could still traverse the intervening commit")
+	}
+	agent := filepath.Join(r.dir, "review-proof")
+	if err := testexec.WriteFile(agent, []byte(`#!/bin/sh
+proof=`+shellprefix.Literal(r.dir)+`/"$LEGION_ISSUE"
+mkdir "$proof" || exit 1
+pwd > "$proof/cwd"
+evidence=`+shellprefix.Literal(r.legion)+`
+"$evidence" review-read file --base notes.txt > "$proof/base" || exit 2
+"$evidence" review-read file notes.txt > "$proof/head" || exit 3
+"$evidence" review-read diff > "$proof/patch" 2> "$proof/diagnostic"
+printf '%s\n' "$?" > "$proof/status"
+exec `+shellprefix.Literal(r.omp)+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.rt = r.newRuntime(func(o *Options) { o.Launchers = ompOnly(shellprefix.Word(agent)) })
+	for _, tc := range []struct{ issue, dir, proof, status string }{
+		{issue: "LEGION-21", dir: control.Dir, status: "1"},
+		{issue: "LEGION-22", dir: treatment.Dir, status: "0",
+			proof: fmt.Sprintf(`{"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`, base, head, ancestor)},
+	} {
+		spec := r.spec(tc.issue, tc.issue, claim.RoleReviewer)
+		spec.Repository, spec.DefaultBranch = repo, "main"
+		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv] = base, head
+		spec.Env[workspace.ReviewGitExecEnv] = git
+		spec.Env[workspace.GitBaseURLVariable] = "https://127.0.0.1:1"
+		if tc.proof != "" {
+			spec.Env[workspace.ReviewComparisonEnv] = tc.proof
+		}
+		if _, err := r.rt.Spawn(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+		r.daemon.awaitReady(t, spec.BootToken)
+		read := func(name string) string {
+			t.Helper()
+			body, err := os.ReadFile(filepath.Join(r.dir, tc.issue, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(body)
+		}
+		patch, diagnostic := read("patch"), read("diagnostic")
+		if cwd, status := strings.TrimSpace(read("cwd")), strings.TrimSpace(read("status")); cwd != tc.dir || status != tc.status ||
+			read("base") != "target\n" || read("head") != "reviewed\n" {
+			t.Fatalf("%s: cwd=%q status=%q patch=%q diagnostic=%q", tc.issue, cwd, status, patch, diagnostic)
+		}
+		if tc.proof == "" {
+			if patch != "" || !strings.Contains(diagnostic, "incomplete review ancestry") {
+				t.Fatalf("legacy control wrote %q and diagnostic %q", patch, diagnostic)
+			}
+		} else if patch != want || strings.Contains(diagnostic, "merge-base took") {
+			t.Fatalf("recorded comparison wrote %q and diagnostic %q, want %q without an ancestry walk", patch, diagnostic, want)
+		}
 	}
 }
 

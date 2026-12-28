@@ -352,12 +352,38 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		{name: "a defect belongs to its own delivery", failLast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast)
+			if found := checkProductionFollowsEachProtectedMerge(t, tc.siblingFirst, tc.failLast, ""); found != "" {
+				t.Fatalf("healthy delivery reported fault %q", found)
+			}
 		})
 	}
 }
 
-func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool) {
+type separateDeliveryFault string
+
+const (
+	omitReviewerDelivery  separateDeliveryFault = "omitted reviewer-only delivery"
+	suppressClose         separateDeliveryFault = "suppressed Dispatch close"
+	suppressProduction    separateDeliveryFault = "suppressed production check"
+	creditProductionTwice separateDeliveryFault = "one production check credited to both deliveries"
+	prematureClose        separateDeliveryFault = "premature Dispatch close"
+	holdUnrelatedStart    separateDeliveryFault = "unrelated start held until a production result"
+)
+
+func TestSeparateDeliveryVerificationControls(t *testing.T) {
+	for _, fault := range []separateDeliveryFault{
+		omitReviewerDelivery, suppressClose, suppressProduction,
+		creditProductionTwice, prematureClose, holdUnrelatedStart,
+	} {
+		t.Run(string(fault), func(t *testing.T) {
+			if found := checkProductionFollowsEachProtectedMerge(t, false, false, fault); found != fault {
+				t.Fatalf("damaged delivery reported %q, want %q", found, fault)
+			}
+		})
+	}
+}
+
+func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLast bool, fault separateDeliveryFault) separateDeliveryFault {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
@@ -367,8 +393,9 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
 			"source": "default", "generation": 1, "production_check_role": projectRole,
 			"tasks": []map[string]any{
-				{"id": "first", "role": "implementer", "merges": true},
-				{"id": "second", "role": "implementer", "merges": true},
+				{"id": "first", "role": "implementer", "agent": "implement-first", "merges": true},
+				{"id": "second", "role": "implementer", "agent": "implement-second", "merges": true},
+				{"id": "review-second", "role": "reviewer", "agent": "review-second", "attests": []string{"second"}},
 				{"id": "unrelated", "role": "reviewer"},
 				{"id": "follow", "role": "design", "needs": []string{"first"}},
 			},
@@ -405,6 +432,27 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		return attempt
 	}
 	firstAttempt, secondAttempt := recordWork(first), recordWork(second)
+	review := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "review-second"))
+	reviewer := f.worker(t, "session-review-only-delivery")
+	reviewBinding := uuid.NewString()
+	reviewPlacement := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the reviewer on the second pull request",
+		f.call(t, http.MethodPut, "/runs/"+review+"/launches/1", f.daemon, map[string]any{
+			"team_run": f.team, "session": reviewer.Token, "binding_id": reviewBinding,
+			"repository": settlementRepo, "pull_request": second.number, "revision": second.head,
+			"readiness_revision": f.launchRevision(t, review),
+		}), http.StatusOK)).Placement
+	if reviewPlacement == nil || reviewPlacement.Repository != settlementRepo ||
+		reviewPlacement.PullRequest != second.number || reviewPlacement.Revision != second.head {
+		t.Fatalf("the second task's reviewer has the wrong placement: %+v", reviewPlacement)
+	}
+	f.reportFor(t, review, reviewBinding, reviewer, report.Facts{
+		Summary: "Independent review of the second pull request", Body: "{}", Commit: second.head, Verdict: "pass",
+	})
+	reviewed := f.workflow(t)
+	if verdict := taskAttemptIn(t, reviewed, review); !verdict.PassStands ||
+		!slices.Contains(verdict.Independent, taskSlotIn(t, reviewed, "second").Key) {
+		t.Fatalf("the reviewer-only delivery lacks its independent review: %+v", verdict)
+	}
 	followInput, followMerge := firstAttempt, first.landed
 	if siblingFirst {
 		first, second = second, first
@@ -487,7 +535,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	}
 	firstSlot := slots[0]
 	attempt := takeGeneratedRolesTask(t, f, firstSlot)
-	worker := f.worker(t, "session-production-tester")
+	worker := f.worker(t, "session-production-first")
 	binding := uuid.NewString()
 	input := map[string]any{
 		"team_run": f.team, "session": worker.Token, "binding_id": binding,
@@ -501,17 +549,45 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if pin := confirmed.Placement; pin == nil || pin.Repository != settlementRepo || pin.PullRequest != first.number || pin.Revision != first.landed {
 		t.Fatalf("production launch placement %+v does not pin the protected delivery", confirmed.Placement)
 	}
-	unrelated := f.take(t, "unrelated", f.team)
+	close := closeRig{routeTour: f.routeTour, project: legionProjectOf(f.issue.Key), issue: f.issue.Key, daemon: f.daemon}
 	observe(first, firstAttempt)
-	observe(second, secondAttempt)
+	if fault != omitReviewerDelivery {
+		observe(second, secondAttempt)
+	}
+	if !taskAttemptIn(t, f.workflow(t), secondAttempt).Delivered {
+		wantCloseRefused(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)),
+			apicode.ClosePullRequestOpen, "still open")
+		state := close.closeState(t, close.daemon)
+		if !slices.ContainsFunc(state.Blockers, func(blocker issueCloseBlocker) bool {
+			return blocker.Rule == apicode.CloseDeliveryMissing.Name() && slices.Contains(blocker.Keys, second.task)
+		}) {
+			t.Fatalf("the open reviewer-only task did not hold delivery and close: %+v", state)
+		}
+		return omitReviewerDelivery
+	}
 	if siblingFirst {
 		reportFollow()
 	}
-	unrelatedWorker := f.worker(t, "session-production-unrelated")
-	unrelatedBinding := f.confirm(t, unrelated, f.team, unrelatedWorker)
-	f.reportFor(t, unrelated, unrelatedBinding, unrelatedWorker, report.Facts{
-		Summary: "Finished the independent review", Commit: first.landed, Body: "{}", Verdict: "pass",
-	})
+	if fault != holdUnrelatedStart {
+		unrelated := f.take(t, "unrelated", f.team)
+		unrelatedWorker := f.worker(t, "session-production-unrelated")
+		unrelatedBinding := f.confirm(t, unrelated, f.team, unrelatedWorker)
+		f.reportFor(t, unrelated, unrelatedBinding, unrelatedWorker, report.Facts{
+			Summary: "Finished the independent review", Commit: first.landed, Body: "{}", Verdict: "pass",
+		})
+	}
+	observed := f.workflow(t)
+	if check := taskAttemptIn(t, observed, attempt); check.Report != nil {
+		t.Fatalf("the unrelated launch was measured after a production result: %+v", check.Report)
+	}
+	unrelated := taskSlotIn(t, observed, "unrelated")
+	if unrelated.Attempt == "" {
+		return holdUnrelatedStart
+	}
+	unrelatedAttempt := taskAttemptIn(t, observed, unrelated.Attempt)
+	if unrelatedAttempt.LatestLaunch() == nil {
+		return holdUnrelatedStart
+	}
 	slots = productionSlots()
 	if len(slots) != 2 {
 		t.Fatalf("delivering and replaying two protected merges yielded %+v, want two production duties", slots)
@@ -531,7 +607,6 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 		secondSlot = slot
 	}
-	close := closeRig{routeTour: f.routeTour, project: legionProjectOf(f.issue.Key), issue: f.issue.Key, daemon: f.daemon}
 	requireProductionHold := func(keys ...string) {
 		t.Helper()
 		slices.Sort(keys)
@@ -543,41 +618,73 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 			t.Fatalf("close did not preserve the exact pending production checks %v: %+v", keys, state)
 		}
 	}
+	if fault == prematureClose {
+		if _, err := f.database.Pool.Exec(t.Context(), `update issues set closed_at = clock_timestamp() where key = $1`, f.issue.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !f.workflow(t).Open || close.events(t, "issue.closed") != 0 {
+		return prematureClose
+	}
 	requireProductionHold(firstSlot.Key, secondSlot.Key)
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
 	wantStatus(t, "refuse a production report on the pull request head", f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
-	f.reportFor(t, attempt, binding, worker, facts)
+	firstReceipt := f.reportFor(t, attempt, binding, worker, facts)
 	if result := taskAttemptIn(t, f.workflow(t), attempt); !result.PassStands || result.Decision != "pass" {
 		t.Fatalf("the exact protected-delivery result did not stand: %+v", result)
 	}
 	requireProductionHold(secondSlot.Key)
 	secondCheck := takeGeneratedRolesTask(t, f, secondSlot)
+	secondWorker := f.worker(t, "session-production-second")
 	secondBinding := uuid.NewString()
 	wantStatus(t, "confirm the second production check at its exact merge",
 		f.call(t, http.MethodPut, "/runs/"+secondCheck+"/launches/1", f.daemon, map[string]any{
-			"team_run": f.team, "session": worker.Token, "binding_id": secondBinding,
+			"team_run": f.team, "session": secondWorker.Token, "binding_id": secondBinding,
 			"repository": settlementRepo, "pull_request": second.number, "revision": second.landed,
 			"readiness_revision": f.launchRevision(t, secondCheck),
 		}), http.StatusOK)
 	if !failLast {
-		facts.Commit = second.landed
-		f.reportFor(t, secondCheck, secondBinding, worker, facts)
-		wantClosed(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)), closeOutcomeClosed)
+		if fault == creditProductionTwice {
+			wantStatus(t, "refuse crediting the first delivery's pass to the second",
+				f.submit(t, secondCheck, secondBinding, secondWorker, facts), http.StatusBadRequest)
+		} else if fault != suppressProduction {
+			facts.Commit = second.landed
+			f.reportFor(t, secondCheck, secondBinding, secondWorker, facts)
+		}
+		result := taskAttemptIn(t, f.workflow(t), secondCheck)
+		if !result.PassStands || result.Report == nil {
+			requireProductionHold(secondSlot.Key)
+			if fault == creditProductionTwice {
+				return creditProductionTwice
+			}
+			return suppressProduction
+		}
+		if result.Report.ID == firstReceipt.ID || result.Report.Commit != second.landed {
+			return creditProductionTwice
+		}
+		if launch := result.LatestLaunch(); launch == nil || launch.Session != secondWorker.Token ||
+			launch.Session == worker.Token || launch.Session == reviewer.Token ||
+			launch.Placement == nil || launch.Placement.Revision != second.landed {
+			t.Fatalf("the second delivery did not verify with its own tester at its merge: %+v", launch)
+		}
+		if fault != suppressClose {
+			wantClosed(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)), closeOutcomeClosed)
+		}
 		state := close.closeState(t, close.daemon)
 		if state.State != "closed" || state.Disposition == nil || *state.Disposition != "verified" || close.events(t, "issue.closed") != 1 {
-			t.Fatalf("the two exact production passes did not verify close: %+v", state)
+			return suppressClose
 		}
-		return
+		return ""
 	}
 	failure := report.Facts{Summary: "The second production check found a regression", Body: "{}", Commit: second.landed,
 		Verdict: "fail", FailedTasks: []string{second.task}}
 	wrongTarget := failure
 	wrongTarget.FailedTasks = []string{first.task}
 	wantStatus(t, "refuse a failure attributed to the other protected merge",
-		f.submit(t, secondCheck, secondBinding, worker, wrongTarget), http.StatusBadRequest)
-	receipt := f.reportFor(t, secondCheck, secondBinding, worker, failure)
-	if replay := f.reportFor(t, secondCheck, secondBinding, worker, failure); replay.ID != receipt.ID {
+		f.submit(t, secondCheck, secondBinding, secondWorker, wrongTarget), http.StatusBadRequest)
+	receipt := f.reportFor(t, secondCheck, secondBinding, secondWorker, failure)
+	if replay := f.reportFor(t, secondCheck, secondBinding, secondWorker, failure); replay.ID != receipt.ID {
 		t.Fatalf("retry returned receipt %s, want %s", replay.ID, receipt.ID)
 	}
 	after := f.workflow(t)
@@ -591,6 +698,7 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 	if source := taskSlotIn(t, after, second.task); source.Attempt != secondAttempt || source.Ready || !taskAttemptIn(t, after, secondAttempt).Delivered {
 		t.Errorf("production failure restarted delivered work: %+v", source)
 	}
+	return ""
 }
 
 func generatedRoleOccurrence(t *testing.T, f taskSettlementFixture, sourceKey string, generated []workflowstore.TaskSlot) string {

@@ -43,6 +43,15 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	if got, _ := relaunch.message(reviewer, false); got != "the record"+reviewround.Contract(launched, false)+recorded {
 		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", got)
 	}
+	architect := Claim{Role: claim.RoleArchitect, Issue: "LEGION-208", ReviewLaunchHead: launched}
+	for _, notice := range []Delivery{
+		{ID: "outbox:owner", Task: "Inspect the plan's next task."},
+		{ID: relaunchTaskID(), Task: "Resume the issue owner."},
+	} {
+		if got, _ := notice.message(architect, false); got != notice.Task {
+			t.Fatalf("the issue owner received %q after a review, want %q", got, notice.Task)
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		role     claim.Role

@@ -1,15 +1,19 @@
 package workspace
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -617,6 +621,260 @@ printf 'username=x-access-token\npassword=%s\n' "$FIXTURE_GIT_TOKEN"
 	}
 }
 
+func TestReviewReaderRepairsThroughTheWorkerFetchRoute(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 10, 1)
+	const branch = "refs/heads/routed-review"
+	parent := addReviewOriginCommit(t, h, branch, h.base, "parent", 20)
+	head := addReviewOriginCommit(t, h, branch, parent, "head", 21)
+	if err := PrepareReviewSnapshots(t.Context(), h.run, h.ws.Dir, h.base, head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", parent); err == nil {
+		t.Fatalf("the launch fetched history at %s", parent)
+	}
+	const served = "renamed/review"
+	cache := fixturegit.NewHTTPOrigin(t, h.origin, served, testInstallationToken)
+	worker := filepath.Join(t.TempDir(), "legion")
+	script := "#!/bin/sh\n[ \"$1 $2\" = 'git-credential get' ] || exit 0\n" +
+		"printf 'username=x-access-token\\npassword=%s\\n' '" + testInstallationToken + "'\n"
+	if err := execfile.Write(worker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=" + filepath.Dir(h.git) + ":/usr/bin:/bin",
+		ReviewFetchRepoEnv + "=" + served, "https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + writeGitRoute(t, cache)}
+	diff, err := readReviewPullDiff(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.base, head, "", worker, env)
+	if err != nil || diff.From != h.base || !strings.Contains(string(diff.Patch), "+head\n") {
+		t.Fatalf("review diff through the worker's routed origin = %+v, %v", diff, err)
+	}
+	if got := cache.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
+		t.Fatalf("routed origin received %d credentials, want the review worker's credential", len(got))
+	}
+}
+
+func TestRecordedReviewRepairsAMissingBlobDuringMaintenance(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	base := f.commit("base", map[string]string{"notes.txt": "base\n"})
+	head := f.commit("review", map[string]string{"notes.txt": "reviewed\n"})
+	private := f.commit("private work", map[string]string{"notes.txt": "private\n"})
+	f.checkout(head)
+	want := f.ordinaryDiff(base, head)
+	remote := filepath.Join(t.TempDir(), "review.git")
+	f.fixture.Run(f.root, f.git, "init", "--bare", "--quiet", remote)
+	f.fixture.Run(f.ws.Clone, f.git, "push", "--quiet", remote, head+":refs/heads/review")
+	if _, err := f.fixture.Try(remote, f.git, "cat-file", "-e", private); err == nil {
+		t.Fatal("control: the remote already holds the private commit")
+	}
+	blob := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", base+":notes.txt")
+	cache := fixturegit.NewHTTPOrigin(t, remote, "example/review", testInstallationToken)
+	helper := filepath.Join(t.TempDir(), "legion")
+	if err := execfile.Write(helper, []byte("#!/bin/sh\n[ \"$1 $2\" = 'git-credential get' ] || exit 0\n"+
+		"printf 'username=x-access-token\\npassword=%s\\n' '"+testInstallationToken+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	proof := fmt.Sprintf(`%s={"repository":"example/review","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
+		ReviewComparisonEnv, base, head, base)
+	repairEnv := []string{proof, "PATH=" + filepath.Dir(f.git) + ":/usr/bin:/bin",
+		"https_proxy=http://127.0.0.1:1", "no_proxy=127.0.0.1",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + writeGitRoute(t, cache)}
+
+	packLock := filepath.Join(f.ws.Clone, ".git", "packed-refs.lock")
+	if err := os.WriteFile(packLock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := f.fixture.Try(f.ws.Clone, f.git, "-c", "core.packedRefsTimeout=0", "pack-refs", "--all"); err == nil ||
+		!strings.Contains(output, "packed-refs.lock") {
+		t.Fatalf("packed-refs lock control returned %v: %s", err, output)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	trace := filepath.Join(t.TempDir(), "maintenance.jsonl")
+	cmd := exec.CommandContext(ctx, f.git, "-c", "core.packedRefsTimeout=20000", "-c", "gc.packRefs=true",
+		"maintenance", "run", "--task=gc")
+	cmd.Dir, cmd.Env = f.ws.Clone, f.fixture.With("GIT_TRACE2_EVENT="+trace).Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	var maintenanceLog bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &maintenanceLog, &maintenanceLog
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+	lock := filepath.Join(f.ws.Clone, ".git", "objects", "maintenance.lock")
+	for {
+		data, _ := os.ReadFile(trace)
+		_, lockErr := os.Stat(lock)
+		if lockErr == nil && slices.ContainsFunc(strings.Split(string(data), "\n"), func(line string) bool {
+			return strings.Contains(line, `"event":"child_start"`) && strings.Contains(line, `"pack-refs"`)
+		}) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("maintenance never reached the held packed-refs lock: %s", data)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := os.Remove(f.loose(blob)); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := readReviewPullDiff(ctx, procgroup.NoReaper, f.git, f.ws.Dir, base, head, "", "", []string{proof})
+	if err == nil || !strings.Contains(err.Error(), blob) || len(diff.Patch) != 0 {
+		t.Fatalf("without routed repair, the reader returned %+v and %v, want a refusal naming %s", diff, err, blob)
+	}
+	diff, err = readReviewPullDiff(ctx, procgroup.NoReaper, f.git, f.ws.Dir, base, head, "", helper, repairEnv)
+	if err != nil || diff.From != base || string(diff.Patch) != want {
+		t.Fatalf("recorded diff during maintenance = %+v, %v, want %q", diff, err, want)
+	}
+	if sent := cache.Presented(); len(sent) == 0 || slices.ContainsFunc(sent, func(value string) bool { return value != testInstallationToken }) {
+		t.Fatalf("the isolated repair origin observed %d credential presentations", len(sent))
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("maintenance released its lock before repair finished: %v", err)
+	}
+	if err := os.Remove(packLock); err != nil {
+		t.Fatal(err)
+	}
+	err = cmd.Wait()
+	waited = true
+	if err != nil {
+		t.Fatalf("maintenance did not finish after repair: %v\n%s", err, &maintenanceLog)
+	}
+	if got := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "refs/heads/main"); got != private {
+		t.Fatalf("maintenance or repair moved the unpushed branch from %s to %s", private, got)
+	}
+}
+
+func TestRecordedReviewPreservesUnpushedWorkDuringAContendedFetch(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	base := f.commit("base", map[string]string{"notes.txt": "base\n"})
+	head := f.commit("review", map[string]string{"notes.txt": "reviewed\n"})
+	unpushed := f.commit("private work", map[string]string{"notes.txt": "unpushed work\n"})
+	f.checkout(head)
+	const branch = "refs/heads/main"
+	if actual := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", branch); actual != unpushed {
+		t.Fatalf("control: %s points at %s, want unpushed commit %s", branch, actual, unpushed)
+	}
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	f.fixture.Run(f.ws.Clone, f.git, "init", "--bare", "--quiet", remote)
+	f.fixture.Run(f.ws.Clone, f.git, "push", "--quiet", remote, head+":refs/heads/review")
+	if _, err := f.fixture.Try(remote, f.git, "cat-file", "-e", unpushed); err == nil {
+		t.Fatal("control: the remote already has the unpushed commit")
+	}
+	want := f.ordinaryDiff(base, head)
+	if !strings.Contains(want, "\n-base\n+reviewed\n") {
+		t.Fatalf("control: Git omitted the reviewed changes: %s", want)
+	}
+	const fetchRef = "refs/remotes/fixture/review"
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	lock := exec.CommandContext(ctx, f.git, "update-ref", "--stdin")
+	lock.Dir, lock.Env = f.ws.Clone, f.fixture.Env
+	input, err := lock.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := lock.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Start(); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_ = input.Close()
+			_ = lock.Wait()
+		}
+	}()
+	if _, err := fmt.Fprintf(input, "start\nupdate %s %s\nprepare\n", fetchRef, base); err != nil {
+		t.Fatal(err)
+	}
+	answer := bufio.NewScanner(output)
+	for _, expected := range []string{"start: ok", "prepare: ok"} {
+		if !answer.Scan() || answer.Text() != expected {
+			t.Fatalf("cannot hold the real fetch reference lock: got %q (%v), want %q", answer.Text(), answer.Err(), expected)
+		}
+	}
+	if out, err := f.fixture.Try(f.ws.Clone, f.git, "-c", "core.filesRefLockTimeout=0", "update-ref", fetchRef, head); err == nil ||
+		!strings.Contains(out, "cannot lock ref") {
+		t.Fatalf("contention control returned %v: %s", err, out)
+	}
+	fetch := exec.CommandContext(ctx, f.git, "-c", "core.filesRefLockTimeout=20000",
+		"fetch", "--no-auto-maintenance", "--no-write-fetch-head", remote, "refs/heads/review:"+fetchRef)
+	fetch.Dir, fetch.Env = f.ws.Clone, f.fixture.Env
+	var fetchLog bytes.Buffer
+	fetch.Stdout, fetch.Stderr = &fetchLog, &fetchLog
+	if err := fetch.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- fetch.Wait() }()
+	var commands [][]string
+	start := func(cmd *exec.Cmd) (func(), error) {
+		commands = append(commands, slices.Clone(cmd.Args))
+		return procgroup.NoReaper(cmd)
+	}
+	run, err := reviewReaderRunner(start, f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareReviewSnapshots(ctx, run, f.ws.Dir, base, head, ReviewOrigin{}); err != nil {
+		t.Fatalf("prepare review while fetch's reference is locked: %v", err)
+	}
+	evidence := fmt.Sprintf(`{"repository":"example/review","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`, base, head, base)
+	diff, err := ReadWorkerReviewPullDiff(ctx, start, f.git, f.ws.Dir, base, head, "", []string{ReviewComparisonEnv + "=" + evidence})
+	if err != nil || diff.From != base || string(diff.Patch) != want {
+		t.Fatalf("read review while fetch's reference is locked: %+v, %v; want Git's exact patch", diff, err)
+	}
+	if len(commands) == 0 {
+		t.Fatal("the command recorder observed no Git process")
+	}
+	for _, args := range commands {
+		if slices.Contains(args, "merge-base") || slices.Contains(args, "rev-list") && !slices.Contains(args, "--no-walk") {
+			t.Fatalf("first recorded comparison entered ancestry traversal: %q", args)
+		}
+		if slices.Contains(args, "maintenance") || slices.Contains(args, "gc") || slices.Contains(args, "repack") {
+			t.Fatalf("review startup or first diff invoked Git maintenance: %q", args)
+		}
+	}
+	t.Logf("observed %d Git commands while preparing and reading the recorded comparison", len(commands))
+	select {
+	case err := <-done:
+		t.Fatalf("the real fetch did not wait for the held reference lock: %v\n%s", err, &fetchLog)
+	default:
+	}
+	if _, err := fmt.Fprintln(input, "abort"); err != nil {
+		t.Fatal(err)
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	locked = false
+	if err := lock.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("fetch failed after its lock released: %v\n%s", err, &fetchLog)
+	}
+	if actual := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", branch); actual != unpushed {
+		t.Fatalf("review and fetch moved the private branch from %s to %s", unpushed, actual)
+	}
+	if actual := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", fetchRef); actual != head {
+		t.Fatalf("fetch did not advance its own reference to %s: %s", head, actual)
+	}
+}
+
 func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -1054,6 +1312,80 @@ func TestReviewPreparationLimitsRefetchToTheIncompleteSnapshot(t *testing.T) {
 	}
 	if data, err := ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt"); err != nil || string(data) != "reviewed\n" {
 		t.Fatalf("file from repaired head = %q, %v; want its recorded contents", data, err)
+	}
+}
+
+func TestSingleCommitPreparationRepairsTheSelectedFile(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 20, 1)
+	h.fixture.Run(h.ws.Clone, h.git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", h.head)
+	blob := h.fixture.Run(h.ws.Clone, h.git, "rev-parse", h.head+":review.txt")
+	if err := os.Remove(filepath.Join(h.ws.Clone, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	read := func() ([]byte, error) {
+		return ReadReviewFile(t.Context(), procgroup.NoReaper, h.git, h.ws.Dir, h.head, "review.txt")
+	}
+	if _, err := read(); err == nil || !strings.Contains(err.Error(), blob) {
+		t.Fatalf("read before preparation = %v, want the missing file %s", err, blob)
+	}
+	if err := PrepareReviewObjects(t.Context(), h.run, h.ws.Dir, "", h.head, h.originRead()); err != nil {
+		t.Fatalf("prepare selected commit: %v", err)
+	}
+	if data, err := read(); err != nil || string(data) != "reviewed\n" {
+		t.Fatalf("read after preparing selected commit = %q, %v, want its restored file", data, err)
+	}
+}
+
+func TestSingleCommitPreparationRejectsACorruptSelectedFile(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	parent := f.commit("parent", map[string]string{"notes.txt": "parent\n"})
+	head := f.commit("head", map[string]string{"notes.txt": "selected\n"})
+	f.checkout(head)
+	blob := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":notes.txt")
+	if err := os.Remove(f.loose(parent)); err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, "", head, ReviewOrigin{}); err != nil {
+		t.Fatalf("prepare a readable snapshot without its parent: %v", err)
+	}
+	f.corrupt(blob)
+	if _, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, "notes.txt"); err == nil {
+		t.Fatal("the read still accepted the corrupt loose blob")
+	}
+	if err := PrepareReviewObjects(t.Context(), run, f.ws.Dir, "", head, ReviewOrigin{}); err == nil {
+		t.Fatalf("preparation accepted corrupt selected blob %s at %s", blob, head)
+	}
+}
+
+func TestReviewSnapshotRejectsTheWrongObjectBytes(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{":notes.txt", "^{tree}", "^{commit}"} {
+		t.Run(suffix, func(t *testing.T) {
+			f := newReviewFixture(t)
+			parent := f.commit("parent", map[string]string{"notes.txt": "parent\n"})
+			head := f.commit("head", map[string]string{"notes.txt": "head\n"})
+			f.checkout(head)
+			id := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+suffix)
+			wrongID := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", parent+suffix)
+			wrong, err := os.ReadFile(f.loose(wrongID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})
+			if err := PrepareReviewSnapshots(t.Context(), run, f.ws.Dir, parent, head, ReviewOrigin{}); err != nil {
+				t.Fatalf("prepare intact snapshots: %v", err)
+			}
+			f.overwrite(id, wrong)
+			if _, err := ReadReviewFile(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head, "notes.txt"); err == nil {
+				t.Fatalf("the file reader accepted %s under the wrong ID %s", wrongID, id)
+			}
+			if err := PrepareReviewSnapshots(t.Context(), run, f.ws.Dir, parent, head, ReviewOrigin{}); err == nil || !strings.Contains(err.Error(), id) {
+				t.Fatalf("preparation returned %v for %s written over %s, want an error naming the damaged object", err, wrongID, id)
+			}
+		})
 	}
 }
 

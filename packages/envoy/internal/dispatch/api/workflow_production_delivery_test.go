@@ -27,11 +27,13 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		name                  string
 		joins, joinerMerged   bool
 		subject, refusedMerge string
+		offDefault            bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
 		{name: "an intermediate merge is refused", joins: true, joinerMerged: true, subject: joined, refusedMerge: intermediate},
 		{name: "an unproven delivery holds the close", joins: true},
+		{name: "a merge outside the recorded default branch holds the close", offDefault: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newTaskWorkflowRig(t)
@@ -63,7 +65,9 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 
 			// GitHub's facts: the input lands on main, at its own merge or at a commit that is the
 			// head of the joiner it merged through; the joiner is merged into main or still open.
-			if !tc.joins {
+			if tc.offDefault {
+				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "release", own)
+			} else if !tc.joins {
 				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", own)
 			} else {
 				writeKnownMergeOnBase(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, f.issue.Key, "main", intermediate)
@@ -92,8 +96,12 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 				if row := taskAttemptIn(t, f.workflow(t), input); row.Delivered {
 					t.Fatalf("an input whose joiner is still open counts as delivered: %+v", row)
 				}
+				reason := "waiting for the protected merge"
+				if tc.offDefault {
+					reason = "default branch with a merge commit"
+				}
 				wantCloseRefused(t, close.close(t, close.daemon, uuid.NewString(), close.revision(t)),
-					apicode.CloseDeliveryMissing, "input", "waiting for the protected merge")
+					apicode.CloseDeliveryMissing, "input", reason)
 				if state := close.closeState(t, close.daemon); state.State != "open" || close.events(t, "issue.closed") != 0 {
 					t.Fatalf("an unproven delivery let the issue close: %+v", state)
 				}

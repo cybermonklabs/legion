@@ -153,6 +153,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	var repositories []string
 	var numbers []int
+	var issueRepositories []string
+	var issueNumbers []int
 	opening := w.OpeningGitHubReference
 	if opening != nil && opening.Kind == "pull_request" && w.Plan.Source == "default" &&
 		w.Repository != nil && strings.EqualFold(*w.Repository, opening.Repository) &&
@@ -162,6 +164,10 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	}
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
+		if p := attempt.PreparedPlacement; p != nil {
+			issueRepositories = append(issueRepositories, strings.ToLower(p.Repository))
+			issueNumbers = append(issueNumbers, p.PullRequest)
+		}
 		if PlanTask(attempt.Definition).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				repositories = append(repositories, strings.ToLower(pull.Repository))
@@ -175,15 +181,13 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			numbers = append(numbers, launch.Placement.PullRequest)
 		}
 	}
-	var assignedMergerRepos []string
-	var assignedMergerPulls []int
 	for _, task := range w.Plan.Tasks {
 		if task.Role == "merger" && task.Repository != "" && task.PullRequest > 0 {
-			assignedMergerRepos = append(assignedMergerRepos, strings.ToLower(task.Repository))
-			assignedMergerPulls = append(assignedMergerPulls, task.PullRequest)
+			issueRepositories = append(issueRepositories, strings.ToLower(task.Repository))
+			issueNumbers = append(issueNumbers, task.PullRequest)
 		}
 	}
-	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, assignedMergerRepos, assignedMergerPulls)
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, issueRepositories, issueNumbers)
 	if err != nil {
 		return err
 	}
@@ -193,7 +197,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		var facts taskPullState
 		var readiness *taskPullWindowReadiness
 		var configured, baseCurrent, policyCurrent bool
-		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
@@ -334,6 +338,11 @@ const taskPullEvidenceQuery = `
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+	       case when (not s.bound or proof.own)
+	                 and not h.base_sha_unordered
+	                 and h.base_sha_head = h.head_sha and h.base_sha_ref = h.base_ref
+	                 and h.base_sha_event_at is not distinct from h.event_at
+	            then coalesce(h.base_sha, '') else '' end,
 	       proof.own and coalesce(` + store.ProtectedPullRequestMerge + `, false),
 	       coalesce(case when ` + store.RepositoryDefaultBranch + ` = h.base_ref and j.issue_key is distinct from h.issue_key
 	                     then j.delivered_merge end, ''),

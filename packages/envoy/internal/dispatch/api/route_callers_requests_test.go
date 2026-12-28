@@ -348,11 +348,16 @@ func callerWorkflowImport(_ *testing.T, w *callerWorld, mount callerMount) func(
 
 // callerWorkflowWait sends the ask wait writes as workflow_people_test.go sends them. The issue's
 // architect is the world's session, the one session-own presents, which writeWorkflowWait alone
-// admits.
+// admits. The fixture opens the ask with the token session-own presents, signed with the world's
+// key (sessionCaller, w.key). It must not bind the session's name to a new key on each build as
+// peopleSession does: the server keeps the broker's answer for a token for 8 seconds, so the next
+// build's proof is checked against the earlier key and refused BROKER_TOKEN_KEY_MISMATCH.
 func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 	return w.writesBuild(mount, func(t *testing.T) callerSend {
 		t.Helper()
-		f := w.peopleReview(t)
+		issue := w.tour.issue(t)
+		token := w.sessionCaller(w.session, callerTarget{project: legionProjectOf(issue.Key)})
+		f := peopleReviewFixtureFor(t, w.tour, issue, w.session, tourCaller{Token: token, Broker: w.key})
 		ask, wait := f.open(t), uuid.NewString()
 		send := callerSend{method: mount.method, target: f.path + "/workflow/waits/" + wait}
 		switch mount.name() {
@@ -368,22 +373,6 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 		}
 		return send
 	})
-}
-
-// peopleReview is newPeopleReviewFixture on the world's own tour: a fresh issue whose project's
-// daemon publishes w.session as the issue's proven architect.
-func (w *callerWorld) peopleReview(t *testing.T) peopleReviewFixture {
-	t.Helper()
-	issue := w.tour.issue(t)
-	path := "/api/v2/issues/" + issue.Key
-	daemon := outageByItsDaemon(t, w.tour, legionProjectOf(issue.Key), nil).As
-	wantStatus(t, "publish the caller world's architect", peopleRequest(t, w.tour, http.MethodPut, path+"/role-holder-session-set", daemon,
-		map[string]any{
-			"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: w.session}},
-			"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-		}), http.StatusOK)
-	return peopleReviewFixture{tour: w.tour, issue: issue, architect: peopleSession(t, w.tour, issue, w.session), daemon: daemon,
-		person: tourPerson("alice"), path: path}
 }
 
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {

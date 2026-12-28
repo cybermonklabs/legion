@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueListItemV2 struct {
@@ -864,11 +865,13 @@ var listingValuesSeenV2 = listingValues{
 }
 
 var issueKeyedSummaryJoins = `left join lateral (
-		select array_agg(l.target_key order by l.target_key) as keys
+		select array_agg(l.target_key order by l.target_key) as keys,
+		       issue_unmet_blockers(jsonb_object_agg(l.target_key, ` + store.IssueBlockerFact("b", "b_delivery", "i.key") + `)) as unmet
 		from issue_links l
 		cross join lateral (
-			select blocker.project_key from issues blocker where blocker.key = l.target_key limit 1
-		) b
+			select blocker.key, blocker.project_key, blocker.status, blocker.parent_key, blocker.last_seq
+			from issues blocker where blocker.key = l.target_key limit 1
+		) b` + store.IssueBlockerDecisionJoin("b") + `
 		where l.issue_key = i.key and l.kind = 'blocked_by' and ` + issueSeenV2("$19")("b") + `
 	) blockers on true
 	left join lateral (

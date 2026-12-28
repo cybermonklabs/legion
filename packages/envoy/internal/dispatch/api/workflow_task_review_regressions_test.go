@@ -1275,6 +1275,10 @@ func TestOutsideLaunchPlacementDoesNotAuthorizeAnotherHolder(t *testing.T) {
 		TeamRun: held.grant.TeamRun, Session: held.worker.Token, BindingID: held.binding,
 		ReadinessRevision: slot.ReadinessRevision, Repository: "acme/source",
 	}
+	wantStatus(t, "the source issue's daemon cannot confirm the executing team's launch",
+		source.call(t, http.MethodPut, launch, source.daemon, binding), http.StatusForbidden)
+	wantStatus(t, "an unrelated daemon cannot confirm the executing team's launch",
+		source.call(t, http.MethodPut, launch, other.daemon, binding), http.StatusForbidden)
 	confirm := func() report.Placement {
 		t.Helper()
 		answer := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the placed outside launch as its actual holder",

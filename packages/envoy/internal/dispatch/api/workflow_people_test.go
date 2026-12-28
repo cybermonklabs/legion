@@ -409,14 +409,23 @@ func newPeopleReviewFixture(t *testing.T) peopleReviewFixture {
 	t.Helper()
 	tour := newRouteTour(t)
 	issue := tour.issue(t)
+	return peopleReviewFixtureFor(t, tour, issue, tourSession, peopleSession(t, tour, issue, tourSession))
+}
+
+func peopleReviewFixtureFor(t *testing.T, tour *routeTour, issue tourIssue, session string, architect tourCaller) peopleReviewFixture {
+	t.Helper()
 	path := "/api/v2/issues/" + issue.Key
-	architect := peopleSession(t, tour, issue, tourSession)
 	daemon := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As
-	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, path+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: tourSession}},
-		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
-	}), http.StatusOK)
+	publishPeopleArchitect(t, tour, issue.Key, session, daemon)
 	return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+}
+
+func publishPeopleArchitect(t *testing.T, tour *routeTour, issue, session string, daemon tourCaller) {
+	t.Helper()
+	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set", daemon, map[string]any{
+		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue)},
+	}), http.StatusOK)
 }
 
 func (f peopleReviewFixture) open(t *testing.T) model.Ask {

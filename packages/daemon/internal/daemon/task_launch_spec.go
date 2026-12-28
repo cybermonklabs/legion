@@ -20,15 +20,16 @@ import (
 type taskLaunchSpecKey struct{}
 
 type taskLaunchSpec struct {
-	Definition    dispatch.WorkflowTask
-	Placement     report.Placement
-	ReviewBase    string
-	Snapshot      dispatch.WorkflowSnapshot
-	Outside       bool
-	WorkerIssue   string
-	PodUID        string
-	PreparePod    func(context.Context, runtime.Locator, string) error
-	DefaultBranch string
+	Definition          dispatch.WorkflowTask
+	Placement           report.Placement
+	ConfirmedReviewBase *string
+	ReviewComparison    *report.ReviewComparison
+	Snapshot            dispatch.WorkflowSnapshot
+	Outside             bool
+	WorkerIssue         string
+	PodUID              string
+	PreparePod          func(context.Context, runtime.Locator, string) error
+	DefaultBranch       string
 }
 
 func taskRuntimeRole(name string) claim.Role {

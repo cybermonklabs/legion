@@ -460,10 +460,12 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 		t.Fatalf("create project %s: status=%d body=%s", linkedProject, response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, rig.handler, linkedProject, linked)
+	rig.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 	rig.exec(t, `update issues set project_key = $2 where key = $1`, rig.issue, linkedProject)
 	oldPublish("the issue moves to a project whose default is the linked repository", own)
 	rig.exec(t, `update issues set project_key = $2 where key = $1`, rig.issue, ciJobProject)
 	oldPublish("the issue moves back to its project", own, admitted)
+	rig.exec(t, `alter table issues enable always trigger issues_key_has_project_prefix`)
 
 	rig.exec(t, `delete from issue_external_links where issue_key = $1`, rig.issue)
 	oldPublish("the link is deleted", own)

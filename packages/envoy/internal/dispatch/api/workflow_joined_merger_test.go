@@ -200,15 +200,22 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 				currentBase = head
 			}
-			openPull := func(number int, branch, head string) {
+			openPull := func(number int, branch, head, observedBase string) {
 				t.Helper()
 				push(branch, head)
 				h.Open(number, f.issue.Key, head, branch, "main")
 				verifyFixturePullRepository(t, f.database, repo, number)
+				h.Exec(`update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, repo, number, observedBase)
 			}
-			openPull(apiPull, "joined-gate-api", apiHead)
-			openPull(runnerPull, runnerBranch, runnerHead)
-			openPull(joinPull, sinkBranch, joinHead)
+			runnerReviewBase := base
+			if tc.advanceBase {
+				runnerReviewBase = fork
+			}
+			openPull(apiPull, "joined-gate-api", apiHead, base)
+			openPull(runnerPull, runnerBranch, runnerHead, runnerReviewBase)
+			openPull(joinPull, sinkBranch, joinHead, base)
 			t.Logf("%s %s#%d base=%s head=%s API=%s runner=%s", f.issue.Key, repo, joinPull, base, joinHead, apiHead, runnerHead)
 
 			runnerCheckTask, runnerCheckRole := "runner-review", "reviewer"
@@ -259,10 +266,27 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				t.Helper()
 				attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), task))
 				binding := uuid.NewString()
-				wantStatus(t, "confirm "+task+" at its exact head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, report.Binding{
+				path := "/runs/" + attempt + "/launches/1"
+				input := report.Binding{
 					TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
 					Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.launchRevision(t, attempt),
-				}), http.StatusOK)
+				}
+				confirm := func() report.Confirmation {
+					t.Helper()
+					return decodeBody[report.Confirmation](t, wantStatus(t, "confirm "+task+" at its exact head",
+						f.call(t, http.MethodPut, path, f.daemon, input), http.StatusOK))
+				}
+				got := confirm()
+				if tc.advanceBase && task == runnerCheckTask {
+					if got.ReviewBase != runnerReviewBase {
+						t.Fatalf("runner review froze %s, want its observed pull base %s", got.ReviewBase, runnerReviewBase)
+					}
+					h.Exec(`update pull_request_heads set base_sha = $3 where repo = $1 and number = $2`, repo, pull, base)
+					if replay := confirm(); replay.Placement == nil || got.Placement == nil ||
+						*replay.Placement != *got.Placement || replay.ReviewBase != runnerReviewBase {
+						t.Fatalf("runner review replay returned %+v, want the same placement and %s", replay, runnerReviewBase)
+					}
+				}
 				return f.reportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: "pass", Commit: head, Body: body})
 			}
 			apiWork := run("api", f.worker(t, "session-joined-api"), apiHead, apiPull, "{}")
@@ -850,6 +874,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			runnerComparisons := transport.comparisons(joinHead, runnerHead)
 			apiBaseComparisons := transport.comparisons(base, apiHead)
 			runnerBaseComparisons := transport.comparisons(base, runnerHead)
+			runnerReviewBaseComparisons := transport.comparisons(runnerReviewBase, runnerHead)
 			currentRunnerBaseComparisons := transport.comparisons(currentBase, runnerHead)
 			switch {
 			case tc.pendingTester:
@@ -887,8 +912,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				t.Fatalf("exact comparisons made by verification: sink/API=%d sink/runner=%d base/API=%d base/runner=%d (runner ancestor=%t)",
 					apiSinkReads, runnerSinkReads, apiBaseReads, runnerBaseReads, tc.joinRunner)
 			}
-			if tc.advanceBase && transport.comparisons(currentBase, runnerHead) != currentRunnerBaseComparisons {
-				t.Fatal("the gate used the advanced main commit as the basis for the earlier runner report")
+			if tc.advanceBase {
+				if transport.comparisons(runnerReviewBase, runnerHead) == runnerReviewBaseComparisons {
+					t.Fatalf("the gate never compared the runner head %s against its frozen review base %s", runnerHead, runnerReviewBase)
+				}
+				if transport.comparisons(currentBase, runnerHead) != currentRunnerBaseComparisons {
+					t.Fatal("the gate used the advanced main commit as the basis for the earlier runner report")
+				}
 			}
 			assertCarries("after joined verification", joinHead, tc.wantCarries, wantReceipts)
 			assertMergers("after joined verification", wantMergers)
@@ -1395,7 +1425,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				return
 			}
 
-			openPull(wrongPull, "joined-gate-wrong-target", joinHead)
+			openPull(wrongPull, "joined-gate-wrong-target", joinHead, base)
 			events := func() int64 {
 				t.Helper()
 				return countRows(t, f.database, `select count(*) from events where issue_key = $1`, f.issue.Key)

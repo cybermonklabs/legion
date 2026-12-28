@@ -6,12 +6,12 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	taskplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -35,18 +35,22 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 	return definition
 }
 
-func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, p report.Placement, reviewBase string) string {
+func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation) string {
+	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
-	if reviewBase != "" && taskBriefIsReview(definition) {
+	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
 	}
 	if p.PullRequest != 0 {
 		fmt.Fprintf(&text, "\n\nAssigned pull request: %s#%d.", p.Repository, p.PullRequest)
+		if taskUsesReviewRange(definition) {
+			text.WriteString("\n\n`legion review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.")
+		}
 	}
 	if definition.RolePrompt != nil {
 		writeTaskBriefSection(&text, "Role prompt", *definition.RolePrompt)
@@ -73,7 +77,7 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			fmt.Fprintf(&text, "\n[Job log](%s)", *failure.LogURL)
 		}
 	}
-	writePrecedingTaskReview(&text, snapshot, attempt)
+	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
 
 	at := phase.Phase("step")
 	switch claim.Role(definition.Role) {
@@ -136,28 +140,59 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 	}
 }
 
-func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) {
-	if attempt.Previous == "" || !taskBriefIsReview(attempt.Definition) {
+func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, confirmed report.Confirmation) {
+	if !taskUsesReviewRange(attempt.Definition) {
+		return
+	}
+	if comparison := confirmed.ReviewComparison; comparison != nil {
+		if comparison.PreviousReceipt == "" {
+			return
+		}
+		r := confirmed.PrecedingReview
+		if r == nil || r.Issue != snapshot.Issue || r.Run == "" || r.ID != comparison.PreviousReceipt ||
+			comparison.Previous != "" && r.Commit != comparison.Previous {
+			return
+		}
+		revision := r.Commit
+		if revision == "" && r.Run == attempt.Previous {
+			if previous, found := taskAttemptOf(snapshot, r.Run); found && previous.TaskKey == attempt.TaskKey {
+				revision = precedingReviewRevision(*r, previous.Launches)
+			}
+		}
+		writeTaskReviewReport(text, snapshot.Issue, *r, revision)
+		if comparison.ProvesFull() && comparison.PreviousAncestor != nil && *comparison.PreviousAncestor &&
+			commitid.Valid(comparison.Previous) && !commitid.Zero(comparison.Previous) {
+			fmt.Fprintf(text, "\n\nFor this repeat review, run `legion review-read diff %s`.", comparison.Previous)
+		} else {
+			text.WriteString("\n\nDo not pass a preceding revision to `legion review-read diff`; this launch has no proved incremental comparison.")
+		}
 		return
 	}
 	previous, found := taskAttemptOf(snapshot, attempt.Previous)
-	if !found || previous.TaskKey != attempt.TaskKey || !taskBriefIsReview(previous.Definition) {
+	if !found || previous.TaskKey != attempt.TaskKey || !taskUsesReviewRange(previous.Definition) {
 		return
 	}
 	r := previous.Report
 	if r == nil || r.ID == "" || r.Run != previous.ID {
 		return
 	}
-	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReportPath(snapshot.Issue, previous.ID, r.ID))
-	revision := r.Commit
-	if revision == "" {
-		for _, launch := range previous.Launches {
-			if launch.Number == r.Launch && launch.Placement != nil {
-				revision = launch.Placement.Revision
-				break
-			}
+	writeTaskReviewReport(text, snapshot.Issue, *r, precedingReviewRevision(*r, previous.Launches))
+}
+
+func precedingReviewRevision(r report.Receipt, launches []dispatch.WorkflowLaunch) string {
+	if r.Commit != "" {
+		return r.Commit
+	}
+	for _, launch := range launches {
+		if launch.Number == r.Launch && launch.Placement != nil {
+			return launch.Placement.Revision
 		}
 	}
+	return ""
+}
+
+func writeTaskReviewReport(text *strings.Builder, issue string, r report.Receipt, revision string) {
+	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReportPath(issue, r.Run, r.ID))
 	if revision != "" {
 		fmt.Fprintf(text, " at revision %s", revision)
 	}
@@ -171,6 +206,6 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
 }
 
-func taskBriefIsReview(task dispatch.WorkflowTask) bool {
-	return claim.Role(task.Role) == claim.RoleReviewer || taskplan.Type(task.Type) == taskplan.TypeReview
+func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
+	return !strings.HasPrefix(task.BlockID, "generated/production/") && report.IsReviewTaskRole(task.Role, task.Type)
 }

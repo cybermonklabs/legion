@@ -185,17 +185,18 @@ type AttemptInput struct {
 
 // AttemptLaunch names one saved launch and its bound worker and placement.
 type AttemptLaunch struct {
-	Number            int64      `json:"number"`
-	Session           string     `json:"session,omitempty"`
-	Retired           bool       `json:"retired"`
-	Agent             string     `json:"agent_key,omitempty"`
-	Placement         *Placement `json:"placement,omitempty"`
-	EndResult         string     `json:"result,omitempty" enum:"checkout_mismatch"`
-	ReadinessRevision int64      `json:"readiness_revision,omitempty"`
-	ExecutionModel    *string    `json:"execution_model" required:"true"`
-	EndedAt           *time.Time `json:"ended_at" required:"true"`
-	RoleType          string     `json:"role_type,omitempty"`
-	ReviewBase        string     `json:"-"`
+	Number            int64             `json:"number"`
+	Session           string            `json:"session,omitempty"`
+	Retired           bool              `json:"retired"`
+	Agent             string            `json:"agent_key,omitempty"`
+	Placement         *Placement        `json:"placement,omitempty"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
+	ExecutionModel    *string           `json:"execution_model" required:"true"`
+	EndedAt           *time.Time        `json:"ended_at" required:"true"`
+	RoleType          string            `json:"role_type,omitempty"`
+	ReviewBase        string            `json:"-"`
+	ReviewComparison  *ReviewComparison `json:"-"`
 }
 
 // TaskDecision is Dispatch's judgement, distinct from an agent's submitted verdict.
@@ -293,6 +294,7 @@ type TaskPull struct {
 	Merge           string           `json:"merge,omitempty"`
 	State           string           `json:"state"`
 	Base            string           `json:"base"`
+	BaseCommit      string           `json:"base_commit,omitempty"`
 	Protected       bool             `json:"protected"`
 	HeadRepository  string           `json:"head_repository,omitempty"`
 	OriginalAuthor  string           `json:"original_author,omitempty"`

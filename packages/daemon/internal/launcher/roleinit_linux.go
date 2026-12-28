@@ -152,6 +152,12 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	}
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
+	if os.Getenv(workspace.ReviewCheckoutOnlyEnv) == "1" {
+		base = ""
+		if err := os.Unsetenv(workspace.ReviewBaseEnv); err != nil {
+			return err
+		}
+	}
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}

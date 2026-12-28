@@ -370,11 +370,22 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 			binding := f.binding(t)
 			issue := f.issue.Key
 			status := http.StatusConflict
+			wantBase := ""
+			const observedBase = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			recordBase := func(base string) {
+				t.Helper()
+				seedExec(t, f.database, "record the prepared pull's exact base", `
+					update pull_request_heads
+					set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at
+					where repo = $1 and number = $2`, preparedFixtureRepo, preparedPlacementNumber, base)
+			}
 			switch name {
 			case "absent":
 				status = http.StatusOK
 			case "matching":
 				f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
+				recordBase(observedBase)
+				wantBase = observedBase
 				status = http.StatusOK
 			case "moved":
 				f.observePull(t, preparedFixtureRepo, preparedMovedHead, "open", &issue, true)
@@ -414,9 +425,19 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				if got.Placement == nil || *got.Placement != f.want {
 					t.Fatalf("launch placement = %+v, want %+v", got.Placement, f.want)
 				}
+				if got.ReviewBase != wantBase {
+					t.Fatalf("prepared launch review base = %q, want %q", got.ReviewBase, wantBase)
+				}
 			}
 			assertPlacement()
 			f.launchCount(t, 1)
+			if name == "matching" {
+				recordBase(preparedMovedHead)
+				binding.Session = f.worker(t, "session-prepared-launch").Token
+				res = wantStatus(t, "attach after the pull's observed base changes", f.call(t, http.MethodPut, path, f.daemon, binding), http.StatusOK)
+				assertPlacement()
+				f.launchCount(t, 1)
+			}
 			if name != "absent" {
 				return
 			}
@@ -427,6 +448,8 @@ func TestPreparedPlacementConfirmFirstLaunch(t *testing.T) {
 				preparedFixtureRepo, preparedPlacementNumber, issue).Scan(&heads, &subjects); err != nil || heads != 0 || subjects != 0 {
 				t.Fatalf("confirmation produced %d pull heads and %d subject bindings (error %v), want none", heads, subjects, err)
 			}
+			f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &issue, true)
+			recordBase(observedBase)
 			binding.Session = f.worker(t, "session-prepared-launch").Token
 			wrong := binding
 			wrong.BindingID = uuid.NewString()

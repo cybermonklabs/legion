@@ -239,7 +239,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	case d.TaskLaunch == nil && c.Role == claim.RoleReviewer:
 		body, round, _ := reviewround.Split(text)
 		text = body + guidance + c.ReviewContract(comment) + round
-	case d.TaskLaunch == nil && commitid.Valid(c.ReviewLaunchHead):
+	case d.TaskLaunch == nil && c.Role != claim.RoleArchitect && commitid.Valid(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded

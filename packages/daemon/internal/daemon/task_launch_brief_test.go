@@ -129,6 +129,56 @@ func TestTaskLaunchDeliversTheImmediatelyPrecedingReview(t *testing.T) {
 	})
 }
 
+func TestRepeatReviewBriefUsesTheConfirmedReceipt(t *testing.T) {
+	t.Parallel()
+	const prior = "1111111111111111111111111111111111111111"
+	const current = "4444444444444444444444444444444444444444"
+	const body = "The earlier comparison omitted the cancellation path."
+	var snapshot dispatch.WorkflowSnapshot
+	if err := json.Unmarshal([]byte(`{"issue":"LEGION-209","attempts":[
+		{"id":"earlier-run","task_key":"default/review","definition":{"role":"reviewer"},
+		 "launches":[{"number":1,"placement":{"revision":"`+prior+`"}},{"number":2,"placement":{"revision":"`+current+`"}}],
+		 "report":{"id":"different-receipt","run":"earlier-run","commit":"2222222222222222222222222222222222222222","summary":"Stale summary."}}
+	]}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	attempt := dispatch.WorkflowAttempt{Previous: "earlier-run", TaskKey: "default/review", Definition: dispatch.WorkflowTask{Role: "reviewer"}}
+	for _, tc := range []struct {
+		name, previous, command string
+		proved                  *bool
+		imported                bool
+	}{
+		{name: "proved ancestor", previous: prior, proved: new(true), command: "run `legion review-read diff " + prior + "`"},
+		{name: "proved divergence", previous: prior, proved: new(false), command: "Do not pass a preceding revision"},
+		{name: "missing ancestry", previous: prior, command: "Do not pass a preceding revision"},
+		{name: "earlier report from another pull", command: "Do not pass a preceding revision"},
+		{name: "imported report uses its exact launch", imported: true, command: "Do not pass a preceding revision"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var text strings.Builder
+			commit := prior
+			if tc.imported {
+				commit = ""
+			}
+			writePrecedingTaskReview(&text, snapshot, attempt, report.Confirmation{
+				ReviewComparison: &report.ReviewComparison{
+					Repository: "acme/widgets", RepositoryID: 47, PullRequest: 17,
+					State: "proved", Base: prior, Head: current, MergeBase: prior,
+					PreviousReceipt: "confirmed-receipt", Previous: tc.previous, PreviousAncestor: tc.proved,
+				},
+				PrecedingReview: &report.Receipt{Issue: snapshot.Issue, ID: "confirmed-receipt", Run: "earlier-run", Launch: 1,
+					Facts: report.Facts{Commit: commit, Summary: "Rework the cancellation path.", Body: body}},
+			})
+			got := text.String()
+			if !strings.Contains(got, "/runs/earlier-run/reports/confirmed-receipt at revision "+prior) ||
+				!strings.Contains(got, tc.command) || !strings.Contains(got, body) ||
+				strings.Contains(got, "different-receipt") || strings.Contains(got, "Stale summary.") {
+				t.Fatalf("the repeat brief must use the confirmed receipt and comparison: %s", got)
+			}
+		})
+	}
+}
+
 func briefParagraphWith(t *testing.T, brief string, evidence ...string) string {
 	t.Helper()
 paragraphs:
