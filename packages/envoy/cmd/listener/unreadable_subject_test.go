@@ -270,7 +270,7 @@ func TestTheKeptRoleSweepDoesNotSkipCopiesWhoseEndItCannotRead(t *testing.T) {
 	if _, err := keepRoleMessage(harness.config, later, listenerTestEnvelope(contracts.RoleTopicPrefix+later, "unread-sweep-later."+id.New()), bus.Keep{For: 90 * time.Minute}); err != nil {
 		t.Fatalf("keep a copy on role %s's keep-time lane: %v", later, err)
 	}
-	reads.Fail(bustest.LastRead, bus.KeptRoleSubject(">"), -1)
+	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
 	sweep := newKeptRoleSweep()
 	sweepAgain(t, harness.config, sweep)
 	if sweep.from > first.sequence {
@@ -916,7 +916,7 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	reportClock := clocktest.New(time.Now())
 	lifetime, stop := context.WithCancel(testwait.Context(t))
 	defer stop()
-	publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
+	wakeStore{}.publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
 	shared := requireOneWakeOnEachSubject(t, "the original agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),
 		wakeRaised{kind: wakeKindAgent, name: sessionID, key: key}, wakeRowProjectSubject)
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
@@ -925,7 +925,7 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
+		wakeStore{}.publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
 	}()
 	retry := reportClock.Now().Add(wakeReportRetry)
 	reportClock.AwaitArmedAt(t, "the unreadable duplicate report's retry", retry)
@@ -947,9 +947,9 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	before = logs.Len()
 	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
-	publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
 	reads.Heal()
-	publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
 	requireNoUnreadableOwnerLine(t, logs.String()[before:])
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	again := requireOneWakeOnEachSubject(t, "the recovered agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),

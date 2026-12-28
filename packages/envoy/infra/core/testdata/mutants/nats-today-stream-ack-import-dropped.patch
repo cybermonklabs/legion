@@ -25,11 +25,11 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -484,7 +484,6 @@
+@@ -494,7 +494,6 @@
  		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
  		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},
  		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 -		call{jsAck + stream + ".>", Response{}},
  	)
- 	if stream == bus.Stream {
- 		calls = append(calls,
+ 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
+ 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})

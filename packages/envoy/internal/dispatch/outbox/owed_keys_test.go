@@ -285,8 +285,12 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		t.Fatalf("the earlier event has next_attempt_at %v and %d attempts, want it backed off", next, attempts)
 	}
 	t.Logf("backed off: owed_keys %v, next_attempt_at %v, %d attempts", owed, next, attempts)
-	if _, err := database.Pool.Exec(ctx, `update events set owed_keys = array['notifications.agent.ses_gone'] where id = $1`, earlier.ID); err != nil {
-		t.Fatalf("make the earlier event's owed_keys stale: %v", err)
+	// The back-off lasts about a second, which the scans below can outlive.
+	if err := database.Pool.QueryRow(ctx, `
+		update events set owed_keys = array['notifications.agent.ses_gone'], next_attempt_at = now() + interval '1 hour'
+		where id = $1 returning next_attempt_at
+	`, earlier.ID).Scan(&next); err != nil {
+		t.Fatalf("make the earlier event's owed_keys stale and its back-off far: %v", err)
 	}
 
 	commentID := seedComment(t, database, "T-1", alice, "a later comment", nil)
