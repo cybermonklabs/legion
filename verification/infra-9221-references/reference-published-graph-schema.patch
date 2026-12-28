@@ -1,0 +1,50 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferenceGraphRead.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferenceGraphRead.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0f6636def98a26190886048e8dc963bb0447e1f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferenceGraphRead.json
+@@ -0,0 +1,31 @@
++{
++  "properties": {
++    "incoming": {
++      "items": {
++        "$ref": "#/components/schemas/GraphEdgeWithTrees"
++      },
++      "type": [
++        "array",
++        "null"
++      ]
++    },
++    "node": {
++      "$ref": "#/components/schemas/GraphNode"
++    },
++    "outgoing": {
++      "items": {
++        "$ref": "#/components/schemas/GraphEdgeWithTrees"
++      },
++      "type": [
++        "array",
++        "null"
++      ]
++    }
++  },
++  "required": [
++    "node",
++    "incoming",
++    "outgoing"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferences.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferences.json
+index 747ffc6332f4f2fb860f923801b0c808e5e240d3..8aeaf891caf2e73d04cde413664f47e6d171d4e1 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferences.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueReferences.json
+@@ -1,5 +1,8 @@
+ {
+   "properties": {
++    "graph": {
++      "$ref": "#/components/schemas/IssueReferenceGraphRead"
++    },
+     "linked_from": {
+       "items": {
+         "$ref": "#/components/schemas/ReferenceLink"

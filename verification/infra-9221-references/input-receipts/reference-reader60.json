@@ -1,0 +1,30 @@
+{
+  "case": "reader60",
+  "files": [
+    [
+      "driver",
+      "reference-reader60.sh",
+      "7b66dd3f42a02848e3ed547edcfd705ba68e422f254c47b6527f8c99bcbc1c2c"
+    ],
+    [
+      "server.patch",
+      "reference-server-actual.patch",
+      "2eed6bd2033ed9d6d75b4f3ac7fea79bf241c5807aa930e2bded32482ec6533e"
+    ],
+    [
+      "server-tree",
+      "server-tree.txt",
+      "08808e00e075b3ff462445b2c70b4ed952ddce0cd447d64d1d34ed4c56109d5f"
+    ],
+    [
+      "reader.patch",
+      "reference-reader-9b793884.patch",
+      "b78c225b5f23785f6cbf051cb8eb9c9cffbd00dc24ae95dc24ead7980739ff0e"
+    ],
+    [
+      "combined-tree",
+      "combined-tree.txt",
+      "4d196a97f3a6581f07a312452d3f2e7dd76b0acf339e1591ed976a9e06630130"
+    ]
+  ]
+}

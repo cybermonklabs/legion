@@ -1,0 +1,35 @@
+{
+  "case": "mounted60",
+  "files": [
+    [
+      "driver",
+      "reference-mounted60.sh",
+      "11724351fc6fd98b3199ef46993e0a6b5b930cbbf66b1c2eb0a172ae19e6be65"
+    ],
+    [
+      "server.patch",
+      "reference-server-actual.patch",
+      "2eed6bd2033ed9d6d75b4f3ac7fea79bf241c5807aa930e2bded32482ec6533e"
+    ],
+    [
+      "server-tree",
+      "server-tree.txt",
+      "08808e00e075b3ff462445b2c70b4ed952ddce0cd447d64d1d34ed4c56109d5f"
+    ],
+    [
+      "reader.patch",
+      "reference-reader-9b793884.patch",
+      "b78c225b5f23785f6cbf051cb8eb9c9cffbd00dc24ae95dc24ead7980739ff0e"
+    ],
+    [
+      "combined-tree",
+      "combined-tree.txt",
+      "4d196a97f3a6581f07a312452d3f2e7dd76b0acf339e1591ed976a9e06630130"
+    ],
+    [
+      "mounted-fixtures",
+      "mounted-task64-cursor-inputs.tar.gz",
+      "eb6f39f8c881d509115eb948901432dba084af8f3fbbd460e211d9e9bff37fc1"
+    ]
+  ]
+}

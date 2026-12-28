@@ -1,0 +1,30 @@
+{
+  "case": "witness62",
+  "files": [
+    [
+      "driver",
+      "reference-witness61.sh",
+      "84bdaf9d06f6ffca2f35dfa81d403a1e9fa0130e86915331f290b302a354def9"
+    ],
+    [
+      "server.patch",
+      "reference-server-actual.patch",
+      "2eed6bd2033ed9d6d75b4f3ac7fea79bf241c5807aa930e2bded32482ec6533e"
+    ],
+    [
+      "server-tree",
+      "server-tree.txt",
+      "08808e00e075b3ff462445b2c70b4ed952ddce0cd447d64d1d34ed4c56109d5f"
+    ],
+    [
+      "selection-test.patch",
+      "reference-plan-selection57.patch",
+      "98b28f6961c82addfe5c64afeb4c71b9b8060fea23a8ce39b9e4821c0ea5e96c"
+    ],
+    [
+      "outside-snapshot.patch",
+      "reference-detached-viewer-b121a6c7.patch",
+      "9538e56ae38f9d618fb10ee9c250ea5c6e12b096e8bfbe6660cd73c9aa98fd67"
+    ]
+  ]
+}

@@ -1,0 +1,100 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_references.go b/packages/envoy/internal/dispatch/api/issue_references.go
+--- a/packages/envoy/internal/dispatch/api/issue_references.go
++++ b/packages/envoy/internal/dispatch/api/issue_references.go
+@@ -16,6 +16,7 @@
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
++	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+ 
+ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
+@@ -253,6 +254,33 @@
+ 	}
+ }
+ 
++func (s *server) withDetachedReferenceMetadata(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
++	viewer, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
++	if !ok {
++		return errNoRequestViewer
++	}
++	pool, err := s.readyPool()
++	if err != nil {
++		return err
++	}
++	readCtx := store.WithViewer(ctx, viewer.storeViewer())
++	outside, err := pool.BeginTx(readCtx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
++	if err != nil {
++		fmt.Printf("detached metadata start: %v\n", err)
++		return err
++	}
++	defer func() {
++		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
++		defer cancel()
++		_ = outside.Rollback(rollback)
++	}()
++	err = read(readCtx, outside)
++	if err != nil {
++		fmt.Printf("detached metadata query: %v\n", err)
++	}
++	return err
++}
++
+ func (s *server) issueReferenceArtifacts(ctx context.Context, tx pgx.Tx, closure []refs.Member, latestOnly bool) ([]model.ReferenceMember, error) {
+ 	if len(closure) == 0 {
+ 		return []model.ReferenceMember{}, nil
+@@ -264,7 +292,15 @@
+ 	for index, member := range closure {
+ 		refKeys[index] = member.RefKey
+ 	}
+-	artifacts, err := s.loadArtifactsByRefKey(ctx, tx, refKeys, latestOnly)
++	var artifacts map[string]*model.Artifact
++	err := s.withDetachedReferenceMetadata(ctx, func(readCtx context.Context, outside pgx.Tx) error {
++		var loadErr error
++		artifacts, loadErr = s.loadArtifactsByRefKey(readCtx, outside, refKeys, latestOnly)
++		if loadErr == nil {
++			fmt.Printf("detached metadata returned %d of %d admitted rows\n", len(artifacts), len(refKeys))
++		}
++		return loadErr
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/v2_issues.go b/packages/envoy/internal/dispatch/api/v2_issues.go
+--- a/packages/envoy/internal/dispatch/api/v2_issues.go
++++ b/packages/envoy/internal/dispatch/api/v2_issues.go
+@@ -440,7 +440,7 @@
+ 	return members
+ }
+ 
+-func referenceRowsV2(ctx context.Context, tx pgx.Tx, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
++func (s *server) referenceRowsV2(ctx context.Context, tx pgx.Tx, relation string, links []model.ReferenceLink, trees bool) ([]referenceRowV2, error) {
+ 	rows := make([]referenceRowV2, len(links))
+ 	var documentRows []int
+ 	var ids []string
+@@ -462,7 +462,15 @@
+ 	if err := resumeDocumentReads(ctx, tx); err != nil {
+ 		return nil, err
+ 	}
+-	documents, err := loadReferenceRowsV2(ctx, tx, ids)
++	var documents map[string]artifactV2
++	err := s.withDetachedReferenceMetadata(ctx, func(readCtx context.Context, outside pgx.Tx) error {
++		var loadErr error
++		documents, loadErr = loadReferenceRowsV2(readCtx, outside, ids)
++		if loadErr == nil {
++			fmt.Printf("detached metadata returned %d of %d admitted rows\n", len(documents), len(ids))
++		}
++		return loadErr
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -1065,7 +1073,7 @@
+ 	var answer page[referenceRowV2]
+ 	_, err := s.issuePageClosure(r.Context(), s.requestReader(r), key, func(ctx context.Context, tx pgx.Tx, closure refs.References) error {
+ 		listed := pageOf(issueReferenceLinksV2(closure, query.Relation), query.pageQuery)
+-		rows, err := referenceRowsV2(ctx, tx, query.Relation, listed.Items, wantsDisplayTrees(r))
++		rows, err := s.referenceRowsV2(ctx, tx, query.Relation, listed.Items, wantsDisplayTrees(r))
+ 		if err != nil {
+ 			return err
+ 		}

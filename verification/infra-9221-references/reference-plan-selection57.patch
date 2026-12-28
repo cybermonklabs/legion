@@ -1,0 +1,89 @@
+diff --git a/packages/envoy/internal/dispatch/api/reference_member_snapshot_test.go b/packages/envoy/internal/dispatch/api/reference_member_snapshot_test.go
+--- a/packages/envoy/internal/dispatch/api/reference_member_snapshot_test.go
++++ b/packages/envoy/internal/dispatch/api/reference_member_snapshot_test.go
+@@ -5,27 +5,42 @@
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"strings"
++	"sync/atomic"
+ 	"testing"
+ 
+ 	"github.com/jackc/pgx/v5"
++
++	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ )
+ 
+-type afterReferenceSnapshot struct{ beforeReferenceSnapshot }
++type afterReferenceSnapshot struct {
++	beforeReferenceSnapshot
++	configured atomic.Pointer[pgx.Conn]
++}
+ 
+ type referenceSettingsSelectedKey struct{}
+ 
+ func (h *afterReferenceSnapshot) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+ 	ctx = h.afterTheViewerRead.TraceQueryStart(ctx, conn, data)
+-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && data.SQL == closureSettings {
++	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); !carried {
++		return ctx
++	}
++	if data.SQL == closureSettings && h.armed.Load() {
+ 		return context.WithValue(ctx, referenceSettingsSelectedKey{}, true)
++	}
++	// The first budgeted query is reached only after the target passed its
++	// visibility check. Match the connection that installed the plan settings.
++	if data.SQL == refs.ClosureTag+"select set_config('statement_timeout', $1, true)" &&
++		h.configured.Load() == conn && h.armed.CompareAndSwap(true, false) {
++		h.act()
++		h.ran.Store(true)
+ 	}
+ 	return ctx
+ }
+ 
+-func (h *afterReferenceSnapshot) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+-	if selected, _ := ctx.Value(referenceSettingsSelectedKey{}).(bool); selected && data.Err == nil && h.armed.CompareAndSwap(true, false) {
+-		h.act()
+-		h.ran.Store(true)
++func (h *afterReferenceSnapshot) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
++	if selected, _ := ctx.Value(referenceSettingsSelectedKey{}).(bool); selected && data.Err == nil {
++		h.configured.Store(conn)
+ 	}
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/snapshot_grants_test.go b/packages/envoy/internal/dispatch/api/snapshot_grants_test.go
+--- a/packages/envoy/internal/dispatch/api/snapshot_grants_test.go
++++ b/packages/envoy/internal/dispatch/api/snapshot_grants_test.go
+@@ -165,6 +165,20 @@
+ 				}
+ 				requireTaken(t, "unchanged target", read(tag), http.StatusNotModified)
+ 			}
++			citingIssue, cited := target, "dispatch://"+other
++			switch route {
++			case "in", "linked_from":
++				citingIssue, cited = other, "dispatch://"+target
++			case "document-v1", "document-v2":
++				citingIssue, cited = other, "dispatch://"+target+"/spec"
++			}
++			ownerPath := "/api/v1/issues/" + citingIssue + "/references?direction=out"
++			beforeCitation := rig.asPerson(t, http.MethodGet, ownerPath, nil)
++			requireTaken(t, "owner reads the citing issue before revocation", beforeCitation, http.StatusOK)
++			quotedCitation := `"` + cited + `"`
++			if strings.Contains(beforeCitation.Body.String(), quotedCitation) {
++				t.Fatal("the citation existed before the revocation race")
++			}
+ 			hook.act = func() {
+ 				takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+ 				switch route {
+@@ -192,8 +206,10 @@
+ 			}
+ 			owner := rig.asPerson(t, http.MethodGet, path, nil)
+ 			requireTaken(t, "unchanged owner access", owner, http.StatusOK)
+-			if first.Body.String() == owner.Body.String() {
+-				t.Fatal("owner did not observe the post-revocation citation")
++			afterCitation := rig.asPerson(t, http.MethodGet, ownerPath, nil)
++			requireTaken(t, "owner reads the citing issue after revocation", afterCitation, http.StatusOK)
++			if !strings.Contains(afterCitation.Body.String(), quotedCitation) {
++				t.Fatalf("owner did not observe the new citation %s", cited)
+ 			}
+ 		})
+ 	}

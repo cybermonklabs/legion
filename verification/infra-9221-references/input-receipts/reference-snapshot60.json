@@ -1,0 +1,30 @@
+{
+  "case": "snapshot60",
+  "files": [
+    [
+      "driver",
+      "reference-snapshot60.sh",
+      "6974f0b89874770786eabb35a5acfa84f789b468356a4f7e3b9ab6aa1da27889"
+    ],
+    [
+      "server.patch",
+      "reference-server-actual.patch",
+      "2eed6bd2033ed9d6d75b4f3ac7fea79bf241c5807aa930e2bded32482ec6533e"
+    ],
+    [
+      "server-tree",
+      "server-tree.txt",
+      "08808e00e075b3ff462445b2c70b4ed952ddce0cd447d64d1d34ed4c56109d5f"
+    ],
+    [
+      "selection-test.patch",
+      "reference-plan-selection57.patch",
+      "98b28f6961c82addfe5c64afeb4c71b9b8060fea23a8ce39b9e4821c0ea5e96c"
+    ],
+    [
+      "outside-snapshot.patch",
+      "reference-outside-snapshot57.patch",
+      "d772aa732b4d6ca38b7a67fec7e15bb569312892cab754cb83322d1cc3c03d89"
+    ]
+  ]
+}
