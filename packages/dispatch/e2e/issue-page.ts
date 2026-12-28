@@ -47,7 +47,36 @@ export async function phase<T>(
   }
 }
 
+const LATE_READS =
+  /\/api\/v1\/(issues\/[^/]+\/(asks|comments|messages|decisions|results|coverage)|artifacts\/[^/]+\/blocks)(\?|$)/;
+const HELD_AT_MOST_MS = 8_000;
+const gates = new WeakMap<Page, { held: number; open: () => void; opened: boolean; opens: Promise<void> }>();
+
+export function answerHeldReads(page: Page): number {
+  const gate = gates.get(page);
+  if (gate === undefined || gate.opened) return 0;
+  gate.open();
+  return gate.held;
+}
+
 export async function gotoIssue(page: Page, path: string): Promise<void> {
+  gates.get(page)?.open();
+  const opens = Promise.withResolvers<void>();
+  const gate = { held: 0, open: () => {}, opened: false, opens: opens.promise };
+  gate.open = () => {
+    gate.opened = true;
+    opens.resolve();
+  };
+  gates.set(page, gate);
+  setTimeout(gate.open, HELD_AT_MOST_MS);
+  await page.unroute(LATE_READS);
+  await page.route(LATE_READS, async (route) => {
+    if (route.request().method() === "GET" && !gate.opened) {
+      gate.held += 1;
+      await gate.opens;
+    }
+    await route.fallback();
+  });
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
   await issueRead(page, path);
