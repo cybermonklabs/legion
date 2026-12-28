@@ -700,6 +700,7 @@ function binariesProvider(
                 signal
               );
             } else {
+              await stall?.built();
               const initialize = new Supervisor();
               const abort = () => initialize.interrupt();
               signal?.addEventListener("abort", abort, { once: true });
@@ -717,7 +718,6 @@ function binariesProvider(
                 signal?.removeEventListener("abort", abort);
                 await initialize.stop(2_000);
               }
-              await stall?.built();
               db = await startPrivateCluster(
                 "fresh",
                 bin,
