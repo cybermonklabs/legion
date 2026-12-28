@@ -89,13 +89,13 @@ The dirty fixture is actually read and held. |
 | `replacement-stale-uid` | The final runtime check accepts the newer pod as the old request's target. |
 | `replacement-ignore-active-turn` | The acknowledged update removes the pod while the turn is still open. |
 | `replacement-ignore-background-writer` | The acknowledged update removes the pod with a running writer and no active turn. |
-| `replacement-treat-nonbreaking-drift-as-due` | Ordinary image-only drift makes the quiet pod turn over without an explicit update request. |
+| `replacement-treat-nonbreaking-drift-as-due` | Ordinary image-only drift opens a round, though no role waits for a new pod, and the quiet pod turns over without an explicit update request. |
 | `close-guard` | The issue suspension that a child's close queues waits for a confirmation. |
 | `release-read` | Project release runs a checkout read in the pod. |
 | `dry-run-stops` | Project release preview stops a live role. |
 | `replacement-unpushed-old-hold` | The replacement reads the pod's checkout and keeps a pod whose commits are not all on a remote. The due fixture is read and held, and the check fails once the bound of the due case's replacement passes with no accepted eviction of the old pod's UID, the old pod still standing and no new pod; an eviction, the old pod's end or a replacement within that bound fails the control as a hold that did not keep the pod. The same build replaces the due pod whose work is all on the remote. |
 | `replacement-waits-for-the-controller` | The due replacement waits for a scheduling message from the project's controller, which never comes. |
-| `replacement-loses-the-task` | The end of the round drops the delivery of the task the replacement cut off. |
+| `replacement-loses-the-task` | The end of the round drops the delivery of the task the replacement cut off, and the daemon's note of what the relaunch ended. |
 | `replacement-loses-the-session` | The resume after the round's replacement starts a new session. |
 | `replacement-loses-the-pushed-work` | The driver resets origin's issue branch once the old pod is gone, so the new workspace lacks the pushed commit. This control changes the driver, not the daemon. |
 
