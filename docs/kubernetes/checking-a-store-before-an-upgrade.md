@@ -40,7 +40,7 @@ Read `docs/rollbacks/<migration>.md` too where the repository holds one, and the
 
 - `--project` is the Dispatch key of the project whose daemon serves the store.
 
-- `--through-local-proxy` connects to `127.0.0.1:5432` without TLS, since the proxy encrypts the connection to the database, and keeps only the file's database, user and password: the file's host, port and TLS settings are ignored.
+- `--through-local-proxy` connects to `127.0.0.1:5432` without TLS, since the proxy encrypts the connection to the database, and keeps only the file's database, user, password, `require_auth` and `channel_binding`: the file's host, port and TLS settings are ignored.
   Without it the command connects to the file's host and port with the file's TLS settings (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`, `sslpassword`, `sslcertmode`, `sslsni`, `sslnegotiation`), and makes one attempt: `sslmode=allow` connects without TLS, and `sslmode=prefer`, the default, with TLS, and neither tries the other way when the first fails.
   A file without `--through-local-proxy` must name its host.
 
