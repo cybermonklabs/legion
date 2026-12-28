@@ -526,7 +526,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
 		return
 	case errors.Is(err, errGrantNotMarked):
-		notStored = in.notStoredHandBack(msg, err,
+		notStored = true
+		_ = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a GitHub grant could not mark the architecture sources it reaches in the deliveries allowed; acknowledging the envelope: the importer reads them at their next push, save or person's sync, or a day after their last answer",
 			"dispatch delivery: a GitHub grant marked no architecture source; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
