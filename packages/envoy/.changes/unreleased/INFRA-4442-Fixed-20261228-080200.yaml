@@ -3,7 +3,9 @@ body: |-
   When a sign-in server or the secrets broker refuses a request, the error prints the refusal's
   code, and no longer its `error_description` where that text may hold a credential in a URL: a
   user and password, a query or a fragment. The error says that the description is not printed. An
-  ordinary description prints as before.
+  ordinary description prints as before. The browser sign-in of Dispatch and of the broker's
+  approval page follows the same rule in its logs and answers. For an answer that names no error
+  code it prints the HTTP status, and no longer the answer's body.
 time: 2026-12-28T08:02:00Z
 custom:
   Issue: INFRA-4442

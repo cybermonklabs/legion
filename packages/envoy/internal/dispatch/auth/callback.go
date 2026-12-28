@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 type CallbackError struct {
@@ -15,10 +16,11 @@ type CallbackError struct {
 }
 
 func (e *CallbackError) Error() string {
+	code := redact.Description(e.Code)
 	if e.Description != "" {
-		return fmt.Sprintf("sign-in callback %s: %s", e.Code, e.Description)
+		return fmt.Sprintf("sign-in callback %s: %s", code, redact.Description(e.Description))
 	}
-	return "sign-in callback: " + e.Code
+	return "sign-in callback: " + code
 }
 
 func ParseCallback(req *http.Request) (code, state string, err error) {

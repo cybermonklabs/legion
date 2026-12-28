@@ -648,6 +648,59 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
+		withheld = "(description not printed: it may hold a URL that carries a credential)"
+	)
+	requireWithheld := func(t *testing.T, what, text, code string) {
+		t.Helper()
+		if !strings.Contains(text, code) || !strings.Contains(text, withheld) {
+			t.Errorf("%s = %s, want the code %s and %q", what, text, code, withheld)
+		}
+		for _, secret := range []string{user, password, token} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s = %s, which holds %q", what, text, secret)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, code string
+		status     int
+		answer     int
+	}{
+		{"a refused code", "invalid_client", http.StatusBadRequest, http.StatusBadGateway},
+		{"an issuer that cannot answer", "temporarily_unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			rig.issuer.RefuseToken(c.status, map[string]string{"error": c.code, "error_description": leaky})
+			response := rig.signIn(t, personClaims(rigGroup))
+			if response.Code != c.answer {
+				t.Fatalf("the callback answered %d %s, want %d", response.Code, response.Body.String(), c.answer)
+			}
+			requireWithheld(t, "the log", logged.String(), c.code)
+			if c.answer == http.StatusBadGateway {
+				requireWithheld(t, "the answer", response.Body.String(), c.code)
+			}
+		})
+	}
+	t.Run("a refusal in the callback's address", func(t *testing.T) {
+		rig := newSignInRig(t, "")
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
+			url.Values{"error": {"access_denied"}, "error_description": {leaky}}.Encode(), nil))
+		requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, codeAuthParamsInvalid)
+		requireWithheld(t, "the answer", response.Body.String(), "access_denied")
+	})
+}
+
 // A callback's code is chosen by whoever holds the browser, so Dispatch sends the issuer's token
 // endpoint a code of at most 2048 bytes. One of 2048 is exchanged (the issuer refuses it, a code it
 // never issued, so the sign-in fails 502); one of 2049 is refused 400 before any token request,

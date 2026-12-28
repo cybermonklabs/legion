@@ -338,6 +338,15 @@ func transport(err error) bool {
 
 const descriptionNotPrinted = "(description not printed: it may hold a URL that carries a credential)"
 
+// Description returns the text of a sign-in server's refusal, or a fixed text in its place when it
+// may hold a credential in a URL.
+func Description(text string) string {
+	if mayHoldURLCredential(text) {
+		return descriptionNotPrinted
+	}
+	return text
+}
+
 func trustedAnswer(err error) bool {
 	re, ok := codedAnswer(err)
 	return ok && !mayHoldURLCredential(re.ErrorDescription)
