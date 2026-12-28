@@ -22,6 +22,7 @@ router=$tree/$router_rel
 source=$(<"$router")
 anchor=$'\tbackground := api.Register(mux, r.ctx.lifetime, deps)'
 [[ $source == *"$anchor"* ]] || anchor=$'\tbackground := api.Register(mux, ctx.lifetime, deps)'
+[[ $source == *"$anchor"* ]] || anchor=$'\tbackground := mount(mux, ctx.lifetime, deps)'
 [[ $source == *"$anchor"* ]] || { printf 'router has no api.Register mount anchor\n' >&2; exit 2; }
 after=${source#*"$anchor"}
 [[ $after != *"$anchor"* ]] || { printf 'router has more than one api.Register mount anchor\n' >&2; exit 2; }
