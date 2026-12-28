@@ -651,6 +651,9 @@ var (
 	NumberProjectMalformed = Condition{"number project malformed"}
 	// SearchCoverageTimedOut is a search coverage whose one statement ran past its bound.
 	SearchCoverageTimedOut = Condition{"search coverage timed out"}
+	// SearchCoverageCountsUnfilled is a search coverage asked before the counts the search upkeep
+	// worker keeps have activated, on a schema without the old count triggers.
+	SearchCoverageCountsUnfilled = Condition{"search coverage counts unfilled"}
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
@@ -1027,6 +1030,9 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+	// RecoveryOfALaterBuild is a repeat of a keyed message write or broadcast whose recovery point
+	// names a post a later build wrote with no message side.
+	RecoveryOfALaterBuild = Condition{"recovery point of a later build"}
 )
 
 // The conditions of who may see a project and who changes that: a project's access record, the

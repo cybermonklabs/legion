@@ -608,7 +608,7 @@ func privateChecksResultReachesNoIssueInterval(t *testing.T, store *telemetrytes
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'PUB' AND issue_key = 'PUB-4' AND vid LIKE 'check/%'"); got != "1" {
 		t.Errorf("PUB-4's check runs as Dispatch's login reads them: got %s, want 1", got)
 	}
-	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits\n")
+	restoreIntervals := changedView(t, store, "issue_intervals", "FROM events.stage_visits_of\n                WHERE NOT startsWith(vid, 'check/')\n", "FROM events.stage_visits_of\n")
 	refreshIssue(t, store, "PUB", "PUB-4")
 	if got := store.Query(t, telemetrytest.Reader, strings.Replace(segments, "events.%s", "events.issue_intervals_public", 1)); got == noStage {
 		t.Errorf("control: events.issue_intervals reading check runs still gives PUB-4's public segments %q", got)
@@ -741,6 +741,10 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 	readControl := func(view, name, from, to string, login telemetry.Login) string {
 		t.Helper()
 		const header = "\nDEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"
+		audience := ""
+		if view == "stage_visits" {
+			view, audience = "stage_visits_of", "audience = 'authorized' AND "
+		}
 		original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
 		_, body, ok := strings.Cut(original, header)
 		if !ok || !strings.Contains(body, from) {
@@ -751,7 +755,7 @@ func visitLinksTheNextComparableCheck(t *testing.T, store *telemetrytest.Store, 
 			strings.ReplaceAll(body, from, to))
 		defer exec("REVOKE SELECT ON " + controlView + " FROM " + login.User)
 		exec("GRANT SELECT ON " + controlView + " TO " + login.User)
-		return store.Query(t, login, strings.Replace(query, "%s", controlView, 1))
+		return store.Query(t, login, strings.NewReplacer("%s", controlView, "WHERE ", "WHERE "+audience).Replace(query))
 	}
 	for _, control := range []struct {
 		name, what, from, to, want string
@@ -787,9 +791,9 @@ func TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit(t *testing.T) {
 		`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
 (1, 'issue.created', 'PUB', 'PUB-1', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-1","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3)),
 (2, 'issue.created', 'PUB', 'PUB-3', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-3","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3))`,
-		`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
-(3, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3)),
-(4, 'step.recorded', 'PUB', 'PUB-3', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"c","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_c","attempt":1,"result":"passed"}', now64(3))`,
+		`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, subject, project_key, written_at) VALUES
+(3, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', 'notifications.dispatch.record.PUB.PUB-1.step.recorded', 'PUB', now64(3)),
+(4, 'step.recorded', 'PUB', 'PUB-3', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"c","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_c","attempt":1,"result":"passed"}', 'notifications.dispatch.record.PUB.PUB-3.step.recorded', 'PUB', now64(3))`,
 		`INSERT INTO events.check_results (project, issue_key, event_id, type, actor_kind, actor_id, issued_at, result_id, check_project, check_issue, check_id, commit_sha, verdict, role, written_at) VALUES
 ('PUB', 'PUB-1', 5, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:10:00', 'result-a-other', 'OTHER', 'OTHER-1', 'unit', 'head1', 'pass', 'tester', now64(3)),
 ('PUB', 'PUB-1', 6, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:12:00', 'result-a-pub', 'PUB', 'PUB-2', 'unit', 'head1', 'pass', 'tester', now64(3)),
