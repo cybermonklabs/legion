@@ -142,8 +142,8 @@ owed as (
 ),
 destinations as (
     select b.id as comment_id, d.subject,
-           case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, 21)
-                when starts_with(d.subject, 'notifications.role.') then substr(d.subject, 20) end as name
+           case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, length('notifications.agent.') + 1)
+                when starts_with(d.subject, 'notifications.role.') then substr(d.subject, length('notifications.role.') + 1) end as name
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
 ),
