@@ -50,9 +50,10 @@ func entry(p PullRequest, reads int, classes string) string {
 	return fmt.Sprintf("%s/%s#%s reads=%d %s", p.Owner, p.Repo, p.Number, reads, classes)
 }
 
-// At its first query 10 minutes or more after its last read-count line, the reader logs how often
-// it asked GitHub for each record and what GitHub answered, so an hour's reads can be split by
-// record and by answer. The count asks GitHub nothing.
+// At its first query sent to GitHub 10 minutes or more after its window began, the reader logs how
+// often it asked GitHub for each record and what GitHub answered, so an hour's reads can be split by
+// record and by answer. A query refused before it was sent is not counted. The count asks GitHub
+// nothing.
 func TestTheReaderLogsItsReadsOfEachRecordByAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("each class of answer", func(t *testing.T) {

@@ -39,6 +39,7 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
+	scanned     map[PullRequest]bool
 	retired     map[PullRequest]bool
 }
 
@@ -162,11 +163,20 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	return errors.Join(errs...)
 }
 
+// RefreshSubscribed owes each subscribed record one read when the listener starts. It marks each
+// record it owed, and the topic records that name it, as scanned, so the first scan owes such a
+// record no second read and sends its topic to no second resolution. A record it could not see a
+// session for stays unmarked, and the first scan that sees one owes it its read. A refresh retried
+// after a partial failure owes again each record it reaches.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
 		return err
 	}
+	if l.scanned == nil {
+		l.scanned = map[PullRequest]bool{}
+	}
+	refreshed := map[string]bool{}
 	var errs []error
 	for _, r := range recs {
 		if r.TopicOnly || r.MovedTo != nil || len(l.Subscribers.Sessions(r.PullRequest)) == 0 {
@@ -180,6 +190,14 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 		})
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		l.scanned[r.PullRequest] = true
+		refreshed[Topic(r.PullRequest)] = true
+	}
+	for _, r := range recs {
+		if r.TopicOnly && refreshed[Topic(r.PullRequest)] {
+			l.scanned[r.PullRequest] = true
 		}
 	}
 	return errors.Join(errs...)
@@ -304,9 +322,10 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-// scanOne owes a read for a record that was never read, or for a clean record that a new session
-// subscribed to. A record that already holds each session owes nothing here: RefreshSubscribed owes
-// each subscribed record its one read when the listener starts.
+// scanOne owes a read for a record that was never read, for a clean record that a new session
+// subscribed to, and once for a clean record that no scan and no start refresh of this listener has
+// covered. A record RefreshSubscribed owed, or an earlier scan covered, that already holds each
+// session owes nothing here.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
@@ -315,9 +334,12 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if len(sessions) == 0 {
 		return nil
 	}
+	if l.scanned == nil {
+		l.scanned = map[PullRequest]bool{}
+	}
 	now := l.now()
 	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := false
+		fresh := !l.scanned[p]
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
@@ -334,6 +356,9 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		return nil
 	})
+	if err == nil {
+		l.scanned[p] = true
+	}
 	return err
 }
 

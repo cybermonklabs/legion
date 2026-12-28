@@ -15,7 +15,10 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
 - A read is owed only for a pull request with a live subscriber.
-  A listener start owes one read of each retained record with a live subscriber; its first scan then owes no second read of a record that already holds each of its sessions, and resolves no topic again.
+  A listener start owes one read of each retained record with a live subscriber that its interest cache then holds; its first scan then owes no second read of a record that start owed and that already holds each of its sessions, and resolves no topic of it again.
+  A retained clean record the start missed, because its subscriber was not yet in the interest cache, owes one read at the first scan that sees the subscriber.
+  A session new to a record still owes it a read, and a topic with no record still owes a discovery.
+  A start retried after a partial failure, or a second listener start, owes again each record it reaches.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
@@ -38,7 +41,8 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   When more reads are owed than fit, the pull request that was asked longest ago comes first, after those whose merge state GitHub is still computing.
   The limit holds only while every running Dispatch takes the hold.
 
-- The process with the hold logs `merge state read counts` at INFO, at its first query 10 minutes or more after its last such line; a reader that sends no query logs none.
+- The process with the hold logs `merge state read counts` at INFO, at its first query sent to GitHub 10 minutes or more after its window began; a query refused before it was sent logs no line and opens no window.
+  So an idle reader logs a window's counts late, at its next query, and a process that stops first does not log them.
   The line gives its window (`since`, `until`), the `queries` it sent GitHub, their `reads` (one for each pull request in a query), and the `records` they read.
   It splits the reads by what GitHub answered: `mergeable`, `conflicting`, `unknown` (GitHub is still computing), `closed`, and `unanswered` (the query failed or left the pull request out).
   A read whose answer NATS did not take still shows in the `merge state read failed` warning.

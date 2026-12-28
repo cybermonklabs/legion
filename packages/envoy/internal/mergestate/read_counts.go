@@ -32,19 +32,22 @@ var readClassNames = [readClasses]string{"mergeable", "conflicting", "unknown", 
 
 // readTally counts the reads the reader sent GitHub, for each record and by what GitHub answered,
 // so that an hour's reads can be split by record and by answer. Counting asks GitHub nothing.
+// A line is logged only when a query goes to GitHub: an idle reader logs a window's counts late, at
+// its next query, and a reader that stops first does not log them.
 type readTally struct {
 	since   time.Time
 	queries int
 	records map[PullRequest]*[readClasses]int
 }
 
-// add first logs the counts so far when readCountWindow has passed since the last line, then counts
-// the reads of q when q went to GitHub.
+// add counts the reads of q when q went to GitHub, after it logs the counts so far when
+// readCountWindow has passed since the window began. A query that was not sent neither logs a line
+// nor opens a window.
 func (c *readTally) add(log *slog.Logger, q query) {
-	c.report(log, q.began)
 	if !q.read.Sent {
 		return
 	}
+	c.report(log, q.began)
 	c.queries++
 	if c.records == nil {
 		c.records = map[PullRequest]*[readClasses]int{}
