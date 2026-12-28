@@ -26356,7 +26356,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesAreOrderedAndDisjoint"]	300	-
 //packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesBesideLinksReadsPastTheTailsItsReaderAnswers"]	300	-
 //packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesMatchTheSharedCodeTable"]	300	-
-//packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesReadWhatStaysOpenInLinearTime"]	300	-
+//packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesReadWhatStaysOpenInLinearTime"]	300	["//packages/envoy/internal/dispatch/text:text_test","go",["TestCodeRangesReadUnclosedInlineHTMLInLinearTime"]]
 //packages/envoy/internal/dispatch/text:text_test	go	["TestCodeRangesTellABlockFromASpan"]	300	-
 //packages/envoy/internal/dispatch/text:text_test	go	["TestDispatchSpansAreTheTrimmedAddresses"]	300	-
 //packages/envoy/internal/dispatch/text:text_test	go	["TestDocumentPagesAreThePagesTheDashboardDrawsTheDocumentOn"]	300	-
