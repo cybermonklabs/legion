@@ -73,6 +73,8 @@ test("Contents stays within the visible body and reaches its last entry", async 
           expect(box.height).toBeGreaterThan(size.height - 64);
         }
         expect(scroll.client).toBeGreaterThanOrEqual(384);
+        await entries.first().scrollIntoViewIfNeeded();
+        await expect(entries.first()).toBeInViewport();
         expect(scroll.height).toBeGreaterThan(scroll.client);
         const last = entries.last();
         const id = await last.getAttribute("data-contents-entry");
@@ -150,23 +152,91 @@ test("Contents stays within the visible body and reaches its last entry", async 
           await expect(review).toBeFocused();
           await expect(comment).toHaveValue(draft);
           await comment.click();
-          await comment.press("Home");
-          const caret = () => comment.evaluate((node) =>
-            node instanceof HTMLTextAreaElement ? [node.selectionStart, node.selectionEnd] : null
-          );
-          const selected = await caret();
-          expect(selected, "the draft composer is an editable textarea").not.toBeNull();
+          const position = draft.indexOf("\n") + 3;
+          await comment.evaluate((node, start) => {
+            if (!(node instanceof HTMLTextAreaElement)) throw new Error("Comment is not a textarea");
+            node.setSelectionRange(start, start);
+          }, position);
+          const expectDraftAndCaret = async () => {
+            await expect(comment).toHaveValue(draft);
+            await expect(comment).toBeFocused();
+            await expect
+              .poll(() => comment.evaluate((node) =>
+                node instanceof HTMLTextAreaElement
+                  ? [node.selectionStart, node.selectionEnd]
+                  : null
+              ))
+              .toEqual([position, position]);
+          };
           await page.setViewportSize({ height: size.height, width: 1023 });
           await expect(pane).toHaveCount(0);
           await expect.poll(async () => (await panel.boundingBox())?.x).toBe(0);
+          await expectDraftAndCaret();
           await page.setViewportSize({ height: size.height, width: 1024 });
           await expect.poll(besideContents).toBeLessThanOrEqual(1);
-          await expect(comment).toHaveValue(draft);
-          await expect(comment).toBeFocused();
-          expect(await caret()).toEqual(selected);
+          await expectDraftAndCaret();
           expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
         }
       });
     }
   });
+});
+
+// SLOW(>=2s): load both readers at three widths and open Review from both scroll ends.
+// WebKit covers native textarea value and focus when the Review dialog closes.
+test("Review keeps the reading position and comment draft on both issue readers @phone @webkit", async ({
+  page,
+}, info) => {
+  await createProject({ key: "REVIEW", name: "Review positions" });
+  const issue = await createIssue({ project: "REVIEW", title: "A conversation with a long review margin" });
+  for (let index = 1; index <= 24; index++) {
+    await createAsk(issue.key, { question: `Which mirror verifies the review window ${index}?` });
+  }
+
+  const readingPosition = () => page.evaluate(() => window.scrollY);
+  for (const reader of ["tabs", "outline"] as const) {
+    for (const width of [390, 1024, 1180]) {
+      await test.step(`${reader} at ${width} px`, async () => {
+        await page.setViewportSize({ height: 844, width });
+        const path = `/issues/${issue.key}/conversation${reader === "outline" ? "?issue_page=new" : ""}`;
+        await page.goto(path);
+        await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
+        const composer = reader === "outline"
+          ? page.getByTestId("issue-composer")
+          : page.getByRole("form", { exact: true, name: "Comment composer" });
+        const comment = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        const review = page.getByRole("button", { name: /^Open review panel/ });
+        const dialog = page.getByRole("dialog", { exact: true, name: "Review panel" });
+        const draft = `${reader} at ${width}\nKeep the draft after Review closes.`;
+        await expect(review).toBeVisible();
+        await comment.fill(draft);
+        for (const atFoot of [false, true]) {
+          await page.evaluate((foot) => {
+            window.scrollTo(0, foot ? document.documentElement.scrollHeight : 0);
+          }, atFoot);
+          await nextFrames(page);
+          const before = await readingPosition();
+          if (atFoot) expect(before, "the seeded conversation scrolls").toBeGreaterThan(0);
+          else expect(before, "the reader starts at the top").toBe(0);
+          if (info.project.use.hasTouch) await review.tap();
+          else await review.click();
+          await expect(dialog).toBeVisible();
+          await nextFrames(page);
+          const opened = await readingPosition();
+          await page.keyboard.press("Escape");
+          await expect(dialog).toBeHidden();
+          await nextFrames(page);
+          const closed = await readingPosition();
+          const startingPlace = atFoot ? "foot" : "top";
+          console.log("REVIEW_SCROLL", { reader, width, startingPlace, before, opened, closed });
+          expect(Math.abs(opened - before), `opening Review keeps the reader at the ${startingPlace}`)
+            .toBeLessThanOrEqual(1);
+          expect(Math.abs(closed - before), `closing Review keeps the reader at the ${startingPlace}`)
+            .toBeLessThanOrEqual(1);
+          await expect(review).toBeFocused();
+          await expect(comment).toHaveValue(draft);
+        }
+      });
+    }
+  }
 });

@@ -41,7 +41,9 @@ const specArtifact: Artifact = {
   versions: [],
 };
 
-test("an issue margin offers Comments and Pinned, Comments first", () => {
+test("an issue opens Comments first and lets the reader switch to Pinned", async () => {
+  const user = userEvent.setup();
+  const selectTab = spyOn({ set: (_tab: "comments" | "pinned") => {} }, "set");
   const view = renderWithQueries(
     <MarginSheet
       model={{
@@ -118,7 +120,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         },
         filter: { blockId: undefined, clear: () => {} },
         tab: {
-          set: () => {},
+          set: selectTab,
           value: "comments",
         },
       }}
@@ -128,12 +130,12 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
 
   try {
     expect(screen.getByRole("button", { name: "Open review panel (3 open asks)" })).not.toBeNull();
-    expect(screen.getByRole("tab", { name: "Comments" })).toHaveAttribute("aria-selected", "true");
-    expect(
-      within(view.container)
-        .getAllByRole("tab")
-        .map((tab) => tab.textContent)
-    ).toEqual(["Comments", "Pinned"]);
+    const comments = screen.getByRole("tab", { name: "Comments", selected: true });
+    const tabs = within(view.container).getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toBe(comments);
+    await user.click(screen.getByRole("tab", { name: "Pinned", selected: false }));
+    expect(selectTab).toHaveBeenCalledWith("pinned");
     expect(
       within(view.container).queryByRole("tab", { name: "Artifacts" })
     ).not.toBeInTheDocument();
@@ -242,11 +244,8 @@ test("a document owner shows the Comments tab and comment composer only", () => 
   );
 
   try {
-    expect(
-      within(view.container)
-        .getAllByRole("tab")
-        .map((tab) => tab.textContent)
-    ).toEqual(["Comments"]);
+    expect(screen.getByRole("tab", { name: "Comments", selected: true })).toBeInTheDocument();
+    expect(within(view.container).getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByRole("form", { name: "Comment composer" })).toBeTruthy();
   } finally {
     view.unmount();

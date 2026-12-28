@@ -451,6 +451,7 @@ test("Retry returns to the same subscriber until the write removes it @webkit", 
 });
 
 // SLOW(>=2s): check both readers and re-read the title after the real save.
+// WebKit covers native title textarea focus and cancel/save keyboard handling.
 test("the title is the only edit target and returns focus on cancel and save @phone @webkit", async ({
   page,
 }, info) => {
@@ -529,6 +530,7 @@ test("the title is the only edit target and returns focus on cancel and save @ph
 });
 
 // SLOW(>=2s): edit every line of the rendered title on both readers and three widths.
+// WebKit covers focus in a native textarea opened from a wrapped title.
 test("each line of a wrapped title opens the editor and shares its focus ring @phone @webkit", async ({
   page,
 }, info) => {
@@ -592,6 +594,7 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
       });
       expect(lines.hits.length, "the fixture wraps the title").toBeGreaterThanOrEqual(2);
       expect(lines.hits.length).toBeLessThanOrEqual(4);
+      if (info.project.use.hasTouch) await expectFieldRow(edit);
       expect(lines.hits[0]?.hit, "the first painted line opens the title editor").toBe(true);
       expect(lines.hits.filter(({ hit }) => hit)).toHaveLength(lines.hits.length);
       expect(lines.focus, "keyboard focus is visible around the title").not.toBe("none");
