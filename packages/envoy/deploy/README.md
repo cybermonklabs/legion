@@ -307,9 +307,10 @@ the stop or the read fails, or the value differs from the record, it starts
 nothing, logs `refusing to roll back to <previous>`, and exits 1. Recovery is then forward: deploy an image
 that fixes the failure, or start the failed one by hand once its failure is
 understood. Stop the deployer first, or its next pass deploys the failed image again and can stop
-it; then start it with `docker compose -p envoy-dispatch`. `compose/.env` still names the previous
-image: set `ENVOY_IMAGE_TAG` before any `docker compose up`. Never start the previous tag against
-the newer schema.
+it. `compose/.env` still names the previous image: set `ENVOY_IMAGE_TAG` there to the failed one
+before any `docker compose up`. Then start it from `packages/envoy/deploy` with
+`docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+Never start the previous tag against the newer schema.
 
 A record the deployer before this one wrote is `<tag>:<version>`, a bare
 `max(version)`. While the tag that wrote it is still deployed it is compared the

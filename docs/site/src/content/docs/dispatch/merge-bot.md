@@ -861,7 +861,8 @@ default-branch push whose listener forwarded no `pushed_at`, and a check run for
 design gate or bot group takes Dispatch's time; a write of an issue's plan or of a run of one of
 its acceptance steps is a change of result. Each pass that judges the repository fills the rows
 recorded before its snapshot with its verdict (`held`, `free` or `unread`, or empty where it did not judge that head), the holders it names
-and the time it decided, and every Dispatch process deletes the rows older than 30 days.
+and the time it decided, and every Dispatch process whose roles include `worker` deletes the rows
+older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that

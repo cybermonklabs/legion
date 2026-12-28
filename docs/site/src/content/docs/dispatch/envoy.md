@@ -604,9 +604,10 @@ stream captures: the role publish is the `404` above, with its exception, and a 
 marks with a role is the `503` with `Retry-After: 1` that says the message bus did not answer. Each
 costs the sender one, for the role's wake report. If the holder does not take
 the message's delivery mode, the refusal is
-`403`; and if the stream has not stored the forward to a live holder within four seconds, it is
+`403`; and if four seconds pass and the stream can hold no forward of the message, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it
-again, and the listener reads the holder again. A forward stored so long after the listener read
+again, and the listener reads the holder again. If the stream may hold a forward by then, it is the
+`503` with `code: "maybe_stored"`. A forward stored so long after the listener read
 the role's holder that the holder may have lost the role meanwhile is answered by what the
 listener finds: `200` when the role's claim still names that holder, which reads the forward
 itself; when the claim names another session or none and the listener withdrew the forward, it starts
@@ -1494,8 +1495,7 @@ limit is not a security boundary.
 A counted message costs one when the listener stores it, may have stored it or reports a wake for
 it, whatever the answer is, except where this section says it costs nothing. A role send answered
 `504` costs one whether or not a forward went out, also when the window ended before the first
-forward. The listener does not tell a `504` that forwarded nothing from one whose forward the
-stream may hold. A `503` after the listener sent the
+forward. A `503` after the listener sent the
 message to the stream, such as a write whose acknowledgement did not arrive in time, costs one
 too, since the stream may hold it. So does a write whose acknowledgement the connection's loss
 took and no resend answered. When the connection's loss takes a publish's acknowledgement, the
@@ -1507,12 +1507,12 @@ connection is back; a send there that went to a connection the client had alread
 nothing, and is made at once on the current connection when it is up, or answers the loss, unsent,
 when it is down. `/v1/messages/send` and `/v1/messages/publish` answer that `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same event-naming key is answered
-from the stored copy if the first send landed, with `duplicate: true`, and costs nothing. If the
-first send stored nothing, the retry stores the first copy and costs one. A message the listener
+from the stored copy if the first send landed, with `duplicate: true`, and costs nothing, or one
+for a role send that the listener forwards to a live holder again. If the first send stored nothing, the retry stores the first copy and costs one. A message the listener
 refuses before any store or wake report
 costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
 one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs
-nothing too: one the stream answers as a `duplicate`, a repeat of a role message kept for the
+nothing too: a send or a topic publish that the stream answers as a `duplicate`, a repeat of a role message kept for the
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
 an echo, a role message from the session that holds the role. So does a role message whose keep
 for the role's next holder stored nothing because the stream does not capture the role's kept lane,

@@ -182,8 +182,6 @@ var linksInQuery = sync.OnceValue(func() string {
 	targets := []string{
 		`select 'issue', $1::text where ` + unhiddenKind("issue", `$1::text`, closureSeen),
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
-		`select 'block', d.node_id from own_documents o join document_blocks d on d.artifact_id = o.id
-			where o.visible and ` + unhiddenKind(BlockNodeKind, `d.node_id`, closureSeen),
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
 	byKeys := func(columns, from, names string) string {
@@ -196,8 +194,8 @@ var linksInQuery = sync.OnceValue(func() string {
 				offset 0
 			) r (` + names + `)`
 	}
-	byRange := func(columns, from, names string) string {
-		return `select r.*, g.via_kind, g.via_id
+	byRange := func(table, columns, from, names string) string {
+		return `select '` + table + `', r.*, g.via_kind, g.via_id
 			from ranges g
 			cross join lateral (
 				select ` + columns + `
@@ -205,16 +203,16 @@ var linksInQuery = sync.OnceValue(func() string {
 				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
 				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high
 				offset 0
-			) r (` + names + `)
-			where exists (select 1 from targets t where t.kind = r.to_kind and t.id = r.to_id)`
+			) r (` + names + `)`
 	}
 	const refsNames, blockNames = `from_kind, from_id, kind, to_kind, to_id`, `from_kind, from_id, kind, to_kind, to_id, counts`
 	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
 	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
 					` + blockRefLinked("r") + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen)
-	blockLinks := []string{
-		byKeys(documentColumns, `block_refs r`, blockNames),
-		byRange(documentColumns, `block_refs r`, blockNames),
+	blockLinks := []string{byKeys(documentColumns, `block_refs r`, blockNames)}
+	rangeReads := []string{
+		byRange("refs", refsColumns+`, true`, `refs r`, blockNames),
+		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
@@ -222,21 +220,13 @@ var linksInQuery = sync.OnceValue(func() string {
 		ownItems = append(ownItems, own+` as (
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
-		targets = append(targets,
-			`select '`+string(item)+`', o.id::text from `+own+` o`,
-			`select '`+item.BlockKind()+`', b.node_id
-			from `+own+` o
-			cross join lateral (
-				select b.node_id from `+tables.blocks+` b
-				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				offset 0
-			) b
-			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
+		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
 					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)
 		from := tables.refs + ` r left join ` + tables.blocks + ` b on b.` + tables.item + ` = r.` + tables.item + ` and b.block_id = r.block_id`
-		blockLinks = append(blockLinks, byKeys(columns, from, blockNames), byRange(columns, from, blockNames))
+		blockLinks = append(blockLinks, byKeys(columns, from, blockNames))
+		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
 	}
 	return `
 		with own_documents as (
@@ -251,24 +241,35 @@ var linksInQuery = sync.OnceValue(func() string {
 			`) + `
 		),
 		keys (kind, ids) as (
-			select t.kind, array_agg(t.id) from targets t where t.kind not in ` + blockNodeKinds + ` group by t.kind
+			select t.kind, array_agg(t.id) from targets t group by t.kind
 		),
 		ranges (kind, low, high, via_kind, via_id) as (
 			` + strings.Join(ranges, `
 			union all
 			`) + `
 		),
+		ranged (link_table, from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id) as (
+			select r.* from (
+				` + strings.Join(rangeReads, `
+				union all
+				`) + `
+				offset 0
+			) r (link_table, from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id)
+			where ` + ownBlock(`r.to_kind`, `r.to_id`) + `
+		),
 		block_links (from_kind, from_id, kind, to_kind, to_id, counts, via_kind, via_id) as (
 			` + strings.Join(blockLinks, `
 			union all
 			`) + `
+			union all
+			select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.counts, r.via_kind, r.via_id from ranged r where r.link_table <> 'refs'
 		),
 		links (from_kind, from_id, kind, via_kind, via_id) as (
 			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id
 			from (
 				` + byKeys(refsColumns, `refs r`, refsNames) + `
 				union all
-				` + byRange(refsColumns, `refs r`, refsNames) + `
+				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
 			) r (from_kind, from_id, kind, to_kind, to_id, via_kind, via_id)
 			where not exists (
 				select 1 from block_links h
@@ -292,9 +293,31 @@ var linksInQuery = sync.OnceValue(func() string {
 				) src on true
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null
-		)` + oneRowPerNode(`not exists (select 1 from targets x where x.kind not in `+blockNodeKinds+` and x.kind = f.node_kind and x.id = f.node_id)
-		  and (f.node_kind not in `+blockNodeKinds+` or not exists (select 1 from targets b where b.kind = f.node_kind and b.id = f.node_id))`, `null::text`)
+		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
+		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
 })
+
+func ownBlock(kindExpr, idExpr string) string {
+	arms := []string{`when '` + BlockNodeKind + `' then exists (
+				select 1 from document_blocks d
+				cross join lateral (select a.ref_key, a.issue_key from artifacts a where a.id = d.artifact_id offset 0) a
+				where d.node_id = ` + idExpr + ` and a.issue_key = $1 and ` + unhiddenKind("artifact", `a.ref_key`, closureSeen) + `
+				offset 0
+			) and ` + unhiddenKind(BlockNodeKind, idExpr, closureSeen)}
+	for _, item := range itemKinds {
+		tables, _ := item.tables()
+		arms = append(arms, `when '`+item.BlockKind()+`' then exists (
+				select 1 from `+tables.blocks+` b
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
+				where b.node_id = `+idExpr+` and `+itemBlockCurrent+` and x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
+				offset 0
+			) and `+unhiddenKind(item.BlockKind(), idExpr, closureSeen))
+	}
+	return `case ` + kindExpr + `
+			` + strings.Join(arms, `
+			`) + `
+			else false end`
+}
 
 func nodeIDRange(prefix string) string {
 	return prefix + ` || '#', ` + prefix + ` || '$'`

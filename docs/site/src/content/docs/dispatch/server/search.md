@@ -111,7 +111,7 @@ The literal query and scan settings also avoid pg_textsearch plans that return n
 Boolean scans require `default_text_search_config = english`, because the left side of `@@` is parsed with that setting.
 Every server that loads pg_textsearch below 1.6.0 must set `pg_textsearch.compress_segments` off, as the `gcp:Dispatch` component does on the instance that it creates.
 Version 1.5.1 can read beyond the end of a compressed posting segment and fail searches and vacuum with `XX000 Invalid logical page` ([the upstream defect](https://github.com/timescale/pg_textsearch/issues/584)).
-Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off, or move to 1.6.0, which reads them.
+Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off and `statement_timeout` at 0, or move to 1.6.0, which reads them.
 Below 1.7.0 a `REINDEX` by hand can leave `search_items` in need of a repack, and no log line says so.
 Cloud SQL's extension list gives no version of pg_textsearch, so read the one that the server has loaded with `SHOW pg_textsearch.library_version`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.
 Dispatch's tests of BM25 run against 1.5.1.
@@ -153,7 +153,8 @@ Index scans remain enabled because oldest-wait probes need the first matching in
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
-With the roles in processes of their own, nothing embeds from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
+During such a change, with the roles in processes of their own, no queued item is embedded from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
+An `api` process still embeds each search query with its own embedder, unless the search asks for `keywords_only`.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.
@@ -229,6 +230,7 @@ A database that ranks with the built-in text search moves to BM25 once its serve
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 
+Before you stop using BM25, agree it with the owner of every other database of the server that holds the extension, because these steps delete that application's BM25 indexes too.
 To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` in every database of the server that holds the extension, while the server still loads the library; where it no longer does, load it again first.
 Then take the library out of `shared_preload_libraries`, or on Cloud SQL set `cloudsql.enable_pg_textsearch` to `off`, restart the server and start Dispatch.
 On an instance that `gcp:Dispatch` made, that lasts only until the component's next apply of the instance, which sets the flag to `on` again.

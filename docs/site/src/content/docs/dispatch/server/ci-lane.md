@@ -182,7 +182,9 @@ When the copies are to carry every delivery again:
 
 2. Write your evidence record from those reads.
 
-3. Run `ci-lane activate --generation <N> --id <id> --evidence <file>`, and wait for it to exit 0.
+3. Where `ci-lane status` still shows the lane active, run `ci-lane suspend --generation <N> --id <id>` first, because an activation follows a suspension.
+   If the lane was serving, set `ENVOY_CI_VERIFY=on` again on every serving listener.
+   Then run `ci-lane activate --generation <N> --id <id> --evidence <file>`, with the next generation, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.

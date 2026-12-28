@@ -17,6 +17,7 @@ A Cognito app client with a secret accepts both methods; Google's discovery docu
 Through a Cognito pool, remove the pool user for a reassigned address from `DISPATCH_SIGNIN_GROUP` or disable it: group mode ends no session because the account subject changed, so reassignment alone does not end the old holder's cookies.
 The address's new holder has the same login, as the same pool user or as another, so before the new holder can sign in, end the old holder's sessions: `update user_sessions set generation = generation + 1 where login = '<address>'`, with the address in lower case; on `UPDATE 0`, check its spelling.
 Then revoke the old holder's personal tokens, which outlive the sessions: `update agent_tokens set revoked_at = now() where owner = '<address>' and revoked_at is null`, and the same on `agent_read_tokens`.
+Run both again ten seconds later, because a process can accept an ended session from its cache for a few seconds (`IdentityCacheTTL`), and a token made in that time escapes the first run.
 The old holder's machine logins and `agent-secrets login` sign-ins stay too: the new holder revokes both once signed in ([End a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login), [End your sign-in on a machine](/legion/broker/guides/revoke-a-session/#end-your-sign-in-on-a-machine)).
 End the old holder's sessions on the broker's approval page with `envoy-broker end-sessions <address>` ([Ending a person's sessions](/legion/broker/operate/#ending-a-persons-sessions)).
 Give the new holder another pool user: the same one keeps the old holder's linked GitHub account.
@@ -36,7 +37,9 @@ This overlap lets a process accept cookies from peers still on the preceding ste
 Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.
 After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person.
-Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), and have each person revoke any machine login that they did not make.
+Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), delete every push subscription (`delete from push_subscriptions`), and have each person revoke any machine login that they did not make.
+Delete the old subscriptions too: a browser registered before the leak can be moved to another person and keeps its `created_at`.
+A person's own browser registers again when they next open Dispatch in it.
 Have the issuer revoke each person's refresh tokens (at Google, remove Dispatch's access, since a sign-out leaves them), and have people revoke Dispatch's access at GitHub itself, not with **Disconnect GitHub**, which after (c) revokes nothing there: a holder of a backup and the old key can still use a GitHub access token sealed under it and, with the client's secret, redeem a refresh token, until they expire or are revoked.
 
 With IAP, use its signed assertion rather than its unsigned identity headers: a caller that bypasses IAP can supply the unsigned headers itself.

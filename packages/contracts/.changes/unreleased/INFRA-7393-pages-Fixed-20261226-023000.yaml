@@ -6,7 +6,7 @@ body: |-
   delivery modes by hand, and what a page gets on each close code.
   The help of the document tools says that a `plan_task` takes `pull_request` from block schema 24,
   as it takes `attests` and `workspace`, and not from 23, and that Legion does not read `workspace`.
-  It says that `ci` cannot be a check's job name, that a plan role whose prompt holds a fence needs
+  It says that Dispatch treats a job named `ci` as absent for a check, that a plan role whose prompt holds a fence needs
   longer ones, and that a session without the `person` scope cannot remove an answered ask block.
   The help of `dispatch api` says that it sends a session move once, and that Claude Code and Codex
   cut a long JSON response and write it whole to a file.

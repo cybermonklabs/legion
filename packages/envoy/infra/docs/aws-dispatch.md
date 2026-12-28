@@ -34,7 +34,8 @@ server, whichever server it is. S3 bucket names are unique across the whole part
 
 The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
 `ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
-back to. On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
+back to. `psql` reads that password from the task's environment, so its arguments do not hold it.
+On an RDS instance's or cluster's endpoint (`<name>.<id>.<region>.rds.amazonaws.com`) it
 verifies the server against the RDS roots of the endpoint's own region, which the component writes
 into the task (`sslmode=verify-full`). On an RDS Proxy's endpoint (`<name>.proxy-<id>.…`), whose
 certificate comes from AWS Certificate Manager rather than the RDS CA, on an Aurora global
@@ -42,8 +43,9 @@ database's writer endpoint (`<name>.global-<id>.global.…`), which names no reg
 server, for which the component holds no CA, it requires an encrypted connection (`sslmode=require`).
 The service and the files backfill read `DATABASE_URL` and use the RDS bundle in the Envoy
 image. The restore and backup dump use PostgreSQL images; their scripts install the endpoint
-region's roots before connecting. `databaseTls: "require"` keeps their connections encrypted
-without certificate verification.
+region's roots before connecting. They read the secret's `database_url_without_password` and get its
+`password` as `PGPASSWORD`, so no client's arguments hold the password. `databaseTls: "require"`
+keeps their connections encrypted without certificate verification.
 An outside reader of `database_url` from `databaseCredentialsSecretArn` must put the RDS bundle at
 `/etc/ssl/rds/global-bundle.pem` when the URL uses `verify-full`.
 
@@ -301,7 +303,7 @@ The move replaces `<N>-bootstrap-task` and `<N>-database-bootstrap`. The task re
 against their region's roots. The Command takes the credentials' version as a trigger. Its
 replacement reruns the bootstrap; the statements can run again without changing the database.
 The move also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
-password change. [Check the preview](pulumi-adoption.md) on the live stack before applying.
+version of `<N>-database-credentials`. [Check the preview](pulumi-adoption.md) on the live stack before applying.
 
 The component runs no pre-deploy census. If the stack still declares one, the preview for the move
 shows the removal of `<N>-census`, `<N>-census-task` and `<N>-census-log-group`, including the logs.

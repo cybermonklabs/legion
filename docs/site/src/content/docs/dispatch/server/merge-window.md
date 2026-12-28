@@ -14,7 +14,7 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
   Use the deployed App's own installation token for this check, not a `gh` credential, which can hold other permissions.
 
 - Grant the App Checks write, so the evaluator can post the `merge-window` check run.
-  Without it, each `worker` process logs one error for a repository, and no other until it can mint the token.
+  Without it, each `worker` process that tries to mint the token logs one error for a repository, and no other until it can mint the token.
 
 - Grant Contents read, for the conflict worker's fetches, and Pull requests read, for the window's lists of pull requests and changed files, in every repository.
   Reading a team's members needs an organization permission, so the window uses GitHub's `reviewDecision`, which counts team code owners.
