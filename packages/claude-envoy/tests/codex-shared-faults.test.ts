@@ -1084,10 +1084,11 @@ describe("a shared owner's standby startup failures", () => {
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
     await run.endWithLoadedSibling()
     let settled = false
-    const stopping = run.shutdown(false, "hold").finally(() => {
-      settled = true
-    })
-    stopping.catch(() => {})
+    const stopping = Promise.allSettled([
+      run.shutdown(false, "hold").finally(() => {
+        settled = true
+      }),
+    ])
     const failures: unknown[] = []
     try {
       await waitFor(
@@ -1107,8 +1108,14 @@ describe("a shared owner's standby startup failures", () => {
     } catch (error) {
       failures.push(error)
     }
-    run.reachShutdownDeadline()
-    await stopping.catch((error: unknown) => failures.push(error))
+    try {
+      run.reachShutdownDeadline()
+    } catch (error) {
+      failures.push(error)
+    }
+    for (const ended of await stopping) {
+      if (ended.status === "rejected") failures.push(ended.reason)
+    }
     throwFirst(failures)
     expect(run.stderr()).toContain("shutdown startup deadline")
   }, 30_000)
@@ -1185,6 +1192,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       }),
     )
     const waits = join(directory, "waits")
+    writeFileSync(waits, "")
     const preload = join(directory, "looks.ts")
     writeFileSync(
       preload,
@@ -1201,32 +1209,40 @@ describe("a standby still waiting for ownership when Codex stops the app server"
           return state
         })
         let unreadable
-        let seenGone = false
         const started = reads.processStarted
-        spyOn(reads, "processStarted").mockImplementation((pid) => {
-          const start = pid === unreadable ? undefined : started(pid)
-          if (pid === ${app.pid} && start !== ${JSON.stringify(appServerStart)}) seenGone = true
-          return start
-        })
-        const waited = (ms) => appendFileSync(${JSON.stringify(waits)}, ms + "\\n")
+        spyOn(reads, "processStarted").mockImplementation((pid) =>
+          pid === unreadable ? undefined : started(pid),
+        )
+        const gone = () =>
+          started(${app.pid}) !== ${JSON.stringify(appServerStart)} ||
+          records.sharedAppServer(${app.pid}) !== true
+        const ran = (kind, ms) => {
+          if (gone()) appendFileSync(${JSON.stringify(waits)}, kind + " " + ms + "\\n")
+        }
         const every = globalThis.setInterval
-        spyOn(globalThis, "setInterval").mockImplementation((look, ms, ...rest) => {
-          waited(ms)
-          return every(look, ms, ...rest)
-        })
+        spyOn(globalThis, "setInterval").mockImplementation((look, ms, ...rest) =>
+          every((...args) => {
+            look(...args)
+            ran("look", ms)
+          }, ms, ...rest),
+        )
         const after = globalThis.setTimeout
         spyOn(globalThis, "setTimeout").mockImplementation((run, ms, ...rest) =>
           after((...args) => {
-            if (seenGone) waited(ms)
             run(...args)
+            ran("wait", ms)
           }, ms, ...rest),
         )
         const delay = timers.setTimeout
         spyOn(timers, "setTimeout").mockImplementation(async (ms, ...rest) => {
           const value = await delay(ms, ...rest)
-          if (seenGone) waited(ms)
+          ran("wait", ms)
           return value
         })
+        const limit = AbortSignal.timeout.bind(AbortSignal)
+        spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+          ms === 1_000 ? new AbortController().signal : limit(ms),
+        )
         process.on("message", (pid) => {
           unreadable = pid
         })
@@ -1291,7 +1307,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       standby,
       stderr: () => stderr,
       state,
-      lookPeriodAndLaterWaits: () => readFileSync(waits, "utf8").trimEnd().split("\n").map(Number),
+      waitsAfterTheExit: () => readFileSync(waits, "utf8").trimEnd().split("\n"),
     }
   }
 
@@ -1306,7 +1322,7 @@ describe("a standby still waiting for ownership when Codex stops the app server"
       deregistrations,
       standby,
       state,
-      lookPeriodAndLaterWaits,
+      waitsAfterTheExit,
     } = await standingBy("app-server-stops")
     expect(await currentOwner(serversDirectory)).toEqual(owner)
     expect(deregistrations).toEqual([])
@@ -1322,7 +1338,12 @@ describe("a standby still waiting for ownership when Codex stops the app server"
     )
     await waitFor(async () => standby.exitCode !== null, "the standby to exit", state)
     expect(standby.exitCode).toBe(0)
-    expect(lookPeriodAndLaterWaits().reduce((sum, ms) => sum + ms)).toBeLessThan(10_000)
+    const waits = waitsAfterTheExit()
+    expect(waits.some((wait) => wait.startsWith("look "))).toBe(true)
+    expect(
+      waits.reduce((sum, wait) => sum + Number(wait.split(" ")[1]), 0),
+      waits.join(", "),
+    ).toBeLessThan(10_000)
     expect(deregistrations).toEqual([{ session: thread, instance }])
     expect(existsSync(registration)).toBe(false)
   })
