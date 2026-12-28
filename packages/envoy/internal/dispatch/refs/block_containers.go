@@ -47,7 +47,7 @@ func outermostContainers(ctx context.Context, q store.Queryer, blocks []Document
 			   and bool_or(chain.depth > 0 and chain.parent_block_id is null)
 		)
 		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id, (
-			select t.text from document_block_texts t
+			select t.text from document_block_history t
 			where t.artifact_id = outermost.artifact_id and t.block_id = outermost.block_id
 			  and (not $3::boolean or t.version <= (
 			      select v.version from document_block_versions v
@@ -128,7 +128,7 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 		             and t.at <= (select at from pinned)
 		       ),
 		       (
-		           select t.text from document_block_texts t
+		           select t.text from document_block_history t
 		           where t.artifact_id = $1::uuid and t.block_id = (select block_id from outermost) and t.version <= $3
 		           order by t.version desc limit 1
 		       )

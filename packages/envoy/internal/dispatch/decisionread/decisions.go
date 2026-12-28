@@ -167,7 +167,7 @@ var nodesRead = `
 	       q.question, q.issue_key, coalesce(place.block_id, ''),
 	       row.changed_version,
 	       (select json_agg(json_build_object('version', x.version, 'text', x.text, 'at', v.created_at) order by x.version desc)
-	        from document_block_texts x
+	        from document_block_history x
 	        left join artifact_versions v on v.artifact_id = x.artifact_id and v.number = x.version
 	        where x.artifact_id = doc.id and x.block_id = place.block_id),
 	       (select array_agg(i.version order by i.version desc) from document_indexed_versions i where i.artifact_id = doc.id),

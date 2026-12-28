@@ -370,7 +370,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
 	left join artifacts da on da.id=d.artifact_id
 	left join lateral (
-		select t.text from document_block_texts t
+		select t.text from document_block_history t
 		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=indexed.version
 		order by t.version desc limit 1
 	) bt on true
