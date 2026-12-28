@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Install role files (skills and role text) for a host program.
-#
-# Usage:
-#   install-role-files.sh --role <role> --host <omp|claude|codex> \
-#     [--target-dir <dir>] [--skills-source <dir>] [--roles-source <dir>] \
-#     [--role-dest <dir>] [--skill-table <path>] [--community-root <source>=<dir>]
-#
-# Skills are written to the target directory, one subdirectory per skill name:
-#   Default (no --target-dir):
-#     omp:   $HOME/.agents/skills/
-#     claude: $CLAUDE_CONFIG_DIR/skills/ (CLAUDE_CONFIG_DIR defaults to ~/.claude)
-#     codex: $HOME/.agents/skills/
-#   With --target-dir: <target-dir>/
-#
-# Role text from .legion/roles/<role>.md is written to <role-dest>/<role>.md
-# when --roles-source names a directory containing the file.
-#
-# Community skills come from --community-root entries. The script refuses when
-# a role needs community skills and no root is supplied for that source.
-#
-# On codex, skills with disable-model-invocation: true in their frontmatter
-# get the line stripped and an agents/openai.yaml added with
-# allow_implicit_invocation: false. This uses the shared codex-skill-transform.ts
-# — the same code path as generateRoleFiles() in the TS layer.
-#
-# This is the one source of installation logic, called by the Dockerfile for
-# per-role staging and by launch-time helpers for host discovery.
 set -euo pipefail
 
 me=install-role-files
@@ -61,12 +34,10 @@ done
 [ -n "$role" ] || refuse "missing --role"
 [ -n "$host" ] || refuse "missing --host"
 
-# Default source directories (from script location when in-tree)
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 [ -n "$skills_source" ] || skills_source="$repo_root/skills"
 [ -n "$roles_source" ] || roles_source="$repo_root/.legion/roles"
 
-# Determine target skills directory
 if [ -n "$target_dir" ]; then
   : # Use the explicit target
 elif [ "$host" = "omp" ] || [ "$host" = "codex" ]; then
@@ -78,15 +49,12 @@ else
   refuse "unknown host: $host (expected omp, claude or codex)"
 fi
 
-# Read skill list from role-skills.json
 [ -n "$skill_table" ] || skill_table="$repo_root/packages/pi-shared/src/role-skills.json"
 [ -f "$skill_table" ] || refuse "role-skills.json not found at $skill_table"
 
-# Extract the role's skills using jq
 row=$(jq -e --arg role "$role" '.[$role] // empty' "$skill_table" 2>/dev/null) ||
   refuse "role \"$role\" not found in $skill_table"
 
-# Install skills for each source
 install_skill() {
   local source_key=$1 name=$2 source_dir
   case "$source_key" in
@@ -106,15 +74,10 @@ install_skill() {
   cp -R "$source_dir/." "$dest/"
   chmod -R a+rX,go-w "$dest"
 
-  # Codex explicit-only transform: delegate to the shared TS implementation.
-  # This is the same code path generateRoleFiles() uses, so the image and the
-  # generator always produce the same form.  In the Docker image the script is
-  # bundled to .js (includes the yaml dependency); in the repo it is .ts.
   if [ "$host" = "codex" ]; then
     local transform_script
     local script_dir
     script_dir="$(dirname "${BASH_SOURCE[0]}")"
-    # Prefer bundled .js (Docker image), then source .ts (repo).
     if [ -f "$script_dir/codex-skill-transform.js" ]; then
       transform_script="$script_dir/codex-skill-transform.js"
     elif [ -f "$script_dir/codex-skill-transform.ts" ]; then
@@ -130,7 +93,6 @@ install_skill() {
   echo "$me: installed $name to $dest"
 }
 
-# Process each source
 for source_key in legion superpowers compound-engineering; do
   names=$(jq -r --arg key "$source_key" '.[$key] // [] | .[]' <<< "$row")
   for name in $names; do
@@ -138,7 +100,6 @@ for source_key in legion superpowers compound-engineering; do
   done
 done
 
-# Install role text
 role_file="$roles_source/$role.md"
 if [ -f "$role_file" ]; then
   [ -n "$role_dest" ] || role_dest="/opt/legion/roles"
