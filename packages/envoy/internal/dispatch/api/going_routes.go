@@ -81,20 +81,6 @@ type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
-func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
-	}
-	if !graphstore.ProvesAuthor(caller.Recorded()) {
-		writeError(w, r, apicode.GoingAskerNamesNobody,
-			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
-		return model.Actor{}, false
-	}
-	return caller, true
-}
-
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
 	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
 	if words == "" {
@@ -111,7 +97,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	if covers, scoped := s.callerProject(r); scoped && project != "" {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -226,7 +217,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
-		Bodies: s.goingBodies(request.ID),
+		Bodies: s.goingBodies(request.ID, caller),
 		Named:  s.goingNamed(request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
@@ -292,13 +283,17 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
+func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
+		texts, counted, err := goingItemText(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
 			return nil, err
 		}
 		return texts, nil
@@ -306,9 +301,8 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 }
 
 func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return goingRequest{}, model.Actor{}, false
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -446,9 +440,6 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	configured := s.deps.Answerer != nil
 	WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
@@ -456,9 +447,6 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
+func (s *server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

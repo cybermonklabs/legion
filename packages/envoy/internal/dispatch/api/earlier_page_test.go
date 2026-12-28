@@ -41,7 +41,7 @@ func TestARowsContextSaysWhetherAnEarlierPageSentIt(t *testing.T) {
 		{build: "/assets/index-a.js", capabilities: contracts.WebCapabilityDocumentDelete},
 		{},
 	} {
-		request := asOfProbe(route, "")
+		request := asOfProbe(route, "", "")
 		if sender.build != "" {
 			request.Header.Set(contracts.DispatchWebBuildHeader, sender.build)
 		}

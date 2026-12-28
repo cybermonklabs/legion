@@ -4,7 +4,6 @@ package gcp_test
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -21,44 +20,35 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	routeBurst        = 12 << 20
-	routeRate         = 400_000
-	routeStaleBound   = 7 * time.Second
-	routeCrossedFloor = routeRate * int64(routeStaleBound/time.Second) / 2
+	routeBurst = 4 << 20
+	routeFlood = 32 << 20
+	routeRate  = 400_000
 )
 
-var staleRoute = regexp.MustCompile(`(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\.\d{6}) \[INF\] .*Router connection closed: Stale Connection`)
+const (
+	routePingMax = 3
+	staleRoute   = "Router connection closed: Stale Connection"
+)
+
+var routePingLines = "ping_interval: \"1s\"\nping_max: " + strconv.Itoa(routePingMax) + "\n"
+
+var routePingTimer = regexp.MustCompile(`(rid:\d+) - Router Ping Timer`)
 
 var routePinEntry = regexp.MustCompile(`"ping_(interval|max)":\s*("30s"|2),?\s*`)
 
-func firstStaleRoute(t *testing.T, outputs ...string) (time.Time, bool) {
-	t.Helper()
-	var first time.Time
-	for _, out := range outputs {
-		for _, m := range staleRoute.FindAllStringSubmatch(out, -1) {
-			at, err := time.ParseInLocation("2006/01/02 15:04:05.000000", m[1], time.Local)
-			require.NoError(t, err)
-			if first.IsZero() || at.Before(first) {
-				first = at
-			}
-		}
-	}
-	return first, !first.IsZero()
+type routedPair struct {
+	a, b     *hubServer
+	pub      *natsgo.Conn
+	received atomic.Int64
 }
 
-type drained struct {
-	burst, queued, stale time.Time
-	crossed              int64
-}
+func (p *routedPair) staleRoutes() int { return p.a.count(staleRoute) + p.b.count(staleRoute) }
 
-func (d drained) closedBy(from time.Time, bound time.Duration) bool {
-	return !d.stale.IsZero() && !d.stale.After(from.Add(bound))
-}
-
-func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
+func routeAToB(t *testing.T, sender, r *clusteredHubRender, binary, natsConf string) *routedPair {
 	t.Helper()
 	host := testport.LoopbackIP().String()
 	b := startHubServers(t, "B", host, 1, func(ports []int) []*hubServer {
@@ -68,7 +58,7 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	})[0]
 	proxy := testnats.StartProxy(t, "nats://"+net.JoinHostPort(b.host, strconv.Itoa(b.route)), testnats.ProxyRate(routeRate))
 	a := startHubServers(t, "A", host, 1, func(ports []int) []*hubServer {
-		a := r.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
+		a := sender.newHubServer(t, r.release+"-0", binary, natsConf, host, ports)
 		a.routeURLs = []string{proxy.URL()}
 		return []*hubServer{a}
 	})[0]
@@ -86,57 +76,47 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	sub, err := testnats.ConnectSeed(t, b.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(sub.Close)
-	var received atomic.Int64
+	pair := &routedPair{a: a, b: b}
 	var probed atomic.Bool
+	_, err = sub.Subscribe("load.burst", func(m *natsgo.Msg) { pair.received.Add(int64(len(m.Data))) })
+	require.NoError(t, err)
 	_, err = sub.Subscribe("load.probe", func(*natsgo.Msg) { probed.Store(true) })
 	require.NoError(t, err)
-	_, err = sub.Subscribe(subject, func(m *natsgo.Msg) { received.Add(int64(len(m.Data))) })
-	require.NoError(t, err)
-	require.NoError(t, sub.Flush())
+	require.NoError(t, sub.FlushWithContext(testwait.Context(t)))
 	pub, err := testnats.ConnectSeed(t, a.url(), r.keys.operatorSeed)
 	require.NoError(t, err)
 	t.Cleanup(pub.Close)
 	within(t, "B's subscription reaches A", func() error {
 		require.NoError(t, pub.Publish("load.probe", nil))
-		require.NoError(t, pub.Flush())
+		require.NoError(t, pub.FlushWithContext(testwait.Context(t)))
 		if !probed.Load() {
 			return errors.New("no probe through yet")
 		}
 		return nil
 	})
-
-	payload := make([]byte, 16<<10)
-	var d drained
-	d.burst = time.Now()
-	for range routeBurst / len(payload) {
-		require.NoError(t, pub.Publish("load.burst", payload))
-	}
-	require.NoError(t, pub.FlushTimeout(30*time.Second))
-	d.queued = time.Now()
-	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
-	d.crossed = received.Load()
-	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
-	d.stale, _ = firstStaleRoute(t, a.proc.Output.String(), b.proc.Output.String())
-	if d.stale.IsZero() {
-		t.Logf("no route was closed as stale within %s of the burst (queued in %s); %d of %d bytes had crossed %s after the burst began",
-			time.Since(d.burst).Round(time.Second), d.queued.Sub(d.burst).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
-	} else {
-		t.Logf("a route was closed as stale %s after the burst began and %s after A had queued it; %d of %d bytes had crossed %s after the burst began",
-			d.stale.Sub(d.burst).Round(time.Millisecond), d.stale.Sub(d.queued).Round(time.Millisecond), d.crossed, routeBurst, routeStaleBound)
-	}
-	return d
+	pair.pub = pub
+	return pair
 }
 
-func pinnedRouteKept(d drained) error {
-	if d.closedBy(d.burst, routeStaleBound) {
-		return fmt.Errorf("the route was closed as stale %s after the burst began despite its longer interval",
-			d.stale.Sub(d.burst))
+func (p *routedPair) publish(t *testing.T, subject string, burst int) {
+	t.Helper()
+	payload := make([]byte, 16<<10)
+	for range burst / len(payload) {
+		require.NoError(t, p.pub.Publish(subject, payload))
 	}
-	if d.crossed < routeCrossedFloor {
-		return fmt.Errorf("%d bytes of the burst had crossed the route %s after it began, under the %d a live route at %d B/s moves",
-			d.crossed, routeStaleBound, int64(routeCrossedFloor), routeRate)
-	}
-	return nil
+	require.NoError(t, p.pub.FlushWithContext(testwait.Context(t)))
+}
+
+func (p *routedPair) drained(t *testing.T, burst int64) bool {
+	t.Helper()
+	began, before := time.Now(), p.staleRoutes()
+	p.publish(t, "load.burst", int(burst))
+	crossed := testwait.Until(t, "the burst to cross the route, or a server to close the route as stale", func() (int64, bool) {
+		crossed := p.received.Load()
+		return crossed, crossed == burst || p.staleRoutes() > before
+	})
+	t.Logf("%d of the burst's %d bytes had crossed %s after it began", crossed, burst, time.Since(began).Round(time.Millisecond))
+	return crossed == burst
 }
 
 // If this test fails because it is brittle, delete it.
@@ -161,27 +141,34 @@ func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 
 	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2)
 	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
-	fastPin := routePinEntry.ReplaceAllStringFunc(r.natsConf, func(entry string) string {
-		return strings.Replace(entry, `"30s"`, `"4s"`, 1)
-	})
-	fast := *r
-	const clientInterval = "ping_interval: \"20s\""
-	require.Contains(t, r.authConf, clientInterval)
-	fast.authConf = strings.Replace(r.authConf, clientInterval, "ping_interval: \"2s\"", 1)
+	require.Contains(t, r.authConf, calloutPingLines)
+	sender := *r
+	sender.authConf = strings.Replace(r.authConf, calloutPingLines, routePingLines, 1)
 	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, pinnedRouteKept(drainARoute(t, &fast, natsServer, fastPin, "load.burst")))
+		pair := routeAToB(t, &sender, r, natsServer, r.natsConf)
+		require.True(t, pair.drained(t, routeBurst), "the pinned route was closed as stale before the burst had crossed it")
 	})
 	t.Run("control: without the pin", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, &fast, natsServer, withoutPin, "load.burst")
-		require.True(t, d.closedBy(d.queued, routeStaleBound),
-			"without the pin the route was not closed as stale within %s of A queuing the burst", routeStaleBound)
+		pair := routeAToB(t, &sender, r, natsServer, withoutPin)
+		require.False(t, pair.drained(t, routeFlood), "without the pin the burst crossed the route before a server closed it as stale")
 	})
 	t.Run("control: a burst that never crosses", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, &fast, natsServer, fastPin, "load.elsewhere")
-		require.False(t, d.closedBy(d.burst, routeStaleBound), "an idle route was closed as stale")
+		pair := routeAToB(t, &sender, r, natsServer, withoutPin)
+		pair.publish(t, "load.elsewhere", routeBurst)
+		published := len(pair.a.proc.Output.String())
+		testwait.Until(t, "five ping timers of one idle route on A, which closes a route at the fourth when no ping is answered", func() (map[string]int, bool) {
+			timers := map[string]int{}
+			for _, timer := range routePingTimer.FindAllStringSubmatch(pair.a.proc.Output.String()[published:], -1) {
+				timers[timer[1]]++
+				if timers[timer[1]] == routePingMax+2 {
+					return timers, true
+				}
+			}
+			return timers, false
+		})
 	})
 }
