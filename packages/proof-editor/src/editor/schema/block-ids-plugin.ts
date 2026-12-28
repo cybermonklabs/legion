@@ -321,7 +321,12 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         const spans = changedSpans(tr.before, tr.doc, [tr]);
         const transfer = transferOf(tr);
         if (transfer?.kind === "cut") {
-          recordCut(tr, transfer.cut, (f) => forEachInSpans(tr.before, spans.before, visits, f));
+          recordCut(
+            tr,
+            transfer.cut,
+            (f) => forEachInSpans(tr.before, spans.before, visits, f),
+            editorView === null ? new Set() : undrawnBlockIds(editorView)
+          );
         }
         if (value.spent) {
           const counts = countEveryBlock(tr.doc, visits);

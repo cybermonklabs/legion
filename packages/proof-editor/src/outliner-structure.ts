@@ -7,8 +7,8 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
-import { withoutStrayBlockIds } from "./block-id-transfers";
 import { maxBlockNesting } from "./block-nesting";
+import { withKeptIds } from "./editor/schema/block-ids";
 
 export interface OutlineNode {
   node: Node;
@@ -169,7 +169,7 @@ export function moveOutlineRange(
       return false;
     }
   }
-  const content = withoutStrayBlockIds(tr.doc.slice(from, to).content);
+  const content = withKeptIds(tr.doc.slice(from, to).content, () => true);
   const wrapper = options?.wrapper;
   const inserted = wrapper ? Fragment.from(wrapper.copy(content)) : content;
   if (!$dest.parent.canReplace($dest.index(), $dest.index(), inserted)) return false;

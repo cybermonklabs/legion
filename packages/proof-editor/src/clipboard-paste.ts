@@ -27,9 +27,9 @@ import {
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
-import { withPastedIds } from "./block-id-transfers";
+import { marksPaste } from "./authored-tracker";
 import { htmlTableCells } from "./clipboard-html";
-import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { BLOCK_ID_ATTR, blockIdOf, withKeptIds } from "./editor/schema/block-ids";
 import { pastedBlockIdKeeps } from "./editor/schema/block-ids-plugin";
 import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copies";
 import type { CellAlignment } from "./table-cell-alignment";
@@ -46,6 +46,21 @@ function pasteTextNode(view: EditorView, node: ProseMirrorNode): boolean {
   const taken = new Slice(Fragment.from(node.mark(marks)), 0, 0);
   const text = withoutCopiedMarks(view, taken, false).content.firstChild ?? node;
   view.dispatch(tr.replaceSelectionWith(text, false));
+  return true;
+}
+
+function pasteKeepingOwnMarks(view: EditorView, slice: Slice): boolean {
+  const { content, openStart, openEnd } = slice;
+  const node =
+    openStart === 0 && openEnd === 0 && content.childCount === 1 ? content.firstChild : null;
+  if (node === null || marksPaste(view.state, slice)) return false;
+  view.dispatch(
+    view.state.tr
+      .replaceSelectionWith(node, false)
+      .scrollIntoView()
+      .setMeta("paste", true)
+      .setMeta("uiEvent", "paste")
+  );
   return true;
 }
 
@@ -267,7 +282,7 @@ function copiedCells(html: string, schema: Schema, keeps: (id: string) => boolea
       )
     )
   );
-  return gridCells(withPastedIds(Fragment.from(rows), keeps));
+  return gridCells(withKeptIds(Fragment.from(rows), keeps));
 }
 
 function htmlLineCells(slice: Slice, schema: Schema): __Area | null {
@@ -416,11 +431,9 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const { clipboardData } = event;
         if (!editable || !clipboardData) return false;
         if (view.state.selection.$from.node().type.spec.code) {
-          const node =
-            prefersPlainPaste(view) && preProcessedSlice
-              ? isTextOnlySlice(preProcessedSlice)
-              : false;
-          return node ? pasteTextNode(view, node) : false;
+          return prefersPlainPaste(view) && preProcessedSlice
+            ? pasteKeepingOwnMarks(view, preProcessedSlice)
+            : false;
         }
         const text = clipboardData.getData("text/plain");
         const vscodeData = clipboardData.getData("vscode-editor-data");

@@ -1,5 +1,5 @@
 import {
-  Fragment,
+  type Fragment,
   type Node as ProseMirrorNode,
   type ResolvedPos,
   Slice,
@@ -7,7 +7,7 @@ import {
 import type { Transaction } from "@milkdown/kit/prose/state";
 import { ReplaceAroundStep, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { BLOCK_ID_ATTR, blockIdOf, holdsStrayBlockId } from "./editor/schema/block-ids";
+import { blockIdOf, withKeptIds } from "./editor/schema/block-ids";
 import {
   type Arrival,
   arrivingIn,
@@ -32,27 +32,6 @@ function holdersIn(
   return held;
 }
 
-function withKeptIds(fragment: Fragment, keeps: (id: string) => boolean): Fragment {
-  let changed = false;
-  const nodes: ProseMirrorNode[] = [];
-  fragment.forEach((node) => {
-    const id = blockIdOf(node);
-    const lost = holdsStrayBlockId(node) || (id !== null && !keeps(id));
-    const content = withKeptIds(node.content, keeps);
-    if (!lost && content === node.content) {
-      nodes.push(node);
-      return;
-    }
-    changed = true;
-    nodes.push(
-      lost
-        ? node.type.create({ ...node.attrs, [BLOCK_ID_ATTR]: null }, content, node.marks)
-        : node.copy(content)
-    );
-  });
-  return changed ? Fragment.from(nodes) : fragment;
-}
-
 function idsNoBlockHolds(copy: Fragment, doc: ProseMirrorNode): Set<string> {
   const ids = new Set<string>();
   copy.descendants((node) => {
@@ -74,12 +53,20 @@ interface RecordedCut {
 
 const recordedCuts = new WeakMap<OpenCut, RecordedCut>();
 
-export function recordCut(tr: Transaction, cut: OpenCut, before: ChangedNodes): void {
-  const moved = idsNoBlockHolds(cut.copy, tr.doc);
+export function recordCut(
+  tr: Transaction,
+  cut: OpenCut,
+  before: ChangedNodes,
+  undrawn: ReadonlySet<string>
+): void {
+  const free = idsNoBlockHolds(cut.copy, tr.doc);
+  const moved = new Set<string>();
   const emptied = new Set<string>();
   before((node, pos) => {
-    const id = node.isTextblock ? blockIdOf(node) : null;
+    const id = blockIdOf(node);
     if (id === null) return;
+    if (free.has(id) && !undrawn.has(id)) moved.add(id);
+    if (!node.isTextblock) return;
     const { pos: at, deleted: gone } = tr.mapping.mapResult(pos, 1);
     if (!gone && tr.doc.nodeAt(at)?.content.size === 0) emptied.add(id);
   });
@@ -122,25 +109,14 @@ export function pastedIdKeeps(
   };
 }
 
-export function withPastedIds(nodes: Fragment, keeps: (id: string) => boolean): Fragment {
-  return withKeptIds(nodes, keeps);
-}
-
-export function withoutStrayBlockIds(nodes: Fragment): Fragment {
-  return withKeptIds(nodes, () => true);
-}
-
-function textblockFrom(
-  doc: ProseMirrorNode,
-  pos: number
-): { node: ProseMirrorNode; pos: number } | null {
+function textblockFrom(doc: ProseMirrorNode, pos: number): number | null {
   const $pos = doc.resolve(pos);
-  if ($pos.parent.isTextblock) return { node: $pos.parent, pos: $pos.before() };
-  let found: { node: ProseMirrorNode; pos: number } | null = null;
+  if ($pos.parent.isTextblock) return $pos.before();
+  let found: number | null = null;
   doc.nodesBetween(pos, doc.content.size, (node, at) => {
     if (found !== null) return false;
     if (!node.isTextblock) return true;
-    if (at >= pos) found = { node, pos: at };
+    if (at >= pos) found = at;
     return false;
   });
   return found;
@@ -225,25 +201,29 @@ function joinedPieces(
   if (!$to.parent.isTextblock || !$right.parent.isTextblock) return decided;
   const joinedLeft = $from.parent.isTextblock && $left.parent.isTextblock;
   if (joinedLeft && $left.before() === $right.before()) return decided;
+  const pastedAtStart = (up: number): string | null => {
+    const depth = $from.depth - up;
+    const id = blockIdOf($from.node(depth));
+    return id !== null &&
+      blockIdOf($left.node($left.depth - up)) === id &&
+      $from.start(depth) === $from.pos - up
+      ? id
+      : null;
+  };
   if (!joinedLeft || $from.before() !== $to.before()) {
-    const right = blockIdOf($to.parent);
-    const suffix = $to.parentOffset < $to.parent.content.size;
-    if (right !== null && suffix) decide($right.before(), right);
-    if (!joinedLeft) return decided;
     const shared = $from.sharedDepth(end);
+    for (let up = 0; $to.depth - up > shared && up < $right.depth; up += 1) {
+      const depth = $to.depth - up;
+      const at = $right.depth - up;
+      if (at <= $left.depth && $left.before(at) === $right.before(at)) break;
+      if (up > 0 && $right.node(at).type !== $to.node(depth).type) break;
+      const id = blockIdOf($to.node(depth));
+      if (id !== null && $to.end(depth) > $to.pos + up) decide($right.before(at), id);
+    }
+    if (!joinedLeft) return decided;
     for (let up = 0; $from.depth - up > shared && up < $left.depth; up += 1) {
-      const depth = $from.depth - up;
-      const around = $from.node(depth);
-      const id = blockIdOf(around);
-      const own = ownAt(up, around);
-      if (
-        id === null ||
-        own === null ||
-        blockIdOf($left.node($left.depth - up)) !== id ||
-        $from.start(depth) !== $from.pos - up
-      ) {
-        break;
-      }
+      const own = ownAt(up, $from.node($from.depth - up));
+      if (pastedAtStart(up) === null || own === null) break;
       decide($left.before($left.depth - up), own);
     }
     return decided;
@@ -251,15 +231,13 @@ function joinedPieces(
   for (let up = 0; up < Math.min($from.depth, $left.depth, $right.depth); up += 1) {
     const depth = $from.depth - up;
     const around = $from.node(depth);
-    const id = blockIdOf(around);
+    const id = pastedAtStart(up);
     const split = $left.before($left.depth - up);
     const kept = $right.before($right.depth - up);
     if (
       id === null ||
       split === kept ||
-      blockIdOf($left.node($left.depth - up)) !== id ||
-      (up > 0 && $right.node($right.depth - up).type !== around.type) ||
-      $from.start(depth) !== $from.pos - up
+      (up > 0 && $right.node($right.depth - up).type !== around.type)
     ) {
       break;
     }
@@ -302,12 +280,12 @@ function emptiedIds(
   const $from = emptyTextblockReplaced(paste.before, paste.step.from, paste.end);
   const own = $from === null ? null : blockIdOf($from.parent);
   if ($from === null || own === null || !cut.emptied.has(own) || counts.has(own)) return restamp;
-  const start = paste.later.reduce((pos, { step }) => step.getMap().map(pos, -1), paste.step.from);
-  const before = textblockFrom(doc, start);
-  if (before === null) return restamp;
-  const $before = doc.resolve(before.pos + 1);
+  const refilled = textblockFrom(paste.after, paste.step.from);
+  const at = refilled === null ? null : followed(paste, refilled);
+  if (at === null) return restamp;
+  const $before = doc.resolve(at + 1);
   if ($before.depth !== $from.depth) return restamp;
-  restamp.set(before.pos, own);
+  restamp.set(at, own);
   for (let up = 1; up < $from.depth; up += 1) {
     const around = $from.node($from.depth - up);
     const id = blockIdOf(around);
@@ -357,8 +335,8 @@ export function createBlockIdTransfers(): BlockIdTransfers {
     transformPasted(slice, view, plain, keeps) {
       const arrival = arrivingIn(view);
       let content = slice.content;
-      if (arrival?.kind === "drop" && arrival.local) content = withoutStrayBlockIds(content);
-      else if (!plain) content = withPastedIds(content, keeps);
+      if (arrival?.kind === "drop" && arrival.local) content = withKeptIds(content, () => true);
+      else if (!plain) content = withKeptIds(content, keeps);
       const decided =
         content === slice.content ? slice : new Slice(content, slice.openStart, slice.openEnd);
       if (arrival?.kind === "paste") {

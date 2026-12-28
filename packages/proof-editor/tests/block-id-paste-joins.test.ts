@@ -118,6 +118,70 @@ describe("a paste that joins the blocks around it", () => {
     });
   });
 
+  for (const numbered of [true, false]) {
+    test(`a copy from an ordered list's first item to its second, pasted over the end of the first item's text to the second's start, leaves both items and their paragraphs their ids, with the labels ${numbered ? "numbered" : "still the load's"}`, async () => {
+      await withEditor("1. A\n2. B\n", ({ view }) => {
+        const [first, second] = itemsOf(view.state.doc);
+        if (numbered) placeCaret(view, 3);
+        expect(itemsOf(view.state.doc).map((item) => item.label)).toEqual(
+          numbered ? ["1.", "2."] : ["•", "•"]
+        );
+        selectLeavingLabels(view, 3, 8);
+        const copy = copySelection(view);
+        selectLeavingLabels(view, 4, 8);
+        withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+        expect(itemsOf(view.state.doc)).toEqual([
+          { text: "AA", label: "1.", item: first.item, paragraph: first.paragraph },
+          { text: "B", label: "2.", item: second.item, paragraph: second.paragraph },
+        ]);
+        expectEachIdOnce(view.state.doc);
+      });
+    });
+  }
+
+  test("a copy from a quote's start to the next quote's, pasted over the end of the first quote's text to the next one's start, leaves both quotes and their paragraphs their ids", async () => {
+    await withEditor("> Alpha\n\n> Beta\n", ({ view }) => {
+      const before = everyBlock(view.state.doc);
+      expect(before.map((block) => [block.type, block.text])).toEqual([
+        ["blockquote", "Alpha"],
+        ["paragraph", "Alpha"],
+        ["blockquote", "Beta"],
+        ["paragraph", "Beta"],
+      ]);
+      const beta = startOfWords(view.state.doc, "Beta");
+      selectRange(view, startOfWords(view.state.doc, "Alpha"), beta);
+      const copy = copySelection(view);
+      selectRange(view, endOfText(view.state.doc, "Alpha"), beta);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(everyBlock(view.state.doc)).toEqual(
+        before.map((block, index) => ({ ...block, text: index < 2 ? "AlphaAlpha" : "Beta" }))
+      );
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
+  test("a copy from a callout's start to the next callout's, pasted over the end of the first callout's text to the next one's start, leaves both callouts and their paragraphs their ids", async () => {
+    const callout = (id: string, words: string) =>
+      `:::callout{#${id} kind="note" title="T"}\n${words}\n:::\n`;
+    await withEditor(`${callout("c1", "Alpha")}\n${callout("c2", "Beta")}`, ({ view }) => {
+      const alpha = idOfType(view.state.doc, "paragraph", "Alpha");
+      const beta = idOfType(view.state.doc, "paragraph", "Beta");
+      const at = startOfWords(view.state.doc, "Beta");
+      selectRange(view, startOfWords(view.state.doc, "Alpha"), at);
+      const copy = copySelection(view);
+      selectRange(view, endOfText(view.state.doc, "Alpha"), at);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(holdersOf(view.state.doc, "c1")).toHaveLength(1);
+      expect(holdersOf(view.state.doc, "c2")).toEqual(["Beta"]);
+      expect(holdersOf(view.state.doc, alpha)).toEqual(["Alpha"]);
+      expect(holdersOf(view.state.doc, beta)).toEqual(["Beta"]);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+
   test("a cut of a whole paragraph up to an empty one, pasted back at the caret, keeps both paragraphs' ids", async () => {
     await withEditor("A\n\nB\n", ({ view }) => {
       const a = idOf(view.state.doc, "A");
@@ -730,7 +794,45 @@ describe("a cut pasted into an empty paragraph it did not empty", () => {
         "Delta.",
         "End.",
       ]);
+      expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
+      expectEachIdOnce(view.state.doc);
+    });
+  });
+});
+
+describe("a cut pasted into the paragraph it emptied", () => {
+  test("a cut from one paragraph's start to the next one's end, pasted into the emptied paragraph that another plugin then deletes, gives the emptied paragraph's id to no block", async () => {
+    await withEditor("Alpha.\n\nBeta.\n\nGamma.\n\nEnd.\n", ({ view }) => {
+      const ids = ["Alpha.", "Beta.", "Gamma.", "End."].map((text) => idOf(view.state.doc, text));
+      let armed = false;
+      const deletesBeta = new Plugin({
+        appendTransaction(transactions, _before, state) {
+          if (!armed || !transactions.some((tr) => tr.docChanged)) return null;
+          armed = false;
+          const tr = state.tr;
+          state.doc.forEach((block, pos) => {
+            if (block.textContent === "Beta.") tr.delete(pos, pos + block.nodeSize);
+          });
+          return tr;
+        },
+      });
+      view.updateState(view.state.reconfigure({ plugins: [deletesBeta, ...view.state.plugins] }));
+      const at = blockOf(view.state.doc, "Beta.").pos + 1;
+      selectRange(view, at, endOfText(view.state.doc, "Gamma."));
+      const cut = cutSelection(view);
+      expect(blocks(view.state.doc).map(([, text]) => text)).toEqual(["Alpha.", "", "End."]);
+      placeCaret(view, at);
+      armed = true;
+      pasteEvent(view, cut);
+
+      expect(blocks(view.state.doc).map(([, text]) => text)).toEqual(["Alpha.", "Gamma.", "End."]);
+      expect(["Alpha.", "Gamma.", "End."].map((text) => idOf(view.state.doc, text))).toEqual([
+        ids[0],
+        ids[2],
+        ids[3],
+      ]);
+      expect(holdersOf(view.state.doc, ids[1])).toEqual([]);
       expectEachIdOnce(view.state.doc);
     });
   });

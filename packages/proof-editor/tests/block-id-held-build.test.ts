@@ -152,7 +152,7 @@ describe("a transfer while the build holds blocks it has not drawn", () => {
     expect(stored[1]?.comments).toEqual([COMMENT]);
   });
 
-  test("a cut of a drawn block whose id an undrawn block repeats, pasted once a peer deleted that undrawn block, keeps the id and the comment", async () => {
+  test("a cut of a drawn block whose id an undrawn block repeats, pasted once a peer deleted that undrawn block, takes a new id, since the undrawn block still held the id after the cut, and carries the comment", async () => {
     let k = "";
     let stored: StoredBlock[] = [];
     await duringAHeldBuild(
@@ -177,7 +177,9 @@ describe("a transfer while the build holds blocks it has not drawn", () => {
 
     expect(stored.map((block) => block.text)).not.toContain(ledgerLine(UNDRAWN));
     expect(stored[1]?.text).toBe(ledgerLine(1));
-    expect(stored[1]?.id).toBe(k);
+    expect(stored[1]?.id).not.toBe("");
+    expect(stored[1]?.id).not.toBe(k);
+    expect(stored.filter((block) => block.id === k)).toEqual([]);
     expect(stored[1]?.comments).toEqual([COMMENT]);
   });
 
