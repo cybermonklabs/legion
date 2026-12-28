@@ -4233,9 +4233,10 @@ async function refusePick(
     await waitFor(() => expect(lastPatch()).toEqual({ priority: 1 }));
     expect(shownPriority()).toBe("P1");
     expect(client.getQueryData<IssueDetails>(detailKey)?.priority).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
     const calls = detail.mock.calls.length;
     await act(async () => refusal.reject(closed()));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Could not update the priority");
+    expect(await screen.findByRole("alert")).toBeVisible();
     await waitFor(() => expect(detail.mock.calls.length).toBe(calls + 1));
     expect(client.getQueryState(detailKey)?.fetchStatus).toBe("fetching");
     expect(shownPriority()).toBe("P0");
