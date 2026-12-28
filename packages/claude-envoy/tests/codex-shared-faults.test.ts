@@ -1331,6 +1331,8 @@ describe("a standby still waiting for ownership when Codex stops the app server"
 
     app.kill("SIGKILL")
     await app.exited
+    standby.kill("SIGSTOP")
+    setTimeout(() => standby.kill("SIGCONT"), 11_000)
     await waitFor(
       async () => deregistrations.length > 0,
       "the DELETE of the thread the stopped owner kept registered",
