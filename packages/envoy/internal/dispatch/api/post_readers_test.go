@@ -704,6 +704,11 @@ func (s *keptLaneStandIn) NextStoredMessage(_ context.Context, subject string, s
 	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
 }
 
+func (s *keptLaneStandIn) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
+	stored, err := s.NextStoredMessage(ctx, subject, after+1)
+	return stored, searched, err
+}
+
 func (s *keptLaneStandIn) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
 	return bus.StoredKeptRoleCursor{}, nil
 }
