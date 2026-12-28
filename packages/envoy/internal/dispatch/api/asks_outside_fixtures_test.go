@@ -170,6 +170,8 @@ type outsideEvent struct {
 		ID           string   `json:"id"`
 		BlockID      string   `json:"block_id"`
 		Reason       string   `json:"reason"`
+		AskID        string   `json:"ask_id"`
+		AskState     string   `json:"ask_state"`
 		ThreadLogins []string `json:"thread_logins"`
 	} `json:"payload"`
 }

@@ -137,7 +137,6 @@ func TestAnAnswerGivenWhileItsDocumentIsSavedKeepsBoth(t *testing.T) {
 					"A spec.\n\n"+outsideAskBlock("way", "Which way?\n\n- Left: West.\n- Right: East."))
 				rig.settle(t, issue.Spec)
 				ask := outsideAskOfBlock(t, outsideAsksOf(t, rig.handler, issue.Key, "open"), "way").ID
-				before := len(outsideEventsOf(t, rig.handler, issue.Key))
 				edit := func(handler http.Handler) *httptest.ResponseRecorder {
 					return session.send(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits",
 						outsideInsert("Saved beside the answer.\n\n"+outsideAskBlock("next", "And then?")))
@@ -173,8 +172,8 @@ func TestAnAnswerGivenWhileItsDocumentIsSavedKeepsBoth(t *testing.T) {
 				if want := []outsideTextAsk{{BlockID: "way", State: "answered", AnsweredBy: "alice", Answer: "West it is."}, {BlockID: "next", State: "open"}}; !strings.Contains(text.Markdown, "Saved beside the answer.") || !slices.Equal(text.Asks, want) {
 					t.Errorf("the document reads %s, want the saved text and the questions %s", asJSON(t, text), asJSON(t, want))
 				}
-				if lines := outsideEventLines(outsideEventsOf(t, rig.handler, issue.Key)[before:]); !slices.Equal(lines, row.events) {
-					t.Errorf("the two append %q, want %q", lines, row.events)
+				if lines, want := outsideEventLines(outsideEventsOf(t, rig.handler, issue.Key)), slices.Concat([]string{"issue.created", "ask.opened way"}, row.events); !slices.Equal(lines, want) {
+					t.Errorf("the issue holds the events %q, want %q", lines, want)
 				}
 			})
 		}

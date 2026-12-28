@@ -37,6 +37,8 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	for _, name := range []string{"document open row", "document open node", "document plain"} {
 		onDocument[name] = ask("/artifacts/"+document, "The "+name+"?")
 	}
+	alice.must(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+		map[string]any{"ask_id": onDocument["document open node"].ID, "body": "What does it cost?"}, http.StatusCreated)
 	alice.must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+onDocument["document open node"].ID+"/state",
 		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)
 	putAsksAtOdds(t, rig.database, onDocument["document open node"].ID, onDocument["document open row"].ID)
@@ -116,6 +118,13 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	if asJSON(t, waiting) != asJSON(t, want) {
 		t.Errorf("the counts of the asks that wait on alice are %v, want %v", waiting, want)
 	}
+	type turns struct {
+		Human int `json:"waiting_on_human"`
+		Agent int `json:"waiting_on_agent"`
+	}
+	if counts, want := outsideRead[turns](t, rig.handler, "/api/v2/asks?project=ODDS&state=all"), (turns{Human: 4, Agent: 1}); counts != want {
+		t.Errorf("the asks in every state wait %+v, want those whose nodes are open, %+v", counts, want)
+	}
 
 	priority := createTestPriority(t, rig.handler, map[string]any{"id": "odds", "title": "Asks at odds", "owner": "alice"}, "alice").ID
 	for _, name := range []string{"open row", "open node", "plain"} {
@@ -123,6 +132,12 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		alice.must(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+key,
 			map[string]any{"advances": []string{priority}, "advances_revision": readTestIssue(t, rig.handler, key).AdvancesRevision}, http.StatusOK)
 	}
+	for _, fill := range []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"} {
+		seedExec(t, rig.database, "the end of "+fill, `update `+fill+` set done = true`)
+	}
+	filled := http.NewServeMux()
+	testcleanup.Add(t, Register(filled, t.Context(), rig.deps).Wait)
+	servers := map[string]http.Handler{"that waits for the priority fills": rig.handler, "whose priority fills are done": filled}
 	type counted struct {
 		Key      string `json:"key"`
 		OpenAsks int    `json:"open_asks"`
@@ -136,22 +151,24 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 		"/api/v2/issues?project=ODDS":                {"closed issue": 0, "open row": 1, "open node": 0, "plain": 1},
 		"/api/v2/issues?project=ODDS&open_asks=true": {"open row": 1, "plain": 1},
 	} {
-		var listed []counted
-		if strings.HasPrefix(target, "/api/v1") {
-			listed = outsideRead[[]counted](t, rig.handler, target)
-		} else {
-			listed = outsideRead[page](t, rig.handler, target).Items
-		}
-		counts := map[string]int{}
-		for _, issue := range listed {
-			for name, key := range issues {
-				if key == issue.Key {
-					counts[name] = issue.OpenAsks
+		for state, server := range servers {
+			var listed []counted
+			if strings.HasPrefix(target, "/api/v1") {
+				listed = outsideRead[[]counted](t, server, target)
+			} else {
+				listed = outsideRead[page](t, server, target).Items
+			}
+			counts := map[string]int{}
+			for _, issue := range listed {
+				for name, key := range issues {
+					if key == issue.Key {
+						counts[name] = issue.OpenAsks
+					}
 				}
 			}
-		}
-		if asJSON(t, counts) != asJSON(t, want) {
-			t.Errorf("GET %s counts the open asks %v, want %v", target, counts, want)
+			if asJSON(t, counts) != asJSON(t, want) {
+				t.Errorf("GET %s of a server %s counts the open asks %v, want %v", target, state, counts, want)
+			}
 		}
 	}
 
@@ -166,17 +183,21 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	}](t, rig.handler, "/api/v1/agents") {
 		totals["session "+held.SessionID] = held.OpenAsks
 	}
-	for _, held := range outsideRead[struct {
-		Priorities []struct {
-			ID   string `json:"id"`
-			Work struct {
-				OpenAsks int `json:"open_asks"`
-			} `json:"work"`
-		} `json:"priorities"`
-	}](t, rig.handler, "/api/v1/priorities").Priorities {
-		totals["priority "+held.ID] = held.Work.OpenAsks
+	want = map[string]int{"project ODDS": 4, "session " + outsideOddsSession: 4}
+	for state, server := range servers {
+		want["priority odds of a server "+state] = 2
+		for _, held := range outsideRead[struct {
+			Priorities []struct {
+				ID   string `json:"id"`
+				Work struct {
+					OpenAsks int `json:"open_asks"`
+				} `json:"work"`
+			} `json:"priorities"`
+		}](t, server, "/api/v1/priorities").Priorities {
+			totals["priority "+held.ID+" of a server "+state] = held.Work.OpenAsks
+		}
 	}
-	if want := map[string]int{"project ODDS": 4, "session " + outsideOddsSession: 4, "priority odds": 2}; asJSON(t, totals) != asJSON(t, want) {
+	if asJSON(t, totals) != asJSON(t, want) {
 		t.Errorf("once the issue of the open node is closed, the open asks count %v, want those whose rows are open, %v", totals, want)
 	}
 }
@@ -204,12 +225,14 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 	names := map[string]string{openRow: "open row", openNode: "open node", plain: "plain"}
 
 	for _, asked := range []struct {
-		ask  string
-		told bool
-	}{{openRow, false}, {openNode, false}, {plain, true}} {
+		ask, turn string
+		told      bool
+	}{{openRow, "human", false}, {openNode, "", false}, {plain, "human", true}} {
 		answer := decodeBody[struct {
-			Advice     outsideAdvice `json:"advice"`
-			Recipients struct {
+			Turn         string        `json:"turn"`
+			AskWaitingOn string        `json:"ask_waiting_on"`
+			Advice       outsideAdvice `json:"advice"`
+			Recipients   struct {
 				Known bool `json:"known"`
 				Items []struct {
 					Kind string `json:"kind"`
@@ -218,6 +241,9 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 			} `json:"write_recipients"`
 		}](t, session.must(t, naming, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 			map[string]any{"ask_id": asked.ask, "body": "One more fact."}, http.StatusCreated))
+		if answer.Turn != asked.turn || answer.AskWaitingOn != asked.turn {
+			t.Errorf("a comment on the %s ask gives the turn to %q and leaves the ask waiting on %q, want %q", names[asked.ask], answer.Turn, answer.AskWaitingOn, asked.turn)
+		}
 		told := false
 		for _, item := range answer.Recipients.Items {
 			told = told || item.Kind == "person" && item.ID == "alice"
@@ -234,30 +260,35 @@ func TestEachWriteKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.
 		}
 	}
 
+	var states []string
+	for _, event := range outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "comment.created") {
+		states = append(states, names[event.Payload.AskID]+" "+event.Payload.AskState)
+	}
+	if want := []string{"open row answered", "open node open", "plain open"}; !slices.Equal(states, want) {
+		t.Errorf("the events of the three comments call their asks %q, want %q", states, want)
+	}
+
+	withdrawn := []string{openRow, plain}
+	slices.Sort(withdrawn)
 	for _, move := range []struct {
-		status, event string
-		asks, told    []string
+		status, asks, issue string
+		told                []string
 	}{
-		{status: "done", event: "ask.resolved", asks: []string{"open row", "plain"}, told: []string{}},
-		{status: "todo", event: "ask.opened", asks: []string{"open row", "plain"}, told: []string{mentionBob}},
+		{status: "done", asks: "ask.resolved", issue: "issue.closed", told: []string{}},
+		{status: "todo", asks: "ask.opened", issue: "issue.updated", told: []string{mentionBob}},
 	} {
 		before := len(outsideEventsOf(t, rig.handler, issue.Key))
 		alice.must(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"status": move.status}, http.StatusOK)
-		var moved []string
-		var told [][]string
-		for _, event := range outsideEventsOf(t, rig.handler, issue.Key)[before:] {
-			switch {
-			case event.Type == move.event:
-				moved = append(moved, names[event.Payload.ID])
-			case strings.HasPrefix(event.Type, "issue."):
-				told = append(told, event.Payload.ThreadLogins)
-			}
+		events := outsideEventsOf(t, rig.handler, issue.Key)[before:]
+		lines := make([]string, len(events))
+		for index, event := range events {
+			lines[index] = strings.TrimSpace(event.Type + " " + names[event.Payload.ID])
 		}
-		slices.Sort(moved)
-		if !slices.Equal(moved, move.asks) {
-			t.Errorf("the move to %s appends %s for the asks %q, want %q", move.status, move.event, moved, move.asks)
+		want := []string{move.asks + " " + names[withdrawn[0]], move.asks + " " + names[withdrawn[1]], move.issue}
+		if !slices.Equal(lines, want) {
+			t.Fatalf("the move to %s appends %q, want the asks in the order of their ids and then the issue, %q", move.status, lines, want)
 		}
-		if asJSON(t, told) != asJSON(t, [][]string{move.told}) {
+		if told := events[len(events)-1].Payload.ThreadLogins; asJSON(t, told) != asJSON(t, move.told) {
 			t.Errorf("the issue's own event of the move to %s names %q, want %q", move.status, told, move.told)
 		}
 	}

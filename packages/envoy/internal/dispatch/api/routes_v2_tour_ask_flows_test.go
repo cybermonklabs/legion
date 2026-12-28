@@ -107,27 +107,26 @@ func askFlowTourSteps() []tourStep {
 			},
 		},
 	}
-	limited := func(name string, as func(t *testing.T, tour *routeTour, project string) tourCaller) tourStep {
+	limited := func(name string, as func(t *testing.T, tour *routeTour, public string) tourCaller) tourStep {
 		return tourStep{
 			Method: http.MethodGet, Pattern: "/asks", Name: name, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				openAsks(t, tour, issue)
-				openAsks(t, tour, tour.issue(t))
-				project, _, _ := strings.Cut(issue.Key, "-")
-				return tourRequest{Query: url.Values{"state": {"all"}, "sort": {"-created_at"}}, As: as(t, tour, project)}
+				hidden, seen := tour.issue(t), tour.issue(t)
+				openAsks(t, tour, hidden)
+				openAsks(t, tour, seen)
+				private, _, _ := strings.Cut(hidden.Key, "-")
+				public, _, _ := strings.Cut(seen.Key, "-")
+				madePrivateUntilHeld(t, tour, private)
+				return tourRequest{Query: url.Values{"state": {"all"}, "sort": {"-created_at"}}, As: as(t, tour, public)}
 			},
 		}
 	}
 	steps = append(steps,
-		limited("read by a person who does not see a private project", func(t *testing.T, tour *routeTour, project string) tourCaller {
-			madePrivateUntilHeld(t, tour, project)
-			return tourPerson("bob")
-		}),
-		limited("read by a token of one project", func(t *testing.T, tour *routeTour, project string) tourCaller {
-			caller, token := newBrokerCaller(t), "a-tour-token-of-one-project-"+uuid.NewString()
+		limited("read by a person who does not see a private project", func(*testing.T, *routeTour, string) tourCaller { return tourPerson("bob") }),
+		limited("read by a token that does not name a private project", func(t *testing.T, tour *routeTour, public string) tourCaller {
+			caller, token := newBrokerCaller(t), "a-tour-token-of-one-public-project-"+uuid.NewString()
 			answer := liveNamedToken(caller.jkt)
-			answer.Projects = []string{project}
+			answer.Projects = []string{public}
 			tour.brokerSays(token, answer)
 			return tourCaller{Token: token, Broker: caller}
 		}),

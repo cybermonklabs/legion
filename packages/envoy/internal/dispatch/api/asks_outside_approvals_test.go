@@ -35,7 +35,7 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	first, second := rig.backends(t)
-	sessions := []string{"session-asks-first", "session-asks-second"}
+	sessions := []string{"session-asks-first", "session-asks-second", "session-asks-third"}
 	for index, versions := range [][2]string{{"v1", "v2"}, {"v2", "v1"}} {
 		t.Run(versions[0]+", then "+versions[1], func(t *testing.T) {
 			issue := createOutsideIssue(t, rig.handler, "ONCE", fmt.Sprintf("Approve at once %d", index), "A spec.\n")
@@ -46,15 +46,16 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 			}
 
 			answers := rig.queue(t, issue.Key, outsideWriter{backend: first, send: request(0)}, outsideWriter{backend: second, send: request(1)})
+			answers = append(answers, outsideSession(sessions[2]).send(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil))
 
 			asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
 			if len(asks) != 1 || asks[0].Kind != "approval" || asks[0].State != "open" {
-				t.Fatalf("two first requests leave the asks %s, want one open request", asJSON(t, asks))
+				t.Fatalf("two first requests and a later one leave the asks %s, want one open request", asJSON(t, asks))
 			}
 			if followers := asks[0].followers(); !slices.Equal(followers, sessions) {
-				t.Errorf("the sessions that follow the request = %v, want both that asked, %v", followers, sessions)
+				t.Errorf("the sessions that follow the request = %v, want each that asked, %v", followers, sessions)
 			}
-			for turn, status := range []int{http.StatusCreated, http.StatusOK} {
+			for turn, status := range []int{http.StatusCreated, http.StatusOK, http.StatusOK} {
 				if answers[turn].Code != status {
 					t.Fatalf("request %d: status=%d body=%s, want %d", turn+1, answers[turn].Code, answers[turn].Body.String(), status)
 				}
@@ -63,7 +64,7 @@ func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 				}
 			}
 			if opened := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened"); len(opened) != 1 {
-				t.Errorf("two first requests append %d ask.opened, want one", len(opened))
+				t.Errorf("two first requests and a later one append %d ask.opened, want one", len(opened))
 			}
 		})
 	}
