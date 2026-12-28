@@ -210,7 +210,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
 	r.runCIRepair(caller)
-	r.appCoverage.Check(ctx, now, r.pool, r.github, r.logger(), "dispatch delivery")
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
+	cancelCoverage()
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {

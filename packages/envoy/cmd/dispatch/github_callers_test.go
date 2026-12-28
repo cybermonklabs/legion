@@ -456,12 +456,24 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
 		}},
-		{"delivery_reconcile", "the delivery reconcile's leased pass", "delivery_reconcile", func(t *testing.T) {
+		{"delivery_reconcile", "the delivery reconcile's leased pass, including its App coverage check", "delivery_reconcile", func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				update projects set default_repo = 'acme/widgets' where key = 'CALL'`); err != nil {
+				t.Fatalf("set the caller test project's default repository: %v", err)
+			}
+			client, err := githubapp.New(app, server.URL, githubapp.WithRateCounter(counter))
+			if err != nil || client == nil {
+				t.Fatalf("build the delivery reconcile's GitHub client: %v", err)
+			}
+			installations, repositories := sentTo("/app/installations"), sentTo("/installation/repositories")
 			reconcileLeases := leases(t, "delivery reconcile")
 			leasedPass(t, "the delivery reconcile", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
+				delivery.NewReconcile(database.Pool, client, broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
+			if sentTo("/app/installations") == installations || sentTo("/installation/repositories") == repositories {
+				t.Fatal("the delivery reconcile did not read GitHub App coverage for the configured repository")
+			}
 		}},
 		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
 			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"

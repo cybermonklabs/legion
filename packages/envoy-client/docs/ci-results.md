@@ -214,6 +214,7 @@ DISPATCH_TEST_DATABASE_URL=postgres://… LEGION_PROOF_DEADLINE_MS=<epoch ms> bu
 `LEGION_PROOF_DEADLINE_MS` is the moment, in epoch milliseconds, by which each part of the stack must serve: each wait for a part to come up ends there, naming the part with the tail of its log, and the stack refuses to start without it.
 
 The stack runs two real brokers on one database and the real Dispatch, built from this checkout, with a stand-in for GitHub. It claims no fixed host port and changes no host setting. As two pods of one deployment, the brokers sit behind one `dev-proxy-stands front` for their API ports and another for their proxy ports, and each new connection goes to the next broker in turn. Dispatch's public URL is `https://dispatch.ci-results.test`, a name no resolver answers, and each broker's private destination (`BROKER_PROXY_PRIVATE_UPSTREAM`) is Dispatch's own loopback port, which `BROKER_AIRLOCK_TEST_DIAL_ALLOW` lets the proxy dial. So a job's write reaches Dispatch through the proxy alone, and a write around it opens no connection. The stack seeds project ACME and one commit with the probe spec, prints the variables of one job of a push run and complete `agent-secrets result-grant -- …` commands, the controls among them (another commit, another job, a write around the proxy and a forged token), and runs until Ctrl-C.
+Before each local job writes, the stack sends its signed check-run webhook to a real listener. The client waits for Dispatch's CI intake to commit that record.
 
 `src/__tests__/ci-results.live.test.ts` runs the same stack with `LEGION_E2E_DISPATCH_STACK=1` and `DISPATCH_TEST_DATABASE_URL`, each CI job's command under `agent-secrets result-grant`. It asserts the stored statement and its run-only recorder, wrong-commit refusals, forged issuer and unlisted-ref refusals, a random access token refused as not active, session-token restrictions, results-only route restrictions, no person in the stored result or the command's output, refusals of spec files that the graph logic refuses, and an observed text of 1 MiB stored as its start and its end. Its rows A1 to A7 hold the airlock itself: a result stored with the placeholder alone in the job's environment and the results token bound to a broker's own key, with one proxy line for the write; a write around the proxy that cannot authenticate; two runs that cannot use each other's grant; a grant that ended refused at the proxy's CONNECT; another private address and an address in `BROKER_AIRLOCK_CLUSTER_RANGES` refused; one grant served by both brokers; and Dispatch seeing the broker's address and never the command's forwarding headers.
 
@@ -230,8 +231,7 @@ It starts the stand-in's token endpoint alone and prints the variables a job rea
 `test/actions-result-proof.ts` runs a separately pinned candidate Dispatch server beside a genuine GitHub Actions job.
 It reuses `startDispatchStack` for the process, loopback listener, migrations, fresh database and teardown.
 It starts no broker and changes no production handler or authentication verifier.
-The candidate must support the direct Actions result route and the bounded older-ancestor exception.
-The driver can merge before that candidate.
+Use a candidate that supports direct Actions result credentials and the bounded older-ancestor exception. The job and matrix-leg tests in the real local verification above exercise the broker-backed route.
 Publish the driver on its public repository's default branch before a sandbox workflow consumes it.
 The candidate may remain unmerged.
 

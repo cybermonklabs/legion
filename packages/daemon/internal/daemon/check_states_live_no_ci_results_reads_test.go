@@ -16,7 +16,7 @@ const statesRetiredReads = "no-ci-results-reads"
 func init() {
 	registerStatesCase(statesCase{
 		Name: statesRetiredReads, Order: 11, Repo: liveRepo,
-		Issues: []statesIssueSpec{{row: "ci-reconcile", title: "The delivered check run can be recovered after a lost copy"}},
+		Issues: []statesIssueSpec{{row: "ci-reconcile", title: "CI repair fills a check run whose completion webhook never reaches the listener"}},
 		Run:    (*statesProof).retiredWorkflowReads,
 	})
 }
@@ -75,21 +75,33 @@ func (r *statesProof) retiredWorkflowReads() {
 	})
 	r.row("ci-reconcile", func() {
 		issue := r.issues["ci-reconcile"][0]
-		head := issue.head("lost-copy")
+		head := issue.head("missing-completion")
 		pull := r.open(issue, head, time.Now())
 		run := statesRun{id: int64(issue.number)*100 + 3, name: statesCIJob, status: "in_progress", startedAt: time.Now().Add(-time.Minute)}
+		r.github.holds(head, run)
 		r.listener.post("check_run", checkRunHook("created", pull, head, run))
 		r.ciApplied("ci-reconcile", statesCopyIntake)
 		run.status, run.conclusion, run.completedAt = "completed", "success", time.Now()
+		from := time.Now()
 		r.github.holds(head, run)
-		lost := r.loseTerminalCopy(pull, head, run)
-		r.awaitReceiptRepair(head, run, lost, "ci-reconcile")
+		r.completeSuite(pull, head, run)
 		r.appWait("ci-reconcile", func() (bool, string) {
 			var conclusion string
 			err := r.dispatchDB.QueryRow(r.t.Context(), `select conclusion from ci_check_runs
 				where lower(repo) = $1 and head_sha = $2 and check_run_id = $3`, liveRepo, head, run.id).Scan(&conclusion)
-			return err == nil && conclusion == "success", fmt.Sprintf("recovered run %d: conclusion %q, %v", run.id, conclusion, err)
+			return err == nil && conclusion == "success", fmt.Sprintf("run %d with no completion webhook: stored conclusion %q, read error %v", run.id, conclusion, err)
 		})
+		path := fmt.Sprintf("/repos/%s/check-runs/%d", liveRepo, run.id)
+		var reads []statesLoggedRequest
+		for _, request := range r.github.readsOf(head, from) {
+			if request.path == path {
+				reads = append(reads, request)
+			}
+		}
+		if len(reads) != 1 || reads[0].maker != statesMakerRepair {
+			r.fail("ci-reconcile", "run %d with no completion webhook: want one repair read, got %s", run.id, requestLines(reads))
+		}
+		r.note("run %d at %.12s reached success without a check-run completion webhook: %s", run.id, head, reads[0])
 	})
 	if len(r.failed) == failed {
 		fmt.Printf("ok %s (%ds)\n", statesRetiredReads, int(time.Since(started).Seconds()))

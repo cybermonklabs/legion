@@ -18,7 +18,7 @@ func TestWorkflowCompletionDoesNotReadRetiredCIResultsRuns(t *testing.T) {
 	seedProjectRepository(t, ctx, pool, "CIRS", "CI results", deliveryRepo)
 	github := newFakeGitHub(t)
 	var requested atomic.Int64
-	github.handle("GET /repos/acme/widgets/actions/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
+	github.handle("/repos/acme/widgets/actions/", func(w http.ResponseWriter, r *http.Request) {
 		requested.Add(1)
 		http.NotFound(w, r)
 	})
@@ -44,6 +44,6 @@ func TestWorkflowCompletionDoesNotReadRetiredCIResultsRuns(t *testing.T) {
 	}
 
 	if got := requested.Load(); got != 0 {
-		t.Fatalf("workflow completion fetched %d retired CI-results runs, want none", got)
+		t.Fatalf("workflow completion made %d Actions requests for the retired workflows, want none", got)
 	}
 }

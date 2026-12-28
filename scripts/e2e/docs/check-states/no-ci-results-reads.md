@@ -7,7 +7,7 @@ The scenario starts the real Dispatch server and listener over JetStream and rec
 | --- | --- |
 | `reconcile` | A scheduled delivery reconcile pass completes without listing the runs of either retired CI-results workflow. |
 | `event` | The listener publishes a completed run of each retired workflow. Dispatch's delivery consumer acknowledges each envelope and makes no request for its run. |
-| `ci-reconcile` | A check-run completion reaches the listener. Its receipt survives the deliberate loss of the copy to Dispatch. The CI repair reads the check run and records its terminal result. |
+| `ci-reconcile` | The listener receives a check run's start and the suite's completion. The terminal check-run webhook never arrives. The CI repair makes one read of the check run and records its terminal result. |
 
 Plant each fault in the Dispatch server separately and use the same driver and listener for every run.
 Pass the faulted server as `CHECK_STATES_DISPATCH_BIN` and use a fresh `CHECK_STATES_EVIDENCE_DIR`.

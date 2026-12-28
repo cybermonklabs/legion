@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
@@ -421,6 +422,37 @@ func TestTheSpecFileRouteTakesTheCheckRunFromDispatchsRecord(t *testing.T) {
 	}
 
 	rig.refusedWith(t, submit(), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+	at := time.Now()
+	failedRead := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: specResultsRepository, ObjectID: checkRunID,
+		Need: "1", HeadSHA: specResultsCommit, Reason: contracts.RepairOverdue,
+		BoundaryEpoch: at.UnixMicro(), ReadAt: at, Status: http.StatusServiceUnavailable, Phase: contracts.RepairPhaseObject,
+	})
+	record, err := json.Marshal(failedRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cieventstest.Apply(t, rig.database.Pool, cievents.Raw{
+		Subject: failedRead.Topic, Data: record, StreamEpoch: at.UnixMicro(), StreamSeq: 1, PublishedAt: at,
+	})
+	var stub bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select stub from ci_check_runs where check_run_id = $1`, checkRunID).Scan(&stub); err != nil || !stub {
+		t.Fatalf("the failed repair left stub=%t, err=%v for check run %d", stub, err, checkRunID)
+	}
+	rig.refusedWith(t, submit(), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+	nameless := specResultCheckRun(checkRunID+1, "", specResultsCommit)
+	rig.ci.Runs(nameless)
+	namelessToken := rig.token(func(answer *ciphertoken.Introspection) {
+		answer.CI.CheckRunID = strconv.FormatInt(nameless.ID, 10)
+	})
+	rig.refusedWith(t, rig.post(t, specResultsProject, namelessToken, body), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+	other := specResultCheckRun(checkRunID+2, "go-checks", specResultsCommit)
+	other.Repo = "other-org/other-repo"
+	rig.ci.Runs(other)
+	otherToken := rig.token(func(answer *ciphertoken.Introspection) {
+		answer.CI.CheckRunID = strconv.FormatInt(other.ID, 10)
+	})
+	rig.refusedWith(t, rig.post(t, specResultsProject, otherToken, body), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
 	rig.ci.Runs(specResultCheckRun(checkRunID, "go-checks", specResultsCommit))
 	written := stored201(t, submit())
 	if p := written.Attestation.Predicate; p.Run.CheckRunID != "98" || p.Job != "go-checks" || p.Check != probeCheck {

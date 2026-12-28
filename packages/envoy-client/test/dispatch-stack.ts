@@ -30,15 +30,7 @@ export interface DispatchStack {
   readonly url: string;
   readonly token: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
-  recordActionsCheckRun(run: ActionsCheckRun): Promise<void>;
   stop(): Promise<void>;
-}
-
-interface ActionsCheckRun {
-  readonly id: string | number;
-  readonly repository: string;
-  readonly sha: string;
-  readonly name: string;
 }
 
 export function useDispatchStackDirectory(): string {
@@ -63,6 +55,7 @@ export interface DispatchStackOptions {
   readonly buildEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly natsUrl?: string;
   readonly portChosen?: PortChosen;
   readonly reportStartFailure?: StartFailureReporter;
 }
@@ -180,6 +173,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           port,
           webDist,
           identity: options.identity,
+          natsUrl: options.natsUrl,
         });
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
@@ -219,20 +213,6 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       url,
       token,
       readDatabase: withDatabase,
-      async recordActionsCheckRun(run: ActionsCheckRun): Promise<void> {
-        await withDatabase(
-          (connection) => connection`
-            insert into ci_check_runs (
-              check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
-              check_suite_id, status, html_url, first_stored_at, last_message_at,
-              stream_seq, stream_epoch, delivery
-            ) values (
-              ${run.id}, 0, ${run.repository}, ${run.sha}, ${run.name}, 15368,
-              'github-actions', ${run.id}, 'in_progress', '', now(), now(), 1, 0, 'actions-fixture'
-            )
-            on conflict (check_run_id) do nothing`
-        );
-      },
       stop,
     };
   } catch (error) {
