@@ -40,15 +40,23 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+        <InboxOwnerLink
+          ask={row.ask}
+          cardTitle
+          elementTiming="inbox-content"
+          fitStrip
+          rowOwner={false}
+        />
       ) : row.kind === "answered" ? (
         <AskOwnerLink
+          cardTitle
           elementTiming="inbox-content"
           fitStrip
           owner={row.answered.entries[0].owner}
         />
       ) : (
         <ThreadOwnerLine
+          cardTitle
           className="min-w-0 truncate text-sm font-semibold"
           elementTiming="inbox-content"
           thread={row.thread}
@@ -236,7 +244,11 @@ export function PhoneReadingView({
   );
   return (
     <div
-      className={strip ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden" : "contents"}
+      className={
+        strip
+          ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+          : "contents"
+      }
       data-inbox-reading-row={strip ? id : undefined}
       data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
       ref={viewRef}

@@ -99,6 +99,7 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
+import { CONTROL, controlIn } from "../../components/control-names";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
@@ -5249,15 +5250,23 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   const { queryClient, unmount } = renderInbox("/?group=none");
   try {
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "More" }));
+    const more = await waitFor(() => {
+      const trigger = controlIn(document, CONTROL.moreMenu);
+      if (trigger === null) throw new Error("The list's More button did not render");
+      return trigger;
+    });
+    await user.click(more);
     const markAll = await screen.findByRole("menuitem", { name: "Mark all read" });
     jest.useFakeTimers();
-    await userOnFakeClock().click(markAll);
-    await stopTheLateWrite(queryClient);
+    try {
+      await userOnFakeClock().click(markAll);
+      await stopTheLateWrite(queryClient);
 
-    expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
+      expect(screen.getByRole("alert").textContent).toBe(MARK_ALL_STOPPED_TEXT);
+    } finally {
+      realClock();
+    }
   } finally {
-    realClock();
     unmount();
     reads();
   }
@@ -7181,35 +7190,42 @@ test("a burst selects its landing before the pane and address change", async () 
 test.each([
   { from: "ask-a", key: "j", next: "ask-b" },
   { from: "ask-b", key: "k", next: "ask-a" },
-])("0 selects Other after $key while the next split pane is still pending", async ({ from, key, next }) => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
-  const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
-    inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
-  ];
-  const mocks = [spyOn(api, "getInbox").mockResolvedValue(rows), mockAskReads(rows), mockIssueReads()];
-  const { posted, restore: restoreScheduler } = stubScheduler();
-  const { unmount } = renderInbox(`/?group=none&item=${from}`);
-  try {
-    const pane = within(await screen.findByTestId("inbox-pane"));
-    await pane.findByTestId(`ask-${from}`);
-    act(() => fireEvent.keyDown(document.body, { key }));
-    expect(selectedIds()).toEqual([next]);
-    expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
-    expect(posted.at(-1)?.signal.aborted).toBe(false);
+])(
+  "0 selects Other after $key while the next split pane is still pending",
+  async ({ from, key, next }) => {
+    const restoreWidth = setInboxViewport({ width: 1024 });
+    const options = Array.from({ length: 9 }, (_, index) => ({ label: `Window ${index + 1}` }));
+    const rows = [
+      inboxIssue("ask-a", "CORE-1", "Which mirror first?", { options }),
+      inboxIssue("ask-b", "CORE-2", "Which mirror next?", { options }),
+    ];
+    const mocks = [
+      spyOn(api, "getInbox").mockResolvedValue(rows),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    const { posted, restore: restoreScheduler } = stubScheduler();
+    const { unmount } = renderInbox(`/?group=none&item=${from}`);
+    try {
+      const pane = within(await screen.findByTestId("inbox-pane"));
+      await pane.findByTestId(`ask-${from}`);
+      act(() => fireEvent.keyDown(document.body, { key }));
+      expect(selectedIds()).toEqual([next]);
+      expect(pane.getByTestId(`ask-${from}`)).toBeTruthy();
+      expect(posted.at(-1)?.signal.aborted).toBe(false);
 
-    act(() => fireEvent.keyDown(document.body, { key: "0" }));
-    const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
-    expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
-  } finally {
-    unmount();
-    restoreScheduler();
-    restoreWidth();
-    for (const mock of mocks) mock.mockRestore();
+      act(() => fireEvent.keyDown(document.body, { key: "0" }));
+      const card = await pane.findByTestId(`ask-${next}`, {}, { timeout: 2000 });
+      expect(within(card).getByRole("radio", { name: "Other" })).toBeChecked();
+      expect(card.querySelector("[data-ask-answer]")).toHaveFocus();
+    } finally {
+      unmount();
+      restoreScheduler();
+      restoreWidth();
+      for (const mock of mocks) mock.mockRestore();
+    }
   }
-});
+);
 
 test("pointer Dismiss writes the displayed thread while the next pane has not committed", async () => {
   const narrow = widenToReadingPane();

@@ -49,7 +49,6 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl } from "../../components/list/priority";
-import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
@@ -110,6 +109,7 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
+  itemRoute,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -131,7 +131,7 @@ import {
   roveFocus,
   roveIndex,
 } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
   defineSelectionKey,
@@ -167,6 +167,8 @@ import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
+import { CardHeading } from "./CardHeading";
+import { CardReferenceMenu } from "./CardReferenceMenu";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
@@ -241,9 +243,9 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
@@ -257,6 +259,7 @@ import {
   useReadingViewLanding,
 } from "./ReadingView";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import { CardReferenceInHead } from "./reading-view-slots";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -982,6 +985,7 @@ const InboxCardRow = memo(function InboxCardRow({
   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
   // Retry.
   const assign = useAskAssign(ask.id);
+  const reference = itemRoute("ask", ask, ask.document);
   return (
     <InboxRowShell
       group={groupKey}
@@ -991,25 +995,28 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex flex-col gap-1">
+      <header className="relative mb-1.5 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <RowKindIcon type={rowType(row)} />
-          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
-            <RowApprovalMark gate={rowApprovalGate(row)} />
-            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
-            <InboxRowChip ask={ask} />
-          </div>
+          <CardHeading
+            kind={rowType(row)}
+            owner={<InboxOwnerLink ask={ask} cardTitle rowOwner />}
+            priority={
+              ask.issue_key === null ? null : (
+                <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+              )
+            }
+            status={ask.issue?.status}
+            urgency={askUrgency(ask.urgency)}
+          />
         </div>
         <div
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
           data-inbox-card-actions=""
         >
-          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
-          {ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )}
+          <RowApprovalMark gate={rowApprovalGate(row)} />
+          <InboxRowChip ask={ask} />
           {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
             <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
           ) : null}
@@ -1018,14 +1025,17 @@ const InboxCardRow = memo(function InboxCardRow({
             label={name}
             snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
           />
+          {reference === undefined ? null : <CardReferenceMenu route={reference} />}
         </div>
-      </div>
-      <AskCard
-        ask={ask}
-        initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
-        onAnswered={onAnswered}
-      />
+      </header>
+      <CardReferenceInHead value={reference === undefined ? undefined : ask.id}>
+        <AskCard
+          ask={ask}
+          initialThread={{ ask, ...ask.thread }}
+          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+          onAnswered={onAnswered}
+        />
+      </CardReferenceInHead>
     </InboxRowShell>
   );
 });
@@ -1655,7 +1665,9 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
+          className={
+            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
+          }
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1670,9 +1682,7 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2
-          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
-        >
+        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
           Inbox
         </h2>
         <SearchBox
@@ -3127,7 +3137,10 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
+    if (
+      mode === "cards" &&
+      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
+    ) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -3235,7 +3248,8 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null ||
+          pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -4713,10 +4727,7 @@ function InboxBody({
     <ControlRow
       actions={
         tightHead
-          ? [
-              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
-              ...actions,
-            ]
+          ? [{ checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
           : actions
       }
       chips={chips}
@@ -4759,13 +4770,19 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
+            icon={
+              <span className="text-xs tabular-nums">
+                {inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}
+              </span>
+            }
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? doneControl : null
+        ) : header.kind === "page" && !tightHead ? (
+          doneControl
+        ) : null
       }
     </ControlRow>
   );
@@ -4921,16 +4938,24 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
+                style={
+                  columns
+                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
+                    : undefined
+                }
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
+                {columns
+                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
+                  : null}
                 <div
-                  className={columns
-                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                    : "contents"}
+                  className={
+                    columns
+                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                      : "contents"
+                  }
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>

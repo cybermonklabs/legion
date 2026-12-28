@@ -1,6 +1,14 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
@@ -21,6 +29,7 @@ import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { holdSection, type SectionHold } from "./pane-placement";
+import { CompactPaneHeadingTarget, ReadingViewSlotsContext } from "./reading-view-slots";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -116,6 +125,8 @@ export function PaneFrame({
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
+  const slots = useContext(ReadingViewSlotsContext);
+  const [headingTarget, setHeadingTarget] = useState<HTMLDivElement | null>(null);
   return (
     <section
       aria-label={label}
@@ -124,7 +135,7 @@ export function PaneFrame({
       id="inbox-pane"
       {...ARM_ON_PRESS}
     >
-      {head}
+      <CompactPaneHeadingTarget value={headingTarget}>{head}</CompactPaneHeadingTarget>
       {}
       <section
         aria-label="Question body"
@@ -135,6 +146,7 @@ export function PaneFrame({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
         tabIndex={0}
       >
+        {slots === null ? null : <div ref={setHeadingTarget} />}
         {}
         <div className="relative">
           {sectionBar === undefined ? null : (
@@ -145,7 +157,11 @@ export function PaneFrame({
             />
           )}
           {}
-          <div className={sectionBar === undefined ? "xl:pl-3" : "pl-3"} data-inbox-pane-content="" ref={content}>
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
             {children}
           </div>
         </div>
