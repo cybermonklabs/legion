@@ -610,7 +610,7 @@ func fixtureRows(t *testing.T) []planRow {
 			return err
 		})),
 		one("internal/store OwedHoldLaunches 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			owed, err := OwedHoldLaunches(ctx, f.st.pool, func(string, string) bool { return true })
+			owed, err := OwedHoldLaunches(ctx, f.st.pool, func(string) bool { return false })
 			if err == nil && len(owed) != 1 {
 				err = fmt.Errorf("the consumed holds owe %d launches, want the one of legion-legion-legion-43-architect", len(owed))
 			}
