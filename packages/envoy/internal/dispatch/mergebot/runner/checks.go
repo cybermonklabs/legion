@@ -263,6 +263,7 @@ func buildRequiredChecks() []Check {
 		notNeeded("evidence", contracts.CIJob, "Release report disk reserve", singleJobReason, true),
 		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
 		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true),
+		notNeeded("slow-tests", contracts.CIJob, "Check for slow test cases", singleJobReason, true),
 		notNeeded("oom", contracts.CIJob, "Check for runner out-of-memory kills", singleJobReason, true),
 		notNeeded("failed-targets", contracts.CIJob, "Record failed targets and how Bazel ended", singleJobReason, false))
 }
