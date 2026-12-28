@@ -161,9 +161,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if err := s.releaseLapsedClaims(ctx); err != nil {
-		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
-	}
+	_ = s.releaseLapsedClaims
 	pass := newRepairPass(start, deadline.Sub(start))
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
