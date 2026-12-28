@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/dispatch/accesslog/accesslog.go
++++ b/packages/envoy/internal/dispatch/accesslog/accesslog.go
+@@ -1589,7 +1589,7 @@
+ 	caller := rec.caller
+ 	logID := rec.logID
+ 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+-	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
++	searchDegraded := rec.searchDegraded
+ 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
+ 	advancesForm := rec.advancesForm
+ 	messageID := rec.messageID
+@@ -1667,9 +1667,6 @@
+ 	}
+ 	if searchDegraded != "" {
+ 		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+-		if searchDegradedCause != "" {
+-			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+-		}
+ 	}
+ 	attrs = nearCopy.attrs(attrs, "near_copy", "", "")
+ 	attrs = relatedCheck.attrs(attrs, "related_check", "related_answer_ms", "related_embed_ms")
