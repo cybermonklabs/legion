@@ -204,7 +204,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -340,6 +340,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	sessions                    *refusedSessions
 	hub                         *hubClock
 }
 
@@ -402,6 +403,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
 		ServerTags: claims.Server.Tags,
 	}
+	if claims.IssuedAt > 0 {
+		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
+	}
 	kind := credentialKind(req)
 	var decision Decision
 	var refused *Refusal
@@ -433,6 +437,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+		if refused.Session != "" {
+			a.sessions.add(refused.Session, refused.Label)
+		}
 	}
 }
 
@@ -495,6 +502,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	user := jwt.NewUserClaims(req.UserNkey)
 	user.Audience = account
 	user.Name = decision.Name
+	user.Tags.Add(decision.Labels...)
 	user.Expires = expires.Unix()
 	user.Pub.Allow.Add(decision.Grant.Publish...)
 	user.Sub.Allow.Add(decision.Grant.Subscribe...)
