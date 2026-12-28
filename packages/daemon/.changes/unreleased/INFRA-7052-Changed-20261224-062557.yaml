@@ -1,0 +1,5 @@
+kind: Changed
+body: The daemon's Go tests link nats-server 2.15.4 from the nats-server fork's release `release/v2.15/2026-12-21.1` (9e6ca93e), the release the clustered hub's nats-hub image runs.
+time: 2026-12-24T06:25:57Z
+custom:
+  Issue: INFRA-7052
