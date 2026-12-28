@@ -157,9 +157,9 @@ var (
 )
 
 // heldStale stops installation id's reads for the pass on res, the count the pass's reading left
-// stale or absent, and logs the installation, that count's reset and age, and the passes in a row
-// that stopped it so.
-func (r *installationReads) heldStale(attempt githubapp.RequestAttempt, res githubrate.AdmitResult, now time.Time) {
+// stale or absent, and logs the installation, that count's reset and age, the reading's error where
+// the reading failed (failed), and the passes in a row that stopped it so.
+func (r *installationReads) heldStale(attempt githubapp.RequestAttempt, res githubrate.AdmitResult, now time.Time, failed error) {
 	r.stopped.Store(true)
 	passes := r.holds.held(attempt.Installation, r.pass)
 	if r.log == nil {
@@ -170,6 +170,9 @@ func (r *installationReads) heldStale(attempt githubapp.RequestAttempt, res gith
 	if !res.Named.IsZero() {
 		attrs = append(attrs, "stale_reset", res.Window.Reset.UTC().Format(time.RFC3339), "stale_used", res.Window.Used,
 			"stale_age", now.Sub(res.Named).Round(time.Second).String())
+	}
+	if failed != nil {
+		attrs = append(attrs, "probe_error", failed.Error())
 	}
 	r.log.Warn("dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass",
 		attrs...)
@@ -228,11 +231,11 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	ticket, res := r.admit(attempt.Installation, attempt.Resource, repairCeiling, CIRepairQuotaFresh, false)
 	if res.Verdict == githubrate.NeedProbe {
 		if r.readQuota == nil {
-			r.heldStale(attempt, res, now)
+			r.heldStale(attempt, res, now, nil)
 			return nil, nil, errNoWindow
 		}
 		if _, err := r.readQuota(attempt.Installation); err != nil {
-			r.stopped.Store(true)
+			r.heldStale(attempt, res, now, err)
 			return nil, nil, fmt.Errorf("%w: %w", errNoWindow, err)
 		}
 		// The reading took time, so the checks before it run again: the transport sends as soon as
@@ -257,10 +260,10 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		r.stopped.Store(true)
 		return nil, nil, errAtCeiling
 	case githubrate.NeedProbe:
-		r.heldStale(attempt, res, now)
+		r.heldStale(attempt, res, now, nil)
 		return nil, nil, errNoWindow
 	default:
-		r.heldStale(attempt, res, now)
+		r.heldStale(attempt, res, now, nil)
 		return nil, nil, errStaleCount
 	}
 	r.holds.admitted(attempt.Installation)

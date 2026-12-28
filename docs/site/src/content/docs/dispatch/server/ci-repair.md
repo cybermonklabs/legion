@@ -26,9 +26,10 @@ Elapsed time alone does not record a known loss or authorize a GitHub request.
 
 Each delivery reconcile pass reads each App installation's missed objects apart, under an allowance of that installation's own, so one installation's budget never pays for another's reads.
 The allowance is the GitHub requests the pass may send for the installation, token mints, redirects and the lookups of which installation covers a repository included.
-The scan mints a repository's token, when it must, before its first read, and reserves 11 requests from the allowance for each read it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them and a read finishes however GitHub redirects it; the read gives back what it leaves.
+The scan mints a repository's token, when it must, before its first read, and reserves 11 requests from the allowance for each read it plans, more than the GitHub client's redirect limit lets one read send, so a later lookup or read cannot spend them; the read gives back what it leaves.
+The reservation holds requests, not turns: each request of the read, a redirect's follow-up included, still waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 When fewer than 11 are left, the scan waits for the reads in flight to give back theirs, and reserves all that is left for one read once none is in flight, as the old one-at-a-time loop spent its last requests.
-A redirect's follow-up that the allowance refuses leaves the read's object unrequested, so the read counts as not sent.
+A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
 A receipt the scan finds covered by another receipt's claim is marked checked only when the pass is not reading that object itself; one covered by a claim this pass may still release waits for the range's next round.
 The allowance comes from the installation's REST core window, which every read but a commit status's draws on, as the newest GitHub answers the process saw name it: 60% of the limit (`X-RateLimit-Limit`) rounded down, less the most it has seen used in the window (`X-RateLimit-Used`; GitHub reports `X-RateLimit-Remaining` as the limit less that count), less what the other callers will spend before the reset (`X-RateLimit-Reset`) at the pace they spent the window so far, spread over the passes left until the reset at one pass every 5 minutes.
 A window with no used count counts as not seen.
@@ -54,7 +55,7 @@ A cold credential can also require a grant lookup and a token mint.
 Redirects can add HTTP requests.
 The quota endpoint is exempt from primary limits and can count against secondary limits.
 Where that reading fails, or after it the counter still has no count kept or its count is still one no GitHub answer named in the last minute, as when GitHub keeps two counters for the installation and the reading names the lower one, the pass sends nothing more for the installation and its receipts stay owed for the next pass.
-Where the reading left the counter with no count kept, or a stale one, the pass logs the stop, with the stale count's reset, used count and age, and how many passes in a row have stopped the installation so.
+In each of these cases the pass logs the stop, with the stale count's reset, used count and age where a count is kept, the reading's error where the reading failed, and how many passes in a row have stopped the installation so.
 After a stale count, the installation's reads wait until a check finds that count named in the last minute again, or the count's reset passes, at most an hour later.
 In one step under one lock, the check takes that count and adds the repair's charges for the installation whose token signs the request and the counter it draws on, across every owner group whose repositories that installation signs: its requests admitted and not yet ended, and those that GitHub may have charged but whose answer showed no rise of its own.
 The counts come from every GitHub answer any caller in the process got, whose `X-RateLimit-Used` counts every caller of the installation, and the pass sends nothing more for the installation once the count and those charges reach the ceiling: another caller's burst, or headers newer than the pass's, stop it there.
@@ -146,8 +147,8 @@ Only a matching answer applied by the CI intake covers it.
 
 - `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet looked for.
 
-- `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: after the pass's reading of GitHub's count, the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
-  Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; `passes_held` counts the passes in a row that stopped the installation so.
+- `dispatch ci loss recovery: the pass's reading of GitHub's count left the installation's highest count stale; its reads wait for the next pass`: the pass's reading of GitHub's count failed, or after it the installation (`account`, `installation`) had no count kept for the counter (`resource`), or its highest count was one no GitHub answer named in the last minute, so the pass sends nothing more for the installation.
+  Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row that stopped the installation so.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 

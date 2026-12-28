@@ -12,7 +12,8 @@ body: |-
   in the last minute, the repair sends nothing more for the installation in the pass, its receipts
   stay owed, and it logs `dispatch ci loss recovery: the pass's reading of GitHub's count left the
   installation's highest count stale; its reads wait for the next pass` with how many passes in a
-  row it stopped so. In one step under the counter's lock, each check adds to that count the
+  row it stopped so and, where the reading failed, the reading's error. In one step under the
+  counter's lock, each check adds to that count the
   repair's requests in flight and those GitHub may have charged whose answer showed no rise of its
   own, which count until an hour after they ended, across every owner group of the installation;
   the recorded holds are checked again just before the request goes out.
