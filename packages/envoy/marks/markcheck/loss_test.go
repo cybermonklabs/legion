@@ -183,6 +183,7 @@ func (c *rigCase) cannotRead(member int, at key) {
 	server := c.cluster.Servers[member]
 	block := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", at.store, "msgs", "1.blk")
 	server.Stop(c.t)
+	c.t.Cleanup(func() { server.Stop(c.t) })
 	stored, err := os.ReadFile(block)
 	require.NoError(c.t, err)
 	require.Equal(c.t, 1, bytes.Count(stored, value))
@@ -290,7 +291,7 @@ func TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack(t *testing.T) {
 	tells()
 	c.reportsIncomplete(ownerA, true)
 	c.reportsIncomplete(ownerB, false)
-	time.Sleep(c.ages.silence + c.ages.hold)
+	c.outlastsTheHold()
 	c.keepsRoles("a1", "a2", "a3")
 	closed := time.Now()
 	c.operates("marks", "complete", "--owner-is-gone", ownerA)
@@ -414,9 +415,9 @@ func TestLoss8ACompleteThatTheServerOfTheOwnersLooksCannotRead(t *testing.T) {
 func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	t.Parallel()
 	c := begin(t)
-	first, second := c.agent("a1", news), c.agent("a2", news)
+	first, second, third := c.agent("a1", news), c.agent("a2", news), c.agent("a3", news)
 	c.holdsRole("a1", roleOf("a1"))
-	c.owns(first, second)
+	c.owns(first, second, third)
 	c.freezes("a1")
 	c.freezes("a2")
 	c.owner.ends()
@@ -433,11 +434,23 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	before := c.found(good, at, true)
 	require.NotNil(t, before.Data)
 	c.found(bad, at, false)
-	reached, ends := c.hold("owner-2 ends a1")
-	c.fanout = c.startFanout("fanout-2", 0, 1)
-	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) { o.server = c.cluster.URLs()[reader] })
 	isMark := at != completeKey(ownerA)
 	isEnded := isMark && !isOwners
+	reached, ends := func() {}, func() {}
+	if isEnded {
+		reached, ends = c.hold("owner-2 ends a1")
+	}
+	c.owner = c.startOwner("owner-2", ownerA, c.owner.book, func(o *owner) {
+		o.server = c.cluster.URLs()[reader]
+		o.hasNoRoom.Store(true)
+	})
+	c.owner.suspends("a3")
+	c.stands("a3")
+	c.fanout = c.startFanout("fanout-2", 0, 1)
+	testwait.Eventually(t, "a3, marked behind the value, is frozen", third.frozen)
+	c.outlastsTheHold()
+	c.keepsRoles("a1")
+	c.owner.hasNoRoom.Store(false)
 	if isEnded {
 		reached()
 	} else {
@@ -446,7 +459,6 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	if isMark {
 		testwait.Eventually(t, "the agent whose mark nobody can read is started", func() bool { return first.begun() == 1 })
 	}
-	c.keepsRoles("a1")
 	require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
 	require.Zero(t, second.begun(), "no other agent is started")
 	if !isMark {
@@ -459,11 +471,15 @@ func cannotReadAKey(t *testing.T, at key, isOwners bool) {
 	c.passes(3)
 	require.Equal(t, 1, first.begun())
 	require.Equal(t, 1, second.begun())
-	if !isEnded {
-		require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
-	}
 	if isMark {
+		stored, err := native.DecodeMark(before.Data)
+		require.NoError(t, err)
+		after, err := native.DecodeMark(c.found(good, at, true).Data)
+		require.NoError(t, err)
+		require.Equal(t, stored.ID, after.ID, "no new mark is written over the value")
 		require.Positive(t, c.fanout.unreadable()+int(c.owner.unread.Load()), "the value is counted")
+	} else {
+		require.Equal(t, before, c.found(good, at, true), "nothing is written over the value")
 	}
 }
 
@@ -544,6 +560,7 @@ func TestLoss11AnAnswerOfTheServerLandsOnAMark(t *testing.T) {
 	sets, goesOn := c.hold("owner-1 sets the mark of a1")
 	c.spoils(markKey(ownerA, "a1"))
 	sets()
+	c.outlastsTheHold()
 	c.keepsRoles("a1")
 	testwait.Eventually(t, "the value is counted", func() bool { return c.fanout.unreadable() > 0 && c.owner.unread.Load() > 0 })
 	reached, ends := c.hold("owner-1 ends a1")

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -14,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/marks/markstore"
 )
 
-const retryAfter = time.Second
+const (
+	retryAfter = time.Second
+	sideBySide = 8
+)
 
 var errSilent = errors.New("the store of marks does not answer")
 
@@ -38,7 +44,7 @@ func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	}
 }
 
-// Work works once on each mark that is due. One that fails stays due.
+// Work works once on each mark that is due, on up to 8 of them side by side. One that fails stays due.
 func (m *Marks) Work(ctx context.Context) error {
 	if !m.isStarted() {
 		return nil
@@ -46,19 +52,44 @@ func (m *Marks) Work(ctx context.Context) error {
 	if err := m.start(ctx); err != nil {
 		return err
 	}
-	var failures []error
-	var outage error
-	for _, of := range m.takeDue() {
-		err := m.settle(ctx, of, &outage)
-		switch {
-		case errors.Is(err, errSilent):
-			m.later(of)
-		case err != nil:
-			failures = append(failures, fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
-			m.again(of)
-		}
+	due := m.takeDue()
+	failures := make([]error, len(due))
+	var outage outage
+	var workers errgroup.Group
+	workers.SetLimit(sideBySide)
+	for i, of := range due {
+		workers.Go(func() error {
+			err := m.settle(ctx, of, &outage)
+			switch {
+			case errors.Is(err, errSilent):
+				m.later(of)
+			case err != nil:
+				failures[i] = fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err)
+				m.again(of)
+			}
+			return nil
+		})
 	}
-	return errors.Join(append(failures, outage)...)
+	return errors.Join(workers.Wait(), errors.Join(failures...), outage.is())
+}
+
+type outage struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (o *outage) is() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.err
+}
+
+func (o *outage) begins(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.err == nil {
+		o.err = err
+	}
 }
 
 func (m *Marks) isStarted() bool {
@@ -92,14 +123,8 @@ func (m *Marks) start(ctx context.Context) error {
 func (m *Marks) takeDue() []Name {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	due := make([]Name, 0, len(m.due))
-	for of := range m.due {
-		due = append(due, of)
-	}
+	due := slices.Collect(maps.Keys(m.due))
 	clear(m.due)
-	slices.SortFunc(due, func(a, b Name) int {
-		return strings.Compare(a.Session+" "+a.Owner, b.Session+" "+b.Owner)
-	})
 	return due
 }
 
@@ -115,7 +140,7 @@ func (m *Marks) later(of Name) {
 	m.silent[of] = struct{}{}
 }
 
-func (m *Marks) settle(ctx context.Context, of Name, outage *error) error {
+func (m *Marks) settle(ctx context.Context, of Name, outage *outage) error {
 	known, ok := m.snapshot(of)
 	if !ok {
 		return nil
@@ -129,11 +154,11 @@ func (m *Marks) settle(ctx context.Context, of Name, outage *error) error {
 		answer = native.Answer{}
 	}
 	work := &work{Marks: m, of: of, known: known, stored: stored, answer: answer}
-	if *outage != nil {
+	if outage.is() != nil {
 		return work.silent(ctx)
 	}
 	if work.reading, err = m.store.Read(ctx, of.Owner, of.Session); err != nil {
-		*outage = err
+		outage.begins(err)
 		return work.silent(ctx)
 	}
 	standing, mark := work.reading.Judge(nil)
@@ -177,6 +202,7 @@ func (w *work) gone(ctx context.Context) error {
 	if known := w.sessions[w.of.Session][w.of.Owner]; known != nil && known.asks != w.known.asks {
 		return nil
 	}
+	delete(w.waiting, w.of)
 	delete(w.sessions[w.of.Session], w.of.Owner)
 	if len(w.sessions[w.of.Session]) == 0 {
 		delete(w.sessions, w.of.Session)
@@ -352,14 +378,27 @@ func (w *work) mailWaits(ctx context.Context, newest uint64, stores Stores) (boo
 
 func (w *work) write(ctx context.Context, change Change) error {
 	change.Owner, change.Session, change.Revision = w.of.Owner, w.of.Session, w.stored.Revision
+	select {
+	case w.writes <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-w.writes }()
 	return w.slice.Write(ctx, change)
 }
 
 func (w *work) keep(next mark) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if known := w.sessions[w.of.Session][w.of.Owner]; known != nil {
-		next.asks = known.asks
-		*known = next
+	known := w.sessions[w.of.Session][w.of.Owner]
+	if known == nil {
+		return
+	}
+	next.asks = known.asks
+	*known = next
+	if next.waitsID == "" {
+		delete(w.waiting, w.of)
+	} else {
+		w.waiting[w.of] = struct{}{}
 	}
 }

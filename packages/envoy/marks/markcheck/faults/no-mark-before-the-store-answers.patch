@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -83,9 +83,7 @@
+@@ -114,9 +114,7 @@
  		m.signal()
  		return fmt.Errorf("read which marks have an answer: %w", err)
  	}

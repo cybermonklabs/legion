@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -115,6 +115,9 @@
+@@ -114,6 +114,9 @@
  func (m *Marks) Started() {
  	m.mu.Lock()
  	defer m.mu.Unlock()
@@ -14,8 +14,8 @@
  	newest, isKnown := m.slice.Newest(session)
  	upTo := known.answer.UpTo
  	return known.stands && known.answer.State == native.AnswerStateNone && upTo != nil &&
--		isKnown && upTo.Copy == newest && upTo.Stores == m.slice.Stores().Digest()
-+		isKnown && upTo.Copy == newest
+-		isKnown && upTo.Copy == newest && upTo.Stores == stores
++		isKnown && upTo.Copy == newest && stores != ""
  }
  
  func (m *Marks) makeDue(of Name) {

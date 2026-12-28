@@ -6,7 +6,9 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -32,6 +34,7 @@ var now = time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
 type key = marks.Name
 
 type fakeSlice struct {
+	mu        sync.Mutex
 	stores    marks.Stores
 	end       marks.Position
 	passed    uint64
@@ -47,6 +50,9 @@ type fakeSlice struct {
 	answers  map[key]markstore.Value
 	projects map[key]native.Projects
 	written  int
+	open     int
+	mostOpen int
+	takes    time.Duration
 	reads    map[string]int
 	looked   []string
 	refuse   int
@@ -60,6 +66,19 @@ func (s *fakeSlice) Passed(_ string, end marks.Position) bool {
 func (s *fakeSlice) Newest(session string) (uint64, bool) { return s.newest[session], !s.unknown }
 func (s *fakeSlice) List(string) marks.List               { return s.list }
 
+func (s *fakeSlice) counts(call string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads[call]++
+}
+
+func (s *fakeSlice) opens(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open += n
+	s.mostOpen = max(s.mostOpen, s.open)
+}
+
 func (s *fakeSlice) done(call string) {
 	if s.after != nil {
 		s.after(call)
@@ -68,30 +87,30 @@ func (s *fakeSlice) done(call string) {
 
 func (s *fakeSlice) LogEnd(context.Context) (marks.Position, error) {
 	defer s.done("log end")
-	s.reads["log end"]++
+	s.counts("log end")
 	return s.end, nil
 }
 
 func (s *fakeSlice) FirstHeld(context.Context) (rules.Copy, error) {
 	defer s.done("first held")
-	s.reads["first held"]++
+	s.counts("first held")
 	return s.firstHeld, nil
 }
 
 func (s *fakeSlice) LastOfList(context.Context, string) (marks.List, error) {
 	defer s.done("last of list")
-	s.reads["last of list"]++
+	s.counts("last of list")
 	return s.last, nil
 }
 
 func (s *fakeSlice) Record(context.Context, string) (marks.Record, error) {
 	defer s.done("record")
-	s.reads["record"]++
+	s.counts("record")
 	return s.record, s.fails["record"]
 }
 
 func (s *fakeSlice) IsServedByListener(context.Context, string) (bool, error) {
-	s.reads["moves"]++
+	s.counts("moves")
 	return s.served, s.fails["moves"]
 }
 
@@ -101,13 +120,20 @@ func (s *fakeSlice) Answered(context.Context) ([]marks.Name, error) {
 
 func (s *fakeSlice) Answer(_ context.Context, owner, session string) (markstore.Value, error) {
 	defer s.done("answer")
-	s.reads["answer"]++
+	s.counts("answer")
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.looked = append(s.looked, session)
 	return s.answers[key{Owner: owner, Session: session}], nil
 }
 
 func (s *fakeSlice) Write(_ context.Context, change marks.Change) error {
 	defer s.done("write")
+	s.opens(1)
+	defer s.opens(-1)
+	time.Sleep(s.takes)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	at := key{Owner: change.Owner, Session: change.Session}
 	if s.refuse > 0 {
 		s.refuse--
@@ -134,6 +160,7 @@ func (s *fakeSlice) Write(_ context.Context, change marks.Change) error {
 }
 
 type fakeStore struct {
+	mu         sync.Mutex
 	values     map[key]markstore.Value
 	revision   uint64
 	unreadable bool
@@ -145,6 +172,8 @@ func (s *fakeStore) Read(_ context.Context, owner, session string) (markstore.Re
 	if s.isDown {
 		return markstore.Reading{}, &markstore.Outage{Op: "read", Err: context.DeadlineExceeded}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	reading := markstore.Reading{Owner: owner, Session: session, Mark: s.values[key{Owner: owner, Session: session}]}
 	if s.unreadable {
 		reading.Mark = markstore.Value{IsUnreadable: true}
@@ -167,6 +196,8 @@ func (s *fakeStore) put(owner, session string, mark native.Mark) uint64 {
 	if err != nil {
 		panic(err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.revision++
 	s.values[key{Owner: owner, Session: session}] = markstore.Value{Data: value, Revision: s.revision}
 	return s.revision
@@ -256,6 +287,30 @@ func TestAMarkIsAnsweredWithTheNewestCopyTheStoresAndTheProjects(t *testing.T) {
 	r.work()
 	require.Equal(t, r.none(first, 7), r.answer())
 	require.Equal(t, native.Projects{ID: first, Projects: []string{"INFRA"}}, r.slice.projects[key{Owner: owner, Session: session}])
+}
+
+func TestMarksAreReadSideBySideAndWrittenOneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		sessions := []string{"ses_a", "ses_b", "ses_c"}
+		for _, session := range sessions {
+			r.slice.newest[session] = 7
+			r.store.put(owner, session, native.Mark{State: native.MarkStateStands, ID: first, At: now, Host: "h", Title: "T"})
+			r.marks.MarkChanged(owner, session)
+		}
+		r.slice.takes = time.Millisecond
+		var reading sync.WaitGroup
+		reading.Add(len(sessions))
+		r.slice.after = func(call string) {
+			if call == "answer" {
+				reading.Done()
+				reading.Wait()
+			}
+		}
+		r.work()
+		require.Len(t, r.slice.answers, len(sessions))
+		require.Equal(t, 1, r.slice.mostOpen)
+	})
 }
 
 func TestAMarkIsAnsweredOnceTheSliceHasPassedTheEndOfTheLog(t *testing.T) {

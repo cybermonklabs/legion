@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -81,7 +81,7 @@
+@@ -84,7 +84,7 @@
  	m.mu.Lock()
  	defer m.mu.Unlock()
  	for owner, known := range m.sessions[session] {

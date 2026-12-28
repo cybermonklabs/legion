@@ -341,6 +341,8 @@ func roleOf(session string) string { return "role-of-" + session }
 
 const claimer = "z9"
 
+func (c *rigCase) outlastsTheHold() { time.Sleep(c.ages.silence + c.ages.hold) }
+
 func (c *rigCase) keepsRoles(sessions ...string) {
 	c.t.Helper()
 	for _, session := range sessions {

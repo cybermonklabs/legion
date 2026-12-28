@@ -54,6 +54,7 @@ go_test(
     data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
     embed = [":markcheck"],
     env = _ENV,  # keep
+    tags = ["cpu:16"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -230,7 +231,7 @@ _FAULTS = [
         "no-message-is-the-end-of-the-marks",
         "//packages/envoy/marks/markstore",
         "TestLoss8AMarkThatTheStoresLeaderCannotRead",
-        "the point: owner-2 ends a1",
+        "a3, marked behind the value, is frozen",
     ),
     (
         "no-record-at-the-start-of-a-slice",
@@ -314,7 +315,7 @@ _FAULTS = [
         "remembered-value-counts",
         ":markcheck",
         "TestSuspend12TwoProcessesOfAnOwnerReadSideBySide",
-        "no agent is started for nothing",
+        "a2 is frozen",
     ),
     (
         "role-is-free-at-the-end",

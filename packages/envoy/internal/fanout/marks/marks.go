@@ -23,10 +23,12 @@ type Marks struct {
 	store   Store
 	now     func() time.Time
 
+	writes             chan struct{}
 	mu                 sync.Mutex
 	sessions           map[string]map[string]*mark
 	due                map[Name]struct{}
 	silent             map[Name]struct{}
+	waiting            map[Name]struct{}
 	hasStarted, starts bool
 	wake               chan struct{}
 }
@@ -43,7 +45,8 @@ type mark struct {
 // New returns the marks of slice in store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
 	return &Marks{slice: slice, records: records, store: store, now: now, sessions: map[string]map[string]*mark{},
-		due: map[Name]struct{}{}, silent: map[Name]struct{}{}, wake: make(chan struct{}, 1)}
+		due: map[Name]struct{}{}, silent: map[Name]struct{}{}, waiting: map[Name]struct{}{}, wake: make(chan struct{}, 1),
+		writes: make(chan struct{}, 1)}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
@@ -101,12 +104,8 @@ func (m *Marks) ListChanged(session string) {
 func (m *Marks) Progressed() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for session, of := range m.sessions {
-		for owner, known := range of {
-			if known.waitsID != "" {
-				m.makeDue(Name{owner, session})
-			}
-		}
+	for of := range m.waiting {
+		m.makeDue(of)
 	}
 }
 
@@ -130,20 +129,21 @@ func (m *Marks) Started() {
 func (m *Marks) Minute() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	stores := m.slice.Stores().Digest()
 	for session, of := range m.sessions {
 		for owner, known := range of {
-			if !m.isSettled(session, known) {
+			if !m.isSettled(session, known, stores) {
 				m.makeDue(Name{owner, session})
 			}
 		}
 	}
 }
 
-func (m *Marks) isSettled(session string, known *mark) bool {
+func (m *Marks) isSettled(session string, known *mark, stores string) bool {
 	newest, isKnown := m.slice.Newest(session)
 	upTo := known.answer.UpTo
 	return known.stands && known.answer.State == native.AnswerStateNone && upTo != nil &&
-		isKnown && upTo.Copy == newest && upTo.Stores == m.slice.Stores().Digest()
+		isKnown && upTo.Copy == newest && upTo.Stores == stores
 }
 
 func (m *Marks) makeDue(of Name) {

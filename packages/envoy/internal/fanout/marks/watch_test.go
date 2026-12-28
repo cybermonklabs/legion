@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,7 @@ func (r *rig) looksAt() []string {
 	r.t.Helper()
 	r.slice.looked = nil
 	r.work()
+	slices.Sort(r.slice.looked)
 	return r.slice.looked
 }
 

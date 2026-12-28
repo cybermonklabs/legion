@@ -3,8 +3,9 @@
 // when mail comes.
 //
 // Marks answers the marks of the sessions that one slice copies for, and reaches the slice only through
-// Slice. Each event only makes a mark due, and Run works on one mark at a time, beside the slice: a store
-// of marks without a leader holds up no copy.
+// Slice. Each event only makes a mark due, and Run works on those beside the slice: a store of marks
+// without a leader holds up no copy. It reads for several marks side by side, since a message to a topic can
+// make many due at once, and opens one batch at a time, since the servers limit the open batches of a stream.
 //
 // # The order of the reads
 //

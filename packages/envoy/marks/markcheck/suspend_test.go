@@ -191,7 +191,7 @@ func TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake(t *testing.T) {
 	c.startFanout("fanout-2", 0, 1)
 	c.publishes(topicPrefix+"news", "now")
 	testwait.Eventually(t, "the other mail and the wake go on", func() bool { return other.has("now") && asleep.has("now") })
-	c.passes(2)
+	testwait.Eventually(t, "the store refuses the end", func() bool { return strings.Contains(c.owner.process.String(), "end the mark of a1") })
 	standing, _ := c.standing(ownerA, "a1")
 	require.Equal(t, marks.Stands, standing, "the store has no room for the end")
 	require.False(t, awake.frozen())

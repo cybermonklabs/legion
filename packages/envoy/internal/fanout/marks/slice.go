@@ -85,8 +85,9 @@ type Change struct {
 	Revision uint64
 }
 
-// Slice is what Marks reads and writes of the slice of fan-out that calls it. Marks calls it from its own
-// goroutine, beside the slice's. The methods without a context answer from memory.
+// Slice is what Marks reads and writes of the slice of fan-out that calls it. Marks calls it beside the
+// slice's own goroutine, and from several goroutines at once. The methods without a context answer from
+// memory.
 type Slice interface {
 	// Stores are the present stores. The slice knows them before it calls Marks.Started.
 	Stores() Stores
