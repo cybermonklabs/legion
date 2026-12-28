@@ -26,12 +26,10 @@ import (
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // maxNoticedRoleBytes is the longest role name whose expiry notice recordKeptExpiry handles. A
-// notice's rows key the name: outbox_role_copy_expiries by (event_id, role, keep_attempt),
-// kept_delivery_expiries by the delivery and the role, and outbox_role_undelivered_notes_window by
-// (issue_key, role, window_opened_at), which the event's last keep writes. A btree entry holds at
-// most 2,704 bytes, and the longest of the three takes a name that does not compress up to about
-// 2,629. A refused row fails the transaction that moves the notices' cursor, so it would stop the
-// notices of every role.
+// notice's row keys the name: outbox_role_copy_expiries by (event_id, role, keep_attempt), and
+// kept_delivery_expiries by the delivery and the role. A btree entry holds at most 2,704 bytes, the
+// rest of its key included. A refused row fails the transaction that moves the notices' cursor, so
+// it would stop the notices of every role.
 const maxNoticedRoleBytes = 2600
 
 // shortName is name as a log line carries it: whole, or its start where it is too long to read.
@@ -207,28 +205,28 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		return err
 	}
 	notice, kind, post, eventID, refusal := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID, read.refusal
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) ([]model.Event, error) {
-		var appended []model.Event
+	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+		var written holderWrite
 		if refusal == nil {
 			switch kind {
 			case bus.KeptCopyDispatchDelivery:
 				receipts, held, err := settleKeptDelivery(ctx, deps, tx, post, notice)
 				if err != nil {
-					return nil, err
+					return holderWrite{}, err
 				}
 				if !held {
 					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
 				}
-				appended = receipts
+				written.appended = receipts
 			case bus.KeptCopyOutbox:
 				eventType, routed, err := routedEventToRole(ctx, tx, eventID, notice.Role)
 				if err != nil {
-					return nil, err
+					return holderWrite{}, err
 				}
 				if !routed {
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
-				} else if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
-					return nil, err
+				} else if written.commitComment, err = recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType); err != nil {
+					return holderWrite{}, err
 				}
 			}
 		}
@@ -244,9 +242,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 					then greatest(outbox_kept_expiry_cursor.sequence, excluded.sequence) else excluded.sequence end,
 				stream_id = excluded.stream_id
 		`, int64(stored.Sequence), streamID); err != nil {
-			return nil, err
+			return holderWrite{}, err
 		}
-		return appended, nil
+		return written, nil
 	})
 }
 
@@ -461,7 +459,7 @@ func routedEventToRole(ctx context.Context, tx pgx.Tx, eventID int64, role strin
 	return
 }
 
-func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (*model.Event, error) {
+func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, notice bus.KeptCopyExpiry, controllerFeed bool) (model.CommitComment, error) {
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
@@ -500,7 +498,9 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			attempts, "keeps", attempt, "next_attempt", attempt+1)
 		return nil, nil
 	}
-	return endRoleDelivery(ctx, deps, tx, model.RoleUndeliveredEventPayload{
-		EventID: eventID, Role: notice.Role, Keeps: attempt, KeptAt: keptAt, DroppedAt: droppedAt, Reason: model.RoleUndeliveredExpired,
-	})
+	end := undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, arrival: model.NotDelivered, reason: undeliveredAfterEveryKeep}
+	if notice.ForwardUnconfirmed {
+		end.arrival, end.reason = model.MayHaveArrived, undeliveredLastKeepUnproven
+	}
+	return endRoleDelivery(ctx, deps, tx, end)
 }

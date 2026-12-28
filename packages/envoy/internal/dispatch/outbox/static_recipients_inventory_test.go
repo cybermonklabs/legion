@@ -135,11 +135,7 @@ func (probeLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (probeLookup) mentionDeliveries(string) (mentionDeliveries, error) {
-	return newMentionDeliveries(), nil
-}
-
-func (probeLookup) mentionFallbackKeys(string) (map[string]string, error) { return nil, nil }
+func (probeLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
 
 func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -203,7 +199,7 @@ func walkThePairs(t *testing.T) {
 					walked := fmt.Sprintf("%s %s with %s, %s", actor.name, eventType, variant.name, routed.name)
 					item := &batchEvent{pendingEvent: pendingEvent{routing: routed.routing}, delivered: map[string]struct{}{}}
 					item.event, item.asksUnfollow = asPublished(event)
-					selected, err := selectEventDestinations(item, probeLookup{})
+					selected, err := eventDestinations(item, probeLookup{})
 					if err != nil {
 						t.Fatalf("%s: select its destinations: %v", walked, err)
 					}
@@ -286,7 +282,7 @@ func walkTheArms(t *testing.T) {
 				for _, routed := range pairRoutings {
 					item := &batchEvent{pendingEvent: pendingEvent{routing: routed.routing}, delivered: map[string]struct{}{}}
 					item.event, item.asksUnfollow = asPublished(event)
-					selected, err := selectEventDestinations(item, probeLookup{})
+					selected, err := eventDestinations(item, probeLookup{})
 					if err != nil {
 						t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
 					}
@@ -594,7 +590,7 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 	items := readLookupPathEvents(t, database, ids)
 	want := newWanted()
 	for _, item := range items {
-		_, _ = selectEventDestinations(item, want)
+		_, _ = eventDestinations(item, want)
 	}
 	found, err := loadLookups(t.Context(), database.Pool, want)
 	if err != nil {
@@ -602,7 +598,7 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 	}
 	chosen := make(map[int64][]destination, len(items))
 	for _, item := range items {
-		selected, err := selectEventDestinations(item, found)
+		selected, err := eventDestinations(item, found)
 		if err != nil {
 			t.Errorf("select the destinations of %s event %d: %v", item.event.Type, item.event.ID, err)
 		}

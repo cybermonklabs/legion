@@ -88,11 +88,11 @@ are the union of two sets:
   comment's `comment.created` event: `notifications.agent.<id>` is target `session:<id>`, and so is
   `notifications.dispatch.agent.<project>.<id>`, Dispatch's form of a session's copy with `_` for no
   project; `notifications.role.<token>` is target `role:<token>`. A copy can be sent and not be
-  there: a mention, a queued fallback copy, and a copy to a role whose subject is longer than 2,696
-  bytes.
+  there: a mention, a fallback copy that an older build held back, and a copy to a role whose
+  subject is longer than 2,696 bytes.
   `trace.sql` shows invalid direct addresses rejected during destination selection and permanent NATS failures recorded on the event in `refused_destinations`.
   `comments.csv` still lists these targets as owed and not addressed; use `trace.sql` to see the recorded reason.
-  If a queued fallback has an invalid address, the outbox settles that row without sending, and logs the refusal without changing the event's `refused_destinations`.
+  Where a fallback copy that an older build held back has an invalid address, that build settled its row without sending, and logged the refusal without changing the event's `refused_destinations`.
 
 "At the time" means when the outbox published the event: its `published_at`, or its `created_at`
 while it is unpublished. Both scripts rebuild the route and the claim as they stood at that moment,
