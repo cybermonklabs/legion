@@ -1729,7 +1729,7 @@ func WakeConsumerName(project string) string {
 }
 
 func keptConsumerName(project string) string {
-	return "legion-go-" + project + "-kept"
+	return consumernames.DaemonConsumerName(project, consumernames.DaemonKept)
 }
 
 func previousConsumerNames(project string) []string {

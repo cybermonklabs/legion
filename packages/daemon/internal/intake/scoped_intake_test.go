@@ -164,6 +164,13 @@ func scopedDaemonIntakePreservesBacklog(t *testing.T, scope string) {
 		return c
 	}
 	consumers := connect()
+	kept, err := stream.Consumer(ctx, keptConsumerName(spec.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kept.CachedInfo().Config.FilterSubject; got != keptNoticeFilter(spec.Project) {
+		t.Fatalf("the scoped daemon's stored notices consumer filters %q, want its own project's %q", got, keptNoticeFilter(spec.Project))
+	}
 	const rankDurable = "legion-go-CAPTURE-project"
 	if _, found := intakeRecordOf(t, pool, rankDurable, projectSent.Sequence); !found {
 		t.Fatal("the saved failure did not move to the rank durable")
