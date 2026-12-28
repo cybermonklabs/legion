@@ -89,7 +89,6 @@ func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Cl
 	return send(t, client, request(t, row.method, ts.URL+path+row.query, strings.NewReader(row.body), headers))
 }
 
-// bucketIsolationBurst lets one address send each row once, and then sign in, approve and sign out.
 func bucketIsolationBurst() int { return len(bucketIsolationRows()) + 5 }
 
 func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {

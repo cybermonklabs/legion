@@ -335,12 +335,29 @@ func pathOf(conn *nats.Conn, session string) (string, error) {
 	return "", nil
 }
 
+func (s *pathStand) unreadPaths(t *testing.T) float64 {
+	t.Helper()
+	count := 0.0
+	for _, broker := range s.brokers {
+		for labels, refused := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+			if strings.Contains(labels, `"path_try_again"`) {
+				count += refused
+			}
+		}
+	}
+	return count
+}
+
 func (p pathSession) admitted(t *testing.T, token, want string) *nats.Conn {
 	t.Helper()
-	conn, err := p.signIn(token)
-	if err != nil {
-		t.Fatalf("%s was refused at the hub: %v", p.name, err)
-	}
+	conn := testwait.UntilPolling(t, pathAskEvery, p.name+" to be admitted at the hub", func() (*nats.Conn, bool) {
+		unread := p.unreadPaths(t)
+		conn, err := p.signIn(token)
+		if err != nil && p.unreadPaths(t) == unread {
+			t.Fatalf("%s was refused at the hub: %v", p.name, err)
+		}
+		return conn, err == nil
+	})
 	t.Cleanup(conn.Close)
 	if got, err := pathOf(conn, p.name); err != nil || got != want {
 		t.Fatalf("%s has the rights of the path %q (%v), want %q", p.name, got, err, want)

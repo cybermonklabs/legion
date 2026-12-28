@@ -238,7 +238,7 @@ export function brokerNatsCredential(
     renew,
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
-      if (!live()) adopt();
+      if (!live() || asksAgain()) adopt();
       const snapshot = held;
       if (snapshot === undefined || !live()) {
         if (connecting === undefined) {

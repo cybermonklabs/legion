@@ -69,14 +69,14 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install, metrics: metrics}
 }
 
-func (p sessionPaths) reading(ctx context.Context) func(sessionpath.Path, error) {
+func (p sessionPaths) reading(ctx context.Context) func(error) {
 	ended := p.metrics.Reading(ctx, natscallout.ReadPath)
-	return func(path sessionpath.Path, err error) {
-		result := natscallout.ReadOK
-		if path != "" && !path.Known() {
-			result = natscallout.BadRow
+	return func(err error) {
+		if errors.Is(err, sessionpath.ErrUnknownPath) {
+			ended(natscallout.BadRow, nil)
+			return
 		}
-		ended(result, err)
+		ended(natscallout.ReadOK, err)
 	}
 }
 
@@ -85,7 +85,7 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
 			reading := p.reading(ctx)
 			told, err := p.store.Tell(ctx, p.rules, r)
-			reading(told.Path, err)
+			reading(err)
 			return told, err
 		},
 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
@@ -94,7 +94,7 @@ func (p sessionPaths) inTokens() oauth.PathSettings {
 			}
 			reading := p.reading(ctx)
 			standing, err := p.store.Stored(ctx, p.rules, l)
-			reading("", err)
+			reading(err)
 			return standing, err
 		},
 		Install: p.text,
@@ -115,7 +115,7 @@ func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (se
 	}
 	reading := p.reading(ctx)
 	admission, refused, err := p.store.Admit(ctx, p.rules, login)
-	reading(admission.Path, err)
+	reading(err)
 	return admission, refused, err
 }
 

@@ -534,7 +534,7 @@ type Introspection struct {
 	Records TokenRecords `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
 	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
-	// while a restore of the broker's database is not finished. Only an introspection that asks for
+	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
 	// it (FormPath) is answered it, and PathProblem and PathInstall beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:

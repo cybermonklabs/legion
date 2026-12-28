@@ -2,6 +2,7 @@
 -- internal/cipher/store/migrations/0044_nats_hold.up.sql, whose comments say what each one holds. Where
 -- the login's tables stand in the broker's own database, that migration has made them, with their rows.
 create table if not exists nats_hold (
+  -- squawk-ignore prefer-bigint-over-smallint
   id smallint primary key check (id = 1),
   gen bigint not null check (gen >= 0),
   phase text not null check (phase in ('released', 'prepare', 'held')),

@@ -184,6 +184,16 @@ func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) 
 		t.Errorf("Dial with a given credential never read %s (it read %v)", bus.SOCKS5ProxyEnvVar, asked)
 	}
 
+	for name, connect := range map[string]func([]string, ...bus.ConnectOption) (*bus.Client, error){"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
+		client, err := connect([]string{uri}, bus.WithEnvironment(environment.lookup), bus.WithCredential(given, kept))
+		if err == nil {
+			client.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "keeper") {
+			t.Errorf("%s with a keeper, which it would never tell of a refusal = %v, want a refusal that names the keeper", name, err)
+		}
+	}
+
 	remote := &recordedEnvironment{values: unusable}
 	if _, err := bus.Dial("given-credential-remote", []string{"nats://192.0.2.1:4222"}, remote.lookup, bus.WithCredential(given, nil)); !errors.Is(err, bus.ErrRemoteNATS) {
 		t.Fatalf("Dial of another machine's server with a given credential = %v, want %v", err, bus.ErrRemoteNATS)

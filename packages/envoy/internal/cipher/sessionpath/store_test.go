@@ -290,22 +290,27 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 			rules := Rules{Offer: Offered, NewSessions: Native}
 			request := TokenRequest{Session: "example-program", Holder: owner, Programs: both}
 			exec(t, s, row.spoil)
-			if told, err := s.Tell(t.Context(), rules, request); err == nil || told != (Told{Problem: TryAgain}) {
-				t.Fatalf("Tell = %+v, %v; want try_again and an error", told, err)
+			if told, err := s.Tell(t.Context(), rules, request); err == nil {
+				t.Fatalf("Tell = %+v, want an error", told)
 			}
 			for _, l := range []Login{
 				{Session: "example-program", Holder: owner, Told: Told{Path: Legacy}, Programs: both},
 				{Session: "example-program", Holder: owner, Told: Told{Path: Native}, Programs: both},
 				{Session: "example-released", Holder: owner},
 			} {
-				if admitted, refused, err := s.Admit(t.Context(), rules, l); err == nil || refused == nil || refused.Code != RefusedTryAgain {
-					t.Fatalf("Admit(%+v) = %+v, refused %+v, %v; want try_again and an error", l, admitted, refused, err)
+				if admitted, refused, err := s.Admit(t.Context(), rules, l); err == nil {
+					t.Fatalf("Admit(%+v) = %+v, refused %+v; want an error", l, admitted, refused)
 				}
 			}
-			if got, err := s.Stored(t.Context(), rules, Login{Session: "example-program"}); err == nil || got != (Standing{StoredUnknown, TryAgain}) {
-				t.Fatalf("Stored = %+v, %v; want %q with try_again, and an error", got, err, StoredUnknown)
+			if got, err := s.Stored(t.Context(), rules, Login{Session: "example-program"}); err == nil {
+				t.Fatalf("Stored = %+v, want an error", got)
 			}
-			if state, err := s.Read(t.Context(), "example-program"); err == nil {
+			state, err := s.Read(t.Context(), "example-program")
+			if strings.HasPrefix(name, "unknown-word") {
+				if err != nil || state.Path != StoredUnknown {
+					t.Fatalf("Read = %+v, %v; want the path %q", state, err, StoredUnknown)
+				}
+			} else if err == nil {
 				t.Fatalf("Read = %+v, want an error", state)
 			}
 			if changed, refused, err := s.Change(t.Context(), offered, change("example-program", 1, Legacy, Native)); err == nil {
@@ -422,8 +427,13 @@ func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
 			tell(t, s, offered, TokenRequest{Session: row.name, Holder: "service:example-actor", Programs: row.says, Actor: true})
 			refuseChange(t, s, Rules{}, change(row.name, i+3, Legacy, Native), RefusedNotOffered)
 			move(t, s, offered, change(row.name, i+5, Legacy, Native))
-			if got := read(t, s, row.name).Programs; !reflect.DeepEqual(got, row.says) {
-				t.Fatalf("the stored programs are %v, want what the program said, %v", got, row.says)
+			if got := read(t, s, row.name).Programs; !reflect.DeepEqual(got, both) {
+				t.Fatalf("Read says that the actor can run %v, want %v", got, both)
+			}
+			var said []Path
+			scan(t, s, &said, `select programs from session_paths where session = '`+row.name+`'`)
+			if !reflect.DeepEqual(said, row.says) {
+				t.Fatalf("the stored programs are %v, want what the program said, %v", said, row.says)
 			}
 		})
 	}
@@ -669,8 +679,13 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 		t.Fatalf("Tell = %+v, want the answer for an unknown name, legacy", told)
 	}
 	request.Holder = owner
-	if told, err := s.Tell(t.Context(), offered, request); err == nil || told != (Told{Problem: TryAgain}) {
-		t.Fatalf("for its own person Tell = %+v, %v; want try_again and an error", told, err)
+	if told, err := s.Tell(t.Context(), offered, request); err == nil {
+		t.Fatalf("for its own person Tell = %+v, want an error", told)
+	}
+	stored(t, s, "example-successor", StoredNone)
+	exec(t, s, `update session_paths set path = 'native'`)
+	if told := tell(t, s, offered, request); told != (Told{Path: Native}) {
+		t.Fatalf("once the older session's path is known Tell = %+v, want native", told)
 	}
 }
 

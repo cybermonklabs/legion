@@ -1005,10 +1005,11 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// Read one session's mail path: the path the broker stores for it, legacy or native, or none
-		// without one, what the session's program last said that it can run, and each change of the
-		// path, with its own from_path_ends and from_path_ended. {session} is the session's id,
-		// percent-encoded, and its capitals count.
+		// Read one session's mail path: the path the broker stores for it, legacy or native, none
+		// without one, or unknown for a word that this release does not know, what the session's program
+		// last said that it can run, both paths for an actor, and each change of the path, with its own
+		// from_path_ends and from_path_ended. {session} is the session's id, percent-encoded, and its
+		// capitals count.
 		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
 		// Change one session's mail path for the move that the body's transfer names, from the path it
 		// expects to the one it wants. The same request again changes nothing and answers the first
@@ -1024,8 +1025,9 @@ func routes() []apiRoute {
 		// the operator's after a restore of the database that holds the paths, and only while the
 		// broker's setting says that the restore is not finished: it stores the path whatever was
 		// stored, and a transfer with a place above the session's newest one records it as that move's
-		// change. While that setting stands every other request that is not invalid is 503 try_again
-		// with Retry-After, and so is a store that cannot be read.
+		// change. Over a stored word that this release does not know, from any and from none first store
+		// the path of the session's newest change. While that setting stands every other request that is
+		// not invalid is 503 try_again with Retry-After, and so is a store that cannot be read.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one

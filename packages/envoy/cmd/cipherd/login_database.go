@@ -18,14 +18,9 @@ import (
 )
 
 const (
-	// loginDatabaseWait is how long a start waits for the login's own database. A pod that joins the
-	// hub's queue before it has read the database refuses each login but the operator's, so with no
-	// wait each rollout would refuse logins that the older pods still admit.
 	loginDatabaseWait  = 5 * time.Second
 	loginDatabasePause = 2 * time.Second
-	// loginDatabaseDial bounds one connection, so an attempt that began while the database was away
-	// does not outlast its return.
-	loginDatabaseDial = 5 * time.Second
+	loginDatabaseDial  = 5 * time.Second
 )
 
 type loginDatabase struct {

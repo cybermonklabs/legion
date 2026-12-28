@@ -312,7 +312,7 @@ func (in signedIn) admittedWithin(t *testing.T, limit time.Duration) bool {
 	if in.took < limit {
 		t.Fatalf("the held sign-in ended after %s with %v, want a login: the auth service waits for %s", in.took, in.err, limit)
 	}
-	t.Logf("the held sign-in took %s and got no login (%v), so this run shows no login's end", in.took, in.err)
+	t.Logf("the held sign-in took %s and got no login (%v): once more with a new session", in.took, in.err)
 	return false
 }
 
@@ -326,9 +326,11 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 	reads := &databaseReads{}
 	s.start(t, []string{offersNative, "BROKER_DATABASE_URL=" + reads.relay(t, s.databaseURL, 0)},
 		[]string{offersNative, "BROKER_DATABASE_URL=" + reads.relay(t, s.databaseURL, 1)})
-	begun := func(t *testing.T, name string) (p pathSession, token string) {
+	sessions := 0
+	begun := func(t *testing.T) (p pathSession, token string) {
 		t.Helper()
-		p = s.session(t, name)
+		sessions++
+		p = s.session(t, fmt.Sprintf("ses_held_%d", sessions))
 		token, _, _ = p.token(t, s.brokers[0])
 		p.admitted(t, token, "legacy").Close()
 		return p, token
@@ -336,45 +338,54 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 
 	t.Run("a change is made after the sign-in read the path", func(t *testing.T) {
 		const pathLimit = 200 * time.Millisecond
-		p, token := begun(t, "ses_held_after_its_path")
-		read := reads.hold("session_paths", "for share")
-		awaitEndOfSecond(t)
-		signing := p.signInMeanwhile(token)
-		process := testwait.Receive(t, "the sign-in to read the path", read.process)
-		status, answer := s.askOf(t, s.brokers[1-process], p.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-		text, _ := answer["from_path_ends"].(string)
-		fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
-		if status != http.StatusOK || err != nil {
-			t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
-		}
-		awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
-		close(read.goOn)
-		in := testwait.Receive(t, "the end of the held sign-in", signing)
-		if !in.admittedWithin(t, pathLimit) {
-			return
-		}
-		if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
-			t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
-		}
-		if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
-			t.Errorf("the login that was judged by the path before the change ends at %s, after from_path_ends at %s", login.ends.UTC(), fromPathEnds)
-		}
+		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held over a change and is admitted", func() (string, bool) {
+			p, token := begun(t)
+			read := reads.hold("session_paths", "for share")
+			awaitEndOfSecond(t)
+			signing := p.signInMeanwhile(token)
+			process := testwait.Receive(t, "the sign-in to read the path", read.process)
+			status, answer := s.askOf(t, s.brokers[1-process], p.name, pathAsked{Transfer: moveID(sessions), From: "legacy", To: "native"})
+			text, _ := answer["from_path_ends"].(string)
+			fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
+			if status != http.StatusOK || err != nil {
+				t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
+			}
+			awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
+			close(read.goOn)
+			in := testwait.Receive(t, "the end of the held sign-in", signing)
+			if !in.admittedWithin(t, pathLimit) {
+				return "the sign-in was held too long", false
+			}
+			if got, err := pathOf(in.conn, p.name); err != nil || got != "legacy" {
+				t.Fatalf("the held sign-in has the rights of %q (%v), want the path that it read, legacy", got, err)
+			}
+			if login := wire.login(t, s, p.name, 2); login.ends.After(fromPathEnds) {
+				t.Errorf("the login that was judged by the path before the change ends at %s, after from_path_ends at %s", login.ends.UTC(), fromPathEnds)
+			}
+			return "", true
+		})
 	})
 
 	t.Run("the auth process's clock is in the next second when it fixes the end", func(t *testing.T) {
-		p, token := begun(t, "ses_held_before_its_path")
-		read := reads.hold("a.active from oauth_access_tokens a")
-		awaitEndOfSecond(t)
-		signing := p.signInMeanwhile(token)
-		testwait.Receive(t, "the sign-in to read its token", read.process)
-		awaitTime(t, time.Now().Truncate(time.Second).Add(time.Second))
-		close(read.goOn)
-		if in := testwait.Receive(t, "the end of the held sign-in", signing); !in.admittedWithin(t, time.Second) {
-			return
-		}
-		login := wire.login(t, s, p.name, 2)
-		if want := login.asked.Add(life); !login.ends.Equal(want) {
-			t.Errorf("the login ends at %s, want %s: %s after the hub's request, whatever the auth process's clock says", login.ends.UTC(), want.UTC(), life)
-		}
+		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held into the second after its request", func() (string, bool) {
+			p, token := begun(t)
+			read := reads.hold("a.active from oauth_access_tokens a")
+			next := awaitEndOfSecond(t)
+			signing := p.signInMeanwhile(token)
+			testwait.Receive(t, "the sign-in to read its token", read.process)
+			awaitTime(t, next)
+			close(read.goOn)
+			if in := testwait.Receive(t, "the end of the held sign-in", signing); !in.admittedWithin(t, time.Second) {
+				return "the sign-in was held too long", false
+			}
+			login := wire.login(t, s, p.name, 2)
+			if !login.asked.Before(next) {
+				return "the hub asked in the second in which the sign-in went on", false
+			}
+			if want := login.asked.Add(life); !login.ends.Equal(want) {
+				t.Errorf("the login ends at %s, want %s: %s after the hub's request, whatever the auth process's clock says", login.ends.UTC(), want.UTC(), life)
+			}
+			return "", true
+		})
 	})
 }

@@ -36,8 +36,6 @@ func sessionPathsSet(getenv func(string) string) bool {
 		func(name string) bool { return strings.TrimSpace(getenv(name)) != "" })
 }
 
-// loadNATSSessionPaths reads each setting on its own. Which of them go together is the broker's own
-// start to judge, which alone knows whether it has a grant for sessionpath.Native.
 func loadNATSSessionPaths(getenv func(string) string) (NATSSessionPaths, error) {
 	var paths NATSSessionPaths
 	switch profiles := strings.TrimSpace(getenv(NATSSessionProfilesVariable)); profiles {

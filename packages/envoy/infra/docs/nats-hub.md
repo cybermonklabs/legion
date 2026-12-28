@@ -571,7 +571,7 @@ Four settings of the broker, all of them optional:
 | `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
 | `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
 | `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
-| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one | empty |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
 
 This release has no rights for a session on `native`. So a broker with `legacy,native` does not
 start, and says so. It also refuses to start with `native` offered and no install line, with new
@@ -587,7 +587,7 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 | `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
-| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run, whether the stack offers `native` to this session (`offered`), and each change |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
@@ -637,18 +637,26 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 
    | The session | Send |
    | --- | --- |
-   | Its newest stored change has a `place` as high as the tool's record and the log, or higher | nothing |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher, and `GET` names its path | nothing |
+   | The same, but `GET` answers `unknown` for the path and not for that change's `to` | that change's own `to`, `transfer` and `place` |
    | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
    | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
-   | Every other session | nothing if it has a path, else `{"from": "none", "to": "legacy"}` |
+   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
 4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
    30 seconds in that time and come back by themselves.
 
-A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no clock
-is compared. A request whose `place` is not above the stored one changes nothing and answers the
-stored change.
+A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
+clock is compared. A request whose `place` is not above the stored one changes nothing and answers
+the stored change. A session whose newest change has the highest `place` cannot be moved: a move gets
+400 `invalid`, and its path stays.
+
+Both `GET`s answer `unknown` for a stored path that this release does not know, and for such a word in
+a change. The hub refuses a session on such a path, and a move of it gets a 503. Over such a path, a
+request of these steps first stores the path of the session's newest change. If that change goes to
+such a word too, it stores the path that it names itself, as a new change with the next `place` or
+under the change that it made before.
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:

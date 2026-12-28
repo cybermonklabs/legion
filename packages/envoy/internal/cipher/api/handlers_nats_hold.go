@@ -194,8 +194,6 @@ func (s *server) writeHoldConflict(w http.ResponseWriter, status int, code, mess
 	writeHoldRefusal(w, status, code, message, conflict)
 }
 
-// decodeHoldBody decodes r's body into v as readJSON does: at most maxJSONBodyBytes, no field v does
-// not declare and nothing after the value.
 func decodeHoldBody(w http.ResponseWriter, r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	decoder := json.NewDecoder(r.Body)
@@ -212,9 +210,10 @@ func decodeHoldBody(w http.ResponseWriter, r *http.Request, v any) error {
 	return nil
 }
 
-// readHoldBody is decodeHoldBody answering in the hold routes' refusal, 413 too_large or 400
-// bad_request, whose message names the field and the kind of failure (holdBodyFault), never a value
-// the body holds.
+// readHoldBody decodes r's body into v as readJSON does, at most maxJSONBodyBytes (413
+// too_large), no field v does not declare and nothing after the value (400 bad_request),
+// answering in the hold routes' refusal, whose message names the field and the kind of failure
+// (holdBodyFault), never a value the body holds.
 func readHoldBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	err := decodeHoldBody(w, r, v)
 	var tooLarge *http.MaxBytesError
