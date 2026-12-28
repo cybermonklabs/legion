@@ -435,3 +435,5 @@ func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 			none.Key, empty.Code, empty.Body.String())
 	}
 }
+
+func tourPerson(login string) tourCaller { return tourCaller{Login: login} }

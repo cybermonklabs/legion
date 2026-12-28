@@ -1,16 +1,10 @@
 package api
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"reflect"
-	"slices"
-	"sort"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -140,32 +134,6 @@ func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 	return missing
 }
 
-func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sightCall) bool {
-	normalized := func(header http.Header, call sightCall) http.Header {
-		kept := http.Header{}
-		for name, values := range header {
-			switch name {
-			case "Date", "X-Request-Id", "Server-Timing", "Content-Length":
-				continue
-			}
-			for _, value := range values {
-				kept.Add(name, sightNormalized(value, call))
-			}
-		}
-		return kept
-	}
-	return reflect.DeepEqual(normalized(a, callA), normalized(b, callB))
-}
-
-func sightNormalized(body string, call sightCall) string {
-	for i, sent := range call.sent {
-		if sent != "" && sent != "x" {
-			body = strings.ReplaceAll(body, sent, fmt.Sprintf("<value %d>", i))
-		}
-	}
-	return body
-}
-
 func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
 		return []string{set}
@@ -224,136 +192,10 @@ func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *http
 	return response
 }
 
-func heldMarkers(markers []string, call sightCall, body string) []string {
-	longestFirst := slices.Clone(call.sent)
-	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
-	for _, sent := range longestFirst {
-		if sent != sightHidden && sent != sightSeen && sent != "x" {
-			body = strings.ReplaceAll(body, sent, "")
-		}
-	}
-	var held []string
-	for _, marker := range markers {
-		if strings.Contains(body, marker) {
-			held = append(held, marker)
-		}
-	}
-	return held
-}
-
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
-
-var sightBlindExempt = map[string]string{
-	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
-	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
-	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
-	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
-	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
-		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v1/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-}
-
-func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
-	t.Helper()
-	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
-		t.Fatalf("create EMPTY: %d %s", created.Code, created.Body.String())
-	}
-	empty := projectFixture{key: "EMPTY", ask: uuid.NewString(), comment: uuid.NewString(), message: uuid.NewString(), result: uuid.NewString()}
-	empty.issue = createdIssue(t, "file EMPTY's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "EMPTY", "title": "Empty work", "spec": "# Spec\n\nAn empty project's passage."})).Key
-	document := rig.asPerson(t, http.MethodPost, "/api/v1/projects/EMPTY/artifacts", map[string]any{
-		"name": "notes.md", "content": "# Notes\n\nAn empty project's document.",
-	})
-	empty.document = decodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, document).Artifact.ID
-	if empty.document == "" {
-		t.Fatalf("upload EMPTY's document: %d %s", document.Code, document.Body.String())
-	}
-	return empty
-}
-
 func (f *sightFixture) asEmpty(body string) string {
 	return strings.NewReplacer(
 		f.hidden.issue, f.empty.issue, f.hidden.document, f.empty.document, f.hidden.ask, f.empty.ask,
 		f.hidden.comment, f.empty.comment, f.hidden.message, f.empty.message, f.hidden.result, f.empty.result,
 		sightHidden, f.empty.key, "Hidden", "Empty",
 	).Replace(body)
-}
-
-func leakedFields(body string, markers []string, call sightCall) []string {
-	holds := func(text string) bool { return len(heldMarkers(markers, call, text)) > 0 }
-	if !holds(body) {
-		return nil
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return []string{"(body)"}
-	}
-	found := map[string]bool{}
-	var walk func(path string, value any)
-	walk = func(path string, value any) {
-		switch value := value.(type) {
-		case map[string]any:
-			for key, inner := range value {
-				if holds(key) {
-					found[path+"{}"] = true
-				}
-				walk(strings.TrimPrefix(path+"."+key, "."), inner)
-			}
-		case []any:
-			for _, inner := range value {
-				walk(path+"[]", inner)
-			}
-		case string:
-			if holds(value) {
-				found[path] = true
-			}
-		}
-	}
-	walk("", decoded)
-	fields := make([]string, 0, len(found))
-	for field := range found {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
-	return fields
 }
