@@ -185,6 +185,10 @@ answer, a lane held behind a failed send or behind a batch's lost first message,
 process took the hold again, an earlier take that lands late, a read that outlasts the hold's old
 expiry and a failed read of the highest id.
 
+A batch waits inside orbit.go for the answer to its first message, up to 6 s, and neither a lost
+connection nor the pass's stop ends that wait sooner. The pass ends only after its batches, so the
+owners it settles at its end, and the release of the publisher hold, wait with it.
+
 ## What order consumers rely on
 
 - The Legion daemon applies an issue's facts by their per-issue `seq` and drops one at or below the
