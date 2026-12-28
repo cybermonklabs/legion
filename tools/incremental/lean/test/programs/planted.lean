@@ -15,6 +15,7 @@ The plug-in with one thing left out on purpose, to show that the tests can fail:
 - `blind`: what a module asks where Lean lost track of its reads, all that is below it, never changes.
 - `shared`: every module gets the answers of the module that asked first.
 - `trusting`: nobody looks whether a file of the toolchain was written while a module compiled.
+- `runtime`: no fault of the plug-in. Between its start and the compiles, Lean's runtime became another one.
 - `late`: no fault. The last write of a module comes right before the line that it ended.
 - `unwaited`: the same, and the line does not wait until the clock of the file system has moved past that write.
 -/
@@ -23,7 +24,8 @@ open Lean Lean.ModuleUsage Lake.Usage LeanPlug
 
 def main (args : List String) : IO UInt32 := do
   let [fault, cache] := args | IO.eprintln "usage: planted FAULT CACHE"; return 2
-  let backend := (← Project.load cache).backend
+  let project ← Project.load cache
+  let backend := project.backend
   let deafTo (kinds : List String) : IO UInt32 :=
     let answer (q : Question) : BaseIO Digest :=
       if kinds.contains q.kind.label then return .absent else backend.records.free backend.githash q
@@ -52,6 +54,7 @@ def main (args : List String) : IO UInt32 := do
   | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}
   | "blind" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}}
   | "trusting" => serve {backend with otherLean? := pure none}
+  | "runtime" => serve {project with runtimeDigest := Lake.Sha256.ofHex? ("".pushn 'a' 64)}.backend
   | "late" => serve {backend with run := fun m => return writesLate (← backend.run m)}
   | "unwaited" => serve {backend with run := fun m => return {writesLate (← backend.run m) with wait := pure ()}}
   | "shared" =>

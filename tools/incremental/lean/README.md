@@ -84,6 +84,11 @@ After each compile, and before the line that the module ended, the plug-in looks
 If one was written since the build began, the module fails and nothing of it is kept, as with Lake: another Lean may have compiled it.
 Modules that end together share one look (`checking_ms` in the counts).
 
+`lean` also loads libraries of the system.
+The plug-in asks `lean --runtime-digest` once, when it starts, and each compile states in its trace which libraries it had.
+If they are others than at the start, nothing of that module is kept.
+Lake measures again instead, before it keeps a build's results.
+
 ## What makes it slow
 
 `LEANPLUG_COUNTS=FILE` appends one line of JSON for each run: how many questions the engine asked, and the time in each step.
@@ -147,6 +152,7 @@ A file or directory that a compile makes for itself under a random name is no in
   Three edits may do so all the same (`NEEDLESS`): a module that prints the imports of another compiles for a new name there too, since Lean's question covers both.
 - `test/by_hand.py` asks the plug-in without an engine, as the engine's own tests ask of every language.
 - `test/controls.py` shows that `test/by_hand.py` can fail: each fault of `test/programs/planted.lean` must fail the check that is there for it.
+  It also starts the plug-in with a wrong digest of the libraries, and then no compile may be complete.
 - `test/toolchain.py` writes to files of a copy of the toolchain, before and during a build, and builds with it beside `lake build`.
   It also starts several plug-ins at once, and uses one toolchain by two links.
   With the fault `trusting` of `test/programs/planted.lean` its check of a file that changes during a build fails.

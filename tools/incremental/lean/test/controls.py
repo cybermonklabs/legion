@@ -27,12 +27,16 @@ FAULTS = {
 }
 
 
-def failed(options, plugin):
-    """The checks that fail with this plug-in, or None if the test did not come to its end."""
+def by_hand(options, plugin):
     command = [sys.executable, HERE / "by_hand.py", "--plugin", plugin]
     for name in ("work", "toolchain", "cache", "wrap"):
         command += [f"--{name}", getattr(options, name)]
-    done = subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+def failed(options, plugin):
+    """The checks that fail with this plug-in, or None if the test did not come to its end."""
+    done = by_hand(options, plugin)
     lines = done.stdout.splitlines()
     checks = [line for line in lines if line.startswith(("ok   ", "FAIL "))]
     if not lines or not lines[-1].endswith(" failed"):
@@ -60,6 +64,11 @@ def main():
         caught = found is not None and any(line.startswith(check) for line in found)
         good &= caught
         print(f"fault {fault}: {'found' if caught else 'NOT FOUND'}; {count} checks, failed: {found}", flush=True)
+    # then no compile is complete, so the test stops at its first
+    said = by_hand(options, f"{options.planted} runtime").stderr.strip()
+    seen = "it ran with another Lean runtime" in said
+    good &= seen
+    print(f"another runtime than at the start: {'seen' if seen else 'NOT SEEN'}; {said[-200:]}", flush=True)
     return 0 if good else 1
 
 
