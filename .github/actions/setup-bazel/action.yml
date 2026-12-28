@@ -60,6 +60,11 @@ inputs:
       or else the one an earlier step installed.
     required: false
     default: "false"
+  record-test-platform:
+    description: >-
+      'false' for a job that records LEGION_PLATFORM in a step of its own, beside its other steps.
+    required: false
+    default: "true"
   host-go:
     description: >-
       'true' to put the go of Bazel's Go SDK (the version go.work names) first on PATH for the
@@ -248,7 +253,7 @@ runs:
         echo "use=true" >> "$GITHUB_OUTPUT"
 
     - name: Record the cacheable test platform
-      if: steps.cache.outputs.use == 'true'
+      if: steps.cache.outputs.use == 'true' && inputs.record-test-platform == 'true'
       shell: bash
       run: |
         set -euo pipefail

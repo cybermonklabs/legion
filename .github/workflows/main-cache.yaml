@@ -176,7 +176,7 @@ jobs:
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh bazel/sh/platform-identity.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
@@ -202,6 +202,7 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          record-test-platform: 'false'
           restore-repository-cache: 'false'
           # A same-repository run without a cache setting fails and names it. A fork's run and a run
           # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
@@ -472,11 +473,22 @@ jobs:
           cat "$RUNNER_TEMP/selection/run.env" >> "$GITHUB_ENV"
           printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
 
+      - name: Record the cacheable test platform
+        id: platform
+        # Only the tests read it.
+        background: true
+        run: |
+          set -euo pipefail
+          identity=$(bash "$GITHUB_WORKSPACE/bazel/sh/platform-identity.sh")
+          [[ "$identity" =~ ^LEGION_PLATFORM=[a-f0-9]{64}$ ]]
+          printf '%s\n' "$identity" >> "$GITHUB_ENV"
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          record-test-platform: 'false'
           # A same-repository run without a cache setting fails and names it. A fork's run and a run
           # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
           require-remote-cache: 'true'
@@ -519,6 +531,8 @@ jobs:
           # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
           net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
           echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - wait: platform
 
       - wait: free-disk
 
