@@ -9,7 +9,7 @@
 // latest mode keeps for a document. The column is a smallint with no check on its value, so the
 // third mode needed no migration: a body's row is simply a row of mode 2.
 //
-// It is a package of its own, depending on store and pmdoc and on nothing else of the
+// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
 // server, because api is not the only package that writes the table: the architecture importer,
 // which api imports, and the background fill (texttreefill) write it too. Everything each of them
 // needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts

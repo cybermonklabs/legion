@@ -361,19 +361,6 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
-func (s *server) askV2ByID(ctx context.Context, q queryer, id string) ([]askV2, error) {
-	read := askV2Read{order: "a.id"}
-	read.where("a.id = " + read.argument(id))
-	rows, err := s.askV2Rows(ctx, q, read, nil)
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, askNotFoundV2(id)
-	}
-	return rows, nil
-}
-
 func askNotFoundV2(id string) *apiError {
 	return &apiError{code: apicode.AskNotFound, message: "no ask has the id " + id}
 }
@@ -438,9 +425,14 @@ func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include 
 }
 
 func (s *server) writtenAskRowsV2(ctx context.Context, q queryer, who model.Actor, id string) ([]askV2, error) {
-	rows, err := s.askV2ByID(ctx, q, id)
+	read := askV2Read{order: "a.id"}
+	read.where("a.id = " + read.argument(id))
+	rows, err := s.askV2Rows(ctx, q, read, nil)
 	if err != nil {
 		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, askNotFoundV2(id)
 	}
 	if err := loadAskDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
 		return nil, err
