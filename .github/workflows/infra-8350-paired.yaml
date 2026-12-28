@@ -1,0 +1,477 @@
+name: 'INFRA-8350 paired times a5c66657: merge 9dafc47c and main c289f76b'
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-paired-a5c66657-9dafc47c0536
+permissions:
+  contents: read
+jobs:
+  shards:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 180
+    env:
+      BAZELISK_SKIP_WRAPPER: '1'
+      BAZEL_REPOSITORY_CACHE: ''
+    defaults:
+      run:
+        working-directory: source
+    name: merge and main on one runner
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+        - shard: pair
+          test_cpus: 1
+    steps:
+    - name: Free disk space
+      id: free-disk
+      background: true
+      working-directory: .
+      run: |
+        df -h /
+        # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
+        # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
+        sudo rm -rf -- \
+          /usr/share/dotnet \
+          /usr/local/lib/android \
+          /opt/ghc \
+          /usr/local/.ghcup \
+          /opt/hostedtoolcache/CodeQL \
+          /usr/local/share/boost \
+          /usr/share/swift \
+          /usr/local/share/powershell \
+          /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \
+          /opt/{az,google,microsoft,pipx} \
+          /usr/lib/google-cloud-sdk \
+          /usr/local/julia* \
+          /usr/local/share/chromium \
+          /usr/share/az_* \
+          /usr/share/miniconda \
+          /home/packer \
+          {/etc/skel,/home/runner}/.rustup
+        # The tests' own Docker keeps its images elsewhere.
+        sudo docker image prune --all --force || true
+        if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+          rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          echo '::warning::Could not reserve disk space for CI reports.'
+        fi
+        df -h /
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: c289f76bf52b6482e4af749e6d4de2cee5cf541a
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+    - name: Check out the pull request merge commit
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: source
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+        ref: 9dafc47c05368a7b4ac5c3eecf049270dd393581
+    - name: Bind the scratch carrier to the staged merge
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_REF" == "refs/heads/scratch/INFRA-8350-paired-a5c66657-9dafc47c0536" ]]
+        [[ $(git rev-parse HEAD) == 9dafc47c05368a7b4ac5c3eecf049270dd393581 ]]
+        [[ $(git rev-parse "HEAD^{tree}") == edba9d66b2bcb81d85dbe15ea3d19ccf2650b4c9 ]]
+        git -c protocol.version=2 fetch --no-tags --depth=2 --filter=blob:none origin "$GITHUB_SHA"
+        [[ $(git rev-list --parents -n 1 "$GITHUB_SHA") == "$GITHUB_SHA 9dafc47c05368a7b4ac5c3eecf049270dd393581" ]]
+        [[ $(git diff --name-status 9dafc47c05368a7b4ac5c3eecf049270dd393581 "$GITHUB_SHA") == $'A\t.github/workflows/infra-8350-paired.yaml' ]]
+        echo "carrier $GITHUB_SHA: sole parent 9dafc47c05368a7b4ac5c3eecf049270dd393581, tree edba9d66b2bcb81d85dbe15ea3d19ccf2650b4c9, adds only .github/workflows/infra-8350-paired.yaml"
+    - name: Find the comparison base
+      env:
+        PR_HEAD: 8dedb59fb1fbbf2e754efbb0e80405cddbed3442
+        PR_NUMBER: '13401'
+        PR_BASE_REF: main
+        PR_BASE: c289f76bf52b6482e4af749e6d4de2cee5cf541a
+        PUSH_HEAD: ''
+        STAGED_MERGE: 9dafc47c05368a7b4ac5c3eecf049270dd393581
+      run: |
+        set -euo pipefail
+        head=$(git rev-parse HEAD)
+        # Checkout's depth 0 fetches every branch and tag. Keep the ancestry of the event's exact commits.
+        fetch_history() {
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
+        }
+        if true; then
+          if [[ "$head" != "$STAGED_MERGE" ]]; then
+            echo '::error::Expected the GitHub pull request merge commit; resolve any merge conflict shown on the pull request.' >&2
+            exit 1
+          fi
+          fetch_history "$head"
+          parents=$(git show -s --format=%P "$head")
+          read -r base pr_parent extra <<< "$parents"
+          if [[ -z "$base" || -z "$pr_parent" || "$pr_parent" != "$PR_HEAD" || -n "$extra" ]]; then
+            echo '::error::Expected the pull request head as the second parent of the GitHub merge commit; resolve any merge conflict shown on the pull request.' >&2
+            exit 1
+          fi
+          git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
+          kind=pull-request
+          registry_mode='head'
+          # The merge bot ties a run that stopped at its limit to the pull request whose event
+          # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
+          # can name another pull request of the same head branch.
+          mkdir -p -- "$RUNNER_TEMP/bazel-bep"
+          jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
+            --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
+            '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
+            > "$RUNNER_TEMP/bazel-bep/event.json"
+        else
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
+                ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
+            printf '::error::Expected a merge bot staging push at %s; checked out %s for %s.\n' "$PUSH_HEAD" "$head" "$GITHUB_REF" >&2
+            exit 1
+          fi
+          # The merge bot stages a group as a first-parent chain of commits on the main commit it
+          # built the group on (cleangroups' Commit). Test the group against that commit: the first
+          # parent of the oldest commit of the chain that main does not hold.
+          fetch_history "$head" '+refs/heads/main:refs/remotes/origin/main'
+          group=$(git rev-list --first-parent "$head" --not refs/remotes/origin/main)
+          if [[ -z "$group" ]]; then
+            printf '::error::main already holds the staged commit %s.\n' "$head" >&2
+            exit 1
+          fi
+          oldest=${group##*$'\n'}
+          if ! base=$(git rev-parse --verify --quiet "$oldest^1"); then
+            printf '::error::The staged commit %s has no parent.\n' "$oldest" >&2
+            exit 1
+          fi
+          kind=merged-range
+          registry_mode=merged-range
+        fi
+        printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$base"
+          printf 'LEGION_BASE_KIND=%s\n' "$kind"
+          printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+          printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+          printf 'TESTED_SHA=%s\n' "$head"
+        } >> "$GITHUB_ENV"
+    - name: Verify CI helper paths
+      run: |
+        set -euo pipefail
+        git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "$LEGION_BASE_SHA"
+        if ! git merge-base --is-ancestor "$LEGION_BASE_SHA" FETCH_HEAD; then
+          echo '::error::The inventory comparison revision is outside the history of the pull request target.'
+          exit 1
+        fi
+        root_commit=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)
+        if [[ "$root_commit" != "$LEGION_BASE_SHA" ]]; then
+          git -C "$GITHUB_WORKSPACE" -c protocol.version=2 fetch --no-tags --depth=1 --filter=blob:none origin "$LEGION_BASE_SHA"
+          for commit in "$root_commit" "$LEGION_BASE_SHA"; do
+            source_entry=$(git -C "$GITHUB_WORKSPACE" ls-tree "$commit" -- source)
+            if [[ -n "$source_entry" ]]; then
+              printf '::error::Commit %s tracks a top-level source, so moving the trusted checkout from %s to %s would change the tested tree there.\n' \
+                "$commit" "$root_commit" "$LEGION_BASE_SHA"
+              exit 1
+            fi
+          done
+          git -C "$GITHUB_WORKSPACE" checkout --quiet --force --detach "$LEGION_BASE_SHA"
+        fi
+        source_entry=$(git ls-tree HEAD -- source)
+        if [[ -n "$source_entry" ]]; then
+          echo "::error::The pull request's merge tracks a top-level source, which the job uses for its checkout."
+          exit 1
+        fi
+        bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
+        printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
+        for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+          bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+          .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+          base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
+          head_entry=$(git ls-tree HEAD -- "$path")
+          head_mode=${head_entry%% *}
+          if [[ -z "$base_entry" ]]; then
+            printf '::error::The tested base %s does not have the CI helper %s.\n' "$LEGION_BASE_SHA" "$path"
+            exit 1
+          fi
+          if [[ -z "$head_entry" ]]; then
+            printf '::error::The pull request removed the CI helper %s.\n' "$path"
+            exit 1
+          fi
+          if [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
+            printf '::error::The CI helper %s must be a regular file.\n' "$path"
+            exit 1
+          elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ( "$head_mode" != 100755 || ! -x "$path" ) ]]; then
+            printf '::error::The CI helper %s must be executable.\n' "$path"
+            exit 126
+          fi
+        done
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'true'
+        host-go: 'true'
+        export-go-env: 'true'
+        restore-repository-cache: 'false'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Use the pull request build toolchain
+      run: |
+        set -euo pipefail
+        # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
+        # the pinned bytes against the release publisher before inventory reads the new graph.
+        source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+        reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
+        target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
+        binary=$target_bazel
+        export PYTHONSAFEPATH=1
+        if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
+           ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
+          export CI_TOOLS_MANIFEST="$PWD/.github/ci-tools.yaml"
+          case "$(uname -m)" in
+            x86_64) row=bazel; machine=x86_64 ;;
+            aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+            *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;
+          esac
+          version=$(ci_tools_field "$row" version)
+          if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ]]; then
+            echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'
+            exit 1
+          fi
+          digest=$(ci_tools_digest "$row")
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          binary="$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel"
+          mkdir -p "$(dirname "$binary")"
+          if [[ "$version" != "$USE_BAZEL_VERSION" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
+            asset="bazel-$version-linux-$machine"
+            release="$(curl --fail --silent --show-error --location --max-time 30 \
+              "https://releases.bazel.build/$version/release/$asset.sha256")"
+            if [[ "${release%%[[:space:]]*}" != "$digest" ]]; then
+              echo '::error::The proposed Bazel checksum does not match the official release.'
+              exit 1
+            fi
+            ci_tools_fetch "$row" "$binary"
+            chmod +x "$binary"
+          fi
+          [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
+        fi
+        [[ -x "$target_bazel" && -x "$binary" ]]
+        printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+        head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
+        target_go=$(bash "$reader/go-version.sh")
+        if [[ "$head_go" != "$target_go" ]]; then
+          printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
+        fi
+    - name: Stage the base files used by sandboxed tests
+      run: |
+        set -euo pipefail
+        snapshots="$RUNNER_TEMP/change-base"
+        python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+        from pathlib import Path
+        import runpy
+        import sys
+
+        stage = runpy.run_path(sys.argv[1])["stage"]
+        stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+        PY
+        printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+    - name: Check out main beside it
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        path: main-source
+        fetch-depth: 1
+        filter: blob:none
+        persist-credentials: false
+        ref: c289f76bf52b6482e4af749e6d4de2cee5cf541a
+    - name: Give each side its own comparison base
+      env:
+        MAIN_COMMIT: c289f76bf52b6482e4af749e6d4de2cee5cf541a
+        MAIN_PARENT: 619237499c71760de8d205b397fda5933f7bc3b1
+      run: |
+        set -euo pipefail
+        printf '%s=%q\n' LEGION_BASE_SHA "$LEGION_BASE_SHA" LEGION_BASE_KIND "$LEGION_BASE_KIND" REGISTRY_MODE "$REGISTRY_MODE" \
+          REGISTRY_BASE_SHA "$REGISTRY_BASE_SHA" REGISTRY_HEAD_SHA "$REGISTRY_HEAD_SHA" TESTED_SHA "$TESTED_SHA" \
+          LEGION_BASE_SNAPSHOTS "$LEGION_BASE_SNAPSHOTS" SIDE_DIR "$PWD" > "$RUNNER_TEMP/merge.env"
+        cd "$GITHUB_WORKSPACE/main-source"
+        export GITHUB_ENV="$RUNNER_TEMP/main.raw"
+        STAGED_MERGE=$MAIN_COMMIT PR_BASE=$MAIN_PARENT
+        head=$(git rev-parse HEAD)
+        [[ "$head" == "$STAGED_MERGE" ]]
+        git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "+$head:refs/remotes/origin/main"
+        base=$(git rev-parse --verify "$head^1")
+        [[ "$base" == "$PR_BASE" ]]
+        kind=merged-range
+        registry_mode=merged-range
+        printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+        {
+          printf 'LEGION_BASE_SHA=%s\n' "$base"
+          printf 'LEGION_BASE_KIND=%s\n' "$kind"
+          printf 'REGISTRY_MODE=%s\n' "$registry_mode"
+          printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+          printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+          printf 'TESTED_SHA=%s\n' "$head"
+        } >> "$GITHUB_ENV"
+        [[ $(git rev-parse HEAD) == "$STAGED_MERGE" ]]
+        python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$base" "$RUNNER_TEMP/change-base-main" <<'PY'
+        from pathlib import Path
+        import runpy
+        import sys
+
+        stage = runpy.run_path(sys.argv[1])["stage"]
+        stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+        PY
+        grep -v '^BEP_DIR=' "$GITHUB_ENV" > "$RUNNER_TEMP/main.env"
+        printf '%s=%q\n' LEGION_BASE_SNAPSHOTS "$RUNNER_TEMP/change-base-main" SIDE_DIR "$PWD" >> "$RUNNER_TEMP/main.env"
+        cmp .bazelversion "$GITHUB_WORKSPACE/source/.bazelversion"
+        cmp .github/ci-tools.yaml "$GITHUB_WORKSPACE/source/.github/ci-tools.yaml"
+        head -20 "$RUNNER_TEMP/merge.env" "$RUNNER_TEMP/main.env"
+    - name: Use this shard of the selection
+      env:
+        SHARD: ${{ matrix.shard }}
+      run: |
+        set -euo pipefail
+        partition=$(mktemp)
+        base64 -d > "$partition.gz" <<'PAYLOAD'
+        H4sIAAAAAAAC/5VPzU7DMAy+5yminpF8QRzyKghZXmLaqGkSYrdjm3h3shYkduRgy5/1/dg3Y4dKsQ3OvhprBwAtJQl8rJSiXiBm
+        5ZYpHWu3dwzFz9xQWXR4OlQnunKCscB9GUgJzo1q5eB+yDJR44DCbYuesVLTB4NKfqaRBThv5U9uiFJJ/QRUo+u1i3a3gM8vv2rn
+        J/Yz1hY3UsZMC0tHnfz5GHOfBZYSuH/zXtpCCXeEPTyrsEgsGWMOq9e4MY7d70yXf5/pV8VTWXOQI9/YN/NlvgE5NYtXbwEAAA==
+        PAYLOAD
+        gzip -dc "$partition.gz" > "$partition"
+        [[ $(sha256sum < "$partition" | cut -d' ' -f1) == 702599249f3aa433d1321eb3024abb1709e3cbd271204e9256749e6a7b159afc ]]
+        selected="$RUNNER_TEMP/affected-targets.txt"
+        python3 - "$partition" "$SHARD" "$selected" <<'PY'
+        import json, sys
+        shards = json.load(open(sys.argv[1]))
+        labels = shards[sys.argv[2]]
+        open(sys.argv[3], "w").write("".join(label + "\n" for label in labels))
+        print(f"shard {sys.argv[2]}: {len(labels)} of the {sum(map(len, shards.values()))} selected labels")
+        PY
+        mkdir -p "$RUNNER_TEMP/record"
+        cp -- "$selected" "$RUNNER_TEMP/record/shard-$SHARD.txt"
+        printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+    - name: Install the proposed Go release for the build
+      if: env.LEGION_BUILD_GO_VERSION != ''
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
+        cache: false
+    - name: Export the Go release used by the build
+      if: env.LEGION_BUILD_GO_VERSION != ''
+      run: |
+        set -euo pipefail
+        unset GOROOT
+        [[ "$(go env GOVERSION)" == "go$LEGION_BUILD_GO_VERSION" ]]
+        printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
+    - name: Locate Bazel test reports
+      run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+    - name: Start isolated test Docker
+      id: test-docker
+      run: |
+        set -euo pipefail
+        settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+        if [[ -z "$settings" ]]; then
+          echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$settings" >> "$GITHUB_ENV"
+        # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+        # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+        net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+        echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+    - wait: free-disk
+    - name: Report free space before build
+      run: df -h /
+    - name: Three rounds on one runner
+      run: |
+        set -euo pipefail
+        rec=$RUNNER_TEMP/record; mkdir -p "$rec" "$BEP_DIR"
+        exec > >(tee -a "$rec/build-and-test.log") 2>&1
+        trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+        "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+        mapfile -t labels < "$RUNNER_TEMP/affected-targets.txt"
+        image=ghcr.io/cybermonklabs/legion/ci:busybox-1.37-a7dbc319
+        sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
+        if [[ ! "$sandbox_line" =~ ^test\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then
+          echo "::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes."
+          exit 1
+        fi
+        machine() {
+          echo "MACHINE $1 $(date -u +%FT%T.%3NZ) load $(cut -d' ' -f1-3 /proc/loadavg) $(grep -E '^(MemAvailable|Dirty|Writeback):' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"
+          for what in cpu io memory; do echo "PRESSURE $1 $what $(grep some "/proc/pressure/$what")"; done
+        }
+        side() (
+          local name=$1; shift
+          set -a; source "$RUNNER_TEMP/$name.env"; set +a
+          cd "$SIDE_DIR"
+          bazel_flags=(--config=ci --remote_download_minimal
+          --nobuild_runfile_links
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          "--repository_cache=$BAZEL_REPOSITORY_CACHE"
+          --jobs=64)
+          "$@"
+        )
+        build() {
+          "$BAZEL" build "${bazel_flags[@]}" --build_tag_filters=-manual --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+            "${labels[@]}" //bazel/images:ci_busybox
+          "$BAZEL" shutdown
+        }
+        container() {
+          local name=$1 start
+          start=$(date +%s%3N)
+          DOCKER_HOST=$LEGION_TEST_DOCKER_HOST "$BAZEL" run "${bazel_flags[@]}" //bazel/images:ci_busybox
+          echo "WARMUP $name image load $(( $(date +%s%3N) - start )) ms, with Bazel's own start"
+          start=$(date +%s%3N)
+          DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout 120 docker run --rm --network none "$image" true || echo "WARMUP $name container exit $?"
+          echo "WARMUP $name container start $(( $(date +%s%3N) - start )) ms"
+          "$BAZEL" shutdown
+        }
+        round() {
+          local number=$1 name=$2 label d code testlogs n=0
+          testlogs=$("$BAZEL" info "${bazel_flags[@]}" bazel-testlogs 2> /dev/null)
+          machine "round $number $name"
+          for label in "${labels[@]}"; do
+            n=$((n + 1)); d=$rec/round-$number/$name/$(printf '%02d' "$n")-${label##*:}; mkdir -p "$d"; code=0
+            "$BAZEL" test "${bazel_flags[@]}" "$label" --build_tests_only --nocache_test_results \
+              --test_tag_filters=-manual --test_timeout=60,300,900,4200 --local_resources=cpu=1 \
+              --build_event_json_file="$d/bep.json" > "$d/bazel.log" 2>&1 || code=$?
+            printf '%s\n' "$label" > "$d/label"; printf '%s\n' "$code" > "$d/exit"
+            label_dir=${label#//}
+            cp -rL "$testlogs/${label_dir/:/\/}" "$d/testlogs" 2> /dev/null || echo "no test log of $label"
+            echo "RESULT $number $name $label exit $code $(grep -oE '"(testAttemptDurationMillis|status)":"[A-Z0-9_]+"' "$d/bep.json" | tr -d '"' | tr '\n' ' ')"
+          done
+          "$BAZEL" shutdown
+        }
+        grep -m1 'model name' /proc/cpuinfo; nproc; free -m | sed -n 2p
+        machine start
+        side merge build; side main build
+        machine built
+        side merge container merge; side main container main
+        machine warm
+        side merge round 1 merge; side main round 1 main
+        side main round 2 main; side merge round 2 merge
+        side merge round 3 merge; side main round 3 main
+        machine end
+        "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" | tee "$rec/oom-kills.json"
+    - name: Release report disk reserve
+      if: always()
+      working-directory: .
+      run: |
+        rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+        df -B1 /
+    - name: Stop isolated test Docker
+      if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+      run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: record-${{ matrix.shard }}
+        path: ${{ runner.temp }}/record/
+        retention-days: 14
+        if-no-files-found: warn
