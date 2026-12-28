@@ -59,14 +59,16 @@ Staging verifies a completed implementer, tester and reviewer run for every done
 The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
 The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
 The new document records the findings by perspective and names the plan version Legion selected.
-If nothing changed, the outcome gives the reason. If a refused registration led to a correction, the last version names the accepted plan.
+If nothing changed, the outcome gives the reason.
+If a refused registration led to a correction, the last version names the accepted plan.
 The State block lists the next required results and each hold, with its evidence link, when it began, and who can act.
 The driver pairs the successful upload with its recipients receipt, whether the architect uses Bash or another tool to run the command.
 
 The role run replaces the repository's architect prompt.
 Its control removes the goal-check operation from the prompt the same launch would use, but sends the same notice.
 The other controls test a held delivery, findings based on a summary without tool access, and a plan that preserves a false link while dropping the link to work a child still delivers.
-For each scenario that writes a valid goal-check document, the driver removes the Holds field from a copy of the saved version and checks that the same State validator rejects it. It does not write the copy to Dispatch.
+For each scenario that writes a valid goal-check document, the driver removes the Holds field from a copy of the saved version and checks that the same State validator rejects it.
+It does not write the copy to Dispatch.
 A control passes only when it detects the planted fault.
 
 `GOAL_CHECK_EVIDENCE_DIR` names a parent directory that gets a fresh evidence subdirectory per invocation.
