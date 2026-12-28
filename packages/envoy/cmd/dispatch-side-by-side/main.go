@@ -254,6 +254,9 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err := os.WriteFile(filepath.Join(opts.out, "report.md"), []byte(found.markdown()), 0o644); err != nil {
 		return report{}, err
 	}
+	if err := b.stopSides(); err != nil {
+		return found, fmt.Errorf("a side failed as it stopped, after the run wrote %s: %w", filepath.Join(opts.out, "report.md"), err)
+	}
 	return found, nil
 }
 
@@ -555,11 +558,22 @@ func (b *both) compareLater(ctx context.Context, end int, log *runLog) error {
 	return nil
 }
 
-func (b *both) close(progress io.Writer) {
+// stopSides stops each side's binary and fails if one ended otherwise than with its test passed, so
+// a crash past the last request fails the run.
+func (b *both) stopSides() error {
+	var failed []error
 	for _, served := range b.processes {
 		if err := served.stop(time.Minute); err != nil {
-			say(progress, "%v", err)
+			failed = append(failed, err)
 		}
+	}
+	b.processes = nil
+	return errors.Join(failed...)
+}
+
+func (b *both) close(progress io.Writer) {
+	if err := b.stopSides(); err != nil {
+		say(progress, "%v", err)
 	}
 	for _, s := range b.sides {
 		if s == nil {

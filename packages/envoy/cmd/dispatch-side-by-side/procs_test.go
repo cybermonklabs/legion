@@ -37,3 +37,29 @@ func TestAProcessThatDoesNotEndIsAskedForItsStacksBeforeItIsKilled(t *testing.T)
 		t.Errorf("the stuck binary's log holds %q, want the stacks it writes on SIGQUIT", written)
 	}
 }
+
+// A side's binary that exits otherwise than with its test passed, once its standard input closes,
+// fails the run: a crash past the last request must not pass as the end of a clean run.
+func TestASideThatEndsWithAFailureFailsTheRun(t *testing.T) {
+	t.Parallel()
+	start := func(name, exit string) *process {
+		t.Helper()
+		served, err := startProcess(name, "/bin/sh", t.TempDir(), filepath.Join(t.TempDir(), name+".log"), nil, "-c", "read line; exit "+exit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return served
+	}
+	clean := &both{processes: []*process{start("the base", "0"), start("the head", "0")}}
+	if err := clean.stopSides(); err != nil {
+		t.Errorf("both sides passed: %v, want no error", err)
+	}
+	crashed := &both{processes: []*process{start("the base", "0"), start("the head", "1")}}
+	err := crashed.stopSides()
+	if err == nil || !strings.Contains(err.Error(), "the head ended exit status 1") {
+		t.Errorf("the head exited 1: %v, want an error naming the head and its exit", err)
+	}
+	if err := crashed.stopSides(); err != nil {
+		t.Errorf("the sides stopped again: %v, want nothing left to stop", err)
+	}
+}
