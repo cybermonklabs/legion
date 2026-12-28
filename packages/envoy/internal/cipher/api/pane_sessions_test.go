@@ -343,11 +343,18 @@ func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(
 	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
 	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
 	k1, k2 := thumbprintOf(t, newSigningKey(t)), thumbprintOf(t, newSigningKey(t))
-	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
-	if _, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil {
-		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %v", session, err)
+	expiry := func() []string {
+		return ts.column(t, `select expires_at::text from oauth_pane_sessions where machine = $1 and session = $2`, daemon, session)
 	}
+	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if tag, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %d rows, %v; want 1 row", session, tag.RowsAffected(), err)
+	}
+	before := expiry()
 	ts.registersPane(t, "the registration at generation 1", token, session, k1, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if after := expiry(); len(before) != 1 || !slices.Equal(after, before) {
+		t.Fatalf("after the lower generation's write %s's registration expires at %v, want %v, as before the write", session, after, before)
+	}
 	if got := ts.column(t, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{ciphertest.ExchangePerson}) {
 		t.Fatalf("after the lower generation's write %s records the person %v, want %s", session, got, ciphertest.ExchangePerson)
 	}
