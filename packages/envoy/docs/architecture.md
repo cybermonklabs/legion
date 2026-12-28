@@ -130,6 +130,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The relay judges every frame by the copy's scope (`copyScopeOf`, `cmd/listener/copy_scope.go`): the session the subject it is stored on names, and the projects and repository of the subject it was first read on, which is the stored subject, or the `Envoy-Origin-Subject` that `bus.KeepOf` trusts on it.
   What the text alone names, and the cut of a Dispatch event for its reader, are in the package `internal/frameprojects`, which knows neither the subject nor the reader, so that another program can judge a stored message by the same rule.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader, or, for a copy on the reader's own three-token agent subject, the session that the copy's trusted origin names (`copyScope.ownDirectMessage`).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`directPostSession`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -2203,7 +2204,9 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation on its own agent subject (`directMessageSession`). It then
+the session in its own conversation (`directMessageSession`) or a post to the session that a later
+Dispatch build writes as a comment with no issue and no document (`directPostSession`), on its own
+agent subject. It then
 judges a role message by its role only when its topic is a role lane or an agent subject in the old
 form or in the new form under one of the token's projects (`roleFrameVerdict`,
 `roleMarkOnAgentSubject`); a role-marked frame with any other topic, or none, it judges by its
@@ -2479,7 +2482,7 @@ was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the cop
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
 `envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
-names no reason: it keeps the event again, or records it undelivered at its third keep. The walk
+names no reason: it keeps the event again, or ends it at its third keep and says so in a comment. The walk
 stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
 above) and that the publish route kept, at the same two ends. Its source
 event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event. The walk
@@ -2528,51 +2531,54 @@ stream removes kept-lane messages oldest first by their age alone, since it disc
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
 this assumes it has no per-subject limit, which would remove older messages mid-stream. A
-passed-over notice writes no row, so nothing is kept again and nothing is recorded undelivered.
+passed-over notice writes no row, so nothing is kept again and no comment is written.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
 logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the
-event's copy again, read
-back from the kept lane by its sequence, under the next attempt (`bus.KeptAttemptMsgID`), or
-forwards it to the session that holds the role by then (`keepExpiredCopiesAgain`); nothing else
-of the event is sent again. After the third keep (`maxRoleKeeps`) has expired, the outbox stops
-and appends a `role.undelivered` event on the event's own issue, document or project, written by
-a system actor so it reaches no role, which a person reads in that owner's history. It stops the
-same way, with fewer keeps, when a copy cannot be kept again: the stream's retention has removed
-it; the stream holds at its sequence a message no read can decode or another event's copy, which
-only a stream created again since the notice's record can hold there; or NATS refused its keep or
-its forward for good. Where the bound
-is reached or no other copy carries its delivery on, every expiry of the event still owed a keep
-is settled, and its one `role.undelivered` record is appended, so nothing keeps it again. A copy
+event again under the next attempt (`bus.KeptAttemptMsgID`), or forwards it to the session that
+holds the role by then (`keepExpiredCopiesAgain`); nothing else of the event is sent again. It
+builds that copy from the event's own row, as the first copy was built, under the dedupe key and
+the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
+A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
+mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
+A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
+goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
+refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
+place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
+outbox stops and writes one comment that names the event, the role, when the event was first kept,
+when the outbox stopped, why, and what to do (`model.UndeliveredSend`). Where the last notice carries
+`forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
+does not know (`model.MayHaveArrived`). The comment is on the event's issue, on the issue of the
+document the event is about, or on the project document. Its author is a system actor, so it wakes
+no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
+the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
+bound is reached or no other copy carries its delivery on, every expiry of the event still owed a keep
+is settled, and its one comment is written, so nothing keeps it again. A copy
 that cannot be kept again ends nothing while another copy of the event carries its delivery on,
 that is, while another expiry of it is still owed a keep or was kept, forwarded or skipped after
-this one was recorded; its row is settled `carried`, and nothing else is written. The outbox also
-notes the event in
-`outbox_role_undelivered_notes` for a message on the event's issue, or on the issue of the
-document a document event is about: the first such note of a role on an issue opens a one-hour
-window, every later note of that role there joins it, and once the hour has ended the outbox
-posts one message naming every event of the window, through the issue message route's own writer
-(`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
-The window is kept in Postgres, and its message is written under an id derived from the issue,
-the role, the moment the window opened and the events it names. So a restart does not lose the
-window, and a post made again after a crash between the post and its mark writes no second
-message. A note joins only a window whose message is not posted yet. A long window's events go in
-several lists, each at most 50 events and 16,000 UTF-16 units, so no block of the message passes
-the writer's 32,000-unit block bound. A reference over 4,096 units, which only a document kept
-from before the name bound can have, is named by the document's id and the reference's length
-instead. Only the publisher hold's holder records a notice, claims an expiry or posts a window.
-Each write that may append a `role.undelivered` record - a notice's record, and a record of a
-copy that cannot be kept again - is one holder transaction: it reads the hold's row first with
+this one was recorded; its row is settled `carried`, and nothing else is written. An event whose
+project document is deleted, an event of a project alone and an event whose row is gone have nowhere
+to take a comment: each ends with one Error line. Only the publisher hold's holder records a notice
+or claims an expiry.
+Each write that may end an event's copy - a notice's record, and a record of a copy that cannot be
+kept again - is one holder transaction (`inHolderTransaction`), and the comment is part of it, so
+the end and its comment are stored together or not at all. It reads the hold's row first with
 no lock, and locks it for share only as its last statement before the commit, rolling back when
 the hold is no longer its own. So a takeover of the hold either lands before that lock and makes
-the record roll back, or waits for its commit, and the new holder reads every write it made; and
-the hold's renewal never waits behind a record that is itself waiting on an issue's lock. The
-pass's other writes to `outbox_role_copy_expiries` are single statements that check the hold
-themselves. An event of
-no issue and
-of no issue's document never has a copy kept for a role, since the route is read from the issue
-alone (`readBatchSQL`, `coalesce(i.route, ai.route)`), and such an expiry logs one Error line. An
-`unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
+the record roll back, or waits for its commit, and the new holder reads every write it made. The
+API's comment writer queues the comment's statements and sends them only as it commits
+(`api.Background.QueueSystemComment`), and they can wait there for the issue's row. The lock of the
+hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
+an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
+check the hold themselves.
+
+A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
+role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
+build left once their hour has ended (`postUndeliveredNotes`), through the issue message route's own
+writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
+moment the hour began and the events it names, so a post made again writes no second message.
+
+An `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.
 That forward is stored only: one copy on the holder's agent subject under its own
