@@ -48,8 +48,8 @@ var (
 	// the gate resolved: a route that reads the document by its id runs its handler marked
 	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
 	// is answered from the caller's own spelling of the path (withinSeenDocument,
-	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
-	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
+	// missingDocumentAnswer, in api's document_project.go). A graph read whose query names a
+	// document answers it the same way, by the access rules of refs. A short id that only such items carry
 	// answers as one that names none, and no candidates list names an item of a project the caller
 	// cannot see.
 	ArtifactNotFound = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
@@ -66,6 +66,7 @@ var (
 )
 
 var (
+	DecisionChanged = both("DECISION_CHANGED", http.StatusConflict)
 	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
 	// write of new text to an issue's decisions document once it is retired (api's
 	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
@@ -115,9 +116,11 @@ var (
 
 var (
 	DurationInput = both("DURATION_INPUT", http.StatusBadRequest)
-)
-
-var (
+	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
+	// build and not the document-delete capability (webcaps), to a document whose count of deletes
+	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
+	// with it as plain text. Nothing is written.
+	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 )
@@ -145,6 +148,10 @@ var (
 
 var (
 	InvalidArtifact = both("INVALID_ARTIFACT", http.StatusBadRequest)
+)
+
+var (
+	InvalidKeep = both("INVALID_KEEP", http.StatusBadRequest)
 )
 
 var (

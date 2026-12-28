@@ -32,6 +32,10 @@ var (
 )
 
 var (
+	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest)
+)
+
+var (
 	// DueDateInput refuses a due_date that is neither JSON null nor a calendar date in
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on

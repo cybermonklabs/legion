@@ -41,10 +41,9 @@ var (
 	//carry:part checks_codes.go
 	//carry:part issues_codes.go
 	//carry:part posts_codes.go
-	//carry:part architecture_codes.go
+	//carry:part issues_codes.go
 	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
 	//carry:part posts_codes.go
-	//carry:part graph_codes.go
 	//carry:part documents_codes.go
 	//carry:part posts_codes.go
 	//carry:part delivery_codes.go
@@ -53,15 +52,9 @@ var (
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
-	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
-	// build and not the document-delete capability (webcaps), to a document whose count of deletes
-	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
-	// with it as plain text. Nothing is written.
-	EarlierPageRefused = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
-	//carry:part documents_codes.go
-	EnvoyRefilling   = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
-	EnvoyUnavailable = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
-	//carry:part agents_codes.go
+	EnvoyRefilling         = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
+	EnvoyUnavailable       = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
+	EnvoyUnsubscribeFailed = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
 	//carry:part asks_codes.go
 	//carry:part issues_codes.go
 	FeatureOff = both("FEATURE_OFF", http.StatusNotFound)
@@ -91,7 +84,7 @@ var (
 	//carry:part issues_codes.go
 	InvalidJSON = both("INVALID_JSON", http.StatusBadRequest)
 	//carry:part agents_codes.go
-	//carry:part graph_codes.go
+	//carry:part documents_codes.go
 	//carry:part search_codes.go
 	// InvalidKind refuses a mark whose kind the route does not accept, listing the allowed
 	// kinds. The decoder takes kind from the path when declared there, otherwise from
@@ -223,6 +216,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
 	//carry:part posts_codes.go
+	ThreadIDInput = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	//carry:part identity_codes.go
 	// TransactionOutcomeUnknown is a write whose bound of one server transaction ended while its
 	// COMMIT ran, so it may stand: a read shows whether it does.
@@ -295,8 +289,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part asks_codes.go
 	//carry:part documents_codes.go
-	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
-	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	//carry:part search_codes.go
 	// TestModelRefused refuses a request whose Dispatch-Test-Model header names a test model, on
 	// a server without its test hooks or naming one DISPATCH_TEST_MODELS does not list.
 	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest)
@@ -355,7 +348,7 @@ var (
 var (
 //carry:part issues_codes.go
 //carry:part legion_codes.go
-//carry:part checks_codes.go
+//carry:part identity_codes.go
 )
 
 // The codes only /api/v2 answers.
@@ -383,7 +376,10 @@ var (
 	//carry:part identity_codes.go
 	//carry:part posts_codes.go
 	//carry:part identity_codes.go
-	//carry:part posts_codes.go
+	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
+	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers the
+	// thread of an ask its caller cannot see ([IssueNotFound]).
+	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
 	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
 	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)

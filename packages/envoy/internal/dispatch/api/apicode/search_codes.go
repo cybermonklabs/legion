@@ -46,5 +46,10 @@ var (
 )
 
 var (
+	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+)
+
+var (
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 )

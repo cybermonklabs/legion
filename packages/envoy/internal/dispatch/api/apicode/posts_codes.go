@@ -94,7 +94,6 @@ var (
 
 var (
 	ThreadForbidden = both("THREAD_FORBIDDEN", http.StatusForbidden)
-	ThreadIDInput   = both("THREAD_ID_INPUT", http.StatusBadRequest)
 )
 
 var (
@@ -103,13 +102,6 @@ var (
 
 var (
 	DeliveryNotFound = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
-)
-
-var (
-	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
-	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204. It also answers the
-	// thread of an ask its caller cannot see ([IssueNotFound]).
-	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
 )
 
 var (

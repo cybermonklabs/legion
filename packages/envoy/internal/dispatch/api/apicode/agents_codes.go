@@ -10,10 +10,6 @@ var (
 )
 
 var (
-	EnvoyUnsubscribeFailed = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
-)
-
-var (
 	FrameInput = both("FRAME_INPUT", http.StatusBadRequest)
 )
 

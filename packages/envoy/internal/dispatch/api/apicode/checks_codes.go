@@ -75,14 +75,6 @@ var (
 )
 
 var (
-	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
-	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects. The rule is the api package's
-	// provesServiceAlone (covered_repositories.go).
-	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
-)
-
-var (
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
 	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's
 	// freeze, which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only

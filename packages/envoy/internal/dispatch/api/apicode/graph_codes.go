@@ -31,14 +31,6 @@ var (
 )
 
 var (
-	DecisionChanged = both("DECISION_CHANGED", http.StatusConflict)
-)
-
-var (
-	InvalidKeep = both("INVALID_KEEP", http.StatusBadRequest)
-)
-
-var (
 	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest)
 )
 

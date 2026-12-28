@@ -3,7 +3,7 @@
 # The module note dispatch-<module>.md claims the part <module>_codes.go. A code goes to the
 # subject whose item or rule it names, also when others answer with it; a code that names two
 # subjects goes to the one whose rule refuses. - stays in codes.go: what names no subject's item,
-# and the codes of a subject that has no part.
+# what the rules of several subjects refuse with, and the codes of a subject that has no part.
 posts_codes.go AcceptAlreadyAccepted
 posts_codes.go AcceptFailed
 posts_codes.go AcceptForbidden
@@ -79,10 +79,10 @@ checks_codes.go CheckProvedByCI
 issues_codes.go ClaimContended
 posts_codes.go CommentIDInput
 posts_codes.go CommentNotFound
-architecture_codes.go ComponentsInput
+issues_codes.go ComponentsInput
 - DatabaseUnavailable
 posts_codes.go DecisionBlockInBody
-graph_codes.go DecisionChanged
+documents_codes.go DecisionChanged
 documents_codes.go DecisionsAreNodes
 posts_codes.go DeleteContended
 delivery_codes.go DeliveryNotConfigured
@@ -101,12 +101,12 @@ documents_codes.go DocumentRetired
 documents_codes.go DocumentUnloadable
 issues_codes.go DueDateInput
 documents_codes.go DurationInput
-- EarlierPageRefused
+documents_codes.go EarlierPageRefused
 documents_codes.go EditLostToConcurrentChange
 documents_codes.go EditQueueFull
 - EnvoyRefilling
 - EnvoyUnavailable
-agents_codes.go EnvoyUnsubscribeFailed
+- EnvoyUnsubscribeFailed
 asks_codes.go ExcludeIssueInput
 issues_codes.go ExternalLinkTaken
 issues_codes.go ExternalProjectMismatch
@@ -150,7 +150,7 @@ issues_codes.go InvalidIssue
 issues_codes.go InvalidIssueRef
 - InvalidJSON
 agents_codes.go InterruptInput
-graph_codes.go InvalidKeep
+documents_codes.go InvalidKeep
 search_codes.go InvalidKeywordsOnly
 - InvalidKind
 - InvalidLimit
@@ -296,7 +296,7 @@ documents_codes.go TestHookFailed
 documents_codes.go TestHooksOff
 github_codes.go NothingToAge
 posts_codes.go ThreadForbidden
-posts_codes.go ThreadIDInput
+- ThreadIDInput
 identity_codes.go TokenIDInput
 identity_codes.go TokenExpired
 identity_codes.go TokenRevoked
@@ -352,7 +352,7 @@ asks_codes.go RewriteInstructionsTooLong
 documents_codes.go DefinitionInput
 documents_codes.go DefinitionNotFound
 documents_codes.go DefinitionAnswerLate
-- ReaderWordsForbidden
+search_codes.go ReaderWordsForbidden
 - TestModelRefused
 projects_codes.go ProjectAccessInput
 projects_codes.go ProjectOwnerRequired
@@ -386,7 +386,7 @@ asks_codes.go AskClosed
 - StateInvalid
 issues_codes.go MapTooLarge
 legion_codes.go StepNotFound
-checks_codes.go ServiceCallerRequired
+identity_codes.go ServiceCallerRequired
 - NoRoute
 - PositionInvalid
 legion_codes.go ParentApprovalNeedsPerson
@@ -417,7 +417,7 @@ identity_codes.go CredentialRequestNotFound
 identity_codes.go CredentialGrantNotFound
 identity_codes.go MachineLoginNotFound
 identity_codes.go SigninNotFound
-posts_codes.go ThreadNotFound
+- ThreadNotFound
 - SourceMapNotFound
 - SourceMapsBusy
 legion_codes.go OutageNotReady

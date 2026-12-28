@@ -144,6 +144,14 @@ var (
 )
 
 var (
+	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
+	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
+	// path, whose set holds the repositories of private projects. The rule is the api package's
+	// provesServiceAlone (covered_repositories.go).
+	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
+)
+
+var (
 	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
 	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
 	// The session watch uses both routes to retain a session's id on its Sandbox.
