@@ -84,7 +84,7 @@ for (const form of FORMS) {
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(rows()).toHaveLength(40);
     expect(new Set(rowWords()).size).toBe(40);
-    expect(reads.count).toHaveBeenCalledTimes(form.page ? 2 : 0);
+    expect(reads.count).toHaveBeenCalledTimes(2);
   });
 }
 
@@ -303,6 +303,30 @@ test("the new page's Details: closed with 60 of 53 rows asked for and its pages 
   expect(rowWords().at(-1)).toBe("Comment 53");
   expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]);
   expect(control(DETAILS)).toBeNull();
+});
+
+test("the new page's Details: closed with 40 of 65 rows asked for and its pages evicted, then opened again, a press while the refill's read of the second page is out reads up to the 60 rows it asks for once that read answers", async () => {
+  const user = userEvent.setup();
+  const list65 = comments(1, 65);
+  const reads = stubReads(list65);
+  const list = openList(DETAILS, reads);
+  await waitFor(() => expect(rows()).toHaveLength(20));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+
+  list.close();
+  list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+  const second = reads.hold(20);
+  list.open();
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
+  await user.click(controlOf(DETAILS));
+  await act(async () => second.resolve(referencedByPageAt(ISSUE, list65, 20)));
+  await waitFor(() => expect(rows()).toHaveLength(60));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(rowWords().at(-1)).toBe("Comment 60");
+  expect(reads.offsets()).toEqual([0, 20, 0, 20, 40]);
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(5));
 });
 
 test("the new page's Details: closed with 40 rows asked for, its pages evicted, and opened again with its second page's read failing, says so with Retry in Show more's place, and Retry reads up to them and no page after", async () => {

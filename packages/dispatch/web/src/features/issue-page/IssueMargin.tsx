@@ -29,7 +29,7 @@ import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { referencedByCountQuery, useListedCount } from "../refs/referenced-by-pages";
+import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -223,8 +223,7 @@ export function IssueMarginPanel({
   const waiting = (blocking.data?.edges ?? []).flatMap((edge) =>
     edge.kind !== "blocked_by" || edge.node.issue_key === undefined ? [] : [edge.node.issue_key]
   );
-  useQuery({ ...referencedByCountQuery(issueReference, "details"), enabled: false });
-  const referencesListed = useListedCount(issueReference);
+  const referencesListed = useReferencedByMargin(issueReference, "details");
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );

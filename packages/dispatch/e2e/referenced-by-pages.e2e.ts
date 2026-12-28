@@ -127,12 +127,9 @@ async function firstPageAndNext(
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
     const traffic = await watchLoad(page);
-    const held = surface === "details" ? await holdTheCount(page) : undefined;
+    const held = await holdTheCount(page);
     const control = await listControl(page, seeded, surface);
-    const pageReads: Request[] = [];
-    page.on("request", (request) => {
-      if (new URL(request.url()).pathname === PAGE_ROUTE) pageReads.push(request);
-    });
+    const pageReads = watchPageReads(page);
     const firstRead = page.waitForRequest(readsTheList(seeded.reference));
     await control.click();
 
@@ -153,44 +150,38 @@ async function firstPageAndNext(
       .poll(() => drawnTimes(panel), { message: `${what} draws other rows than its first page` })
       .toEqual(rows.slice(0, PAGE_ROWS).map((edge) => edge.created_at));
     const more = panel.locator(LIST_SHOW_MORE[surface]);
-    if (held === undefined) {
-      await expect(
-        more,
-        `${what}: Show more names a count, though the header reads none`
-      ).toHaveText(CONTROL_LABELS.show_more);
-    } else {
-      await expect
-        .poll(held.sent, { message: `${what}: the new page sent no count read` })
-        .toBe(true);
-      await expect(
-        more,
-        `${what}: Show more names a count before the count's read answers`
-      ).toHaveText(CONTROL_LABELS.show_more);
-      await expect(
-        control,
-        `${what}: the margin's control names a count before the count's read answers`
-      ).toHaveText(PROPERTY_LABELS.referenced_by);
-      held.release();
-      expect(await held.count, `${what}: the count is not the rows the new page's list holds`).toBe(
-        rows.length
-      );
-      await expect(more).toHaveText(showMoreName(rows.length - PAGE_ROWS));
-      await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
-    }
-    await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
-    expect(pageReads.map(readName), `${what} read a page the reader did not ask for`).toEqual([
-      `GET ${PAGE_ROUTE} surface=${surface} offset=0`,
-    ]);
-
-    const nextRead = page.waitForRequest(
-      (request) =>
-        new URL(request.url()).pathname === PAGE_ROUTE &&
-        new URL(request.url()).searchParams.get("offset") === String(PAGE_ROWS)
+    await expect.poll(held.sent, { message: `${what}: the list sent no count read` }).toBe(true);
+    await expect(
+      more,
+      `${what}: Show more names a count before the count's read answers`
+    ).toHaveText(CONTROL_LABELS.show_more);
+    await expect(
+      control,
+      `${what}: the control of Referenced by names a count before the count's read answers`
+    ).toHaveText(PROPERTY_LABELS.referenced_by);
+    held.release();
+    expect(await held.count, `${what}: the count is not the rows the surface's list holds`).toBe(
+      rows.length
     );
+    await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
+    await expect(
+      more,
+      surface === "details"
+        ? `${what}: Show more does not name the count less the rows drawn`
+        : `${what}: today's header's Show more names a count`
+    ).toHaveText(
+      surface === "details" ? showMoreName(rows.length - PAGE_ROWS) : CONTROL_LABELS.show_more
+    );
+    await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
+    expect(pageReads, `${what} read a page the reader did not ask for`).toEqual(
+      pageReadsAt(surface, [0])
+    );
+
+    const nextRead = page.waitForRequest(readsPageAt(PAGE_ROWS));
     await more.click();
     const next = await nextRead;
     expect(readName(next), `${what}: the press read another page than the next`).toBe(
-      `GET ${PAGE_ROUTE} surface=${surface} offset=${PAGE_ROWS}`
+      pageReadsAt(surface, [PAGE_ROWS])[0]
     );
     expect(
       await pageKeys(next, `${what}'s next page`),
@@ -211,7 +202,7 @@ async function firstPageAndNext(
 }
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
-test("today's header opens Referenced by on its first page from one first-page read, and Show more reads the next @phone", async ({
+test("today's header opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -298,8 +289,8 @@ function watchPageReads(page: Page): string[] {
   return reads;
 }
 
-function pageReadsAt(offsets: readonly number[]): string[] {
-  return offsets.map((offset) => `GET ${PAGE_ROUTE} surface=details offset=${offset}`);
+function pageReadsAt(surface: ListSurface, offsets: readonly number[]): string[] {
+  return offsets.map((offset) => `GET ${PAGE_ROUTE} surface=${surface} offset=${offset}`);
 }
 
 async function closeAndEvict(page: Page, control: Locator, panel: Locator): Promise<void> {
@@ -308,18 +299,33 @@ async function closeAndEvict(page: Page, control: Locator, panel: Locator): Prom
   await page.clock.fastForward(QUERY_CACHE_LIFETIME_MS + 10_000);
 }
 
-async function countsOneAbove(page: Page): Promise<() => number> {
+interface CountsOneAbove {
+  readonly sent: () => number;
+  readonly stop: () => void;
+}
+
+async function countsOneAbove(page: Page): Promise<CountsOneAbove> {
   let sent = 0;
+  let above = true;
   await page.route(
     (url) => url.pathname === COUNT_ROUTE,
     async (route) => {
       sent += 1;
+      if (!above) {
+        await route.fallback();
+        return;
+      }
       const response = await route.fetch();
       const answer = (await response.json()) as { readonly count: number };
       await route.fulfill({ json: { ...answer, count: answer.count + 1 }, response });
     }
   );
-  return () => sent;
+  return {
+    sent: () => sent,
+    stop: () => {
+      above = false;
+    },
+  };
 }
 
 async function remountByLinkAndBack(
@@ -453,7 +459,7 @@ test("the new page's Details opened again after its pages left the query cache r
     expect(
       reads,
       "opened again, the list read other pages than those up to the rows it was asked for"
-    ).toEqual(pageReadsAt([0, PAGE_ROWS]));
+    ).toEqual(pageReadsAt("details", [0, PAGE_ROWS]));
   });
 });
 
@@ -493,7 +499,7 @@ test("the new page's Details closed and opened again while its refill's read of 
     expect(
       reads,
       "opened again during its refill, the list read other pages than those up to the rows it was asked for"
-    ).toEqual(pageReadsAt([0, PAGE_ROWS, 2 * PAGE_ROWS]));
+    ).toEqual(pageReadsAt("details", [0, PAGE_ROWS, 2 * PAGE_ROWS]));
   });
 });
 
@@ -548,13 +554,13 @@ test("the new page's Details opened again after its pages left the query cache, 
     await expect(more).toHaveText(showMoreName(rows.length - 2 * PAGE_ROWS));
     await expectNothingLater(page, traffic, () => expect(drawn).toHaveCount(2 * PAGE_ROWS));
     expect(reads, "Retry read other pages than those up to the rows Details was asked for").toEqual(
-      pageReadsAt([PAGE_ROWS])
+      pageReadsAt("details", [PAGE_ROWS])
     );
   });
 });
 
 // SLOW(>=2s): fifty links seeded, every page read, a message that cites the issue while the pages' reads are held, one press past the held rows.
-test("the new page's Show more names a newer count one row above the pages held, and its press past the held rows reads the pages again and draws that row", async ({
+test("the new page's Show more names a newer count one row above the pages held, and its press past the held rows draws that row once the pages read again answer", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -576,12 +582,11 @@ test("the new page's Show more names a newer count one row above the pages held,
       "with every held row drawn, Show more does not name the row the newer count has beyond them"
     ).toHaveText(showMoreName(1));
     await expect(drawn).toHaveCount(rows.length);
-    const pagesBefore = pages.count();
+    await expect
+      .poll(pages.count, { message: "the message sent no read of the pages" })
+      .toBeGreaterThan(0);
 
     await more.click();
-    await expect
-      .poll(pages.count, { message: "the press past the held rows read no page again" })
-      .toBeGreaterThan(pagesBefore);
     await pages.release();
     await expect(
       drawn,
@@ -592,7 +597,7 @@ test("the new page's Show more names a newer count one row above the pages held,
 });
 
 // SLOW(>=2s): fifty links seeded, the count's answers made one above the rows, every page read, one press past the held rows.
-test("the new page's Show more under a count that stays one row above every page held reads the pages again once and goes when they hold no further row, while the margin names the count read with them", async ({
+test("the new page's Show more under a count one row above every page held reads the pages and the count again once, and goes when they hold no further row, while the margin names the count read with them", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -609,23 +614,25 @@ test("the new page's Show more under a count that stays one row above every page
       "with every row drawn and the count one above them, Show more does not name that row"
     ).toHaveText(showMoreName(1));
     const readsBefore = reads.length;
-    const countsBefore = counts();
+    const countsBefore = counts.sent();
+    counts.stop();
 
     await more.click();
     await expect(more, "the pages read again hold no further row, yet Show more stays").toHaveCount(
       0
     );
     await expect
-      .poll(counts, { message: "the pages read again, the count was not read with them" })
+      .poll(counts.sent, { message: "the pages read again, the count was not read with them" })
       .toBeGreaterThan(countsBefore);
     expect(reads.slice(readsBefore), "the press read other pages than the pages held").toEqual(
       pageReadsAt(
+        "details",
         Array.from({ length: Math.ceil(rows.length / PAGE_ROWS) }, (_, index) => index * PAGE_ROWS)
       )
     );
     await expect(drawn).toHaveCount(rows.length);
     await expect(control, "the margin does not name the count read with the pages").toHaveText(
-      `${PROPERTY_LABELS.referenced_by} (${rows.length + 1})`
+      `${PROPERTY_LABELS.referenced_by} (${rows.length})`
     );
   });
 });

@@ -87,30 +87,6 @@ for (const dialog of [false, true]) {
   for (const form of FORMS) {
     for (const returns of [false, true]) {
       const surface = `${form.name}${dialog ? " in a dialog" : ""}`;
-      test(`${surface}: a next page arriving after Shift+Tab${returns ? " and returning" : ""} draws its rows without moving focus`, async () => {
-        const user = userEvent.setup();
-        const reads = stubReads();
-        openList(form, reads, newClient(), { dialog });
-        await waitFor(() => expect(rows()).toHaveLength(20));
-        const second = reads.hold(20);
-        const more = controlOf(form);
-        act(() => more.focus());
-        await user.keyboard("{Enter}");
-        await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
-        const elsewhere = linkOfRow(19);
-        if (!(elsewhere instanceof HTMLElement)) throw new Error("the last row has no link");
-        await user.tab({ shift: true });
-        expect(elsewhere).toHaveFocus();
-        if (returns) await user.tab();
-        const focused = returns ? more : elsewhere;
-        expect(focused).toHaveFocus();
-
-        await act(async () => second.resolve(referencedByPageAt(ISSUE, LIST, 20)));
-        await waitFor(() => expect(rows()).toHaveLength(40));
-        expect(document.activeElement).toBe(focused);
-        expect(more).not.toHaveAttribute("aria-disabled");
-      });
-
       test(`${surface}: a next page failing after Shift+Tab${returns ? " and returning" : ""} draws Retry without taking focus`, async () => {
         const user = userEvent.setup();
         const reads = stubReads();
@@ -266,46 +242,6 @@ for (const dialog of [false, true]) {
       expect(document.activeElement).toBe(linkOfRow(20) ?? null);
       expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
     });
-  }
-}
-
-for (const dialog of [false, true]) {
-  for (const form of FORMS) {
-    for (const returns of [false, true]) {
-      const surface = `${form.name}${dialog ? " in a dialog" : ""}`;
-      test(`${surface}: Retry succeeding after Shift+Tab${returns ? " and returning" : ""} draws its rows without taking focus`, async () => {
-        const user = userEvent.setup();
-        const reads = stubReads();
-        openList(form, reads, newClient(), { dialog });
-        await waitFor(() => expect(rows()).toHaveLength(20));
-        reads.page.mockRejectedValueOnce(new Error("the next page is down"));
-        await user.click(controlOf(form));
-        const retry = await within(panel()).findByRole("button", { name: "Retry" });
-        const again = reads.hold(20);
-        act(() => retry.focus());
-        await user.keyboard("{Enter}");
-        await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 20]));
-        const elsewhere = linkOfRow(19);
-        if (!(elsewhere instanceof HTMLElement)) throw new Error("the last row has no link");
-        await user.tab({ shift: true });
-        expect(elsewhere).toHaveFocus();
-        if (returns) {
-          await user.tab();
-          expect(retry).toHaveFocus();
-        }
-
-        await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 20)));
-        await waitFor(() => expect(rows()).toHaveLength(40));
-        expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
-        if (returns) {
-          expect(retry.isConnected).toBe(false);
-          expect(document.activeElement).not.toBe(linkOfRow(20) ?? null);
-        } else {
-          expect(elsewhere).toHaveFocus();
-        }
-        expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
-      });
-    }
   }
 }
 

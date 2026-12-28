@@ -15,7 +15,7 @@ import { ReferencedBy } from "./ReferencedBy";
 import {
   type ReferencedByCount as Count,
   type ReferencedByPage as Page,
-  useListedCount,
+  useReferencedByMargin,
 } from "./referenced-by-pages";
 
 export const REFERENCE = "dispatch://CORE-1";
@@ -78,25 +78,120 @@ interface Held<T> {
   readonly resolve: (value: T) => void;
 }
 
+export type Tagged<T> = T & { readonly fixtureRead: number };
+
+export function fixtureReadOf(answer: unknown): number | undefined {
+  if (typeof answer !== "object" || answer === null || !("fixtureRead" in answer)) return undefined;
+  return typeof answer.fixtureRead === "number" ? answer.fixtureRead : undefined;
+}
+
+export interface HeldPageRead {
+  readonly kind: "page";
+  readonly offset: number;
+  readonly seq: number;
+  answer(page?: Page): void;
+  fail(reason?: unknown): void;
+}
+
+export interface HeldCountRead {
+  readonly kind: "count";
+  readonly offset: undefined;
+  readonly seq: number;
+  answer(count?: Count): void;
+  fail(reason?: unknown): void;
+}
+
+export type HeldRead = HeldCountRead | HeldPageRead;
+
+export interface SentRead {
+  readonly kind: HeldRead["kind"];
+  readonly offset: number | undefined;
+  readonly seq: number;
+  readonly outcome: "aborted" | "answered" | "failed" | "pending";
+}
+
 export interface Reads {
   readonly count: Mock<typeof api.getReferencedByCount>;
   readonly page: Mock<typeof api.getReferencedByPage>;
   rows: readonly GraphEdge[];
   hold(offset: number): Held<Page>;
   holdCount(): Held<Count>;
+  held(): readonly HeldRead[];
   offsets(): readonly (number | undefined)[];
   restore(): void;
+  sent(): readonly SentRead[];
 }
 
-export function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
+function signalOf(args: readonly unknown[]): AbortSignal | undefined {
+  for (const arg of args) {
+    if (typeof arg === "object" && arg !== null && "signal" in arg) {
+      const { signal } = arg;
+      if (signal instanceof AbortSignal) return signal;
+    }
+  }
+  return undefined;
+}
+
+export function stubReads(
+  rows: readonly GraphEdge[] = LIST,
+  options?: { readonly every?: boolean }
+): Reads {
   const heldPages = new Map<number, Held<Page>>();
   let heldCount: Held<Count> | undefined;
+  const sent: SentRead[] = [];
+  const pending: HeldRead[] = [];
+  const holdRead = <T,>(
+    kind: HeldRead["kind"],
+    offset: number | undefined,
+    args: readonly unknown[],
+    answerOf: (value: T | undefined) => T,
+    hand: (read: { seq: number; answer(value?: T): void; fail(reason?: unknown): void }) => HeldRead
+  ) => {
+    const seq = sent.length + 1;
+    const held = Promise.withResolvers<Tagged<T>>();
+    sent.push({ kind, offset, outcome: "pending", seq });
+    const settle = (outcome: SentRead["outcome"]) => {
+      const at = pending.findIndex((read) => read.seq === seq);
+      if (at === -1) return false;
+      pending.splice(at, 1);
+      sent[seq - 1] = { kind, offset, outcome, seq };
+      return true;
+    };
+    pending.push(
+      hand({
+        answer: (value) => {
+          if (settle("answered")) held.resolve({ ...answerOf(value), fixtureRead: seq });
+        },
+        fail: (reason = new Error(`the ${kind} read failed`)) => {
+          if (settle("failed")) held.reject(reason);
+        },
+        seq,
+      })
+    );
+    const signal = signalOf(args);
+    const abort = () => {
+      if (settle("aborted")) held.reject(new DOMException("The read was aborted.", "AbortError"));
+    };
+    if (signal?.aborted === true) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+    return held.promise;
+  };
   const reads: Reads = {
-    count: spyOn(api, "getReferencedByCount").mockImplementation(() => {
+    count: spyOn(api, "getReferencedByCount").mockImplementation((...args: unknown[]) => {
+      if (options?.every === true) {
+        return holdRead<Count>(
+          "count",
+          undefined,
+          args,
+          (count) => count ?? { count: reads.rows.length },
+          (read) => ({ ...read, kind: "count", offset: undefined })
+        );
+      }
       const held = heldCount;
       heldCount = undefined;
       return held?.promise ?? Promise.resolve({ count: reads.rows.length });
     }),
+    held: () => [...pending],
     hold: (offset) => {
       const held = Promise.withResolvers<Page>();
       heldPages.set(offset, held);
@@ -107,8 +202,17 @@ export function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
       return heldCount;
     },
     offsets: () => reads.page.mock.calls.map(([query]) => query.offset),
-    page: spyOn(api, "getReferencedByPage").mockImplementation((query) => {
+    page: spyOn(api, "getReferencedByPage").mockImplementation((query, ...args: unknown[]) => {
       const offset = query.offset ?? 0;
+      if (options?.every === true) {
+        return holdRead<Page>(
+          "page",
+          offset,
+          args,
+          (page) => page ?? referencedByPageAt(ISSUE, reads.rows, offset),
+          (read) => ({ ...read, kind: "page", offset })
+        );
+      }
       const held = heldPages.get(offset);
       heldPages.delete(offset);
       return held?.promise ?? Promise.resolve(referencedByPageAt(ISSUE, reads.rows, offset));
@@ -118,6 +222,7 @@ export function stubReads(rows: readonly GraphEdge[] = LIST): Reads {
       reads.count.mockRestore();
     },
     rows,
+    sent: () => [...sent],
   };
   return reads;
 }
@@ -135,8 +240,7 @@ export const FORMS = [DETAILS, HEADER] as const;
 function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   const pages = useListPages();
   const retried = useRef(false);
-  if (!open) return null;
-  return form.page ? (
+  const list = !open ? null : form.page ? (
     <ReferencedBy
       page
       pages={pages}
@@ -147,13 +251,22 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   ) : (
     <ReferencedBy reference={REFERENCE} toggle={{ id: "referenced-by" }} />
   );
+  return (
+    <>
+      <span data-margin-window={pages.drawn} hidden />
+      {list}
+    </>
+  );
 }
 
-function ListedCount(): ReactNode {
-  return <p data-listed-count="">{useListedCount(REFERENCE)}</p>;
+function ListedCount({ surface }: { surface: Form["surface"] }): ReactNode {
+  return <p data-listed-count="">{useReferencedByMargin(REFERENCE, surface)}</p>;
 }
 
 export const listedCount = () => document.querySelector("[data-listed-count]")?.textContent;
+
+export const marginWindow = () =>
+  Number(document.querySelector("[data-margin-window]")?.getAttribute("data-margin-window"));
 
 export function newClient(): QueryClient {
   const client = new QueryClient({
@@ -170,21 +283,35 @@ export function closeList(): void {
   cleanup = undefined;
 }
 
+/** The list's tree: Details or the header closed and opened, its whole margin unmounted and mounted again (the window reset, the cache kept), or the list remounted open. */
+export interface OpenedList {
+  readonly client: QueryClient;
+  close(): void;
+  mount(): void;
+  open(): void;
+  remount(): void;
+  unmount(): void;
+}
+
 export function openList(
   form: Form,
   reads: Reads,
   client = newClient(),
   options?: { readonly dialog?: boolean; readonly margin?: boolean }
-) {
+): OpenedList {
   const dialog = options?.dialog ?? false;
   let mounts = 0;
+  let margins = 0;
+  let mounted = true;
   const tree = (open: boolean) => {
     const panel = <Panel form={form} key={mounts} open={open} />;
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          {options?.margin === true ? <ListedCount /> : null}
-          {dialog ? (
+          {mounted && options?.margin === true ? (
+            <ListedCount key={`margin-${margins}`} surface={form.surface} />
+          ) : null}
+          {!mounted ? null : dialog ? (
             <Dialog open={open} restoreFocusTo={() => false}>
               <DialogPopup aria-label="Details" initialFocus={false} keepMounted>
                 {panel}
@@ -206,10 +333,20 @@ export function openList(
   return {
     client,
     close: () => view.rerender(tree(false)),
+    mount: () => {
+      mounts += 1;
+      margins += 1;
+      mounted = true;
+      view.rerender(tree(false));
+    },
     open: () => view.rerender(tree(true)),
     remount: () => {
       mounts += 1;
       view.rerender(tree(true));
+    },
+    unmount: () => {
+      mounted = false;
+      view.rerender(tree(false));
     },
   };
 }

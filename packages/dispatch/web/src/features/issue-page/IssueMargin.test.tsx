@@ -2149,6 +2149,8 @@ function countedReferencedBy(held?: number) {
     return hold?.promise ?? Promise.resolve({ count: list.rows.length });
   });
   const queryClient = detailsQueryClient();
+  const mountRead = held === undefined ? undefined : Promise.withResolvers<{ count: number }>();
+  heldCount = mountRead;
   if (held !== undefined) queryClient.setQueryData(countKey, { count: held });
   const { unmount } = renderDetails(undefined, OPEN_DRAWER, queryClient);
   const controlName = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
@@ -2171,6 +2173,7 @@ function countedReferencedBy(held?: number) {
     },
     list,
     margin: () => control().textContent,
+    mountRead,
     page,
     pageAt,
     queryClient,
@@ -2386,19 +2389,24 @@ test("Referenced by's control and Show more name no number beside a refreshed fi
 test("Referenced by's control names a held count beside a first page read after it only once the count read sent with that page answers", async () => {
   const details = countedReferencedBy(30);
   try {
-    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
+    expect(details.margin(), "the mount's count read is out").toBe(referencedByControlName(30));
     const count = details.holdCount();
     await details.toggle();
     await waitFor(() => expect(details.drawn()).toHaveLength(20));
-    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(1));
     expect(details.showMore()).toBe(CONTROL_LABELS.show_more);
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    await act(async () => details.mountRead?.resolve({ count: 40 }));
+    await waitFor(() => expect(details.count).toHaveBeenCalledTimes(2));
+    expect(details.showMore(), "a count sent before the first page").toBe(CONTROL_LABELS.show_more);
     expect(details.margin()).toBe(referencedByControlName(undefined));
 
     await act(async () => count.resolve({ count: 45 }));
     await waitFor(() => expect(details.showMore()).toBe(showMoreName(25)));
     expect(details.margin()).toBe(referencedByControlName(45));
     expect(details.page).toHaveBeenCalledTimes(1);
-    expect(details.count).toHaveBeenCalledTimes(1);
+    expect(details.count).toHaveBeenCalledTimes(2);
   } finally {
     details.restore();
   }

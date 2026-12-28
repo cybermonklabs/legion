@@ -1,13 +1,7 @@
 import { Button } from "@legion/design/ui";
-import {
-  type InfiniteData,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
@@ -45,14 +39,12 @@ import {
   heldReferencedByRows,
   heldReferencedBySources,
   REFERENCED_BY_PAGE_ROWS,
-  type ReferencedByPage,
-  readUpTo,
+  type ReferencedByCount,
   referencedByCountQuery,
   referencedByPagesQuery,
+  referencedByView,
   type SourceSize,
-  stopsShort,
-  useListedCount,
-  useReadUpToWindow,
+  useReferencedByRead,
 } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -327,7 +319,7 @@ interface ReferencedByProps {
 
 export function ReferencedBy(props: ReferencedByProps): ReactNode {
   if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
-  return props.page ? <CountedPages {...props} /> : <PagedList {...props} count={undefined} />;
+  return <CountedPages {...props} />;
 }
 
 function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
@@ -355,9 +347,9 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
 
 function CountedPages(props: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  useQuery({ ...referencedByCountQuery(props.reference, "details"), ...freshness });
-  const count = useListedCount(props.reference);
-  return <PagedList {...props} count={count} />;
+  const surface = props.page ? "details" : "header";
+  const count = useQuery({ ...referencedByCountQuery(props.reference, surface), ...freshness });
+  return <PagedList {...props} count={count.data} />;
 }
 
 function PagedList({
@@ -366,129 +358,72 @@ function PagedList({
   pages,
   reference,
   ...drawing
-}: ReferencedByProps & { count: number | undefined }): ReactNode {
+}: ReferencedByProps & { count: ReferencedByCount | undefined }): ReactNode {
   const freshness = useNewIssuePageFreshness();
-  const queryClient = useQueryClient();
   const surface = page ? "details" : "header";
-  const pagesRead = referencedByPagesQuery(reference, surface);
-  const query = useInfiniteQuery({ ...pagesRead, ...freshness });
+  const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
   const held = edges?.length ?? 0;
-  const more = query.hasNextPage;
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
   const drawn = paged?.drawn ?? ownDrawn;
-  const shown = Math.min(drawn, held);
-  const wanted = drawn + REFERENCED_BY_PAGE_ROWS;
+  const { read, state } = useReferencedByRead(reference, surface, drawn);
+  const view = referencedByView(state, query.data, count, drawn);
   const { busy, press } = usePressAndFocus();
   const nextRetry = useRef<HTMLButtonElement>(null);
-  const [failedAt, setFailedAt] = useState<number>();
-  const [readAgainPages, setReadAgainPages] = useState<InfiniteData<ReferencedByPage>>();
+  const next = view.reads ? () => read.press(drawn) : undefined;
 
-  const nextPage = async () => {
-    const answer = await query.fetchNextPage({ cancelRefetch: false });
-    if (!answer.isFetchNextPageError) return answer;
-    flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
-    return undefined;
-  };
-  const nextPages = async () => (await nextPage())?.data;
-  useReadUpToWindow(reference, surface, drawn, nextPages);
-
-  const readNext = async (): Promise<boolean> => {
-    const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
-    let answer = await nextPage();
-    if (
-      answer !== undefined &&
-      (answer.data?.pages.length ?? 0) <= before &&
-      answer.hasNextPage &&
-      (heldReferencedByRows(answer.data)?.length ?? 0) < wanted
-    ) {
-      answer = await nextPage();
-    }
-    return answer !== undefined;
-  };
-  const readAgain = async (): Promise<boolean> => {
-    const answer = await query.refetch();
-    if (answer.isError) {
-      flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
-      return false;
-    }
-    if (!(await readUpTo(wanted, answer.data, nextPages))) return false;
-    setReadAgainPages(queryClient.getQueryData(pagesRead.queryKey));
-    return true;
-  };
-  const readUpToWindow = () =>
-    readUpTo(drawn, queryClient.getQueryData(pagesRead.queryKey), nextPages);
-
-  const counted =
-    query.data === undefined || (!more && query.data === readAgainPages) ? undefined : count;
-  const left = counted !== undefined && counted > shown ? counted - shown : undefined;
-  const pressRead = more
-    ? held < wanted
-      ? readNext
-      : undefined
-    : left !== undefined && held <= drawn
-      ? readAgain
-      : undefined;
-  const short = stopsShort(query.data, drawn);
-  const pagesHeld = query.data?.pages.length ?? 0;
-  const pageFailed =
-    failedAt !== undefined && pagesHeld <= failedAt && (short || pressRead !== undefined);
-  if (!pageFailed && failedAt !== undefined) setFailedAt(undefined);
-
-  const pressNext = (rowAt: RowAt, read: (() => Promise<boolean>) | undefined, reveal: boolean) =>
+  const pressNext = (rowAt: RowAt, reading: (() => Promise<boolean>) | undefined, window: number) =>
     press({
       draw: (answer) => {
-        if (!reveal || (read !== undefined && answer !== true)) return;
-        if (paged === undefined) setOwnDrawn(wanted);
-        else paged.reveal?.(wanted);
+        if (reading !== undefined && answer !== true) return;
+        if (paged === undefined) setOwnDrawn(window);
+        else paged.reveal?.(window);
       },
       focusTarget: (answer) => {
         if (answer === false) return nextRetry.current;
-        return read === undefined || answer === true ? rowAt(shown) : undefined;
+        return reading === undefined || answer === true ? rowAt(view.rows) : undefined;
       },
-      read,
+      read: reading,
     });
   return (
     <ListDrawing
       {...drawing}
-      count={page ? count : query.data === undefined || more ? undefined : held}
+      count={page ? view.listed : query.data === undefined || query.hasNextPage ? undefined : held}
       drawn={drawn}
       edges={edges}
-      empty={query.data !== undefined && !more && held === 0}
-      failedLast={query.isError && !query.isFetchNextPageError}
+      empty={query.data !== undefined && !query.hasNextPage && held === 0}
+      failedLast={view.refreshFailed}
       page={page}
       read={query}
       sizeOf={(key) => sources.get(key)}
       under={(_rowCount, rowAt) => {
-        if (pageFailed) {
+        if (view.failed) {
+          const window = state.failed?.window ?? drawn;
           return {
             held: busy,
             kind: "retry",
-            onRetry: () =>
-              void (short
-                ? pressNext(rowAt, readUpToWindow, false)
-                : pressNext(rowAt, pressRead, true)),
+            onRetry: () => void pressNext(rowAt, () => read.retry(), window),
             retryRef: nextRetry,
           };
         }
         if (paged !== undefined) {
           return {
             kind: "details",
-            more: paged.more(left === undefined ? held : drawn + left, {
-              counted: left !== undefined,
+            more: paged.more(view.left === undefined ? held : drawn + view.left, {
+              counted: view.left !== undefined,
               entry: (index) => rowAt(Math.min(index, held)),
-              next: pressRead,
+              next,
               retryTarget: () => nextRetry.current,
             }),
           };
         }
         return {
           fetching: busy,
-          hasMore: held > drawn || more,
+          hasMore: view.more,
           kind: "app",
-          onFetch: () => void pressNext(rowAt, pressRead, true),
+          onFetch: () => void pressNext(rowAt, next, drawn + REFERENCED_BY_PAGE_ROWS),
         };
       }}
     />

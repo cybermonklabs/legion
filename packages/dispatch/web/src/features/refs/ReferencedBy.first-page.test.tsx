@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import type { GraphEdge } from "../../api/types";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { drawnKinds } from "./referenced-by-kinds";
 import {
   COUNT_KEY,
   CREATED_AT,
@@ -33,6 +32,56 @@ beforeAll(async () => {
 
 afterEach(closeList);
 
+const EDGE_KINDS = [
+  "affects",
+  "anchored_to",
+  "answers",
+  "attached_to",
+  "attests",
+  "authored_by",
+  "blocked_by",
+  "changed_by_run",
+  "child_of",
+  "constrained_by",
+  "depends_on",
+  "followed_by",
+  "has_kind",
+  "mentions",
+  "needs",
+  "owned_by",
+  "parent",
+  "part_of",
+  "prevented_by",
+  "replies_to",
+  "serves",
+  "shaped",
+  "triggered_by",
+];
+
+const NODE_KINDS = [
+  "artifact",
+  "ask",
+  "ask_block",
+  "block",
+  "comment",
+  "comment_block",
+  "component",
+  "constraint",
+  "interaction",
+  "issue",
+  "lens",
+  "lens_block",
+  "lens_kind",
+  "message",
+  "message_block",
+  "page",
+  "person",
+  "result",
+  "risk",
+  "role",
+  "session",
+];
+
 function ownComment(): GraphEdge {
   const id = "55555555-5555-4555-8555-000000000001";
   return {
@@ -56,7 +105,6 @@ for (const form of FORMS) {
     const reads = stubReads();
     const first = reads.hold(0);
     const { client } = openList(form, reads);
-    const { edgeKinds, nodeKinds } = drawnKinds();
 
     await waitFor(() => expect(reads.page).toHaveBeenCalledTimes(1));
     expect(within(panel()).getByText("Loading references…")).toBeInTheDocument();
@@ -65,20 +113,19 @@ for (const form of FORMS) {
     expect(reads.page.mock.calls).toEqual([
       [
         {
-          kind: edgeKinds,
+          kind: EDGE_KINDS,
           limit: 20,
-          node_kind: nodeKinds,
+          node_kind: NODE_KINDS,
           offset: 0,
           surface: form.surface,
           to: REFERENCE,
         },
+        { signal: expect.any(AbortSignal) },
       ],
     ]);
-    expect(reads.count.mock.calls).toEqual(
-      form.page
-        ? [[{ kind: edgeKinds, node_kind: nodeKinds, surface: "details", to: REFERENCE }]]
-        : []
-    );
+    expect(reads.count.mock.calls).toEqual([
+      [{ kind: EDGE_KINDS, node_kind: NODE_KINDS, surface: form.surface, to: REFERENCE }],
+    ]);
 
     await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
     await waitFor(() => expect(rows()).toHaveLength(20));
@@ -86,7 +133,7 @@ for (const form of FORMS) {
     expect(rowWords().slice(0, 2)).toEqual(["Comment 1", "Comment 2"]);
     expect(reads.offsets()).toEqual([0]);
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(reads.count).toHaveBeenCalledTimes(form.page ? 1 : 0);
+    expect(reads.count).toHaveBeenCalledTimes(1);
   });
 }
 

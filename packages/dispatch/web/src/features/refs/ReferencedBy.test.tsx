@@ -52,7 +52,13 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
     referencedByPageAt(read.node, read.edges ?? [])
   );
-  restorePages = () => getReferencedByPage.mockRestore();
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({
+    count: read.edges?.length ?? 0,
+  });
+  restorePages = () => {
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
@@ -95,6 +101,7 @@ test("Retry keeps the focus while the references are read again", async () => {
   const getReferencedByPage = spyOn(api, "getReferencedByPage")
     .mockRejectedValueOnce(unavailable)
     .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -114,6 +121,7 @@ test("Retry keeps the focus while the references are read again", async () => {
     view.unmount();
     client.clear();
     getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
   }
 });
 
@@ -123,6 +131,7 @@ test("Retry says it is busy while the references are read again", async () => {
   const getReferencedByPage = spyOn(api, "getReferencedByPage")
     .mockRejectedValueOnce(unavailable)
     .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
@@ -147,6 +156,7 @@ test("Retry says it is busy while the references are read again", async () => {
     view.unmount();
     client.clear();
     getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
   }
 });
 

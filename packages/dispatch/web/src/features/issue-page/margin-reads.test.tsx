@@ -120,15 +120,25 @@ test.each(BESIDE)(
   }
 );
 
-test("with no drawer, a focus past 30 s reads Referenced by's list again", async () => {
+test("with no drawer, a focus past 30 s reads Referenced by's list again, and its count after it", async () => {
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
-    referencedByPageAt(
-      graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
-      []
-    )
+  const sent: ("page" | "count")[] = [];
+  const page = referencedByPageAt(
+    graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+    []
   );
-  restore = () => getReferencedByPage.mockRestore();
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockImplementation(async () => {
+    sent.push("page");
+    return page;
+  });
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockImplementation(async () => {
+    sent.push("count");
+    return { count: 0 };
+  });
+  restore = () => {
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  };
   const client = appClient();
   const view = render(
     <MemoryRouter>
@@ -146,6 +156,8 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again", async
     });
     await focusPastStaleness(client);
     await waitFor(() => expect(getReferencedByPage).toHaveBeenCalledTimes(2));
+    const refreshed = sent.lastIndexOf("page");
+    await waitFor(() => expect(sent.slice(refreshed + 1)).toContain("count"));
   } finally {
     view.unmount();
   }
