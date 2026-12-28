@@ -61,17 +61,8 @@ _PLAIN_BINARY = {
 }
 
 # keep
-_TEST_BINARIES = [
-    _PLAIN_BINARY,
-    {
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
-        }],
-        "command": "github-native-cost",
-    },
-] + [
-    {
+_STAMPED_BINARIES = {
+    binary: {
         "binaries": [{
             "flags": [
                 "-tags",
@@ -84,7 +75,19 @@ _TEST_BINARIES = [
         "command": stamp[0],
     }
     for binary, stamp in STAMPED.items()
-]
+}
+
+# keep
+_TEST_BINARIES = [
+    _PLAIN_BINARY,
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/github-native-cost)",
+        }],
+        "command": "github-native-cost",
+    },
+] + _STAMPED_BINARIES.values()
 
 go_library(
     name = "dispatch_lib",
@@ -341,6 +344,27 @@ _LIVE_TESTS = {
 }
 
 # keep
+_LIVE_ENV = {
+    "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
+}
+
+# keep
+_LIVE_BINARIES = [_PLAIN_BINARY] + [
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath %s)" % binary,
+        }],
+        "command": command,
+    }
+    for command, binary in [
+        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
+        ("envoy-listener", "//packages/envoy/cmd/listener"),
+    ]
+]
+
+# keep
 _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
@@ -510,7 +534,6 @@ _DISPATCH_TEST_PARTS = [
             timeout = "short",
             of = "dispatch_test",
             data = [
-                ":dispatch_test_c1",
                 ":dispatch_test_plain",
                 "//packages/envoy-client:dispatch_cli_bundle",
                 "//packages/envoy/cmd/dev-oidc-issuer",
@@ -518,30 +541,7 @@ _DISPATCH_TEST_PARTS = [
                 "//packages/envoy/internal/dispatch/api:recorded_ci",
             ],
             deadline = 60,
-            env = {
-                "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-                "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
-                "ENVOY_TEST_BINARIES": json.encode([
-                    entry
-                    for entry in _TEST_BINARIES
-                    if entry["command"] in [
-                        "envoy-dispatch",
-                        STAMPED["dispatch_test_c1"][0],
-                    ]
-                ] + [
-                    {
-                        "binaries": [{
-                            "flags": [],
-                            "path": "$(rlocationpath %s)" % binary,
-                        }],
-                        "command": command,
-                    }
-                    for command, binary in [
-                        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
-                        ("envoy-listener", "//packages/envoy/cmd/listener"),
-                    ]
-                ]),
-            },
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES)},
             shared_inner = True,
             tags = [
                 "cpu:2",
@@ -562,6 +562,18 @@ _DISPATCH_TEST_PARTS = [
     )
     for name, cases in _LIVE_TESTS.items()
     if name != "deploys_test"
+] + [
+    dict(
+        cases = ["TestEachPrioritiesReadIsTimedUnderItsFormAndItsLineNamesTheBuild"],
+        rule = dict(
+            name = "priorities_requests_test",
+            of = "deploys_test",
+            data = [":dispatch_test_c1"],
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES + [_STAMPED_BINARIES["dispatch_test_c1"]])},
+            shared = True,
+            tools = ["bun"],
+        ),
+    ),
 ] + [
     dict(
         cases = cases,

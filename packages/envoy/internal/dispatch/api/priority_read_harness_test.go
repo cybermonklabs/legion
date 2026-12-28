@@ -31,6 +31,20 @@ func storedPrioritiesText(summary bool) string {
 	return priorityReadQuery
 }
 
+func readStoredPriorities(t *testing.T, reader http.Handler, trace *speedTrace, target string, summary bool) []byte {
+	t.Helper()
+	trace.take()
+	response := listRead(t, reader, target, listReadOptions{counted: true})
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
+	}
+	statements, _ := trace.take()
+	if len(statements) == 0 || statements[len(statements)-1].sql != storedPrioritiesText(summary) {
+		t.Fatalf("read %s did not end with its statement over the stored membership, of the %d the trace saw", target, len(statements))
+	}
+	return response.Body.Bytes()
+}
+
 var prioritiesReadForms = []prioritiesReadForm{
 	{name: "full", called: "the full read"},
 	{name: "summary", called: "the summary", summary: true},
