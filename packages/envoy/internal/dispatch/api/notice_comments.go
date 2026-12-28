@@ -16,7 +16,7 @@ import (
 
 const noticeCommentBytes = 1048748
 
-var noticeCommentBodyLimit = routeBodyLimit{Bytes: noticeCommentBytes, TooLarge: errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", noticeCommentBytes)}
+var noticeCommentBodyLimit = bodyLimitOf(noticeCommentBytes, errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", noticeCommentBytes))
 
 type noticeCommentInput struct {
 	Body            string          `json:"body" required:"true"`
