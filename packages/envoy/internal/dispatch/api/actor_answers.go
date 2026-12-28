@@ -170,8 +170,9 @@ func (s *server) hideNamed(ctx context.Context, status int, encoded []byte) ([]b
 	if err != nil {
 		return nil, false, err
 	}
-	redacted, blanked, err := s.hideNamedPosts(ctx, redacted)
-	return redacted, changed || blanked, err
+	texts := [][]byte{redacted}
+	blanked, err := hideNamedPosts(ctx, s.deps.Store.Pool, texts)
+	return texts[0], changed || blanked, err
 }
 
 func (w *actorAnswer) retagged(redacted []byte) bool {

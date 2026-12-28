@@ -102,7 +102,7 @@ type eventReader struct {
 	seesEveryWriter        bool
 	seesAgent              func(session string) bool
 	pullRequests           map[stepPullRequestKey]bool
-	posts                  map[string]bool
+	posts                  map[string]postSight
 	resultRoles            map[string]string
 	agents                 agentJudge
 	askCounts              map[string]int
@@ -123,7 +123,8 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, holders, posts, results, askIDs []string
+	var sessions, holders, results, askIDs []string
+	var posts []namedPost
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
 	seenStepPRs := map[stepPullRequestKey]bool{}
@@ -153,9 +154,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		if agents, err = appendEventAgents(agents, event, raw, named); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
-		for _, post := range namedPosts(raw) {
-			posts = append(posts, post.id)
-		}
+		posts = append(posts, namedPosts(raw)...)
 		deciding, err := storedResultsOfState(event)
 		if err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
@@ -188,6 +187,12 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			}
 		}
 	}
+	if len(posts) > 0 {
+		if reader.posts, err = readablePosts(ctx, s.deps.Store.Pool, viewer, posts); err != nil {
+			return eventReader{}, err
+		}
+		agents = append(agents, replyWriters(posts, reader.posts)...)
+	}
 	if reader.agents, err = judgeAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
 		return eventReader{}, err
 	}
@@ -198,11 +203,6 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	if len(results) > 0 {
 		if reader.resultRoles, err = s.readableResultRoles(ctx, results); err != nil {
-			return eventReader{}, err
-		}
-	}
-	if len(posts) > 0 {
-		if reader.posts, err = s.readablePosts(ctx, viewer, posts); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -415,7 +415,7 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if projected != nil {
 		payload, changed = projected, true
 	}
-	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts); blanked {
+	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts, reader.agents.hides); blanked {
 		payload, changed = shown, true
 	}
 	if reader.askCounts != nil && askEventKinds[event.Type] {
@@ -465,7 +465,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		return nil, err
 	}
 	var parent string
-	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent] {
+	if json.Unmarshal(fields["in_reply_to"], &parent) == nil && parent != "" && !reader.posts[parent].reads {
 		delete(fields, "reply_body")
 		changed = true
 	}
