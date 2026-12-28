@@ -1543,7 +1543,7 @@ func (t *batchTree) footnoteLabels(markdown string) []string {
 	if !strings.Contains(markdown, "[^") {
 		return nil
 	}
-	labels := pmdoc.FootnoteLabelsOf(t.node)
+	labels := pmdoc.FootnoteDefinitionLabels(t.node)
 	for _, label := range t.footnotes {
 		if !slices.Contains(labels, label) {
 			labels = append(labels, label)
@@ -1599,11 +1599,11 @@ func refersAhead(fragment, out *pmdoc.Node, footnotes []string) bool {
 	if len(footnotes) == 0 {
 		return false
 	}
-	var referred []string
+	referred := map[string]struct{}{}
 	pmdoc.Walk(fragment, func(node *pmdoc.Node) bool {
 		if footnote, ok := node.Attrs.Core.(pmdoc.FootnoteAttrs); ok && node.Type == "footnote_reference" {
 			if label, held := footnote.Label.Get(); held {
-				referred = append(referred, pmdoc.FootnoteLabelKey(label))
+				referred[pmdoc.FootnoteLabelKey(label)] = struct{}{}
 			}
 		}
 		return true
@@ -1611,12 +1611,12 @@ func refersAhead(fragment, out *pmdoc.Node, footnotes []string) bool {
 	if len(referred) == 0 {
 		return false
 	}
-	defines := func(labels []string, key string) bool {
-		return slices.ContainsFunc(labels, func(label string) bool { return pmdoc.FootnoteLabelKey(label) == key })
+	for _, label := range pmdoc.FootnoteDefinitionLabels(out) {
+		delete(referred, pmdoc.FootnoteLabelKey(label))
 	}
-	defined := pmdoc.FootnoteLabelsOf(out)
-	return slices.ContainsFunc(referred, func(key string) bool {
-		return defines(footnotes, key) && !defines(defined, key)
+	return slices.ContainsFunc(footnotes, func(label string) bool {
+		_, ahead := referred[pmdoc.FootnoteLabelKey(label)]
+		return ahead
 	})
 }
 
