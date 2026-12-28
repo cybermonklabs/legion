@@ -215,6 +215,34 @@ func TestATypedHandlersErrorAnswersAsItsWriterDoes(t *testing.T) {
 	}
 }
 
+// An operation called on a context that no server put its request value on has no mapping to answer
+// with: whatever its error is, the refusal is a plain 500, and the log names the operation.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestATypedHandlersErrorWithNoRequestValueIsAPlain500(t *testing.T) {
+	for name, ctx := range map[string]context.Context{
+		"no request value":                    t.Context(),
+		"a request value that has no mapping": routing.WithRequest(t.Context(), &routing.Request{Version: 2}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if panicked := recover(); panicked != nil {
+					t.Errorf("ProblemFor panicked: %v", panicked)
+				}
+			}()
+			logs := &logtest.Buffer{}
+			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
+			response := httptest.NewRecorder()
+			writeProblem(response, ProblemFor(ctx, "getApiV2Things", pgx.ErrNoRows))
+			requireAnswered(t, "the problem", response.Code, response.Header(), response.Body.Bytes(), http.StatusInternalServerError, nil,
+				`{"code":"INTERNAL","error":"internal server error"}`+"\n")
+			if lines := logtest.JSONLines(t, logs.String()); len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["site"] != "getApiV2Things" {
+				t.Errorf("ProblemFor logged %v, want one ERROR line that names the operation", lines)
+			}
+		})
+	}
+}
+
 // A typed handler that fails because its client closed the request writes no error line, and the
 // request's line reads 499; under a key, whose answer is kept whoever waits for it, it is a fault
 // like any other. Both are as writeHandlerError has them.

@@ -389,10 +389,7 @@ type Answer[O any] struct {
 func (op Operation[I, O]) Decode(status int, header http.Header, body []byte) (Answer[O], error) {
 	answer := Answer[O]{Status: status, Header: header}
 	if status >= http.StatusBadRequest {
-		var refusal struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
+		var refusal refusalBody
 		if err := json.Unmarshal(body, &refusal); err != nil {
 			return answer, fmt.Errorf("%s %s answered %d with no refusal body: %w", op.Huma.Method, op.Huma.Path, status, err)
 		}
