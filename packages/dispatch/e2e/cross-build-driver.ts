@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { constants } from "node:os";
 import type { JSONReport } from "@playwright/test/reporter";
 import {
@@ -8,9 +9,11 @@ import {
   previousPgTemplateVariable,
   privateStackAccepted,
   privateStackRequest,
+  supervisedStackVariable,
 } from "./cross-build-channel";
 import type { Stack } from "./harness-pool";
 import {
+  directoryKey,
   groupKey,
   reaperStarted,
   reapIfAbandoned,
@@ -162,16 +165,32 @@ export function requireExecutedCases(
 }
 
 if (import.meta.main) {
+  const mode = process.env[supervisedStackVariable];
+  if (mode !== "web" && mode !== "binary") {
+    throw new Error("cross-build-run: the private stack needs web or binary mode");
+  }
   const archive = process.env[previousPgTemplateVariable];
-  if (
-    !archive ||
-    !process.env[previousPgKeyVariable] ||
-    !process.env[previousPgDigestVariable] ||
-    !process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE
+  const key = process.env[previousPgKeyVariable];
+  const digest = process.env[previousPgDigestVariable];
+  if (mode === "binary") {
+    if (!archive || !key || !digest || !process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE) {
+      throw new Error(
+        "cross-build-run: the previous PostgreSQL archive needs its key, digest and release"
+      );
+    }
+    if (!process.env.DISPATCH_E2E_BINARY_B) {
+      throw new Error("cross-build-run: binary mode needs the earlier executable");
+    }
+  } else if (
+    archive !== undefined ||
+    key !== undefined ||
+    digest !== undefined ||
+    process.env.DISPATCH_E2E_BINARY_B !== undefined
   ) {
-    throw new Error(
-      "cross-build-run: the previous PostgreSQL archive needs its key, digest and release"
-    );
+    throw new Error("The web pair uses two current executables and no earlier database");
+  }
+  if (process.env.DISPATCH_E2E_PROCESSES !== "2" || !process.env.DISPATCH_E2E_WEB_DIST_B) {
+    throw new Error("cross-build-run: the private stack needs two servers and two web builds");
   }
   if (!/^[1-9]\d*$/.test(process.env.DISPATCH_E2E_PG_CONNECTIONS ?? "")) {
     throw new Error("cross-build-run: the stack needs a connection count from the built server");
@@ -192,7 +211,7 @@ if (import.meta.main) {
     process.env.DISPATCH_E2E_REUSE_SERVERS === "1" ||
     process.env.DISPATCH_E2E_LAYOUT_SHARD === "1"
   ) {
-    throw new Error("cross-build-run: the previous PostgreSQL archive needs a private stack");
+    throw new Error("cross-build-run: the release comparison requires starting a private stack");
   }
   const command = [
     "node",
@@ -207,23 +226,36 @@ if (import.meta.main) {
   } else {
     // Bazel's Bun runner removes its TMPDIR at exit, possibly before the reaper reads its list.
     void reaperStarted("/tmp");
-    let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
-    process.exitCode = await runWithPrivateStack(
-      command,
-      async (signal) => {
-        console.error(`startup phase ${Date.now() / 1000} private stack boot begin`);
-        const { startStacks, stopStacks } = await import("./harness-pool");
-        stopPool = stopStacks;
-        const [stack] = await startStacks(1, { databaseTemplate: archive, signal });
-        if (stack === undefined)
-          throw new Error("The cross-build supervisor did not start a stack");
-        console.error(`startup phase ${Date.now() / 1000} private stack boot end`);
-        return stack;
-      },
-      async (keepLogs) => {
-        await stopPool?.(keepLogs);
-      }
-    );
+    const cache = mkdtempSync("/dev/shm/dispatch-e2e-pw-cache-");
+    const cacheKey = directoryKey(cache);
+    try {
+      reapIfAbandoned(cacheKey, { commands: [["rm", "-rf", "--", cache]] });
+      process.env.PWTEST_CACHE_DIR = cache;
+      console.error(`startup phase ${Date.now() / 1000} Playwright transform cache ${cache}`);
+      let stopPool: ((keepLogs: boolean) => Promise<void>) | undefined;
+      process.exitCode = await runWithPrivateStack(
+        command,
+        async (signal) => {
+          console.error(`startup phase ${Date.now() / 1000} private stack boot begin`);
+          const { startStacks, stopStacks } = await import("./harness-pool");
+          stopPool = stopStacks;
+          const [stack] = await startStacks(1, {
+            databaseTemplate: mode === "binary" ? archive : undefined,
+            signal,
+          });
+          if (stack === undefined)
+            throw new Error("The cross-build supervisor did not start a stack");
+          console.error(`startup phase ${Date.now() / 1000} private stack boot end`);
+          return stack;
+        },
+        async (keepLogs) => {
+          await stopPool?.(keepLogs);
+        }
+      );
+    } finally {
+      rmSync(cache, { force: true, recursive: true });
+      stopReaping(cacheKey);
+    }
     if (process.exitCode === 0 && process.env.DISPATCH_E2E_REQUIRE_ALL_CASES === "1") {
       const report: JSONReport = await Bun.file(
         `${process.env.TEST_UNDECLARED_OUTPUTS_DIR}/playwright-report.json`

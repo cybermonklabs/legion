@@ -1,0 +1,14 @@
+# nats-scan-omits-canonical-translator: the scan's reviewed translator list leaves out contracts.CanonicalTopic, so the reviewed construction inside its body is a finding.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
+--- a/packages/envoy/natslayout/verify/scan_test.go
++++ b/packages/envoy/natslayout/verify/scan_test.go
+@@ -25,7 +25,7 @@
+ // family and create no family: the one list the scan holds. The + inside each one's body is the
+ // reviewed construction, and an identifier assigned from the first result of a call of one may be
+ // appended to the kept capture's bare prefix.
+-var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
++var reviewedTranslators = []string{"LegacyTwin"}
+ 
+ // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
+ // every constant string value under a capture of the notification stream or of the control store

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `aws:Dispatch`'s backup, its restore and the task that prepares the database no longer pass
+  Dispatch's database password in their PostgreSQL clients' arguments, which every process of the
+  container can read. The backup and the restore take it as `PGPASSWORD`, and their URL from a new
+  key of the credentials secret, `database_url_without_password`. The next update runs the task that
+  prepares the database again and writes that key as a new version of the secret, and the service
+  rolls once, as it does for any new version.
+time: 2026-12-27T07:23:43Z
+custom:
+  Issue: INFRA-7290
