@@ -12,6 +12,6 @@
  	gitTransport := info.host == gitHubGitHost && isGitSmartHTTP(r.Method, r.URL.Path)
 -	ruled := isGitHubHost(info.host, s.gitHubAPIHost) && !gitTransport
 +	ruled := info.host == s.gitHubAPIHost // MUTANT: the rule reads the API host's answers alone.
- 	transport = &boundStatusTransport{base: transport, result: result, github: ruled, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
+ 	transport = &boundStatusTransport{base: transport, result: result, clock: s.clock, github: ruled, api: info.host == s.gitHubAPIHost, answered: s.upstreamAnswered}
  	if info.host == s.gitHubAPIHost && s.githubCalls != nil {
  		// broker_airlock_github_calls_total counts each call GitHub answers, by the grant this

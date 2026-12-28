@@ -4116,11 +4116,18 @@ stopped carrying it also writes
 `airlock proxy: a carried call its grant no longer carries`, which says why it was ended; that line
 is no second call line. A call whose answer reached its end names no `aborted`. A call whose grant
 stopped carrying it after the service answered and before any of that answer reached the command
-is answered with the cut's refusal, whose one line, `broker: answer refused`, names the service's
-`upstream_status`, the `cache` and `installation` as below, and for a GitHub host the rate headers
-and, for a refusal, its `class` and `inspection_gap` `true`, since the rule never read that body.
+is answered with the cut's refusal, whose one line, `broker: answer refused`, names the call as
+its call line would: the same `slot`, `account` and `account_source`, and for a request that
+carries no placeholder of its grant, `credential` and `user_agent_family`. It also names the
+service's `upstream_status` and `observed_timestamp_seconds`, the `cache` and `installation` as
+below, and for a GitHub host the rate headers and, for a refusal, its `class` and `inspection_gap`
+`true`, since the rule never read that body.
 
-Each forwarded call also records `upstream_status`, the status that the service answered.
+Each forwarded call also records `upstream_status`, the status that the service answered, and
+`observed_timestamp_seconds`, the Unix time in seconds when that answer's status and headers
+reached the proxy, as the broker's `github_quota_refusal` line names its answers. The proxy writes
+the line when the answer's body ends or the call is cut, which can be in a later hour, so count
+answers and refusals by hour from `observed_timestamp_seconds`, not from the line's `time`.
 A call that the proxy handled for a GitHub installation token also records `installation`, the id
 of the GitHub App installation whose token the proxy swapped in, where its release names that
 installation.
