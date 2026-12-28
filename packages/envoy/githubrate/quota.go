@@ -137,7 +137,7 @@ func (q *QuotaObserver) know(source QuotaSource, at time.Time) {
 	hour := at.Unix()/3600 + 1
 	q.mu.Lock()
 	q.sources[source] = struct{}{}
-	first := q.seen[source] != hour
+	first := q.seen[source] == hour+1
 	if first {
 		q.seen[source] = hour
 	}
