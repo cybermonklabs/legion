@@ -312,7 +312,7 @@ registry_head_bazel = repository_rule(
     doc = "The sealed nested Bazel of the checkout's module graph, and the tree of the head's files the bazel_format fixture runs it in: " +
           "tree.tar, with an empty BUILD.bazel at each package of the head that @legion_workspace_packages lists and the tree lacks; " +
           "the repository cache of each file MODULE.bazel.lock pins, and its listing, repository-cache.txt " +
-          "(//tools/moves/internal/sealedbazel:repository_cache.bzl); the go.sum and go.work.sum files of go.work's modules and " +
+          "(//tools/moves/internal/sealedbazel:repository_cache.bzl); the head's own go.sum and go.work.sum files and " +
           "the go.sum of the Gazelle module the lock selects, under sums/; and the Bazel of .bazelversion for this machine, held " +
           "to the digest of its .github/ci-tools.yaml row.",
 )
@@ -369,7 +369,7 @@ def _registry_format_report_impl(ctx):
         env[variable] = files[0].path
         inputs += [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]
     ctx.actions.run_shell(
-        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin LEGION_REGISTRY_FORMAT_REPORT_OUT=$root/$LEGION_REGISTRY_FORMAT_REPORT_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestRegistryFormatComparison$"',
+        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin LEGION_REGISTRY_FORMAT_REPORT_OUT=$root/$LEGION_REGISTRY_FORMAT_REPORT_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestRegistryMoves$"',
         arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
         inputs = depset(transitive = inputs),
         tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
@@ -388,9 +388,9 @@ registry_format_report = rule(
         "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
         "programs": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec", doc = "The programs the comparison runs, each with the environment variable that names it."),
         "srcs": attr.label_list(allow_files = True, doc = "The files the comparison reads beside those of data."),
-        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestRegistryFormatComparison."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestRegistryMoves."),
     },
-    doc = "RegistryFormatComparison: TestRegistryFormatComparison run as one build action. It applies each added map that sets bazel_format to its base and writes a report: for each comparison of @registry_inputs its base, its head, the maps it compared and the problems it found. A map that does not regenerate is a problem in the report, which registry_format_test reads and fails on.",
+    doc = "RegistryFormatComparison: TestRegistryMoves run as one build action, with the report's path in LEGION_REGISTRY_FORMAT_REPORT_OUT. It applies each added map that sets bazel_format to its base and writes a report: for each comparison of @registry_inputs its base, its head, the maps it compared and the problems it found. A map that does not regenerate is a problem in the report, which registry_format_test reads and fails on.",
 )
 
 def _registry_test_files_impl(ctx):

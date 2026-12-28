@@ -20,13 +20,8 @@ type formatComparison struct {
 	Problems []string `json:"problems"`
 }
 
-const formatReportOut = "LEGION_REGISTRY_FORMAT_REPORT_OUT"
-
-func TestRegistryFormatComparison(t *testing.T) {
-	out := os.Getenv(formatReportOut)
-	if out == "" {
-		t.Skip("the action of //tools/moves/registry:format_report runs this test: it compares each map that sets bazel_format and writes the report registry_format_test reads")
-	}
+func writeFormatReport(t *testing.T, out string) {
+	t.Helper()
 	path := runfile(t, "LEGION_REGISTRY_COMPARISON")
 	data := readDeclared(t, path)
 	report := []formatComparison{}
@@ -36,7 +31,7 @@ func TestRegistryFormatComparison(t *testing.T) {
 		setupMoveTools(t, runfile(t, "LEGION_REGISTRY_MODULES"))
 		sealedBazel(t)
 		ctx = withDeclaredTypeScript(t)
-		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+		r = loadTrees(t, filepath.Dir(path), data.ObjectFormat)
 	}
 	for _, entry := range data.Entries {
 		compared, err := compareDeclared(ctx, r, []comparison{entry}, registryFormatTarget)

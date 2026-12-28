@@ -111,7 +111,7 @@ func checkDeclared(t *testing.T) {
 	ctx := t.Context()
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
-		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+		r = loadTrees(t, filepath.Dir(path), data.ObjectFormat)
 	}
 	if target == registryFormatTarget {
 		checkFormatReport(t, r, data.Entries)
@@ -306,7 +306,7 @@ func seedModules(cache, modules string) error {
 	})
 }
 
-func loadTrees(t *testing.T, path, format string) *gitx.Repo {
+func loadTrees(t *testing.T, declared, format string) *gitx.Repo {
 	t.Helper()
 	if format != "sha1" && format != "sha256" {
 		t.Fatalf("unknown comparison object format %q", format)
@@ -317,7 +317,7 @@ func loadTrees(t *testing.T, path, format string) *gitx.Repo {
 		t.Fatal(err)
 	}
 	for _, extension := range []string{".pack", ".idx"} {
-		file := strings.TrimSuffix(path, ".pack") + extension
+		file := filepath.Join(declared, "trees"+extension)
 		if _, err := os.Stat(file); err != nil {
 			t.Fatal(err)
 		}

@@ -79,7 +79,7 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 	}
 
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
-	if present, err := loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat).Exists(ctx, parent+"^{commit}"); err != nil || present {
+	if present, err := loadTrees(t, out, data.ObjectFormat).Exists(ctx, parent+"^{commit}"); err != nil || present {
 		t.Fatalf("the tree pack holds %s, patches_base's parent (%v); want patches_base without its history", parent, err)
 	}
 	writePack(t, dir, filepath.Join(out, "trees.pack"), data.Entries[0].BaseTree, data.Entries[0].HeadTree)

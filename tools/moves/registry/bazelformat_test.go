@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
@@ -35,10 +37,8 @@ func goImportPath(t *testing.T, files map[string]string, dir string) string {
 	t.Helper()
 	for root := dir; ; root = path.Dir(root) {
 		text, present := files[path.Join(root, "go.mod")]
-		for line := range strings.Lines(text) {
-			if module, found := strings.CutPrefix(line, "module "); found {
-				return path.Join(strings.TrimSpace(module), strings.TrimPrefix(dir, root))
-			}
+		if module := modfile.ModulePath([]byte(text)); module != "" {
+			return path.Join(module, strings.TrimPrefix(dir, root))
 		}
 		if present || root == "." {
 			t.Fatalf("the tree has no go.mod with a module line at or above %s", dir)
