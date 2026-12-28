@@ -113,6 +113,7 @@ type roleSend struct {
 	vouched        *vouchedSend
 	older          *olderKept
 	handingOver    bool
+	warnedUnread   bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -276,7 +277,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		kept, err := s.keepForNextHolder()
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
-			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, s.role) {
+			if s.vouched != nil && !s.settleKeptCopy() {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return

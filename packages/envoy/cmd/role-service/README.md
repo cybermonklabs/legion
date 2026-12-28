@@ -159,15 +159,19 @@ The service waits `native.RolePassWait` for that answer, so a caller waits longe
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
-A message of Dispatch never overtakes an older one that is kept for the role without a keep time of its own.
+A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
 Where one still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
 The answer is `maybe_stored` instead where the listener cannot settle within 2 seconds whether a new holder has the message, or where an earlier forward of it may be stored already.
 A listener that dies while it hands kept messages over can delay Dispatch's messages to that role by up to two minutes: its claim stands for 60 seconds, and a listener that meets the claim waits 60 seconds before it looks again.
-A kept message that no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
+A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
+A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
+It is forwarded, or kept and answered `stored` where the role has no live holder.
+A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
+The listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
 
 ## HTTP routes
 
