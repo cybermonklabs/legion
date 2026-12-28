@@ -1,0 +1,132 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ClaimedIssue.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ClaimedIssue.json
+index 2c2caa36d37990c8110a1b784efc2a7bdcb6106b..d2ad725ff4186855c22ed2aff07627abe9cd4ae2 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ClaimedIssue.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ClaimedIssue.json
+@@ -217,7 +217,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/Issue.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/Issue.json
+index 560c061195a8fab5ef563e854c974cd89d485661..327b72324891a36051c729a70cda75cff812daa1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/Issue.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/Issue.json
+@@ -211,7 +211,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswer.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswer.json
+index d7cb7b3900311c13e513c5bed420a2667c74f0de..8f1a355ccdb968c1cb25c302e5d27089b7d0cdb1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswer.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswer.json
+@@ -214,7 +214,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswerWithWriteAdvice.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswerWithWriteAdvice.json
+index 5c9fb1aa152b15a9045150037e5f6fc0db7f17a7..72f8fac196ddc2227eabaa52edd16fea238bba13 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswerWithWriteAdvice.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssuePatchAnswerWithWriteAdvice.json
+@@ -220,7 +220,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueReadV2.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueReadV2.json
+index 52cf23f3ec7128d267a160c65371b81a253694c9..9d9a39b9b51c46e38fa2d106a72582face317c78 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueReadV2.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueReadV2.json
+@@ -287,7 +287,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdvice.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdvice.json
+index f8290ca777693c25e299aca4dd1d329bf3ad73d2..c57e0c929fc5b9899ea9409be341ec7ec5c2e9f3 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdvice.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdvice.json
+@@ -217,7 +217,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdviceOrSuggestionsOnlyAdvice.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdviceOrSuggestionsOnlyAdvice.json
+index 8049263bbdfaafe1a58ea91718744b1bcce01afa..afab8565c9aad1e9a097353a18b80c2072c720ae 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdviceOrSuggestionsOnlyAdvice.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueWithWriteAdviceOrSuggestionsOnlyAdvice.json
+@@ -224,7 +224,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/ClaimedIssue.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/ClaimedIssue.json
+index 851ac7cbad66f21ee956a76d315f4aaf03e6751e..aef1a7757fa0b962e601c92f2d74b3db197c4302 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/ClaimedIssue.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/ClaimedIssue.json
+@@ -216,7 +216,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/Issue.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/Issue.json
+index 3e04f5e6cf4d18348cb571993531823b3d3a2a3e..36100442fea4b3259ba34da673698321c76e10dc 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/Issue.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/Issue.json
+@@ -213,7 +213,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueDetails.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueDetails.json
+index 32c4ee4d16e32300f8e38e7a6c0eba0313f41f85..fcb28e888a09c8eb74c198934b512ab96daae3c6 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueDetails.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueDetails.json
+@@ -327,7 +327,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssuePatchAnswer.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssuePatchAnswer.json
+index 1b6a5e8e1f364cfd5e2e1f80eb192771cd1b5bd2..038e2613fd7563517d1299378fe172c697319945 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssuePatchAnswer.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssuePatchAnswer.json
+@@ -216,7 +216,6 @@
+     "updated_at",
+     "closed_at",
+     "primary_artifact_id",
+-    "requirements_as_nodes",
+     "verification_artifact_id",
+     "plan_artifact_id",
+     "decisions_artifact_id",
