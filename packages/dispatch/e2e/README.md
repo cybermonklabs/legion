@@ -21,19 +21,19 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
-When the run uses the configured reporters, the hook returns while the stacks
+When the run has the shard reporter (`e2e/shard-reporter.ts`), the hook returns while the stacks
 start, so they boot while Playwright loads the spec files; the shard reporter's
 `preprocess`, which Playwright awaits before it starts a worker, waits for them
-and their preflight and fails the run if either fails. A run with another
-`--reporter`, UI mode and the test server wait for them in the hook.
+and their preflight and fails the run if either fails. A run whose reporters
+leave out the shard reporter, UI mode and the test server wait for them in the hook.
 The hook also makes one directory for the run under the temporary directory,
 as it returns. Bun
 keeps the compiled modules of each `dispatch` command a row starts there, in
 place of each row's own HOME, and the directory and its variable go when the
 run ends (`e2e/cli-transpiler-cache.ts`). A run of the stubbed layer alone
 makes none.
-Every run loads the built `@legion/contracts` without Playwright transforming
-it (`build.external` in `e2e/playwright.config.ts`).
+When a run loads the built `@legion/contracts`, Playwright loads it as it is,
+without transforming it (`build.external` in `e2e/playwright.config.ts`).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
