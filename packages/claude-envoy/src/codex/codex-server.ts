@@ -85,6 +85,7 @@ import {
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
+import { StartupDeferral } from "../startup-deferral"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
 import {
@@ -215,12 +216,13 @@ export function codexCardNotifier(
   deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
-    notification({ content, eventId, dispatchMessageId, take }, deliveryKey) {
-      const item = {
+    notification({ content, eventId, dispatchMessageId, take, status }, deliveryKey) {
+      const item: CodexInboxItem = {
         content,
         ...(eventId === undefined ? {} : { eventId }),
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
+        ...(status === true ? { status } : {}),
       }
       return deliver(item, deliveryKey)
     },
@@ -1502,25 +1504,27 @@ function startCodexThreadRuntime(
               bound.session_id,
               marker,
               Number(process.env["LEGION_GENERATION"]),
+              stopping.signal,
             )
         : undefined
     const keepManagedHandoff = async ({ inbox, entry }: CodexInboxHandoff): Promise<boolean> => {
       if (phaseRole === undefined) return false
       return await hasPendingCodexHookTake(await phaseRole(), inbox, entry)
     }
-    const managedItem = (handoff: ManagedCodexHandoff): CodexInboxItem => ({
+    const managedItem = (handoff: ManagedCodexHandoff, attempt?: number): CodexInboxItem => ({
       content: handoff.content,
       dispatchMessageId: handoff.messageId,
+      ...(attempt === undefined ? {} : { dispatchAttempt: attempt }),
       take: { sessionId: bound.session_id, messageId: handoff.messageId },
       ...(handoff.eventId === null ? {} : { eventId: handoff.eventId }),
     })
-    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string) => {
+    const planHandoff = (handoff: ManagedCodexHandoff, inbox: string, attempt?: number) => {
       if (handoff.inbox !== inbox)
         throw new Error("The accepted Codex handoff belongs to another inbox")
       return {
         inbox,
         entry: handoff.entry,
-        item: managedItem(handoff),
+        item: managedItem(handoff, attempt),
         stage: handoff.admission === "prepared" && handoff.hostConfirmed === 0,
       }
     }
@@ -1620,8 +1624,13 @@ function startCodexThreadRuntime(
                 : {
                     admission: {
                       clientId: registered.clientId,
-                      attempt: (prepare) =>
-                        attemptManagedCodexAdmission(managed, registered.clientId, prepare),
+                      attempt: (requireOpen, place) =>
+                        attemptManagedCodexAdmission(
+                          managed,
+                          registered.clientId,
+                          requireOpen,
+                          place,
+                        ),
                       accept: () => acceptManagedCodexAdmission(managed, registered.clientId),
                       retry: () => retryManagedCodexAdmission(managed, registered.clientId),
                     },
@@ -1643,7 +1652,15 @@ function startCodexThreadRuntime(
           ? async (sessionId, inbox, entry) =>
               sessionId === managedSession &&
               bound.codex_home === process.env["CODEX_HOME"] &&
-              (await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry))
+              (await hasConfirmedCodexHookTake(
+                {
+                  home: bound.codex_home,
+                  sessionID: sessionId,
+                  retryLockedUntil: stopping.signal,
+                },
+                inbox,
+                entry,
+              ))
           : undefined,
       prepareManagedHandoff:
         phaseRole === undefined
@@ -1654,6 +1671,7 @@ function startCodexThreadRuntime(
               return planHandoff(
                 await prepareManagedCodexHandoff(await phaseRole(), inbox, entry, item),
                 inbox,
+                item.dispatchAttempt,
               )
             },
       resumeManagedHandoff:
@@ -1732,7 +1750,7 @@ function startCodexThreadRuntime(
             delay(TRANSCRIPT_CATCH_UP_MS, undefined, { signal }),
           ])
           if (bindingCurrent === undefined) {
-            throw new Error("the Codex transcript is still being read")
+            throw new StartupDeferral("the Codex transcript is still being read")
           }
           return bindingCurrent
         } finally {

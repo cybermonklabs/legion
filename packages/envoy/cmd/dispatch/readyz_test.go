@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -153,7 +154,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"document-search-fill", "issue-sessions-fill", "dashboard-assets"} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassDashboardAssets} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -441,7 +442,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	seedLegacyBootReviews(t, db, 1)
-	migrateSQL(t, db, `update search_items_fill set done = false, completed_at = null`)
+	migrateSQL(t, db, `update search_items_bm25_terms_fill set kind = '', id = '', done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -464,8 +465,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
 		t.Error("the review repair ran while the assets were absent")
 	}
-	if migrateRead[bool](t, db, `select done from search_items_fill`) {
-		t.Error("the search items fill ran while the assets were absent")
+	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
+		t.Error("the BM25 counts fill ran while the assets were absent")
 	}
 
 	releaseResult(t, env, 0, "", "migrate")
@@ -474,8 +475,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
-	testwait.Eventually(t, "the repairs and search items fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select (select done from search_items_fill)
+	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
+		return migrateRead[bool](t, db, `select (select done from search_items_bm25_terms_fill)
 			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
 	})
 }
@@ -665,34 +666,37 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it orders its scan-counter reads behind ten-second sleeps for Postgres's idle statistics flush (waitForPostgresStats), waits out three readiness poll periods in six seconds, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could delay a flush past its read or break that bound.
+//nolint:paralleltest // it waits out three readiness poll periods in six seconds and ten more seconds after the database is back, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could slow the polls so fewer of them fall inside those windows, or break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
+	nameServerConnections(t, env)
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 
-	tables := []string{"release_pass_receipts", "document_search_backfill", "session_titles_backfill", "issue_sessions_fill", "dashboard_build_assets"}
+	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
 		return postgresTableStats(t, db, `seq_scan + coalesce(idx_scan, 0)`, tables)
 	}
-	waitForPostgresStats(t)
+	endServerConnectionsToReportStats(t, db)
 	before := readScans()
 	for _, table := range tables {
 		if before[table] == 0 {
 			t.Fatalf("%s: no scans recorded for prerequisite read", table)
 		}
 	}
+	waitReadyz(t, p)
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
 	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	waitForPostgresStats(t)
+	testwait.Receive(t, "ten seconds after the database is back", time.After(10*time.Second))
+	endServerConnectionsToReportStats(t, db)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

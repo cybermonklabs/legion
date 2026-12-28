@@ -296,8 +296,9 @@ async function startSharedAppServer(
     describeServices,
   )
   const codex = start(root, servers, services, options)
-  const send = (thread: string, seq: number, text: string, reply: string): void => {
+  const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
     hub.deliverRelay(thread, {
+      delivered,
       subject: legacyAgentSubject(thread),
       seq,
       payload: JSON.stringify({

@@ -426,10 +426,11 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	conn.send(shimwire.LauncherHelloAck{})
 	conn.send(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000})
 	closed := make(chan struct{})
+	reader := conn.raw()
 	go func() {
 		defer close(closed)
 		for {
-			if _, err := conn.reader.ReadBytes('\n'); err != nil {
+			if _, err := reader.ReadBytes('\n'); err != nil {
 				return
 			}
 		}
